@@ -375,6 +375,21 @@ def _mark_running_turn(slot: Any, message: str) -> None:
             slot._turn_foreign_steered = True
 
 
+def _note_observed(slot: Any, message: str) -> None:
+    """Count the teammates whose words the run whose end observe *message* reads ran
+    (``router.observe_senders``) in *slot*'s list, unnamed (``turn_sender.note_unnamed``),
+    before that end reaches the chat: what comes through a restart from it then asks.
+
+    shortcut: the list is saved at the next flush of the chat, not before the text; save
+    it here if a restart in between proves to matter."""
+    from kiro_crew.kas_workflows import router as router_mod
+    from kiro_crew.shared_crew.turn_sender import note_unnamed
+
+    router = getattr(router_mod, "_ROUTER", None)
+    if router is not None and router.observe_senders(message):
+        note_unnamed(slot)
+
+
 def observe_turn_starter(state: Any) -> Any:
     """How the KAS router sends a chat the observe turn for a run's end.
 
@@ -415,6 +430,8 @@ def observe_turn_starter(state: Any) -> Any:
             if slot is not None:
                 await load_window_off_loop(slot)
                 slot = state.get_slot(slot_key)
+            if slot is not None:
+                _note_observed(slot, message)
             if slot is not None and not _busy_or_paused(slot):
                 started = enqueue(slot, message)
             elif slot is not None:
@@ -430,6 +447,7 @@ def observe_turn_starter(state: Any) -> Any:
         slot = state.get_slot(slot_key)
         if slot is None:
             return False
+        _note_observed(slot, message)
         if _busy_or_paused(slot):
             _mark_running_turn(slot, message)
             return False

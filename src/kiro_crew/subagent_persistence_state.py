@@ -98,16 +98,7 @@ def create_agent_folder(
     depth=None,
     silent=False,
     label="",
-    teammate_words=False,
-    mark_root="",
 ) -> Path:
-    """Create run *agent_id*'s folder and ``state.json``.
-
-    *teammate_words*: a Shared Crew teammate's words are in the run, so the record, and
-    the record of its conversation's first run *mark_root*, carry that mark before the run
-    starts (``turn_sender.RECORD_MARK_KEY``). A first run's record that exists and cannot
-    take it fails the creation, so no continuation of it goes on unmarked.
-    """
     from kiro_crew.execution_context import ExecutionContext, execution_for_store
 
     execution = execution_context or execution_for_store(
@@ -158,7 +149,6 @@ def create_agent_folder(
         # a restart — and a child naming this run's conversation key after the
         # live record is gone — stays off the bell. Absent = loud.
         **({"silent": True} if silent is True else {}),
-        **({"teammate_words": True} if teammate_words is True else {}),
         "execution_context": execution.to_record(),
         "memory_store": execution.store.legacy_name,
         "memory_mode": execution.memory_mode,
@@ -182,12 +172,6 @@ def create_agent_folder(
         finally:
             if holder is not None:
                 holder.lock.release()
-    if teammate_words is True and mark_root and mark_root != agent_id:
-        if (
-            not update_state(mark_root, teammate_words=True)
-            and (_agent_dir(mark_root) / "state.json").exists()
-        ):
-            raise ValueError("memory_unavailable: the conversation's record could not be marked")
     return d
 
 

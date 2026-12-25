@@ -24,7 +24,7 @@ from teammate_caller import enable_teammates
 
 from kiro_crew.dashboard import answering_mode, archived_prefix, chat_delivery, deny_override
 from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
-from kiro_crew.shared_crew import ssm_invites, turn_sender
+from kiro_crew.shared_crew import participants, ssm_invites, turn_sender
 from kiro_crew.subagent_manager.continuation import QueuedFollowUp
 from kiro_crew.subagent_parts import admission_surface
 
@@ -34,6 +34,8 @@ KEY = {name: f"ssm:{invite}" for name, invite in _INVITES.items()}
 PEOPLE = (OWNER, "A", "B")
 #: Whose words a restart left unnamed (``turn_sender.UNNAMED``): never admitted.
 UNKNOWN = "?"
+#: The chat's session, which every run's record names.
+CHAT = "dashboard:chat-1"
 SEEDS = range(int(os.environ.get("TEAMMATE_SEQUENCE_SEEDS", "300")))
 STEPS = 20
 
@@ -41,8 +43,6 @@ STEPS = 20
 @pytest.fixture(autouse=True)
 def _both_admitted(_floor_monkeypatch):
     enable_teammates(_floor_monkeypatch)
-    # Both teammates write in this chat, so text read back after a restart is unnamed.
-    _floor_monkeypatch.setattr(deny_override, "teammate_wrote_in_slot", lambda *_a: True)
     _floor_monkeypatch.setattr(
         ssm_invites, "_cache", {invite: {"secret_sha256": "x"} for invite in _INVITES.values()}
     )
@@ -75,7 +75,7 @@ class _Model:
 
     A restart keeps no memory: work that rested on a teammate then rests on words nobody
     can name (:data:`UNKNOWN`, never admitted), and a sub-agent conversation is known by
-    its runs' records alone.
+    the chat's participants list alone.
     """
 
     admitted: dict[str, bool] = field(default_factory=lambda: {"A": True, "B": True})
@@ -87,13 +87,11 @@ class _Model:
     follow_ups: list[tuple[set[str], bool]] = field(default_factory=list)
     #: Everyone the runs of the current sub-agent conversation rested on.
     conversation: set[str] | None = None
-    #: A teammate's words reached the conversation once, so its record is marked for good.
-    conversation_marked: bool = False
-
-    def note_run(self) -> None:
-        """A run started, or a teammate's steer may reach it: the record keeps the mark."""
-        if self.run:
-            self.conversation_marked = True
+    #: The teammates the chat's participants list holds: everyone who wrote in it or sent
+    #: its runs anything, kept through a restart and never dropped.
+    wrote: set[str] = field(default_factory=set)
+    #: A restart left the conversation to be read from that list at its next continuation.
+    conversation_unread: bool = False
 
     def holds(self, people: set[str]) -> bool:
         return all(self.admitted.get(p, False) for p in people)
@@ -127,7 +125,10 @@ class _World:
         self.agents: dict[str, SimpleNamespace] = {}
         self.manager = SimpleNamespace(_agents=self.agents, _write_state_off_loop=_write_state)
         self.state = SimpleNamespace(
-            subagents=self.manager, owner_id="", get_slot=lambda _k: self.slot
+            subagents=self.manager,
+            owner_id="",
+            get_slot=lambda _k: self.slot,
+            _slots={CHAT: self.slot},
         )
         self.records = records
         self.texts = 0
@@ -181,8 +182,10 @@ class _World:
             else ()
         )
         outside = any(e.get("restored") or e.get("outside") for e in entries)
-        if any(e.get("restored") for e in entries):
-            # ``turn_entry``: text read back from disk rests on words nobody can name.
+        restored = any(e.get("restored") for e in entries)
+        if restored and deny_override.teammate_wrote_in_slot(self.state, self.slot):
+            # ``turn_entry``: text read back from disk, where a teammate may have written,
+            # rests on words nobody can name.
             teammate = turn_sender.merge(teammate, turn_sender.UNNAMED)
         self.start(owner and not outside, teammate, entries, outside=outside)
 
@@ -204,20 +207,19 @@ class _World:
         )
         self.agents[run_id] = self.run
         self.follow_ups = []
-        # ``create_agent_folder``: the record, and the first run's, marked when a
-        # teammate's words are in it.
-        mark = {turn_sender.RECORD_MARK_KEY: True} if senders else {}
-        self.records(run_id, conversation_key=conversation, **mark)
-        root = turn_sender.conversation_root(self.run)
-        if senders and root != run_id:
-            from kiro_crew.subagent_persistence import update_state
-
-            assert update_state(root, **mark)
+        # ``create_agent_folder``: the record names the chat, and nothing about senders.
+        self.records(run_id, conversation_key=conversation, parent_session=CHAT)
         self.run._folder_seeded = True
 
-    async def mark(self, run) -> None:
-        """``turn_sender.save_mark`` on the run's record and its first run's."""
-        assert await turn_sender.save_mark(self.manager, run)
+    def wrote(self, person: str) -> None:
+        """*person* wrote a row in the chat, or sent its run text (``note_asking``)."""
+        from kiro_crew.shared_crew.attribution import author_stamp
+        from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+        from kiro_crew.shared_crew.identity import ssm_principal
+        from kiro_crew.shared_crew.owner import owner_principal
+
+        who = owner_principal() if person == OWNER else ssm_principal(_INVITES[person])
+        participants.note_author(self.slot, {MESSAGE_AUTHOR_META_KEY: author_stamp(who)})
 
     async def continue_conversation(self, follows: bool, asking: tuple[str, ...]) -> None:
         with deny_override.spawn_mode(None, follows, asking):
@@ -235,6 +237,9 @@ class _World:
         # A queue read back from disk keeps no origin marks (``slot_queue_repository``).
         self.queue = [{"restored": True} for _ in self.queue]
         self.agents.clear()
+        # The participants line the chat's save wrote, read back.
+        saved = {"participants": participants.metadata_value(self.slot)}
+        participants.restore_from_metadata(self.slot, saved)
         self.manager.__dict__.pop("_conversation_senders", None)
         self.manager.__dict__.pop("_conversations_born", None)
         self.run, self.follow_ups = None, []
@@ -269,6 +274,9 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
     log.append(f"{op}({person if op not in ('revoke', 'readmit') else teammate}, {accepted})")
     me = {person} - {OWNER}
 
+    if op in ("send", "steer", "continue", "run-steer", "follow-up"):
+        world.wrote(person)
+        model.wrote |= me
     if op == "send" and model.turn is None:
         world.start(person == OWNER, _sender(person), [])
         model.turn = set(me)
@@ -335,8 +343,7 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         world.new_run(follows, turn_sender.of_turn(slot), "")
         model.run, model.run_off, model.follow_ups = set(model.turn), not follows, []
         model.conversation = set(model.turn)
-        model.conversation_marked = False
-        model.note_run()
+        model.conversation_unread = False
     elif op == "continue-run":
         # ``spawn_continue`` from the chat's running turn, after a restart too.
         follows = deny_override.turn_follows_chat_mode(slot)
@@ -348,18 +355,16 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
             follows and known,
             turn_sender.merge(turn_sender.of_turn(slot), () if known else turn_sender.UNNAMED),
         )
+        if model.conversation_unread:
+            model.conversation = {UNKNOWN} if model.wrote else set()
+            model.conversation_unread = False
         model.conversation |= model.turn
         model.run = set(model.conversation)
         model.run_off = not model.turn_holds() or UNKNOWN in model.conversation
         model.follow_ups = []
-        model.note_run()
     elif op == "run-steer":
         # ``run_control``: the run rests on the steerer once the text may reach it.
         token = turn_sender.run_steered(world.run, _sender(person))
-        if _sender(person):
-            # ``run_control``: marked before the text goes, and kept if it is refused.
-            await world.mark(world.run)
-            model.conversation_marked = True
         if not accepted:
             turn_sender.run_steer_refused(world.run, token)
         else:
@@ -381,7 +386,6 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
         model.conversation |= model.run
         model.run_off = not all(f for _, f in model.follow_ups)
         model.follow_ups = []
-        model.note_run()
     elif op == "dismiss":
         # ``terminal_surface``: the record leaves memory; its senders stay by conversation.
         turn_sender.keep_conversation(
@@ -399,9 +403,9 @@ async def _step(rng: random.Random, world: _World, model: _Model, log: list[str]
             model.last = model.last | {UNKNOWN}
         model.queue = [{UNKNOWN} for _ in model.queue]
         model.run, model.follow_ups = None, []
-        # A conversation is known by its first run's mark alone now.
-        if model.conversation is not None:
-            model.conversation = {UNKNOWN} if model.conversation_marked else set()
+        # A conversation is known by its chat's participants list alone now, as it reads
+        # at the next continuation.
+        model.conversation_unread = model.conversation is not None
     elif op == "revoke":
         ssm_invites._cache.pop(_INVITES[teammate], None)  # type: ignore[union-attr]
         # A revoke inside Crew also ends the chat mode of every run they started for good
@@ -666,24 +670,30 @@ def test_a_queued_child_that_does_not_follow_keeps_its_senders() -> None:
     with deny_override.spawn_mode(None, False, _sender("A")):
         admission_surface.carry_spawn_follows(manager, "q1", None, follows=False)
     assert admission_surface._take_spawn_follows(manager, "q1", True) is False
-    assert admission_surface._take_spawn_senders(manager, "q1", True, "", True) == _sender("A")
+    assert admission_surface._take_spawn_senders(manager, "q1", True, "", "") == _sender("A")
 
 
-@pytest.mark.parametrize("marked", [True, False], ids=["a-teammates-words", "owner-only"])
-def test_a_queue_row_drained_after_a_restart_by_its_mark(marked) -> None:
-    """Nothing kept in memory: a marked row rests on words nobody can name, an owner's
-    rests on nobody, as before (``gate`` queue params, ``_take_spawn_senders``)."""
-    manager = SimpleNamespace(_agents={})
-    senders = admission_surface._take_spawn_senders(manager, "q1", True, "", marked)
-    assert senders == (turn_sender.UNNAMED if marked else ())
+@pytest.mark.parametrize("teammate", [True, False], ids=["a-teammate-wrote", "owner-only"])
+def test_a_queue_row_drained_after_a_restart_by_its_chat(teammate, records) -> None:
+    """Nothing kept in memory: a row of a chat a teammate wrote in rests on words nobody
+    can name, an owner-only chat's on nobody, as before (``_take_spawn_senders``)."""
+    world = _World(records)
+    world.wrote(OWNER)
+    if teammate:
+        world.wrote("A")
+    world.manager.spawn_dashboard_state = world.state
+    senders = admission_surface._take_spawn_senders(world.manager, "q1", True, "", CHAT)
+    assert senders == (turn_sender.UNNAMED if teammate else ())
 
 
 @pytest.mark.asyncio
-async def test_a_marked_conversation_stays_unknown_after_one_continuation(records) -> None:
-    """Its first continuation after a restart reads the mark; the next one does not take
-    a held run for proof (``continuation_senders_known``)."""
-    records("r0", conversation_key="", **{turn_sender.RECORD_MARK_KEY: True})
-    state = SimpleNamespace(subagents=SimpleNamespace(_agents={}))
+async def test_a_teammates_chat_stays_unknown_after_one_continuation(records) -> None:
+    """Its first continuation after a restart reads the chat's list; the next one does not
+    take a held run for proof (``continuation_senders_known``)."""
+    world = _World(records)
+    world.wrote("A")
+    records("r0", conversation_key="", parent_session=CHAT)
+    state = world.state
     assert await deny_override.continuation_senders_known(state, "r0") is False
     state.subagents._agents["r1"] = SimpleNamespace(id="r1", conversation_key="subagent:r0")
     assert await deny_override.continuation_senders_known(state, "r0") is False

@@ -141,7 +141,6 @@ class _GateMixin(ManagerComponent):
         _first_run_key: str | None = None,
         _guard_consent: "tuple | None" = None,
         _owner_grants_withheld: bool = False,
-        _teammate_words: bool = False,
     ) -> "SubagentInfo | PreparedSpawn | ClaimPoint | MemoryReadPoint | None":
         """Spawn a subagent for *task*.
 
@@ -786,7 +785,6 @@ class _GateMixin(ManagerComponent):
         # parent's post-restart one. The trace origin is pinned on the same first pass. Imported
         # here: this body runs on the facade's globals.
         from kiro_crew.messaging import owner_grants
-        from kiro_crew.shared_crew import turn_sender as _turn_sender
         from kiro_crew.subagent_manager.admission.gate_reporting import pin_spawn_origins
 
         _crew_log_asked = pin_spawn_origins(
@@ -795,9 +793,6 @@ class _GateMixin(ManagerComponent):
         # Carried on the row the same way: the owner's grants the run is denied.
         _owner_grants_withheld = owner_grants.admitted_withheld(
             self._manager, parent_session_key, _owner_grants_withheld, _from_queue
-        )
-        _row_mark = _turn_sender.queue_row_mark(
-            _teammate_words, _from_queue, self._manager, conversation_key
         )
         queue_params: dict = {
             "task": task,
@@ -861,7 +856,6 @@ class _GateMixin(ManagerComponent):
             # The chat's row this spawn came from: read again at the drain, it would be a later one.
             "_live_place": _live_place,
             "_owner_grants_withheld": _owner_grants_withheld,
-            "_teammate_words": _row_mark,  # same; a teammate's words, through a restart
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
             # ordinal was pinned by its watcher would otherwise be re-read from
@@ -1808,7 +1802,7 @@ class _GateMixin(ManagerComponent):
         info._taskq_generation = info._taskq_attempt = taskq_generation
         info._deny_follows_chat_mode = self._manager._take_spawn_follows(agent_id, _from_queue)
         info._spawn_senders = self._manager._take_spawn_senders(
-            agent_id, _from_queue, conversation_key, _row_mark
+            agent_id, _from_queue, conversation_key, parent_session_key
         )
         info._owner_grants_withheld = _owner_grants_withheld
         self._manager._agents[agent_id] = info

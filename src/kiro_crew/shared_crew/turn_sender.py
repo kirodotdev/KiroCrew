@@ -42,7 +42,6 @@ from typing import Any
 
 __all__ = [
     "NO_SENDER",
-    "RECORD_MARK_KEY",
     "RESTS_ON_KEY",
     "ROW_SENDERS_KEPT",
     "RUN_STEER_NOT_DELIVERED",
@@ -58,11 +57,10 @@ __all__ = [
     "of_row",
     "of_rows",
     "of_turn",
-    "queue_row_mark",
-    "conversation_root",
-    "marked_conversation",
-    "record_marked",
-    "save_mark",
+    "may_hold_teammates",
+    "note_people_of",
+    "note_teammate",
+    "note_unnamed",
     "reached",
     "rights_hold",
     "row_noted_at_end",
@@ -414,22 +412,6 @@ def run_steer_refused(info: Any, token: object) -> None:
     _run_steers_apply(info, holds)
 
 
-def queue_row_mark(carried: object, from_queue: bool, manager: Any, conversation_key: str) -> bool:
-    """Whether a sub-agent's queue row says a teammate's words are in it
-    (:data:`RECORD_MARK_KEY`): what the row it was drained from said (*carried*), else
-    whether the spawning route named anyone (``deny_override.SPAWN_SENDERS``) or the
-    conversation it continues rests on anyone (:func:`of_conversation`)."""
-    if carried is True:
-        return True
-    if from_queue:
-        return False
-    from kiro_crew.dashboard.deny_override import SPAWN_SENDERS
-
-    kept = getattr(manager, "__dict__", {}).get("_conversation_senders")
-    held = of_conversation(getattr(manager, "_agents", None), conversation_key, kept)
-    return bool(SPAWN_SENDERS.get()) or bool(held)
-
-
 def of_follow_ups(info: Any, messages: Any) -> Senders:
     """Who the continuation the queued follow-ups *messages* of the run *info* start rests
     on: everyone the run rests on now (a teammate who steered it after a message was
@@ -456,84 +438,126 @@ def keep_conversation(kept: dict[str, Senders], run: Any) -> None:
         del kept[next(iter(kept))]
 
 
-#: A run's ``state.json`` field: a teammate's words are in this run, or for the record of a
-#: conversation's first run, in any run of it. Only ever set, before the words are
-#: delivered, never cleared. Work that comes through a restart with it takes no chat mode
-#: (:func:`marked_conversation`): which teammates, and whether they are still admitted,
-#: is what this process cannot know then.
-RECORD_MARK_KEY = "teammate_words"
+def note_teammate(slot: Any, request: Any) -> None:
+    """Note the Shared Crew teammate behind *request* as one who wrote in the chat *slot*
+    (``participants.note_author``), before their words reach work that chat started with
+    no row of theirs in it (a run's steer, follow-up, continuation or retry, a workflow's
+    launch). A restart reads that list (:func:`may_hold_teammates`). Never raises."""
+    if slot is None or not sender_of(request):
+        return
+    try:
+        from kiro_crew.shared_crew.attribution import author_meta
+        from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, MESSAGE_AUTHOR_META_KEY
+        from kiro_crew.shared_crew.participants import note_author
+
+        note_author(slot, {MESSAGE_AUTHOR_META_KEY: author_meta(request[ACTOR_REQUEST_KEY])})
+        slot._dirty = True
+    except Exception:  # noqa: BLE001 -- noted unnamed instead
+        logger.warning("could not note a teammate in %s", getattr(slot, "key", ""), exc_info=True)
+        note_unnamed(slot)
 
 
-def record_marked(record: Any) -> bool:
-    """Whether a run's ``state.json`` *record* says a teammate's words are in it."""
-    return isinstance(record, dict) and record.get(RECORD_MARK_KEY) is True
+def note_people_of(slot: Any, source: Any) -> None:
+    """Note everyone the chat *source*'s list holds in the chat *slot*, before words of
+    *source*'s turn reach work *slot* started; :func:`note_unnamed` for a *source* not
+    found, or whose list holds people it cannot name. Never raises."""
+    if slot is None or source is slot:
+        return
+    try:
+        from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
+        from kiro_crew.shared_crew.participants import _dropped, note_author, ordered
+
+        people = ordered(source) if source is not None else []
+        ids, more = _dropped(source) if source is not None else ([], 0)
+        for person in people:
+            note_author(slot, {MESSAGE_AUTHOR_META_KEY: person})
+        slot._dirty = True
+        if source is None or ids or more or not people:
+            note_unnamed(slot)
+    except Exception:  # noqa: BLE001 -- noted unnamed instead
+        logger.warning("could not note who wrote in %s", getattr(slot, "key", ""), exc_info=True)
+        note_unnamed(slot)
 
 
-def marked_conversation(conv_id: str) -> bool:
-    """Whether the sub-agent conversation a continuation of run *conv_id* goes on holds a
-    teammate's words: that run's record or its conversation's first run's says so (every
-    run of it marks that one). A record that exists and cannot be read counts as marked;
-    a missing one leaves nothing to continue. BLOCKING."""
-    from kiro_crew.subagent_persistence import _agent_dir, read_state
+def note_unnamed(slot: Any) -> None:
+    """Count one person the chat *slot*'s list cannot name among the people its cap
+    dropped (``participants.dropped``), so :func:`may_hold_teammates` answers True for it
+    from now on, a restart included. Never raises."""
+    if slot is None:
+        return
+    try:
+        from kiro_crew.shared_crew.participants import _dropped, _entries, _store
 
-    def marked(run_id: str) -> tuple[bool, dict[str, Any] | None]:
-        record = read_state(run_id)
-        if record is None:
-            try:
-                return (_agent_dir(run_id) / "state.json").exists(), None
-            except ValueError:
-                return True, None
-        return record_marked(record), record
-
-    found, record = marked(conv_id)
-    key = str((record or {}).get("conversation_key") or "") or f"subagent:{conv_id}"
-    root = key.partition(":")[2]
-    if not found and root and root != conv_id:
-        found, record = marked(root)
-    return found
+        ids, more = _dropped(slot)
+        if not more:
+            _store(slot, list(_entries(slot)), ids, 1)
+            slot._dirty = True
+    except Exception:  # noqa: BLE001 -- a chat whose list cannot be written
+        logger.warning("could not note words in %s", getattr(slot, "key", ""), exc_info=True)
 
 
-async def save_mark(manager: Any, run: Any) -> bool:
-    """Set :data:`RECORD_MARK_KEY` on the sub-agent *run*'s record and on its
-    conversation's first run's, before a teammate's words reach it. False when either
-    record could not take it; the caller then delivers nothing. A run whose record is
-    not written yet needs nothing: its folder is created with the mark
-    (``run_record.seed_run_folder``)."""
-    import asyncio
+def _made_by_a_person(slot: Any) -> bool | None:
+    """Whether a person created the chat *slot*: True for a creator who is one, False
+    for a chat Crew's own automation (a schedule, a webhook, a Bot's turns) or a messaging
+    channel opened, None when that is not known."""
+    from kiro_crew.shared_crew.attribution import _is_channel_key, is_person, slot_attribution
+    from kiro_crew.shared_crew.contracts import PrincipalKind
+    from kiro_crew.shared_crew.trigger import trigger_of
 
-    if getattr(run, "_folder_seeded", False) is not True:
+    made = slot_attribution(slot)
+    if made is not None and is_person(made.creator):
         return True
-    if getattr(run, "_teammate_mark_saved", False) is True:
+    if made is not None and made.creator.kind is PrincipalKind.SYSTEM:
+        return False
+    if trigger_of(
+        key=str(getattr(slot, "key", "") or ""),
+        created_by=str(getattr(slot, "_created_by", "") or ""),
+        origin=str(getattr(slot, "_origin", "") or ""),
+    ):
+        return False
+    if (
+        getattr(slot, "channel_origin", False) is True
+        or _is_channel_key(getattr(slot, "key", ""))
+        or _is_channel_key(getattr(slot, "linked_session_key", ""))
+    ):
+        return False
+    return None
+
+
+def may_hold_teammates(slot: Any, owner_id: str = "") -> bool:
+    """Whether a teammate's words may be in work the chat *slot* started, as its
+    participants list says: anyone there who is not the owner, a dropped entry, no chat, a
+    list that cannot be read, or an empty list in a chat a person, or nobody known,
+    created. False for a chat known to be the owner's alone, and for one Crew's automation
+    or a channel opened that no person wrote in: there a teammate's rows and steers are
+    noted by name (:func:`note_teammate`), and a channel sender is no teammate.
+
+    The list is a display record an agent can edit, so it only ever withholds: read
+    wrong, it leaves work as it is on main."""
+    if slot is None:
         return True
     try:
-        if not await manager._write_state_off_loop(
-            run, "teammate words", **{RECORD_MARK_KEY: True}
-        ):
-            return False
-        root = conversation_root(run)
-        if root and root != getattr(run, "id", ""):
-            from kiro_crew.subagent_persistence import _agent_dir, update_state
+        from kiro_crew.shared_crew.owner import owner_principal_ids
+        from kiro_crew.shared_crew.participants import _dropped, ordered
 
-            marked = await asyncio.to_thread(update_state, root, **{RECORD_MARK_KEY: True})
-            if not marked and await asyncio.to_thread((_agent_dir(root) / "state.json").exists):
-                return False
-    except Exception:  # noqa: BLE001 -- refused by the caller as retryable
-        logger.warning("could not mark %s's record", getattr(run, "id", ""), exc_info=True)
-        return False
-    run._teammate_mark_saved = True
-    return True
-
-
-def conversation_root(run: Any) -> str:
-    """The id of the first run of the sub-agent *run*'s conversation."""
-    return _conversation_of(run).partition(":")[2] or str(getattr(run, "id", ""))
+        people = ordered(slot)
+        ids, more = _dropped(slot)
+        if ids or more:
+            return True
+        if not people:
+            return _made_by_a_person(slot) is not False
+        owner = owner_principal_ids(owner_id)
+        return any(person.get("id") not in owner for person in people)
+    except Exception:  # noqa: BLE001 -- unreadable may be a teammate's
+        logger.warning("could not read who wrote in %s", getattr(slot, "key", ""), exc_info=True)
+        return True
 
 
 def of_conversation(agents: Any, conversation_key: str, kept: Any = None) -> Senders:
     """Everyone the earlier runs of the sub-agent conversation *conversation_key* rested
     on, as this process holds them (live records, and *kept* by :func:`keep_conversation`,
-    or :data:`UNNAMED` for one marked through a restart): a continuation of it runs their
-    words too."""
+    or :data:`UNNAMED` for one that came through a restart from a chat a teammate may have
+    written in): a continuation of it runs their words too."""
     if not conversation_key:
         return NO_SENDER
     runs = list((agents or {}).values())

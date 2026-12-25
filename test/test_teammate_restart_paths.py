@@ -1,0 +1,476 @@
+"""What sub-agent work keeps through a gateway restart: nothing new is saved for it.
+
+A continuation, or a queued sub-agent row, that comes through a restart reads the
+participants list main already saves for the chat that started the run
+(``turn_sender.may_hold_teammates``): only the owner there, it keeps the chat's mode;
+anyone else, a dropped entry, a list that cannot be read, no chat, or an empty list in a
+chat a person (or nobody known) created, and it asks. A chat Crew's automation or a
+channel opened, with an empty list, keeps what main gives it.
+
+Every path that can bring a teammate's words to a run with no row of theirs in its chat
+adds them to that list before delivery (``deny_override.note_asking``); the table below
+runs each through its real route, restarts, and continues.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from teammate_caller import TEAMMATE_INVITE, enable_teammates, publish_teammate
+from test_subagent_queued_visibility import _Req
+from test_teammate_rights_routes import KEY, _request, _spawn, world  # noqa: F401
+
+from kiro_crew import subagent_persistence_layout
+from kiro_crew.dashboard import deny_override
+from kiro_crew.shared_crew import participants, ssm_invites, turn_sender
+from kiro_crew.shared_crew.attribution import (
+    SLOT_ATTRIBUTION_ATTR,
+    attribution_for,
+    author_stamp,
+)
+from kiro_crew.shared_crew.contracts import (
+    MESSAGE_AUTHOR_META_KEY,
+    ActorContext,
+    Principal,
+    SessionAttribution,
+    Transport,
+)
+from kiro_crew.shared_crew.identity import ssm_principal
+from kiro_crew.shared_crew.owner import owner_principal
+from kiro_crew.subagent_parts import admission_surface
+
+TEAMMATE = ssm_principal(TEAMMATE_INVITE, "Sam")
+SYSTEM = Principal.system("cron")
+
+
+@pytest.fixture(autouse=True)
+def _admitted(_floor_monkeypatch):
+    enable_teammates(_floor_monkeypatch)
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {TEAMMATE_INVITE: {"secret_sha256": "x"}})
+
+
+def _actor(principal: Principal) -> ActorContext:
+    return ActorContext(principal=principal, request_id="req", transport=Transport.HTTP)
+
+
+def _wrote(slot: Any, principal: Principal) -> None:
+    """A row *principal* wrote in *slot*, noted as the transcript notes it."""
+    participants.note_author(slot, {MESSAGE_AUTHOR_META_KEY: author_stamp(principal)})
+
+
+def _chat(key: str = KEY, *, creator: Principal | None = None, **attrs: Any) -> Any:
+    slot = SimpleNamespace(key=key, _dirty=False, **attrs)
+    if creator is not None:
+        setattr(slot, SLOT_ATTRIBUTION_ATTR, attribution_for(_actor(creator)))
+    return slot
+
+
+def _restarted(slot: Any) -> None:
+    """*slot* as a restart reads it back: the participants line the save wrote."""
+    saved = {"participants": participants.metadata_value(slot)}
+    for attr in (participants.SLOT_PARTICIPANTS_ATTR, participants.SLOT_DROPPED_ATTR):
+        if hasattr(slot, attr):
+            delattr(slot, attr)
+    participants.restore_from_metadata(slot, saved)
+
+
+def _state(*slots: Any) -> Any:
+    by_key = {s.key: s for s in slots}
+    state = SimpleNamespace(
+        subagents=SimpleNamespace(_agents={}),
+        _slots=by_key,
+        get_slot=by_key.get,
+        owner_id="",
+    )
+    state.subagents.spawn_dashboard_state = state
+    return state
+
+
+@pytest.fixture
+def records(tmp_path, monkeypatch):
+    monkeypatch.setattr(subagent_persistence_layout, "_SUBAGENTS_DIR", tmp_path)
+
+    def write(agent_id: str, raw: str | None = None, **fields: Any) -> None:
+        folder = tmp_path / agent_id
+        folder.mkdir()
+        (folder / "state.json").write_text(
+            json.dumps(fields) if raw is None else raw, encoding="utf-8"
+        )
+
+    return write
+
+
+async def _continued(state: Any, conv_id: str = "r0") -> bool:
+    """Whether a continuation of *conv_id* after a restart keeps the chat's mode."""
+    for kept in ("_conversation_senders", "_conversations_born"):
+        state.subagents.__dict__.pop(kept, None)
+    return await deny_override.continuation_senders_known(state, conv_id)
+
+
+# --- the rule, chat by chat -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_owner_only_chat_keeps_its_mode_after_a_restart(records) -> None:
+    """What most people have: only the owner wrote, so nothing asks."""
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    _restarted(chat)
+    records("r0", parent_session=KEY, conversation_key="")
+    records("r1", parent_session="subagent:r0", conversation_key="")
+    records("r2", parent_session=KEY, conversation_key="subagent:r0")
+    state = _state(chat)
+    assert await _continued(state, "r0") is True
+    assert await _continued(state, "r1") is True, "a run a sub-agent started reads up"
+    assert await _continued(state, "r2") is True, "a later run of the conversation"
+    queued = admission_surface._take_spawn_senders(state.subagents, "q", True, "", KEY)
+    assert queued == (), "a queued row through a restart"
+
+
+def _automation_chat() -> Any:
+    return _chat("cron:0a1b2c3d", _origin="cron")
+
+
+def _bot_chat() -> Any:
+    return _chat("dashboard:bot-ana", _origin="system")
+
+
+def _channel_chat() -> Any:
+    return _chat("slack:1700000000.000100", channel_origin=True)
+
+
+def _system_made_chat() -> Any:
+    return _chat("dashboard:job-1", creator=SYSTEM)
+
+
+NO_PERSON_CHATS = [_automation_chat, _bot_chat, _channel_chat, _system_made_chat]
+NO_PERSON_IDS = ["cron", "bot", "channel", "system-creator"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", NO_PERSON_CHATS, ids=NO_PERSON_IDS)
+async def test_a_chat_no_person_made_or_wrote_in_keeps_what_main_gives(records, make) -> None:
+    chat = make()
+    _restarted(chat)
+    records("r0", parent_session=chat.key, conversation_key="")
+    assert await _continued(_state(chat)) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", NO_PERSON_CHATS, ids=NO_PERSON_IDS)
+@pytest.mark.parametrize("how", ["writes", "steers", "turn-of-another-chat"])
+async def test_a_teammate_in_a_chat_no_person_made_asks_after_a_restart(records, make, how) -> None:
+    chat = make()
+    if how == "writes":
+        _wrote(chat, TEAMMATE)
+    elif how == "steers":
+        req = _Req(None)
+        publish_teammate(req)
+        turn_sender.note_teammate(chat, req)
+    else:
+        theirs = _chat("dashboard:chat-2", creator=TEAMMATE)
+        _wrote(theirs, TEAMMATE)
+        turn_sender.note_people_of(chat, theirs)
+    _restarted(chat)
+    records("r0", parent_session=chat.key, conversation_key="")
+    assert await _continued(_state(chat)) is False
+
+
+@pytest.mark.asyncio
+async def test_a_channel_sender_who_is_no_teammate_gets_what_main_gives(
+    records, _floor_monkeypatch
+) -> None:
+    """A channel row's author is Unknown, so it joins no list: the continuation answers as
+    with the preview off, which is main's code path, and no wider."""
+    chat = _channel_chat()
+    participants.note_author(chat, {MESSAGE_AUTHOR_META_KEY: Principal.unknown().to_dict()})
+    _restarted(chat)
+    records("r0", parent_session=chat.key, conversation_key="")
+    on = await _continued(_state(chat))
+    _floor_monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
+    off = await _continued(_state(chat))
+    assert on is off is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: _chat(creator=owner_principal()),
+        lambda: _chat(creator=TEAMMATE),
+        lambda: _chat(),
+        lambda: _with(_chat(), **{SLOT_ATTRIBUTION_ATTR: SessionAttribution.legacy()}),
+    ],
+    ids=["owner-made", "teammate-made", "creator-unknown", "before-the-list"],
+)
+async def test_an_empty_list_in_a_chat_a_person_or_nobody_known_made_asks(records, make) -> None:
+    """Someone wrote for the work to exist; the dashboard chat last written before the
+    list shipped asks once, until its owner writes again."""
+    chat = make()
+    _restarted(chat)
+    records("r0", parent_session=KEY, conversation_key="")
+    assert await _continued(_state(chat)) is False
+
+
+def _with(slot: Any, **attrs: Any) -> Any:
+    for name, value in attrs.items():
+        setattr(slot, name, value)
+    return slot
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_entry_or_an_unnamed_one_asks(records) -> None:
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    turn_sender.note_unnamed(chat)
+    _restarted(chat)
+    records("r0", parent_session=KEY, conversation_key="")
+    assert await _continued(_state(chat)) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "setup",
+    ["unreadable-record", "no-chat", "unreadable-list", "missing-parent-record"],
+)
+async def test_what_cannot_be_read_asks(records, setup, _floor_monkeypatch) -> None:
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    slots = [chat]
+    if setup == "unreadable-record":
+        records("r0", raw="{not json")
+    elif setup == "no-chat":
+        records("r0", parent_session=KEY, conversation_key="")
+        slots = []
+    elif setup == "unreadable-list":
+        records("r0", parent_session=KEY, conversation_key="")
+
+        def broken(_slot):
+            raise ValueError("unreadable")
+
+        _floor_monkeypatch.setattr(participants, "ordered", broken)
+    else:
+        records("r0", parent_session="subagent:gone", conversation_key="")
+    assert await _continued(_state(*slots)) is False
+
+
+@pytest.mark.asyncio
+async def test_with_the_preview_off_nothing_is_read(records, _floor_monkeypatch) -> None:
+    _floor_monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: True)
+    records("r0", raw="{not json")
+    assert await _continued(_state()) is True
+
+
+# --- records a build without this change wrote ------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_main_build_record_that_withholds_the_owners_grants_still_does(
+    records, monkeypatch
+) -> None:
+    """A run a non-owner's channel turn reached (``owner_grants_withheld``, no mark): its
+    resume after a restart still dispatches withheld and follows no chat mode."""
+    from kiro_crew import subagent_restart_resume as resume
+    from kiro_crew.messaging import owner_grants
+
+    record = {"id": "r0", "conversation_key": "", "session_id": "s1", "owner_grants_withheld": True}
+    records("r0", **record)
+    seen: list[tuple[bool, bool, tuple[str, ...]]] = []
+
+    async def _continue(*_a, **_k):
+        seen.append(
+            (
+                owner_grants.DISPATCH_WITHHELD.get(),
+                deny_override.SPAWN_FOLLOWS_CHAT_MODE.get(),
+                deny_override.SPAWN_SENDERS.get(),
+            )
+        )
+        return SimpleNamespace(id="r1", done=False, error="")
+
+    monkeypatch.setattr(resume, "_refusal", lambda _s: "")
+    monkeypatch.setattr("kiro_crew.session_map.session_files_resumable", lambda *_a: True)
+    monkeypatch.setattr(resume, "resumes_so_far", lambda *_a, **_k: 0)
+    monkeypatch.setattr(resume, "note_resumes", lambda *_a, **_k: True)
+    manager = SimpleNamespace(recorded_cwd=lambda _i: "", continue_conversation_async=_continue)
+    assert await resume.resume_orphan(manager, "r0", record) == "r1"
+    assert seen == [(True, False, ())]
+
+
+@pytest.mark.asyncio
+async def test_an_owner_run_a_teammate_steered_on_a_main_build_ends_as_main_leaves_it(
+    records,
+) -> None:
+    """On main a teammate's steer ends the run's chat mode and saves nothing about it, and
+    after a restart the owner's continuation answers as the owner's turn does. Here a
+    record of an owner-only chat is read the same way: no wider, and no narrower."""
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    records("r0", parent_session=KEY, conversation_key="", session_id="s1", cwd="/w")
+    for asking_follows in (True, False):
+        state = _state(chat)
+        known = await deny_override.continuation_senders_known(state, "r0")
+        with deny_override.spawn_mode(None, asking_follows and known, ()):
+            follows = deny_override.SPAWN_FOLLOWS_CHAT_MODE.get()
+            senders = admission_surface._take_spawn_senders(
+                state.subagents, "r1", False, "subagent:r0"
+            )
+        assert (follows, senders) == (asking_follows, ()), "as main: the asking turn decides"
+
+
+# --- the paths, each through its real route, then a restart -----------------------------
+
+
+def _owners_chat(state: Any) -> Any:
+    """The chat the runs start in: the owner made it and wrote in it."""
+    slot = state.get_or_create_slot(KEY.partition(":")[2])
+    from kiro_crew.shared_crew.attribution import stamp_creator
+
+    stamp_creator(slot, _actor(owner_principal()))
+    _wrote(slot, owner_principal())
+    return slot
+
+
+def _teammates_request(state: Any, agent_id: str = "", **body: Any) -> _Req:
+    req = _Req(state, agent_id, body={"parent_session": KEY, **body})
+    publish_teammate(req)
+    return req
+
+
+async def _after_restart(state: Any, chat: Any, run_id: str) -> bool:
+    _restarted(chat)
+    return await _continued(state, run_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_paths_owner_only_first(world) -> None:  # noqa: F811
+    """The owner's own spawn, steer, follow-up and continuation note nobody."""
+    from kiro_crew.dashboard.handlers import messaging
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+
+    chat = _owners_chat(world)
+    run = await _spawn(world)
+    run.done = False
+    for mode in ("interrupt", "follow_up"):
+        await api_spawn_steer(_request(world, run.id, message="go on", mode=mode))
+    run.done = True
+    resp = await messaging.api_spawn_continue(_request(world, run.id, task="and then"))
+    assert resp.status == 200, resp.text
+    assert [p["id"] for p in participants.ordered(chat)] == [owner_principal().id]
+    assert await _after_restart(world, chat, run.id) is True
+
+
+async def _steer(state: Any, run: Any, mode: str) -> Any:
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+
+    run.done = False
+    return await api_spawn_steer(_teammates_request(state, run.id, message="this", mode=mode))
+
+
+async def _continue(state: Any, run: Any) -> Any:
+    from kiro_crew.dashboard.handlers import messaging
+
+    return await messaging.api_spawn_continue(_teammates_request(state, run.id, task="more"))
+
+
+async def _spawn_by_api(state: Any, _run: Any) -> Any:
+    from kiro_crew.dashboard.handlers import messaging
+
+    return await messaging.api_spawn(_teammates_request(state, task="mine"))
+
+
+async def _workflow_launch(state: Any, _run: Any) -> Any:
+    from kiro_crew.dashboard.workflow_step_mode import launch_on_arrival
+
+    async def handler(_request: Any) -> str:
+        return "launched"
+
+    req = _teammates_request(state)
+    req.headers["X-Session-Key"] = KEY
+    return await launch_on_arrival(handler)(req)
+
+
+PATHS = {
+    "steer": lambda s, r, _m: _steer(s, r, "interrupt"),
+    "follow-up": lambda s, r, _m: _steer(s, r, "follow_up"),
+    "continuation-by-run-id": lambda s, r, _m: _continue(s, r),
+    "spawn-by-api": lambda s, r, _m: _spawn_by_api(s, r),
+    "workflow-launch": lambda s, r, _m: _workflow_launch(s, r),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("path", list(PATHS))
+async def test_each_path_notes_the_teammate_and_asks_after_a_restart(
+    world, monkeypatch, path  # noqa: F811
+) -> None:
+    chat = _owners_chat(world)
+    run = await _spawn(world)
+    resp = await PATHS[path](world, run, monkeypatch)
+    assert getattr(resp, "status", 200) != 503, getattr(resp, "text", resp)
+    assert deny_override.teammate_wrote_in_slot(world, chat) is True
+    assert await _after_restart(world, chat, run.id) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_a_later_runs_id_reads_the_conversations_chat(world) -> None:  # noqa: F811
+    """A continuation keyed on a later run's id (``subagent:r1``) asks too."""
+    from kiro_crew.dashboard.handlers import messaging
+
+    chat = _owners_chat(world)
+    run = await _spawn(world)
+    resp = await messaging.api_spawn_continue(_request(world, run.id, task="owner's"))
+    later = json.loads(resp.text)["id"]
+    await _steer(world, run, "interrupt")
+    assert await _after_restart(world, chat, later) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_another_chats_turn_cannot_reach_the_run(world, monkeypatch) -> None:  # noqa: F811
+    """A turn of a chat a teammate wrote in reaches no run of another chat: the run's scope
+    refuses it before anything is delivered, so there is nothing to note."""
+    from kiro_crew.dashboard.handlers import messaging
+    from kiro_crew.dashboard.handlers._shared_member_scope import _MEMBER_SCOPE_KEY, MemberScope
+
+    chat = _owners_chat(world)
+    run = await _spawn(world)
+    _wrote(world.get_or_create_slot("chat-2"), TEAMMATE)
+    monkeypatch.setattr(deny_override, "asking_turn_senders", lambda _r, _s: ("ssm:x",))
+    req = _request(world, run.id, task="from chat-2", parent_session="dashboard:chat-2")
+    req.headers["X-Session-Key"] = "dashboard:chat-2"
+    req[_MEMBER_SCOPE_KEY] = MemberScope("dashboard:chat-2", True, "")
+    resp = await messaging.api_spawn_continue(req)
+    assert json.loads(resp.text)["code"] == "task_scope_denied"
+    assert await _after_restart(world, chat, run.id) is True
+
+
+def test_a_workflow_run_this_process_did_not_start_follows_nothing() -> None:
+    """After a restart a workflow's steps lend no chat mode, teammate or not."""
+    from kiro_crew.dashboard.workflow_step_mode import RunLaunches
+
+    launch = RunLaunches(SimpleNamespace()).of_run("wf-1", KEY)
+    assert launch.lender is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("senders", [(), ("ssm:x",)], ids=["owners-run", "teammates-run"])
+async def test_a_workflow_runs_end_reaching_a_chat_is_noted(records, monkeypatch, senders) -> None:
+    """The end of a run a teammate's words started reaches the chat's turn as text with no
+    row of theirs: it is counted in the chat's list, unnamed, before it starts the turn."""
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = SimpleNamespace(observe_senders=lambda _m: senders)
+    monkeypatch.setattr(router_mod, "_ROUTER", router, raising=False)
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    kas_workflows._note_observed(chat, "the run ended")
+    _restarted(chat)
+    records("r0", parent_session=KEY, conversation_key="")
+    assert await _continued(_state(chat)) is (not senders)

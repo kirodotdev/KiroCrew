@@ -343,7 +343,6 @@ def spawn(
     _first_run_key: str | None = None,
     _guard_consent: "tuple | None" = None,
     _owner_grants_withheld: bool = False,
-    _teammate_words: bool = False,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -403,7 +402,6 @@ def spawn(
         _first_run_key=_first_run_key,
         _guard_consent=_guard_consent,
         _owner_grants_withheld=_owner_grants_withheld,
-        _teammate_words=_teammate_words,
     )
     assert not isinstance(result, PreparedSpawn)
     if isinstance(result, SubagentInfo):
@@ -1003,14 +1001,14 @@ def _take_spawn_senders(
     agent_id: str,
     queued: bool,
     conversation_key: str = "",
-    row_marked: bool = False,
+    parent_session_key: str = "",
 ) -> tuple[str, ...]:
     """``SubagentInfo._spawn_senders`` for a member starting now, as
     :func:`_take_spawn_follows` reads its flag (``deny_override.SPAWN_SENDERS``), and for
     a continuation everyone the conversation's earlier runs rested on: it runs their words
     again (``turn_sender.of_conversation``). A queued member this process kept nothing for
-    (a restart) whose row says a teammate's words are in it (*row_marked*) rests on words
-    nobody here can name."""
+    (a restart) rests on words nobody here can name where a teammate may have written in
+    the chat *parent_session_key* (``deny_override.teammate_wrote_in``)."""
     from kiro_crew.shared_crew.turn_sender import UNNAMED, merge, of_conversation
 
     if not queued:
@@ -1019,7 +1017,12 @@ def _take_spawn_senders(
         taken = SPAWN_SENDERS.get()
     else:
         carried = (self.__dict__.get("_queued_spawn_senders") or {}).pop(agent_id, None)
-        taken = carried if carried is not None else (UNNAMED if row_marked else ())
+        if carried is None:
+            from kiro_crew.dashboard.deny_override import teammate_wrote_in
+
+            state = getattr(self, "spawn_dashboard_state", None)
+            carried = UNNAMED if teammate_wrote_in(state, parent_session_key) else ()
+        taken = carried
     if not conversation_key:
         # A conversation that starts in this process: it holds all of it.
         born = self.__dict__.setdefault("_conversations_born", {})

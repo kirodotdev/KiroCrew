@@ -925,15 +925,30 @@ text adds nobody, and a stored mark never stands in for the live check
 short orders of sends, steers, queues, Continues, retries, revokes and re-admits against a
 plain model of the rule, and replays the orders that found each gap.
 
-Through a restart the list is not kept, only one mark: anything that comes through a
-restart (a kept run's continuation, queued text, a row) and holds a teammate's words takes
-no chat mode and asks, whoever is admitted. A sub-agent run's `state.json` and its
-conversation's first run's carry `teammate_words` (`turn_sender.RECORD_MARK_KEY`), set
-before the words are delivered and never cleared; a continuation after a restart reads the
-first one (`deny_override.continuation_senders_known`), and a record that exists but cannot
-be read counts as marked. Before a restart nothing changes: the live senders decide. An
-owner-only chat is never marked, and with the Shared Crew preview off no record is read.
-Limit: a refused steer leaves the mark, so a continuation after a restart asks once more.
+Through a restart nothing new is kept:
+
+1. After a gateway restart, continuing a sub-agent run started before the restart gets no
+   Trust or YOLO; its calls ask for approval as in Normal mode.
+2. The exception is a chat where only the owner ever wrote, known from the participants
+   list main already saves; those continuations keep the chat's mode.
+3. Nothing changes before a restart, or with the preview off. Queued sub-agent rows and
+   queued chat text that come through a restart follow the same rule.
+
+The chat is the one that started the run's spawn tree, and its conversation's first run's,
+read up the run records (`deny_override.continuation_senders_known`); the list is read by
+`turn_sender.may_hold_teammates`. Anyone there but the owner, a dropped or unnamed entry,
+no chat, a record or list that cannot be read, or an empty list in a chat a person (or
+nobody known) created, and it asks. A dashboard chat last written before the list shipped
+has an empty list, so its continuations ask once after a restart, until its owner writes
+there again. A chat Crew's automation opened (a schedule, a webhook, a Bot's turns) or a
+channel opened, with an empty list, keeps what main gives it: a channel sender is no
+teammate. Every path that brings a teammate's words to a run with no row of theirs in its
+chat adds them to that list, and saves it, before delivery (`deny_override.note_asking`:
+a run's steer, follow-up, retry and continuation, a spawn by API, a workflow's launch;
+a refusal to save delivers nothing, `teammate_note_unsaved`); a workflow run's end that
+reaches a chat counts them unnamed (`turn_sender.note_unnamed`). Limits: a teammate who
+wrote or steered in the chat, a refused steer included, makes its continuations ask after
+a restart; a workflow run's end is saved at the chat's next flush, not before the text.
 
 | Kept in | Reader | Owner lowers the mode | Restart |
 |---|---|---|---|
@@ -942,7 +957,7 @@ Limit: a refused steer leaves the mark, so a continuation after a restart asks o
 | refused steer, into a turn or a run | takes back only its own senders and mode change (`turn_sender.steer_refused`, `run_steer_refused`); one the client may still run counts as reached | nothing to end | nothing kept |
 | Continue, Regenerate of a row | the row's senders (`turn_sender.of_rows`, `of_row`) on the new turn | next call | the row's `teammateWords` mark with nobody named: rests on `UNNAMED`, no mode |
 | sub-agent, its follow-ups, steers, retries | `answering_mode.run_follows` | stored policy re-derived | flag not kept: no mode |
-| sub-agent continuation, a follow-up after a steer | the asker's, the run's senders at dispatch and its conversation's, a dismissed run's included (`of_follow_ups`, `of_conversation`); kept whether or not the run follows | stored policy re-derived | the first run's `teammate_words` mark: marked or unreadable, no mode |
+| sub-agent continuation, a follow-up after a steer | the asker's, the run's senders at dispatch and its conversation's, a dismissed run's included (`of_follow_ups`, `of_conversation`); kept whether or not the run follows | stored policy re-derived | the chat's participants list: anyone but the owner, or unreadable, no mode |
 | workflow run, channel run | `router_gate._run_origin` (`HeldOrigin`) | next step | no record: a channel's, as for every run |
 | dynamic workflow run | `RunLaunch.follows_now` | next call | follows nothing |
 | job wake | `wake_withholds_grants` | never had rights | never had rights |

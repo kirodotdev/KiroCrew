@@ -1050,20 +1050,155 @@ def asking_senders(request: Any, state: Any) -> tuple[str, ...]:
 
 
 def teammate_wrote_in_slot(state: Any, slot: Any) -> bool:
-    """Whether a Shared Crew teammate may have written in the chat *slot*: one of its
-    participants is not the owner. False with the preview off; True when it cannot be
-    read. Never raises."""
+    """Whether a Shared Crew teammate may have written in the chat *slot*, as its
+    participants list says (``turn_sender.may_hold_teammates``). False with the preview
+    off. Never raises."""
     if _crew_is_owners_alone():
         return False
-    try:
-        from kiro_crew.shared_crew.owner import owner_principal_ids
-        from kiro_crew.shared_crew.participants import ordered
+    from kiro_crew.shared_crew.turn_sender import may_hold_teammates
 
-        owner = owner_principal_ids(str(getattr(state, "owner_id", "") or ""))
-        return any(person.get("id") not in owner for person in ordered(slot))
-    except Exception:  # noqa: BLE001 -- unreadable may be a teammate's
-        logger.warning("could not read who wrote in %s", getattr(slot, "key", ""), exc_info=True)
+    return may_hold_teammates(slot, str(getattr(state, "owner_id", "") or ""))
+
+
+def chat_slot_of(state: Any, session_key: str) -> Any:
+    """The chat slot showing the session *session_key*, else ``None``. Never raises."""
+    if not session_key or state is None:
+        return None
+    try:
+        from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+        from kiro_crew.shared_crew.memory_changes import slot_for_session
+
+        get_slot = getattr(state, "get_slot", None)
+        name = dashboard_slot_key(session_key)
+        slot = get_slot(name) if callable(get_slot) and name else None
+        return slot if slot is not None else slot_for_session(state, session_key)
+    except Exception:  # noqa: BLE001 -- no chat found asks
+        logger.warning("could not find the chat of %s", session_key, exc_info=True)
+        return None
+
+
+def teammate_wrote_in(state: Any, session_key: str) -> bool:
+    """:func:`teammate_wrote_in_slot` for the chat showing *session_key*, a sub-agent's
+    session read up through the live runs that spawned it; True for a chat not found (a
+    workflow's own session, or a run this process does not hold, among them)."""
+    if _crew_is_owners_alone():
+        return False
+    return teammate_wrote_in_slot(
+        state, chat_slot_of(state, _live_chat_session(state, session_key))
+    )
+
+
+def _live_chat_session(state: Any, session_key: str) -> str:
+    """*session_key*, read up through the live sub-agent runs that spawned it."""
+    agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+    for _ in range(_MAX_RUN_HOPS):
+        if not session_key.startswith("subagent:"):
+            break
+        run = agents.get(session_key.partition(":")[2])
+        session_key = str(getattr(run, "parent_session_key", "") or "")
+    return session_key
+
+
+#: Sub-agent hops :func:`_chats_of_run` reads up toward a chat before it gives up.
+_MAX_RUN_HOPS = 32
+
+
+def _chats_of_run(agents: Any, run_id: str) -> set[str]:
+    """The sessions that started the spawn trees of run *run_id* and of its conversation's
+    first run, each read up through every sub-agent that spawned it, from the live run, or
+    its record when this process holds none; ``""`` among them for one not found on the
+    way. BLOCKING (record reads)."""
+    from kiro_crew.subagent_persistence import read_state
+
+    def link(run: str) -> tuple[str, str]:
+        live = (agents or {}).get(run)
+        if live is not None:
+            return (
+                str(getattr(live, "parent_session_key", "") or ""),
+                str(getattr(live, "conversation_key", "") or ""),
+            )
+        record = read_state(run) or {}
+        return str(record.get("parent_session") or ""), str(record.get("conversation_key") or "")
+
+    def chat(run: str) -> str:
+        parent = f"subagent:{run}"
+        for _ in range(_MAX_RUN_HOPS):
+            if not parent.startswith("subagent:"):
+                return parent
+            parent = link(parent.partition(":")[2])[0]
+        return ""
+
+    root = link(run_id)[1].partition(":")[2] or run_id
+    return {chat(run_id), chat(root)}
+
+
+def chats_of_run(state: Any, run_id: str) -> set[str]:
+    """:func:`_chats_of_run` on *state*'s sub-agents. BLOCKING."""
+    return _chats_of_run(getattr(getattr(state, "subagents", None), "_agents", None), run_id)
+
+
+def note_refused() -> Any:
+    """The answer to a request :func:`note_asking` could not note: nothing was delivered,
+    and a retry may be."""
+    from aiohttp import web
+
+    return web.json_response(
+        {
+            "error": "the chat could not be saved, so nothing was delivered; retry shortly",
+            "code": "teammate_note_unsaved",
+        },
+        status=503,
+        headers={"Retry-After": "5"},
+    )
+
+
+async def note_asking(state: Any, request: Any, run_id: str, *also: str) -> bool:
+    """Note the teammates behind *request* in each chat whose work run *run_id* (and the
+    sessions *also*) is, before their words reach it with no row of theirs in that chat:
+    the request's own teammate (``turn_sender.note_teammate``), and everyone the asking
+    turn's chat holds (``turn_sender.note_people_of``). A restart reads those lists
+    (:func:`continuation_senders_known`). False when a list could not be saved; the
+    caller then delivers nothing. Nothing to note for the owner."""
+    import asyncio
+
+    from kiro_crew.shared_crew import turn_sender
+
+    if _crew_is_owners_alone():
         return True
+    own = bool(turn_sender.sender_of(request))
+    theirs = bool(asking_turn_senders(request, state))
+    if not own and not theirs:
+        return True
+    keys = await asyncio.to_thread(chats_of_run, state, run_id) if run_id else set()
+    keys.update(k for k in also if k)
+    source = None
+    if theirs:
+        source = chat_slot_of(
+            state, _live_chat_session(state, request.headers.get("X-Session-Key", ""))
+        )
+    slots = {id(s): s for s in (chat_slot_of(state, k) for k in sorted(keys)) if s is not None}
+    if not slots:
+        return True  # no chat: what comes through a restart asks
+    from kiro_crew.dashboard.chat_persistence_parts.save_transaction import save_slot_off_loop
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    saved = True
+    for slot in slots.values():
+        if own:
+            turn_sender.note_teammate(slot, request)
+        if theirs:
+            turn_sender.note_people_of(slot, source)
+        try:
+            ok = await save_slot_off_loop(state, slot, expected_history_key=slot_history_key(slot))
+        except Exception:  # noqa: BLE001 -- refused by the caller as retryable
+            logger.warning(
+                "could not save who wrote in %s", getattr(slot, "key", ""), exc_info=True
+            )
+            ok = False
+        if not ok:
+            slot._dirty = True  # the flush retries it
+            saved = False
+    return saved
 
 
 async def continuation_senders_known(state: Any, conv_id: str) -> bool:
@@ -1072,9 +1207,9 @@ async def continuation_senders_known(state: Any, conv_id: str) -> bool:
 
     This process knows them for a conversation that started here, or one it already read
     (``turn_sender.of_conversation``). One that comes through a restart is known only by
-    its first run's record: marked (``turn_sender.RECORD_MARK_KEY``), or unreadable, it
-    rests on words nobody here can name, so it follows no mode and asks. Unmarked, as
-    for every chat no teammate wrote in, it is as before.
+    the chat that started it: where a teammate may have written (:func:`teammate_wrote_in`),
+    or where its record cannot be read, it rests on words nobody here can name, so it
+    follows no mode and asks. A chat known to be the owner's alone is as before.
     """
     import asyncio
 
@@ -1082,19 +1217,20 @@ async def continuation_senders_known(state: Any, conv_id: str) -> bool:
 
     manager = getattr(state, "subagents", None)
     if manager is None or _crew_is_owners_alone():
-        return True  # no teammate exists, so nothing is marked
+        return True  # no teammate exists
     key = f"subagent:{conv_id}"
     kept = manager.__dict__.setdefault("_conversation_senders", {})
-    # Known: it started in this process, or its record was read here before. A run of it
-    # held now proves neither (a restart's resume holds one that read nothing).
+    # Known: it started in this process, or it was read here before. A run of it held now
+    # proves neither (a restart's resume holds one that read nothing).
     born = manager.__dict__.get("_conversations_born") or {}
     if key not in kept and key not in born:
         try:
-            marked = await asyncio.to_thread(turn_sender.marked_conversation, conv_id)
-        except Exception:  # noqa: BLE001 -- unread counts as marked
+            chats = await asyncio.to_thread(_chats_of_run, {}, conv_id)
+        except Exception:  # noqa: BLE001 -- unread asks
             logger.warning("could not read the record of %s", key, exc_info=True)
-            marked = True
-        kept[key] = turn_sender.UNNAMED if marked else ()
+            chats = {""}
+        held = any(teammate_wrote_in(state, chat) for chat in chats)
+        kept[key] = turn_sender.UNNAMED if held else ()
     return not any(k in turn_sender.UNNAMED for k in kept.get(key, ()))
 
 

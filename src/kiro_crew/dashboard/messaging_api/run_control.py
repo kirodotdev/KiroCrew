@@ -466,6 +466,10 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
                 headers={"Retry-After": "5"},
             )
         owner_grants.withhold_run(run)
+    if not await deny_override.note_asking(state, request, agent_id):
+        # Noted before the text may reach the run: what comes through a restart from that
+        # chat then asks (``deny_override.continuation_senders_known``).
+        return deny_override.note_refused()
     if mode == "follow_up":
         # Only the asker's: the dispatch adds whoever the run rests on by then
         # (``turn_sender.of_follow_ups``), so a steer refused meanwhile adds nobody.
@@ -478,25 +482,12 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             # it: it follows the chat's mode only while each teammate is admitted, and
             # not at all for an asker who does not keep it.
             token = turn_sender.run_steered(steered, asking, stops_following=not keeps_following)
-            if asking and not await turn_sender.save_mark(state.subagents, steered):
-                # Marked before the text may reach the run, so its record never misses
-                # a teammate's words a restart would carry on.
-                turn_sender.run_steer_refused(steered, token)
-                return web.json_response(
-                    {
-                        "error": "the run's record could not be saved, so nothing was "
-                        "delivered; retry shortly",
-                        "code": "teammate_mark_unsaved",
-                    },
-                    status=503,
-                    headers={"Retry-After": "5"},
-                )
         ok, detail = await state.subagents.steer_run(agent_id, message)
         if token is not None and not ok and detail.startswith(turn_sender.RUN_STEER_NOT_DELIVERED):
             # Refused before the run saw any of it: it changes nothing. A provider that
             # raised or answered no may still have it, so that steer stands.
-            # shortcut: the record keeps the mark, so after a restart a continuation asks
-            # once more; upgrade only if that question proves common.
+            # shortcut: the chat's list keeps the teammate, so after a restart its
+            # continuations ask; upgrade only if that question proves common.
             turn_sender.run_steer_refused(steered, token)
     if not ok:
         if detail == "not_found":
@@ -950,6 +941,8 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
         retry_senders = merge_senders(getattr(old, "_spawn_senders", ()), retry_asking)
+        if not await deny_override.note_asking(state, request, agent_id):
+            return deny_override.note_refused()
         with deny_override.spawn_mode(state, follows, retry_senders):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:

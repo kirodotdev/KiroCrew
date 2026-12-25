@@ -30,7 +30,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
@@ -251,6 +251,11 @@ def launch_on_arrival(
         except KeyError:  # an app with no dashboard state has no owner
             trusted = False
         if not trusted:
+            from kiro_crew.dashboard import deny_override
+
+            # Noted in the chat it names, where no row of theirs may be.
+            if not await deny_override.note_asking(state, request, "", key):
+                return cast(_T, deny_override.note_refused())
             arrived = _Arrival(key, RunLaunch(state, key, teammates=True))
         elif launches is not None:
             arrived = _Arrival(key, launches.read(key))

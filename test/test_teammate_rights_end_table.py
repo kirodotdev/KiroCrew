@@ -215,10 +215,9 @@ def test_a_restart_keeps_no_teammates_rights_in_memory() -> None:
     assert turn_sender.of_rows(SimpleNamespace(_row_senders={}), [row]) is None
     # Words that row or a queued text ran rest on a sender never admitted.
     assert turn_sender.rights_hold(turn_sender.UNNAMED) is False
-    # A run's record says only whether a teammate's words are in it; marked, work that
-    # comes through a restart takes no chat mode.
-    assert turn_sender.record_marked({turn_sender.RECORD_MARK_KEY: True}) is True
-    assert turn_sender.record_marked({}) is False
+    # Work that comes through a restart reads the chat's participants list: anyone there
+    # but the owner, or no chat, and it takes no chat mode.
+    assert turn_sender.may_hold_teammates(None) is True
     # A Kiro Workflows run with no record of its start counts as a channel's, as on main.
     router = SimpleNamespace(_run_origins={}, _run_holds={})
     assert router_gate._run_origin(router, "w0") is RunOrigin.CHANNEL
