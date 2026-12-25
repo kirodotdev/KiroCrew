@@ -15297,6 +15297,8 @@
       "with_sharing": "Память с общим доступом",
       "gb_value": "{{value}} ГБ",
       "gb_value_approx": "~{{value}} ГБ",
+      "mb_value": "{{value}} МБ",
+      "mb_value_approx": "~{{value}} МБ",
       "reload_confirm_body": "Каждый чат перезапускает агента и сохраняет переписку. Занятый чат пропускается.",
       "review_approve": "Проверить и одобрить",
       "stale_banner_one": "MCP {{count}} открытого чата не полностью общие",

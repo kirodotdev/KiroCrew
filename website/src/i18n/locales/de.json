@@ -14573,6 +14573,8 @@
       "with_sharing": "Speicher mit Teilen",
       "gb_value": "{{value}} GB",
       "gb_value_approx": "~{{value}} GB",
+      "mb_value": "{{value}} MB",
+      "mb_value_approx": "~{{value}} MB",
       "reload_confirm_body": "Jeder Chat startet seinen Agent neu und behält seine Unterhaltung. Ein beschäftigter Chat wird übersprungen.",
       "review_approve": "Prüfen und freigeben",
       "stale_banner_one": "MCPs von {{count}} offenem Chat nicht ganz geteilt",

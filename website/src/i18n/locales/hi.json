@@ -14573,6 +14573,8 @@
       "with_sharing": "साझा करने पर मेमोरी",
       "gb_value": "{{value}} GB",
       "gb_value_approx": "~{{value}} GB",
+      "mb_value": "{{value}} MB",
+      "mb_value_approx": "~{{value}} MB",
       "reload_confirm_body": "हर चैट अपना एजेंट फिर से शुरू करती है और बातचीत रखती है। व्यस्त चैट छोड़ दी जाती है।",
       "review_approve": "देखो और स्वीकृत करो",
       "stale_banner_one": "{{count}} खुली चैट के MCP पूरी तरह साझा नहीं",

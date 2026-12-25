@@ -14573,6 +14573,8 @@
       "with_sharing": "শেয়ার করলে মেমরি",
       "gb_value": "{{value}} GB",
       "gb_value_approx": "~{{value}} GB",
+      "mb_value": "{{value}} MB",
+      "mb_value_approx": "~{{value}} MB",
       "reload_confirm_body": "প্রতিটি চ্যাট তার এজেন্ট আবার চালু করে এবং কথোপকথন রাখে। ব্যস্ত চ্যাট বাদ দেওয়া হয়।",
       "review_approve": "দেখে অনুমোদন করো",
       "stale_banner_one": "{{count}}টি খোলা চ্যাটের MCP পুরোপুরি শেয়ার হয়নি",
