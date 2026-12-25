@@ -6133,6 +6133,7 @@
         "chat_stopped_refused_body": "Model yanıt vermeyi reddetti ve sohbet durdu. Nedenini görmek için sohbeti açın.",
         "chat_stopped_signed_out_body": "Ajanın oturumu kapalı olduğu için sohbet durdu. Oturum açmak için sohbeti açın.",
         "chat_stopped_stalled_body": "Sohbet takıldı ve toparlanamadı. Yeni bir sohbet başlatmak için sohbeti açın.",
+        "chat_stopped_time_limit_body": "Süre doldu. Ayrıntılar için açın.",
         "chat_stopped_step_limit_body": "Ajan adım sınırına ulaştı. Nerede durduğunu görmek için sohbeti açın.",
         "chat_stopped_title": "⚠️ Bir sohbet durdu",
         "chat_stopped_unrecovered_body": "Sohbet durdu ve toparlanamadı. Yeni bir sohbet başlatmak için sohbeti açın.",
@@ -11245,6 +11246,7 @@
         "outcome_discarded": "Atıldı. Yayındaki sayfa değişmedi.",
         "outcome_kept": "Saklandı. Yayındaki sayfa artık bu.",
         "outcome_undo": "Geri almak için {{name}} adlı bottan önceki panoyu geri yüklemesini isteyin.",
+        "outcome_refresh_failed": "Bu sayfanın eski yenileme görevlerinin temizliğini bitirmek için {{productName}}'u yeniden başlatın.",
         "roster_failed": "Bot listesi yüklenemediği için önizleme gösterilemiyor.",
         "tab_title": "{{name}} (önizleme)"
       },

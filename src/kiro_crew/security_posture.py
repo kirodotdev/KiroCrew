@@ -1104,6 +1104,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Roster last-message previews, and the drawer's reads of one crewmate: same
         # preview + redaction chain as handlers/sessions_parts/history_reads.py,
         # feeding the same dashboard HTTP surface the registered sink already covers.
+        # A refresh type the redactor would rewrite is refused at save: the redactor is
+        # the test, and the refusal names the type by its redacted spelling only.
+        "artifact_store/dashboard_refresh.py",
         "dashboard/handlers/members_roster.py",
         "dashboard/handlers/members_drawer.py",
         "dashboard/handlers/artifacts_parts/artifact_comments.py",

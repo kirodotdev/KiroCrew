@@ -66,8 +66,9 @@ with its reason and marks it `retryable`.
 
 **Which refusals are listed.** Beside the rows whose outcome is `denied` or
 `rejected`, `debug_refusals` reads the rows a refuser writes under an outcome of its
-own: the batch write guard's, the transport floor's, the Agent-Channels loop's,
-sub-agent admission's (`rejected_spawn`, `rejected_depth_cap`,
+own: the batch write guard's, the transport floor's, the Agent-Channels loop's
+(`rejected_hook_deny` and `rejected_spec_hook`, each classed by the reason its row
+keeps, and `rejected_blocked_tool` and `rejected_over_bound_title`), sub-agent admission's (`rejected_spawn`, `rejected_depth_cap`,
 `rejected_batch_owner`, `rejected_empty_task`, `rejected_invalid_isolate`,
 `rejected_invalid_cwd`, `rejected_card_origin_turn`, and `refused_task_store` when
 the task store could not take the run, under the parent session), the MCP server
