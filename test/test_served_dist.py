@@ -98,7 +98,9 @@ def _stage(root: Path, dest: Path) -> subprocess.CompletedProcess[str]:
         f"{_function('drop_precompressed_dist')}\n{_function('stage_dashboard_dist')}\n"
         f"stage_dashboard_dist {shlex.quote(str(dest))}"
     )
-    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, encoding="utf-8")
+    return subprocess.run(
+        ["bash", "-c", script], cwd=root, capture_output=True, text=True, encoding="utf-8"
+    )
 
 
 @pytest.mark.skipif(os.name == "nt", reason="stage_dashboard_dist is a POSIX bash helper")
