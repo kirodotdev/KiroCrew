@@ -89,7 +89,7 @@ _CLEAN_FAILED = '{ echo \'KCHP-RESULT {"ok": false, "code": "clean_failed"}\'; e
 #: pod unit files of :data:`UNIT_FILES` (a drop-in folder only once it is empty, so the
 #: owner's own overrides stay), then the host pods folder, and nothing else. It refuses
 #: when the folder's path is a symlink, and when a pod's record is still in ``pods/`` (a
-#: pod an earlier detach could not stop, which the gateway no longer lists), and answers
+#: pod an earlier detach could not stop, which the gateway does not list), and answers
 #: ``clean_failed`` when a removal fails, so a unit file it could not remove keeps the folder.
 CLEAN_SCRIPT = (
     "set -u\n"
