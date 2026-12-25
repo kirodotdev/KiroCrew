@@ -822,8 +822,15 @@ class McpToolingProvider(Protocol):
         """
         ...
 
-    def mcp_call_meta(self, server: str, session_key: str) -> Dict[str, Optional[str]]:
+    def mcp_call_meta(
+        self, server: str, session_key: str, command_args_hash: str
+    ) -> Dict[str, Optional[str]]:
         """``params._meta`` keys the gateway sets on a ``tools/call`` to *server* for *session_key*.
+
+        *command_args_hash* is the receiving backend's launch identity
+        (``hashing.hash_command(command, args)``, the pool key's): two declarations
+        may share a server name with different commands, so an edition that binds a
+        value to its own server compares this with the hash of its own launch.
 
         WIRED: ``mcp_gateway.backend_stubs`` forwards every ``tools/call`` through
         ``backend_wire._apply_edition_call_meta`` right after the caller-identity

@@ -387,7 +387,9 @@ async def forward_from_stub(
     call_meta: Any = None
     if method == "tools/call":
         call_meta = await _edition_call_meta(
-            self.pool_key.server_name, caller.session_key if caller is not None else ""
+            self.pool_key.server_name,
+            caller.session_key if caller is not None else "",
+            self.pool_key.command_args_hash,
         )
         if self._gone_broadcast:
             raise _scope_hooks.gone_before_send(self._dead_reason or "backend is not alive")

@@ -267,7 +267,7 @@ async def _call_meta_provider() -> Any:
 _NO_LOOKUP = object()
 
 
-async def _edition_call_meta(server: str, session_key: str) -> Any:
+async def _edition_call_meta(server: str, session_key: str, command_args_hash: str) -> Any:
     """The edition's ``params._meta`` keys for a ``tools/call`` to *server* (``mcp_call_meta``).
 
     ``{}`` from a provider without the hook (it names no key). ``_NO_LOOKUP`` when the
@@ -281,7 +281,7 @@ async def _edition_call_meta(server: str, session_key: str) -> Any:
         hook = getattr(provider, "mcp_call_meta", None)
         if not callable(hook):
             return {}
-        answer = await asyncio.to_thread(hook, server, session_key)
+        answer = await asyncio.to_thread(hook, server, session_key, command_args_hash)
         if not isinstance(answer, dict) or not all(
             _is_namespaced(k) and (v is None or isinstance(v, str)) for k, v in answer.items()
         ):

@@ -1,6 +1,6 @@
 """The edition's per-call ``params._meta`` keys on a forwarded ``tools/call``.
 
-``McpToolingProvider.mcp_call_meta(server, session_key)`` names keys the gateway alone
+``McpToolingProvider.mcp_call_meta(server, session_key, command_args_hash)`` names keys the gateway alone
 sets: ``forward_from_stub`` applies them right after the caller-identity strip, so the
 key reaches the server with the edition's value for the calling session, and a value a
 stub put there itself never does. A pooled server (one process, many chats) cannot tell
@@ -26,15 +26,15 @@ async def _apply_edition_call_meta(msg, server, session_key):
     # Imported per call so the forward tests run (red) against a tree without it.
     from kiro_crew.mcp_gateway import backend_wire
 
-    owned = await backend_wire._edition_call_meta(server, session_key)
+    owned = await backend_wire._edition_call_meta(server, session_key, "cah")
     return backend_wire._apply_edition_call_meta(msg, owned)
 
 
 def _install(monkeypatch, fn) -> list:
     seen: list = []
 
-    def hook(self, server: str, session_key: str):
-        seen.append((server, session_key))
+    def hook(self, server: str, session_key: str, command_args_hash: str):
+        seen.append((server, session_key, command_args_hash))
         return fn(server, session_key)
 
     monkeypatch.setattr(DefaultMcpToolingProvider, "mcp_call_meta", hook, raising=False)
@@ -65,7 +65,9 @@ async def test_a_call_carries_the_key_the_edition_sets_for_its_session(monkeypat
     frames = _frames(backend)
     assert [f["params"]["_meta"][KEY] for f in frames] == ["rcv-a", "rcv-b"]
     assert frames[0]["params"]["arguments"] == {"path": "/x"}
-    assert seen == [("example-mcp", "dashboard:a"), ("example-mcp", "dashboard:b")]
+    # The hook also gets the receiving backend's launch identity (its pool key's hash),
+    # so an edition binds a value to its own server, not to any server of that name.
+    assert seen == [("example-mcp", "dashboard:a", "cah"), ("example-mcp", "dashboard:b", "cah")]
 
 
 @pytest.mark.asyncio
@@ -102,7 +104,7 @@ async def test_other_servers_and_methods_pass_unchanged(monkeypatch) -> None:
 async def test_a_failed_lookup_fails_closed_dropping_namespaced_keys(
     monkeypatch, caplog, answer
 ) -> None:
-    """GPT review F2: a hook that raises or answers badly must not let a forged
+    """A hook that raises or answers badly must not let a forged
     gateway-owned key through; the gateway cannot tell which keys are its own, so it
     drops every ``prefix/name`` key the stub sent and keeps the plain ones."""
 
@@ -128,7 +130,7 @@ async def test_a_failed_lookup_fails_closed_dropping_namespaced_keys(
 
 @pytest.mark.asyncio
 async def test_a_daemon_with_no_context_composes_the_edition_provider(monkeypatch) -> None:
-    """GPT review F1: gatewayd installs no platform context, so ``current_context()``
+    """gatewayd installs no platform context, so ``current_context()``
     raises on a non-standalone profile; the provider is composed alone, once."""
     from kiro_crew.platform import bootstrap, context
 
@@ -138,7 +140,7 @@ async def test_a_daemon_with_no_context_composes_the_edition_provider(monkeypatc
     composed = []
 
     class _Edition:
-        def mcp_call_meta(self, server, session_key):
+        def mcp_call_meta(self, server, session_key, command_args_hash):
             return {KEY: f"for-{session_key}"}
 
     def compose(cfg):
@@ -175,12 +177,12 @@ async def test_a_provider_that_cannot_be_composed_fails_closed(monkeypatch) -> N
 
 @pytest.mark.asyncio
 async def test_the_lookup_runs_before_the_call_is_pending(monkeypatch) -> None:
-    """GPT review round 2 F2: an await between registering the call and writing it
-    let a backend-gone broadcast miss the call's replay. The lookup now runs first."""
+    """No await sits between registering the call as pending and writing it, so a
+    backend-gone broadcast cannot miss the call's replay: the lookup runs first."""
     backend = _make_backend()
     pending_during_lookup = []
 
-    def hook(self, server, session_key):
+    def hook(self, server, session_key, command_args_hash):
         pending_during_lookup.append(dict(backend._pending_requests))
         return {KEY: "rcv-a"}
 
@@ -192,7 +194,7 @@ async def test_the_lookup_runs_before_the_call_is_pending(monkeypatch) -> None:
 
 
 def test_the_default_provider_adds_nothing() -> None:
-    assert DefaultMcpToolingProvider().mcp_call_meta("example-mcp", "dashboard:a") == {}
+    assert DefaultMcpToolingProvider().mcp_call_meta("example-mcp", "dashboard:a", "cah") == {}
 
 
 def test_a_standalone_profile_composes_the_default_provider(monkeypatch) -> None:
