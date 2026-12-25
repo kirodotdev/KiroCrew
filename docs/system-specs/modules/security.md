@@ -3181,7 +3181,7 @@ An authorization policy is accepted only when its canonical authorizations map
 verifies under a key derived from the dashboard token-signing secret
 (`token_signing.key`) under its own purpose label, the same file-less shape as
 `mirror_admission._purpose_key`. No key is stored, and nothing is minted at boot.
-That secret is hidden from every sandbox tier, so an agent cannot compute the key.
+On Linux and macOS that secret is hidden from every sandbox tier, so an agent cannot compute the key. On Windows, unless the agent runs under a harness with the Windows credential mask (Low integrity), its account can read `token_signing.key` and the policy folder, and mediation keeps the value from the model, not from a steered agent; `kirocrew secrets authorize` prints that limit after each authorization on Windows.
 The root is read through `token_secret.get_persisted_secret()`, never the loader's
 ephemeral fallback: when `token_signing.key` cannot be read or persisted,
 `kirocrew secrets authorize` refuses and publishes nothing (a signature from a

@@ -499,7 +499,10 @@ def revoke_access_cookie(token: str) -> bool: ...
     # reason "session revoked". Called by POST /api/auth/logout so the caller's
     # own access cookie dies immediately — without the global generation bump
     # that revoke_all_sessions() applies. Returns False (no-op) for a malformed,
-    # already-expired, or nonce-less token. Entries auto-evict at session_exp.
+    # already-expired, or nonce-less token. Entries auto-evict 30 days past session_exp
+    # (refresh_tokens.revocation_record_lapsed, shared with the refresh store's spent jtis,
+    # revoked chains and peer bindings), so a wall clock set ahead and back cannot revive one
+    # (a step ahead of more than 30 days still can).
 
 def parse_duration(s: str) -> int | None: ...
     # Parses '<int>h' or '<int>m', caps at MAX_SESSION_TTL_SECS (20h)
