@@ -676,3 +676,22 @@ async def test_a_dismissed_conversation_forgotten_for_room_reads_its_chat_again(
         turn_sender.keep_conversation(kept, run, manager.__dict__["_conversations_born"])
     assert "subagent:r0" not in manager.__dict__["_conversation_senders"]
     assert await deny_override.continuation_senders_known(state, "r0") is False
+
+
+@pytest.mark.parametrize("unnamed", [False, True], ids=["teammate-listed", "owner-only"])
+def test_a_workflow_end_adds_no_false_person_where_the_chat_already_asks(
+    monkeypatch, unnamed
+) -> None:
+    """Where the list already names a teammate, the end of their run adds nobody to it,
+    so the chat's byline shows only who wrote. An owner-only chat still counts one."""
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = SimpleNamespace(observe_senders=lambda _m: ("ssm:x",))
+    monkeypatch.setattr(router_mod, "_ROUTER", router, raising=False)
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    if not unnamed:
+        _wrote(chat, TEAMMATE)
+    kas_workflows._note_observed(chat, "the run ended")
+    assert participants.dropped(chat) == (1 if unnamed else 0)

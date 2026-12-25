@@ -487,8 +487,9 @@ def note_people_of(slot: Any, source: Any) -> None:
 def note_unnamed(slot: Any) -> None:
     """Count one person the chat *slot*'s list cannot name among the people its cap
     dropped (``participants.dropped``), so :func:`may_hold_teammates` answers True for it
-    from now on, a restart included. Never raises."""
-    if slot is None:
+    from now on, a restart included. Nothing where it answers True already: the byline
+    then shows only who wrote. Never raises."""
+    if slot is None or may_hold_teammates(slot):
         return
     try:
         from kiro_crew.shared_crew.participants import _dropped, _entries, _store
