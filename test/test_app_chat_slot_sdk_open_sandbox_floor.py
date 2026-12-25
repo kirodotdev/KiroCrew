@@ -702,11 +702,14 @@ async def test_delete_during_floor_save_rechecks_legacy_ownership(
             assert slot._app == APP
             assert chat_sandbox_floor.read_floor(session) == (requested or "")
         else:
-            delete = asyncio.create_task(delete_chat(state, deleted))
-            await until_parked(chat_sandbox_floor.open_lock(session))
-            release.set()
-            with pytest.raises(ChatSlotRefused, match="legacy key|being deleted"):
-                await await_until(task)
+            # Held until the open is refused: once a delete is over the key is free, and a
+            # slow open rightly makes a new chat under it.
+            with log.delete_in_flight_window(session):
+                delete = asyncio.create_task(delete_chat(state, deleted))
+                await until_parked(chat_sandbox_floor.open_lock(session))
+                release.set()
+                with pytest.raises(ChatSlotRefused, match="legacy key|being deleted"):
+                    await await_until(task)
             assert await await_until(delete)
             assert state.get_slot(key) is None
             assert not _path(session).exists()
