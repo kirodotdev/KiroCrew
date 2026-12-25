@@ -117,6 +117,7 @@ async def test_a_cancelled_lifecycle_script_kills_its_child(monkeypatch, tmp_pat
     # The script path is the POSIX `/bin/bash` spawn; native Windows refuses it
     # before spawning, so pin IS_POSIX on every host.
     monkeypatch.setattr(lifecycle_scripts.platform_compat, "IS_POSIX", True)
+    monkeypatch.setattr(lifecycle_scripts, "hook_bash", lambda: "/bin/bash")
     monkeypatch.setattr(lifecycle_scripts, "create_subprocess_limited", _spawn)
 
     task = asyncio.create_task(
