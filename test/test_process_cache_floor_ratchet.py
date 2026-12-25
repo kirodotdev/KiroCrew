@@ -394,6 +394,21 @@ def test_every_new_module_level_cache_has_a_per_test_reset() -> None:
     )
 
 
+def test_the_baseline_lists_only_caches_still_without_a_reset() -> None:
+    """A row whose cache got a reset, or is gone, must leave the baseline in the same diff.
+
+    Left in, it would excuse the next cache of that name in that module, which would then
+    ship with no reset and no failure.
+    """
+    stale = sorted(read_baseline() - unreset())
+    assert stale == [], (
+        "Rows in test/process_cache_floor_baseline.txt whose cache now has a per-test "
+        "reset or no longer exists:\n"
+        + "".join(f"  {entry}\n" for entry in stale)
+        + "Delete them: `python test/test_process_cache_floor_ratchet.py --write-baseline`."
+    )
+
+
 def test_the_scanner_counts_cache_containers_and_honours_the_excuse() -> None:
     source = "\n".join(
         [

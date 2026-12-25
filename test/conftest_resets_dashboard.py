@@ -261,6 +261,8 @@ _CLEARED_IN_PLACE = {
     _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS", "_NOTED_JOB_HOLDERS"),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
+    # Inventory counts read from one test's data home, and the probes that failed there.
+    "kiro_crew.metrics.inventory_gauges": ("_cache", "_probe_failures"),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
@@ -293,6 +295,17 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     # The store readers bound at first use, so a test's patched ``card_store_for``
     # is not the reader every later test on the worker gets.
     _DASH + "full_chat_waits": {"_READERS": None},
+    # Singletons built at first use from ``config_dir()`` or ``data_home()``, so they keep
+    # the data home of the test that built them (the recorder also keeps the ``data_home``
+    # a test patched in), and every later test on the worker reads and writes there.
+    "kiro_crew.browser_harness.recording": {"_STORE": None, "_RECORDER": None},
+    "kiro_crew.artifacts": {"_default_store": None, "_default_folder_store": None},
+    "kiro_crew.metrics.inventory_gauges": {"_skills_loader": None, "_lesson_store": None},
+    "kiro_crew.slack.events_home_tab": {"_skills_loader": None},
+    # Loads one data home's code-channel bindings once and answers them from memory.
+    "kiro_crew.slack.code_channels.store": {"_STORE": None},
+    # Keyed on the marker files' names, mtimes and sizes, not on the data home they sit in.
+    "kiro_crew.crewmate_prune_migration": {"_removed_cache": None},
 }
 
 
