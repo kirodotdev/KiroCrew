@@ -1233,6 +1233,10 @@ reach of agents. A token change needs a restart of the service.
 - While Kiro Workflows can run, a message waits in a chat with Trust or YOLO on, as a
   chat message does: a workflow it starts would take that grant.
 
+A turn that starts and then fails (no sign-in, a model error)
+keeps the message and its error in the chat, as for any chat message. The inbox does not
+send it again.
+
 **A repeat.** The user row of the turn carries the delivery id
 (`session_deliver.DELIVERY_ID_META_KEY`, reserved, so no client can write it). A
 delivery whose id the chat already holds, in its window or in its saved transcript, is

@@ -77,12 +77,48 @@ def _message_text(name: str, message: Message) -> str:
 
 
 def _turns_admitted(state: Any) -> bool:
-    """Whether a turn started now would run. A stop ends memory before it ends this
-    worker, and a turn refused for that would leave a taken message with no answer."""
+    """Whether the gateway would run a turn started now: a refused one would leave a taken
+    message with no answer. A stop ends memory before it ends this worker."""
     from kiro_crew.dashboard.chat_runner import _gateway_shutdown_requested
     from kiro_crew.memory_startup import memory_prepared
 
     return memory_prepared() and not _gateway_shutdown_requested(state)
+
+
+def _store_failed(session_key: str, binding: tuple[str, str, str, str]) -> bool:
+    """Whether the turn would be refused for its memory store, which stays failed until a
+    restart. Resolved as the turn does it; a Bot runs without its learned memory. Blocking."""
+    from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
+    from kiro_crew.memory_startup import memory_store_startup_error
+    from kiro_crew.session_agent_selection import resolve_session_agent_bindings
+
+    agent, kind, project, _app = binding
+    try:
+        found = resolve_session_agent_bindings(
+            resolve_agent_bindings,
+            KiroCrewConfig.load(),
+            session_key,
+            agent or None,
+            project or None,
+            agent_kind=kind,
+        )
+    except ValueError:
+        return True
+    member = (
+        found.selection_kind == "member"
+        or getattr(found.execution_context, "member_id", None) is not None
+    )
+    return not member and bool(memory_store_startup_error(found.memory_store_name))
+
+
+def _grant_holds(orch: Any, slot: Any) -> bool:
+    """Whether Trust or YOLO holds a message: a workflow it starts would take the grant."""
+    from kiro_crew.channel_host.boot import workflows_on
+    from kiro_crew.channel_host.deliver import _session_has_workflows, _slot_trusted, _yolo_holds
+
+    return (workflows_on(orch) or _session_has_workflows(slot)) and (
+        _yolo_holds(slot) or _slot_trusted(slot)
+    )
 
 
 async def _receive(
@@ -94,14 +130,7 @@ async def _receive(
     """
     from kiro_crew import crew_pause
     from kiro_crew.channel_host.auto_boot import _slot_binding, _slot_bound_as, mcp_server_permitted
-    from kiro_crew.channel_host.boot import workflows_on
-    from kiro_crew.channel_host.deliver import (
-        _resolve_slot,
-        _session_has_workflows,
-        _slot_trusted,
-        _yolo_holds,
-        deliver_to_session,
-    )
+    from kiro_crew.channel_host.deliver import _resolve_slot, deliver_to_session
 
     text = _message_text(name, message)
     try:
@@ -124,14 +153,17 @@ async def _receive(
             audited["answer"] = (*asked, allowed)
         if not allowed:
             return NotNow("the policy does not permit it for this session's agent")
+        if not slot.blocks_reads and await asyncio.to_thread(_store_failed, session_key, binding):
+            return NotNow("the session's agent or memory cannot be loaded")
         if await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
             text,
             admit=lambda taker: (
-                _slot_bound_as(taker, session_key, binding) and _turns_admitted(state)
+                _slot_bound_as(taker, session_key, binding)
+                and _turns_admitted(state)
+                and not _grant_holds(orch, taker)
             ),
-            hold_under_grants=workflows_on(orch),
             delivery_id=message.delivery_id,
         ):
             return None
@@ -145,10 +177,7 @@ async def _receive(
         return NotNow("the session is paused")
     if slot.running:
         return NotNow("the session runs a turn")
-    if (workflows_on(orch) or _session_has_workflows(slot)) and (
-        _yolo_holds(slot) or _slot_trusted(slot)
-    ):
-        # A workflow this message starts would take the session's own Trust or YOLO.
+    if _grant_holds(orch, slot):
         return NotNow("Trust or YOLO is on in this session while Kiro Workflows can run")
     return NotNow("the session cannot start a turn yet")
 

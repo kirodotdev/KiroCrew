@@ -490,4 +490,5 @@ async def test_a_row_that_keeps_failing_is_parked_and_the_next_one_moves(
     (box,) = alice.backlog()["inboxes"]
     assert (box["waiting"], box["parked"]) == (0, 1)
     assert box["parked_rows"][0]["reason"] == "failed: ValueError"
+    assert box["parked_rows"][0]["attempt"] == MAX_TRIES
     assert "parked delivery" in caplog.text

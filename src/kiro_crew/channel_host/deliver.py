@@ -435,6 +435,7 @@ async def deliver_to_session(
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
     from kiro_crew.safety_override import safety_override
 
     state = get_state()
@@ -459,12 +460,17 @@ async def deliver_to_session(
     if slot is None or slot.is_closing:
         logger.debug("channel host: session %r is not open; the message waits", session_key)
         return False
+    # A receipt counts only in the session the message is for.
+    if delivery_id and effective_session_key(slot) != session_key:
+        return False
     if delivery_id and _holds_delivery(slot.messages, delivery_id):
         # A save that was refused may have cleared the mark while the row is still owed.
         slot._dirty = True
         return await _saved(state, slot, session_key)
-    if delivery_id and await asyncio.to_thread(_row_on_disk, state, slot, delivery_id):
-        return True
+    if delivery_id:
+        key = slot_history_key(slot)
+        if await asyncio.to_thread(_row_on_disk, state.conversation_log, key, delivery_id):
+            return True
     # A session started with the workflow tools keeps them when the switch is
     # turned off, so its chat is held under a grant as well. Only a turn that
     # takes no grant waits for one to end: a listed sender's turn follows the
@@ -546,19 +552,25 @@ async def deliver_to_session(
 def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
     from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 
-    return any((row.get("meta") or {}).get(DELIVERY_ID_META_KEY) == delivery_id for row in rows)
+    metas = (row.get("meta") for row in rows)
+    return any(isinstance(m, dict) and m.get(DELIVERY_ID_META_KEY) == delivery_id for m in metas)
 
 
-def _row_on_disk(state: Any, slot: Any, delivery_id: str) -> bool:
-    """Whether *slot*'s saved transcript holds the row of *delivery_id*. Blocking."""
-    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
+    """Whether the saved transcript *key* holds the row of *delivery_id*. Blocking.
 
-    log = state.conversation_log
-    return log is not None and bool(
-        log.read_newest_first(
-            slot_history_key(slot), lambda rows: _holds_delivery(rows, delivery_id), chained=True
+    The live file first, then what rotation moved out of it, so a rotation in between
+    hides nothing. ``OSError`` for one that cannot be read: that is no answer.
+    """
+    if log is None:
+        return False
+    try:
+        live = log.read_newest_first(
+            key, lambda rows: _holds_delivery(rows, delivery_id), chained=True
         )
-    )
+        return live or _holds_delivery(log.read_rotated_messages_chained(key), delivery_id)
+    except ValueError as exc:
+        raise OSError("the saved transcript cannot be read") from exc
 
 
 async def _steer_settled(slot: Any) -> None:

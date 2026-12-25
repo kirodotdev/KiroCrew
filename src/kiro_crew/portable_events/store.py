@@ -248,7 +248,7 @@ class Account:
                      AND address IN (SELECT address FROM inbox WHERE owner=?)""",
                 (
                     reason,
-                    int(failed),
+                    int(failed or parked),
                     now if parked else None,
                     now if done else None,
                     done,

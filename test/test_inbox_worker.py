@@ -308,7 +308,9 @@ async def test_each_not_now_keeps_the_row_first_and_says_why(crew: Crew, reason:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", ["memory stopped", "memory failed", "gateway stopping"])
+@pytest.mark.parametrize(
+    "when", ["memory stopped", "memory failed", "store failed", "gateway stopping"]
+)
 async def test_a_gateway_that_would_refuse_the_turn_keeps_the_message(
     crew: Crew, when: str
 ) -> None:
@@ -321,11 +323,54 @@ async def test_a_gateway_that_would_refuse_the_turn_keeps_the_message(
         else:
             startup = memory_startup.MemoryStartup()
             patch.setattr(memory_startup, "_active", startup)
-            startup.stop() if when == "memory stopped" else startup.fail(OSError("disk"))
+            if when == "memory stopped":
+                startup.stop()
+            elif when == "memory failed":
+                startup.fail(OSError("disk"))
+            else:
+                startup.fail_store("default", OSError("damaged"))
+                assert startup.complete()
         assert await crew.step() is False
         assert crew.turns == []
-        assert crew.first()["reason"] == "the gateway is not ready to run a turn"
+        assert crew.first()["reason"] == (
+            "the session's agent or memory cannot be loaded"
+            if when == "store failed"
+            else "the gateway is not ready to run a turn"
+        )
     assert await crew.step() is True and len(crew.turns) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind, store, runs", [("member", "default", True), ("template", "other", False)]
+)
+async def test_a_failed_store_is_judged_as_the_turn_resolves_it(
+    crew: Crew, kind: str, store: str, runs: bool
+) -> None:
+    """A Bot runs without its learned memory, in any tab; another chat needs the store its
+    agent resolves to, which the slot need not name yet."""
+    crew.open()
+    crew.send("one")
+    startup = memory_startup.MemoryStartup()
+    crew.patch.setattr(memory_startup, "_active", startup)
+    startup.fail_store(store, OSError("damaged"))
+    assert startup.complete()
+    bindings = SimpleNamespace(selection_kind=kind, memory_store_name=store, execution_context=None)
+    crew.patch.setattr(
+        "kiro_crew.session_agent_selection.resolve_session_agent_bindings",
+        lambda *args, **kwargs: bindings,
+    )
+    assert await crew.step() is runs and len(crew.turns) == int(runs)
+
+
+@pytest.mark.asyncio
+async def test_a_receipt_in_another_session_does_not_count(crew: Crew) -> None:
+    slot = crew.open()
+    (sent,) = crew.send("one")
+    slot.append("user", "x", "msg msg-u", meta={ID_META: sent})
+    slot.linked_session_key = "slack:171.1"
+    assert await crew.step() is False
+    assert crew.first()["id"] == sent
 
 
 @pytest.mark.asyncio
@@ -352,6 +397,75 @@ def _raise(exc: Exception) -> Any:
         raise exc
 
     return call
+
+
+async def _saved_but_not_acked(crew: Crew) -> None:
+    """One message is in the chat on disk, its ack was refused, and its tab is closed."""
+    slot = crew.open()
+    crew.send("one")
+    with crew.patch.context() as patch:
+        patch.setattr(crew.port, "ack", _refuse)
+        with pytest.raises(sqlite3.OperationalError):
+            await crew.step()
+    await slot.task
+    crew.state._slots.pop("case")
+    crew.open()
+    crew.now += 61
+
+
+def _refuse(**kwargs: Any) -> None:
+    raise sqlite3.OperationalError("database is locked")
+
+
+@pytest.mark.asyncio
+async def test_a_row_rotated_into_the_archive_is_found(crew: Crew) -> None:
+    await _saved_but_not_acked(crew)
+    log = crew.state.conversation_log
+    rows = log.read_messages(KEY)
+    crew.patch.setattr(log, "read_newest_first", lambda key, consume, chained: consume(iter(())))
+    crew.patch.setattr(log, "read_rotated_messages_chained", lambda key: rows)
+    assert await crew.step() is True and len(crew.turns) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", [OSError("disk"), UnicodeDecodeError("utf-8", b"x", 0, 1, "bad")])
+async def test_an_unreadable_transcript_holds_the_message_and_parks_nothing(
+    crew: Crew, fault: Exception
+) -> None:
+    await _saved_but_not_acked(crew)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise fault
+
+    with crew.patch.context() as patch:
+        patch.setattr(crew.state.conversation_log, "read_newest_first", broken)
+        for _ in range(worker.MAX_TRIES * 2):
+            assert await crew.step() is False
+    assert crew.first()["attempt"] == 0 and len(crew.turns) == 1
+    assert await crew.step() is True and len(crew.turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_row_with_odd_meta_does_not_break_the_search(crew: Crew) -> None:
+    crew.open()._messages.append({"role": "user", "content": "old", "meta": "text"})
+    crew.send("one")
+    assert await crew.step() is True and len(crew.turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_workflows_turned_on_during_the_search_still_hold(crew: Crew) -> None:
+    crew.open()
+    crew.send("one")
+    crew.patch.setattr("kiro_crew.channel_host.deliver._slot_trusted", lambda slot: True)
+    log, real = crew.state.conversation_log, crew.state.conversation_log.read_newest_first
+
+    def search(*args: Any, **kwargs: Any) -> Any:
+        crew.patch.setattr("kiro_crew.channel_host.boot.workflows_on", lambda orch: True)
+        return real(*args, **kwargs)
+
+    crew.patch.setattr(log, "read_newest_first", search)
+    assert await crew.step() is False and crew.turns == []
+    assert "Kiro Workflows" in crew.first()["reason"]
 
 
 # -- which session -----------------------------------------------------------
