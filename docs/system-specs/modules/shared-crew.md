@@ -701,9 +701,12 @@ boundary admitted (`collaborators.is_collaborator_actor` with provenance
 `tailscale_listener` on the direct listener, or `tailscale_serve`). Every admitted
 person has the owner's rights while roles are off
 ([2026-11-01](../../decisions/2026-11-01-shared-crews-give-each-person-one-role.md)),
-except the owner's own rights on a turn: a teammate's turn is not the owner's
-([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md),
-the turn's owner mark below). So the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
+except the owner's own rights on a turn outside a session: in a Bot's chat a
+teammate's turn is not the owner's
+([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md)),
+while in a session it holds the owner's turn rights
+([2026-12-22](../../decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md),
+the turn's marks below). So the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
 on every route but the Terminal's (`/api/terminal…` and `/api/ws/terminal…`,
 `TERMINAL_PATH_PREFIXES`): Bots and their Dashboards, approval modes including Trust
 and YOLO, apps, updates, settings and the rest of the owner's dashboard. A
@@ -880,12 +883,163 @@ browser sends (a teammate's card always names its request), and the YOLO
 confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`),
 which is the machine owner's; a teammate keeps the per-browser copy. The same check
 writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
-slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
-that is not the owner's and does not follow the chat's mode
-(`deny_override.turn_follows_chat_mode`), so it gets no deny-rule override card, no
-YOLO or Trust answer to a denied command or a confirm-only ask, not the chat's own
-YOLO, no "Always allow" on a confirm card, no
-Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
+slot's `_turn_owner_sent`), which only the crew-scoped session read and `crew=`
+dispatch accept, so those stay the owner's everywhere. Beside it rides the teammate
+mark (`_directive_teammate_origin`, from `teammate_passes_owner_gate`, read back as
+`_turn_teammate_sent`), through every seam the owner mark crosses: the send, queue
+and steer paths, the queue edit, regenerate, rewind, the steer take-back and
+requeue, the drain (every consumed entry the owner's or a teammate's) and the
+recovery requeue; never persisted. The turn's entry adopts it only for a user-sent
+turn in a session, never in a Bot's chat (`background_tasks.is_bot_slot`) nor a
+session a Bot opened on any template (`bot_worker_cap.runs_as_bot_or_unresolved`), and
+`deny_override.turn_is_owners` reads either mark (and `opener_is_outside` reads a
+teammate's text in a session as the owner's), so in a session a teammate's turn
+gets the deny-rule override card, the YOLO and Trust answers, "Always allow" on a
+confirm card and Approve-for-me as the owner's does; a teammate's steer into such a
+turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks the
+job wake, while any other steer that is not the owner's (a cron's `ctx.notify(steer=True)`
+included) ends them for the rest of the turn, as it ends the owner's. A teammate's Trust or YOLO pick in a session is owner-set
+(`slot_approval._teammate_outside_session`), the All chats route admits a teammate
+from a session (while their access is live) and reaches exactly the chats the owner's
+press does (`mode_scope.all_chats_plan`, one plan whoever pressed: the maintainer's
+ruling that a teammate's press is the owner's): every open chat the owner drives, never
+a Bot's own chat (its Profile sets it), a session a Bot opened (it follows its creator,
+`_posture_inherited`), or an app, scheduled, channel or Slack chat
+(`test_all_chats_press_reach_kinds`, `test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats`).
+A session a Bot opened loses that mark once a person picks its mode by hand (Trust,
+Trust reads or Normal from its own pane, or a card's Trust: `slot_approval`,
+`slot_approve`, `permission_prompt` among others), and from then on both presses reach it as they
+reach any chat the owner drives; a Bot's own chat never is. A Kiro Workflows run a
+teammate's turn starts takes the chat's mode only while they are admitted
+([kas-workflows](kas-workflows.md), step 8; `router_base.HeldOrigin`). A sub-agent run a
+turn that runs a teammate's words spawns names them (`SubagentInfo._spawn_senders`, from
+`deny_override.spawned_child_senders`, carried for a queued member, a follow-up and a
+retry): it follows the chat's mode, and keeps its inherited "auto", only while each is
+admitted (`answering_mode.run_follows`, which every reader of the run's flag asks), and a
+revoke ends its flag and re-derives each session's stored approval policy
+(`routes_invites.drop_revoked_grants`). A retry of any turn names every teammate whose
+words it ran (`turn_ledgers`), the owner's turn included, but a person-sent turn that
+lost the teammate mark retries with none.
+
+Where a teammate's rights are kept, and what ends them. The rights are the owner's turn
+rights: YOLO, the deny-rule override card, "Always allow", Approve for me, the calls only
+a person may answer, and a run's or sub-agent's following of the chat's mode. An
+in-Crew revoke or an SSM removal ends each at its holder's next read
+(`test_teammate_rights_end_table` pins each row's reader). The chat's own Trust and a
+channel's Trust answer ordinary calls of any turn in the chat, whoever sent it, as on
+main; a revoke does not change that, and nor does a restart, after which a workflow run
+with no record counts as a channel's.
+
+One rule, kept in `shared_crew.turn_sender`: a turn or run rests on everyone whose
+words reached it, the list travels whole through every handoff, a refused or undelivered
+text adds nobody, and a stored mark never stands in for the live check
+(`turn_sender.rights_hold` at each call). `test_teammate_rights_sequence` plays random
+short orders of sends, steers, queues, Continues, retries, revokes and re-admits against a
+plain model of the rule, and replays the orders that found each gap.
+
+Through a restart nothing new is kept:
+
+1. After a restart, restored work (a sub-agent run's continuation, a queued sub-agent row,
+   queued chat text) asks only when the chat's saved participants list names someone
+   besides the owner. An empty list, no list and no chat answer as on main, with the
+   preview on or off. Nothing changes before a restart.
+2. A teammate's words that could be noted nowhere (a closed chat, a run with no chat) are
+   refused before they go, so a list that names nobody else holds no teammate's words.
+
+The chat is the one that started the run's spawn tree, and its conversation's first run's,
+read up the run records (`deny_override.continuation_senders_known`); the list is read by
+`turn_sender.may_hold_teammates`: someone there besides the owner, an entry or an id,
+or a list that cannot be read, and it asks. The owner is every id
+`owner.owner_principal_ids` names, and with the preview off also a Tailscale login
+`dashboard.tailscale.allowed_logins` names, which is how main lets the owner in then.
+Every path that brings a teammate's words to a run with no row of theirs in its chat adds
+them to that list, and saves it, before delivery (`deny_override.note_asking`: a run's
+steer, follow-up, retry and continuation, a spawn by API (from a workflow step, in the
+chat its run started from), a workflow's launch (a rerun's in the prior run's chat), each
+Kiro Workflows route that sends a run a teammate's words or orders; a failed save, a
+closed chat, no chat or a sender who cannot be named delivers nothing,
+`teammate_note_unsaved`, except a Kiro Workflows pause, cancel or delete, which goes with
+its reason dropped). A sender with no entry in the list is added by the principal id
+`turn_sender.sender_of`'s `provider:subject` keys (`turn_sender.note_senders`), which the
+byline counts in its "+N"; past the list's 32 entries and 256 kept ids
+(`participants.MAX_PARTICIPANTS`, `MAX_DROPPED_IDS`) a sender adds to its plain count,
+which asks after a restart too, and the words go. A Kiro Workflows run's end that reaches a chat adds its
+senders so; one whose senders cannot be named starts no observe turn there. Differences
+from main for a teammate: a Kiro Workflows resume of a run whose chat is closed is
+refused, and a pause, cancel or delete there drops its reason text. Limits: a teammate who
+wrote or steered in the chat, a refused steer included, makes its continuations ask after
+a restart; a workflow run's end is saved at the chat's next flush, not before the text;
+a saved list that cannot be read asks until the chat is saved again, which rewrites it.
+As on main, a chat from before the list shipped, where a teammate once wrote, keeps the
+mode after a restart.
+
+| Kept in | Reader | Owner lowers the mode | Restart |
+|---|---|---|---|
+| turn, queue entry, retry | `turn_is_owners`, `turn_follows_chat_mode` | next call | queue read back takes no mode; where a teammate wrote it rests on `turn_sender.UNNAMED`, never admitted |
+| steer | `contributors_admitted` | next call | ends with the turn |
+| refused steer, into a turn or a run | takes back only its own senders and mode change (`turn_sender.steer_refused`, `run_steer_refused`); one the client may still run counts as reached | nothing to end | nothing kept |
+| Continue, Regenerate of a row | the row's senders (`turn_sender.of_rows`, `of_row`) on the new turn | next call | the row's `teammateWords` mark with nobody named: rests on `UNNAMED`, no mode |
+| sub-agent, its follow-ups, steers, retries | `answering_mode.run_follows` | stored policy re-derived | flag not kept: no mode |
+| sub-agent continuation, a follow-up after a steer | the asker's, the run's senders at dispatch and its conversation's, a dismissed run's included (`of_follow_ups`, `of_conversation`); kept whether or not the run follows | stored policy re-derived | the chat's participants list: someone besides the owner, or unreadable, no mode; no list or no chat as on main |
+| workflow run, channel run | `router_gate._run_origin` (`HeldOrigin`) | next step | no record: a channel's, as for every run |
+| dynamic workflow run | `RunLaunch.follows_now` | next call | follows nothing |
+| job wake | `wake_withholds_grants` | never had rights | never had rights |
+| saved default | `teammate_default_writer` | stays the owner's setting | stays |
+
+Each kind of work keeps its own Stop. A removal outside Crew is not in the table: nothing
+in memory sees it (#57644, below).
+
+`/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
+gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
+them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
+Default Approval Mode row with that session named (`?session=`). That row works as the
+owner's: a pick saves the new-chat default at once (`PUT /api/dashboard/config`,
+`default_approval_mode`, naming the session as `slot`), and turning on "Apply to open
+chats" is an All chats press from that session (`POST /api/chat/all-chats-mode` with
+the key), also for an unchanged default, which applies the mode to every open plain
+session, the owner's and other teammates' too. The gateway takes a teammate's save only
+when the named chat is a session and the teammate still has access
+(`dashboard/default_mode_writer`), and audits it under their own name
+(`dashboard:default_approval_mode:<subject>`); otherwise 403
+`default_approval_mode_owner_only`. Decided by Bolin Chen (maintainer) on 2026-12-23
+in Slack, relayed by an agent: a teammate's pick saves the default as the owner's
+does, replacing the narrower reading that kept the default-only save the owner's,
+since the press already does more and the row should work the same for everyone.
+Settings opened any other way shows a teammate no row.
+A teammate's turn names who sent it (`_turn_teammate_who`, `turn_sender.Senders`),
+carried through the queue, steers, retries, the drain, a Continue and a Regenerate beside
+the mark (a row's senders are kept in memory by its `mid`, `_ChatSlot._row_senders`; the
+row itself carries only `teammateWords`, since rows reach every collaborator), and
+`turn_is_owners` and `turn_follows_chat_mode` ask `turn_sender.still_admitted` at each
+call, from memory: the SSM invite store's copy and the live Tailscale overlay's
+revoked logins. A revoke during the turn ends its rights from the next call (the deny
+rule refuses it, as before); a mark with nobody named, or a check that cannot answer,
+gives none, and the owner's own turns are never asked. A teammate's words that enter
+a turn someone else opened (a steer into a conductor's turn, a drained batch, a retry
+of such a turn) name the teammate too (`_turn_contributors`), and
+`deny_override.contributors_admitted` ends the turn's mode once one of them lost
+access. A sub-agent's call reads its parent turn's answer; a spawned child of a
+teammate's turn is never vouched for by it (the turn marks the job wake). Nothing in memory records a
+person removed outside Crew (the Tailscale console) or a relay grant withdrawn, so
+those keep the rights until the turn ends, and a workflow run or sub-agent their turn
+started keeps the chat's mode for its life (#57644). Outside a session a teammate's message opens a turn that
+does not follow the chat's mode (`deny_override.turn_follows_chat_mode`). A
+teammate's new chat in a session starts on the saved default as the owner's does
+(`chat_default_mode._teammate_seeder`: live access checked, the seed audited as
+`chat_default_mode:<subject>`), so the trust-default tip reaches them through the same
+session gate (`TrustDefaultTip`, `useApprovalModeGate`), hidden outside a session.
+This is the recorded decision
+`docs/decisions/2026-12-23-a-teammates-new-chat-in-a-session-opens-on-the-saved-default.md`,
+which supersedes the 2026-12-22 entry's sentence keeping the default to the owner's own
+chats. Kept the owner's, with
+the reason: the owner mark (`_directive_owner_origin`), which only a crew-scoped
+session read and `crew=` dispatch read (other crews' sessions); the gateway-wide YOLO
+scope and its migration, the narrower "Always allow" tiers and the YOLO
+acknowledgement, which reach Bot, app, cron and channel chats outside any session;
+and a dashboard steer of a sub-agent run (`deny_override.asked_work_follows`), which
+names no session the run belongs to, so a teammate's steer still ends the run's
+following of its chat's mode. `test_teammate_session_turn_rights` walks the source so a seam that
+carries the owner mark without the teammate mark fails. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
 while the Shared Crew preview is on; a relay teammate is the team Crew's own access

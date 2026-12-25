@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _sel,
         all_chats_choice,
         all_chats_stored,
+        audit_teammate_default,
         body_int,
         bytes_to_mb_figure,
         dashboard_replacing_non_object,
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
         read_bounded_json,
         relayed_by_pane,
         ring_for_refused_save,
+        teammate_default_writer,
         validate_session_folder_root,
     )
 
@@ -118,6 +120,9 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "default_session_folder",
             "model_picker_hidden_models_add",
             "model_picker_hidden_models_remove",
+            # The session a chat menu link named (Settings' ``?session=``): a Shared
+            # Crew teammate saves the new-chat default only from a session.
+            "slot",
         }
         # One-release backward-compat shim for removed key; delete after all clients update.
         deprecated_ignored_keys = {"tail_fork_head_handling"}
@@ -263,16 +268,21 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=400,
                 )
             updates["default_memory_mode"] = val
+        default_writer = ""
         if "default_approval_mode" in body:
+            # The start mode of new chats, Trust included: the machine owner's to set,
+            # and a Shared Crew teammate's from a session they still have access to
+            # (``default_mode_writer``), audited under their own name. A
+            # relayed pane (which the relay already refuses this route) gives no
+            # standing grant.
             from kiro_crew.dashboard.handlers.source_providers import (
                 is_host_owner_dashboard_request,
             )
 
-            # The start mode of the machine owner's own new chats, Trust included,
-            # is theirs to set: a Shared Crew teammate passes the owner gate above
-            # but may not choose it for them, and a relayed pane (which the relay
-            # already refuses this route) gives no standing grant.
-            if not is_host_owner_dashboard_request(request) or relayed_by_pane(request):
+            default_writer = teammate_default_writer(request, body)
+            if relayed_by_pane(request) or not (
+                is_host_owner_dashboard_request(request) or default_writer
+            ):
                 _sel().log_tool_invocation(
                     session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
                 )
@@ -883,6 +893,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=500,
             )
+        if "default_approval_mode" in updates and default_writer:
+            audit_teammate_default(default_writer, str(updates["default_approval_mode"]), body)
         if synced:
             _sel().log_tool_invocation(
                 session_key="dashboard", tool_name="dashboard_config_write", outcome="success"

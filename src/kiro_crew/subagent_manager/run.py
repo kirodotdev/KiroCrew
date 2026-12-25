@@ -68,6 +68,21 @@ _QUEUE_DEPTH_MAX_WITHHOLD_SECS = 1.0
 _queue_depth_clock = _time.monotonic
 
 
+def _revoked_unless_senders_admitted(
+    info: Any, revoked: Callable[[], bool] | None
+) -> Callable[[], bool]:
+    """*revoked*, also answering True once a teammate whose turn started run *info* is not
+    admitted (``answering_mode.run_senders_admitted``), asked at each request."""
+    from kiro_crew.dashboard.answering_mode import run_senders_admitted
+
+    def _revoked() -> bool:
+        if not run_senders_admitted(info):
+            return True
+        return revoked is not None and revoked() is True
+
+    return _revoked
+
+
 def _one_wave(batch_ids: set[str]) -> str:
     """The one wave a frame answers for, or ``""`` when it answers for several."""
     return next(iter(batch_ids)) if len(batch_ids) == 1 else ""
@@ -1069,6 +1084,8 @@ class RunEventCoordinator(ManagerComponent):
         manager = self._manager
         # A non-owner's steer ends an "auto" that rests on the owner's grants.
         parent_revoked = owner_grants.revoked_unless_owner(info, parent_revoked)
+        # A teammate whose turn started the run lost access: its inherited "auto" ends.
+        parent_revoked = _revoked_unless_senders_admitted(info, parent_revoked)
         # Copied from the spawn's context; a queued member's was carried.
         _state = SPAWN_DASHBOARD_STATE.get() or getattr(manager, "spawn_dashboard_state", None)
         _followed = answering_mode.followed_session(info, _state)
@@ -1134,7 +1151,7 @@ class RunEventCoordinator(ManagerComponent):
         )
         # A job's own sub-agent reads the job's live mode, never the "auto" its session
         # stored when the run started: the owner may have changed the job since.
-        _jobs = _root.startswith("cron:") and info._deny_follows_chat_mode is True
+        _jobs = _root.startswith("cron:") and answering_mode.run_follows(info)
         _parent_mode = ParentMode(
             "" if _jobs and info._approval_lineage else parent_policy,
             functools.partial(mode_answers_with_no_chat, _state, info),

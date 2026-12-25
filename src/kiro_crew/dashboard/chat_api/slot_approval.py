@@ -138,6 +138,22 @@ def _shared_crew_teammate(request: web.Request) -> bool:
     return is_shared_crew_teammate(request)
 
 
+def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
+    """Whether *request* is a teammate's on a slot that is not a session (no slot, or a Bot's).
+
+    In a session a teammate's pick is the owner's own, Trust's owner marker included
+    (the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session");
+    in a Bot's chat it stays a teammate's, as before.
+    """
+    if not _shared_crew_teammate(request):
+        return False
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
+
+    # A teammate whose access is not live is outside every session.
+    return not is_teammate_session(slot) or not still_admitted(sender_of(request))
+
+
 def _pending_elicitation_ids(slot: Any) -> set[str]:
     """Request ids of this slot's elicitation rows that a person has not answered.
 
@@ -247,7 +263,12 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         SEL history stays comparable across releases."""
         if request_app:
             return f"app:{request_app}"
-        return cron_creator or dashboard_label
+        if cron_creator:
+            return cron_creator
+        # A teammate's pick names them, so the record says who changed the chat.
+        if _shared_crew_teammate(request):
+            return ":".join((dashboard_label, str(request.get("user") or "teammate")))
+        return dashboard_label
 
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
@@ -351,7 +372,9 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
 
-    owner_set = not request_app and not cron_creator and not _shared_crew_teammate(request)
+    owner_set = (
+        not request_app and not cron_creator and not _teammate_outside_session(request, slot)
+    )
     from kiro_crew.dashboard import mode_scope
 
     # No await before ``begin_pick``: it fixes this pick's place in the order.
@@ -374,13 +397,22 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     # after this read keeps its job-wake mark (``deny_override.clear_wake_foreign``).
     wake_since = (
         wake_foreign_writes(slot)
-        if owner_set and slot is not None and slot_is_owners(slot)
+        if owner_set
+        and not _shared_crew_teammate(request)
+        and slot is not None
+        and slot_is_owners(slot)
         else None
     )
     # Before this pick's first write: an All chats press in flight yields to it.
     undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
     answer = await mode_scope.before_pick(
-        state, mode, slot, owner_set=owner_set, audit_caller=audit_caller, pick=undo_pick
+        state,
+        mode,
+        slot,
+        owner_set=owner_set,
+        audit_caller=audit_caller,
+        pick=undo_pick,
+        teammate_pick=_shared_crew_teammate(request),
     )
     if answer is not None:
         if answer.status != 200:
@@ -442,9 +474,8 @@ async def apply_approval_mode(
     lowering one of its workers): *slot*'s tie to the caller may be unverified,
     so its children are never raised on its behalf.
 
-    *owner_set* is True only for the machine owner's own dashboard request: a
-    ``trust`` it sets marks ``_trust_owner_set``; every other caller's leaves it
-    False.
+    *owner_set* marks ``_trust_owner_set`` for the machine owner's request or a
+    teammate's pick in a session. It does not grant permission to clear wake marks.
 
     *clears_wake_mark* is set only for the owner's own pick on this one chat, to the
     chat's foreign-write count when the pick began: a ``trust`` that took effect also

@@ -145,6 +145,9 @@ class OpenerMarks:
     opener: str = ""
     user: bool = False
     owner: bool = False
+    #: The Shared Crew teammates whose turn in a session it was: their turn rights go on,
+    #: as the owner's do, while they are admitted (``turn_sender.still_admitted``).
+    teammate: tuple[str, ...] = ()
     channel: bool = False
     source_channels: tuple[str, ...] = ()
     sender: str = ""
@@ -159,9 +162,9 @@ class OpenerMarks:
 
     def as_the_crews(self) -> OpenerMarks:
         """These marks less what only the machine's owner or the chat's creator has."""
-        if not (self.owner or self.sender):
+        if not (self.owner or self.teammate or self.sender):
             return self
-        return dataclasses.replace(self, user=False, owner=False, sender="")
+        return dataclasses.replace(self, user=False, owner=False, teammate=(), sender="")
 
     def run_kwargs(self) -> dict[str, Any]:
         """``_run_chat``'s arguments for a turn that starts now."""
@@ -173,6 +176,7 @@ class OpenerMarks:
             "_approval_opener": self.opener,
             "_directive_user_origin": self.user,
             "_directive_owner_origin": self.owner,
+            "_directive_teammate_origin": self.teammate,
             "_directive_channel_origin": self.channel,
             "_directive_source_channels": self.source_channels,
             "_live_sender_key": self.sender,
@@ -207,6 +211,7 @@ class OpenerMarks:
         entry[APPROVAL_OPENER_KEY] = self.opener
         entry["_directive_user_origin"] = self.user
         entry["_directive_owner_origin"] = self.owner
+        entry["_directive_teammate_origin"] = self.teammate
         entry["_directive_channel_origin"] = self.channel
         if self.source_channels:
             entry[SOURCE_CHANNELS_KEY] = self.source_channels
@@ -231,6 +236,7 @@ def marks_of(turn: Any, key: str, *, asker: Principal, reply_only: bool) -> Open
         opener=opener,
         user=turn._directive_user_origin is True,
         owner=turn._directive_owner_origin is True,
+        teammate=tuple(getattr(turn, "_directive_teammate_origin", ()) or ()),
         channel=turn._directive_channel_origin is True,
         source_channels=tuple(turn._directive_source_channels),
         sender=turn._vouched_sender,
@@ -259,8 +265,13 @@ def narrow_queued(slot: Any, entries: list[dict[str, Any]]) -> None:
     for entry in entries:
         if entry.get("kind") != APPROVAL_ANSWERED_PROMPT_KIND or not others_may_steer(slot):
             continue
-        if entry.get("_directive_owner_origin") is True or entry.get(LIVE_SENDER_KEY):
+        if (
+            entry.get("_directive_owner_origin") is True
+            or entry.get("_directive_teammate_origin")
+            or entry.get(LIVE_SENDER_KEY)
+        ):
             entry["_directive_user_origin"] = entry["_directive_owner_origin"] = False
+            entry["_directive_teammate_origin"] = ()
             entry.pop(LIVE_SENDER_KEY, None)
 
 

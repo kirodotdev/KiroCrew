@@ -6,6 +6,7 @@
  *       the one the chat menu's links use: closed, no row;
  *   (2) a pick is saved as the new-chat default only (Normal as All chats off),
  *       and changes no open chat;
+ *       a teammate's pick saves it the same way, naming their session;
  *   (3) turning on "Apply to open chats" sends the stored default through the
  *       All chats route with that value as `shown` and says how it went (not
  *       saved, changed elsewhere, refused); a new pick turns it back off;
@@ -25,8 +26,14 @@ import { ApiError } from '../api/apiError'
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
 const server = vi.hoisted(() => ({ mode: 'off', hold: false }))
-const gate = vi.hoisted(() => ({ open: true }))
-vi.mock('../components/approvalModeGate', () => ({ useCanSetApprovalModes: () => gate.open }))
+const gate = vi.hoisted(() => ({ open: true, teammate: false, failed: false, retry: vi.fn(), sessionKey: '' as string | undefined }))
+vi.mock('../components/approvalModeGate', () => ({
+  APPROVAL_SESSION_PARAM: 'session',
+  useApprovalModeGate: (_remote?: boolean, opts?: { sessionKey?: string }) => {
+    gate.sessionKey = opts?.sessionKey
+    return { can: gate.open, teammate: gate.teammate, checkFailed: gate.failed, retry: gate.retry }
+  },
+}))
 const mocks = vi.hoisted(() => ({
   updateDashboardConfig: vi.fn(),
   chatAllChatsMode: vi.fn(),
@@ -43,11 +50,11 @@ vi.mock('../api/client', () => ({
 import { DefaultApprovalModeSetting } from '../pages/settings/DefaultApprovalModeSetting'
 
 let lastQc: QueryClient
-function renderSetting(disabled: string[] = [], yoloScope = 'off', client?: QueryClient) {
+function renderSetting(disabled: string[] = [], yoloScope = 'off', client?: QueryClient, url = '/') {
   const qc = client ?? new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
   lastQc = qc
   const store = createTestStore({ dashboard: { status: { disabled_approval_modes: disabled, yolo_scope: yoloScope } } as never })
-  return Object.assign(render(<Provider store={store}><MemoryRouter><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>), { store })
+  return Object.assign(render(<Provider store={store}><MemoryRouter initialEntries={[url]}><QueryClientProvider client={qc}><DefaultApprovalModeSetting /></QueryClientProvider></MemoryRouter></Provider>), { store })
 }
 
 const applySwitch = () => screen.getByRole('switch', { name: 'Apply to open chats' })
@@ -62,6 +69,9 @@ beforeEach(() => {
   server.mode = 'off'
   server.hold = false
   gate.open = true
+  gate.teammate = false
+  gate.failed = false
+  gate.retry.mockReset()
   mocks.updateDashboardConfig.mockReset().mockImplementation((patch: { default_approval_mode: string }) => {
     server.mode = patch.default_approval_mode
     return Promise.resolve({})
@@ -103,6 +113,66 @@ describe('DefaultApprovalModeSetting', () => {
     await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' }))
     await waitFor(() => expect(lastQc.getQueryData<{ default_approval_mode: string }>(['dashboardConfig'])?.default_approval_mode).toBe('trust_reads'))
     expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+    expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
+  })
+
+  it("says so, with a retry, when a teammate's access check failed", async () => {
+    gate.open = false
+    gate.failed = true
+    renderSetting()
+    expect(screen.queryByRole('combobox', { name: 'Default Approval Mode' })).toBeNull()
+    expect(screen.getByText("Couldn't check whether you can change approval modes here.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(gate.retry).toHaveBeenCalledTimes(1)
+  })
+
+  it("a teammate's pick saves the new-chat default at once, naming their session, as the owner's does", async () => {
+    gate.teammate = true
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    const el = await select()
+    expect(gate.sessionKey).toBe('dashboard:1')
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    fireEvent.change(el, { target: { value: 'trust_reads' } })
+    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads', slot: 'dashboard:1' }))
+    await waitFor(() => expect(lastQc.getQueryData<{ default_approval_mode: string }>(['dashboardConfig'])?.default_approval_mode).toBe('trust_reads'))
+    // A pick changes no open chat: the switch stays off and nothing is pressed.
+    expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByText('Unsaved changes')).toBeNull()
+  })
+
+  it("a teammate's switch sends the press from their session, also for an unchanged default", async () => {
+    gate.teammate = true
+    mocks.chatAllChatsMode.mockImplementation((mode: string) => Promise.resolve({ ok: true, mode, applied: 1 }))
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    await select()
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    expect(mocks.chatAllChatsMode).toHaveBeenCalledWith('normal', 'dashboard:1', 'off')
+    await act(async () => { fireEvent.click(applySwitch()) })
+    expect(applySwitch()).toHaveAttribute('aria-checked', 'false')
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(mocks.chatAllChatsMode).toHaveBeenCalledTimes(2))
+  })
+
+  it("a teammate's Normal press is sent back as normal, so the next press is not refused", async () => {
+    gate.teammate = true
+    mocks.chatAllChatsMode.mockImplementation((mode: string) => Promise.resolve({ ok: true, mode, applied: 1 }))
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    // The read after the first press never lands, so the next press reads the cache.
+    await select()
+    server.hold = true
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(applySwitch()).toHaveAttribute('aria-checked', 'true'))
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await act(async () => { fireEvent.click(applySwitch()) })
+    await waitFor(() => expect(mocks.chatAllChatsMode).toHaveBeenLastCalledWith('normal', 'dashboard:1', 'normal'))
+  })
+
+  it("the owner's pick still saves the default only, with no session named", async () => {
+    renderSetting([], 'off', undefined, '/settings/chat/sessions?session=dashboard%3A1')
+    fireEvent.change(await select(), { target: { value: 'trust_reads' } })
+    await waitFor(() => expect(mocks.updateDashboardConfig).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' }))
     expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
   })
 
@@ -438,6 +508,6 @@ describe('DefaultApprovalModeSetting', () => {
     await select()
     const mark = screen.getByRole('button', { name: /more info|info/i })
     act(() => { mark.focus() })
-    expect(await screen.findByRole('tooltip')).toHaveTextContent("New chats start on this mode. Turn on Apply to open chats to change your open chats too, even ones you set by hand. Chats that can't use Approve for me are on Normal.")
+    expect(await screen.findByRole('tooltip')).toHaveTextContent("New chats start on this mode. Apply to open chats changes them all, even ones you or other people set by hand. Bots' own, app, scheduled and Slack chats don't change. Chats that can't use Approve for me get Normal.")
   })
 })

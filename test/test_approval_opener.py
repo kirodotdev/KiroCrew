@@ -806,3 +806,26 @@ def test_a_retry_of_the_turn_keeps_the_yes_until_someone_else_wrote_in_it(
     assert approval_opener.opener_of(slot, retry) == (None if narrowed else "made-up")
     slot.queue_edit_by_id(qid, "other words")
     assert APPROVAL_OPENER_KEY not in slot._queue[0]
+
+
+def test_a_teammates_turn_passes_its_answer_on_as_theirs() -> None:
+    """A teammate's turn in a session carries their mark to the turn that passes its
+    late answer on, as the owner's does; the crew's own marks drop it."""
+    turn = SimpleNamespace(
+        _directive_user_origin=True,
+        _directive_owner_origin=False,
+        _directive_teammate_origin=("ssm:x",),
+        _directive_channel_origin=False,
+        _directive_source_channels=(),
+        _vouched_sender="",
+        _card_origin=False,
+        _crew_log_actor="user",
+    )
+    marks = approval_opener.marks_of(
+        turn, "made-up/abc", asker=Principal.system("cron"), reply_only=False
+    )
+    assert marks.run_kwargs()["_directive_teammate_origin"] == ("ssm:x",)
+    entry: dict[str, Any] = {}
+    marks.stamp(entry)
+    assert entry["_directive_teammate_origin"] == ("ssm:x",)
+    assert marks.as_the_crews().run_kwargs()["_directive_teammate_origin"] == ()

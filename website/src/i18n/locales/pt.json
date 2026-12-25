@@ -2441,6 +2441,7 @@
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Desativado pela política de segurança da sua organização",
       "trust_default_tip_body": "Os chats novos que você inicia no painel podem abrir em Confiança, assim você não precisa mudar cada um.",
+      "access_check_failed": "Não foi possível verificar se você pode alterar os modos de aprovação aqui.",
       "trust_default_tip_check_failed": "Não foi possível verificar se uma dica para tornar Confiança o padrão deve ser mostrada.",
       "trust_default_tip_open": "Mudar o modo padrão",
       "trust_default_tip_title": "Tornar Confiança o padrão?",
@@ -22540,7 +22541,7 @@
       },
       "defaultApprovalMode": {
         "label": "Modo de aprovação padrão",
-        "description": "Os chats novos começam neste modo. Ative “Aplicar aos chats abertos” para mudar também seus chats abertos, até os que você ajustou à mão. Os chats que não podem usar Aprovar por mim estão em Normal.",
+        "description": "Os chats novos começam neste modo. “Aplicar aos chats abertos” muda todos os chats abertos, até os que você ou outras pessoas ajustaram à mão. Os chats próprios dos Bots, os de apps, os agendados e os do Slack não mudam. Os chats que não podem usar Aprovar por mim ficam em Normal.",
         "apply_to_open_chats": "Aplicar aos chats abertos",
         "apply_failed": "Não foi possível mudar os chats abertos. Tente de novo.",
         "applied_not_saved_one": "Aplicado a {{count}} chat aberto, mas o {{productName}} não conseguiu salvar o padrão.",

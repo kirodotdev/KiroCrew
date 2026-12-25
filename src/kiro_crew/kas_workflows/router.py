@@ -122,6 +122,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     RECONNECT_REASON,
     STALE_RUNNING_PAUSE_REASON,
     DashboardHooks,
+    HeldOrigin,
     IdentityReader,
     KasRuntime,
     KasWorkflowError,
@@ -282,14 +283,16 @@ class KasWorkflowRouter:
         #: Whose work each run does, kept from the run's first sighting for its whole
         #: life (``router_gate._run_origin``).
         self._run_origins: dict[str, RunOrigin] = {}
+        #: What each run's own-chat origin holds on (``router_base.HeldOrigin``).
+        self._run_holds: dict[str, HeldOrigin] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
         self._inspecting: set[str] = set()
         self._inspected: set[str] = set()
         #: Observe turns issued and not yet taken:
-        #: ``{token: (slot_key, createdAt, parentSessionId, runOrigin)}``.
-        self._observes: dict[str, tuple[str, float, str, RunOrigin]] = {}
+        #: ``{token: (slot_key, createdAt, parentSessionId, runOrigin, senders)}``.
+        self._observes: dict[str, tuple[str, float, str, RunOrigin, tuple[str, ...]]] = {}
         #: Runs whose end already scheduled an observe turn (insertion-ordered).
         self._observed_runs: dict[str, None] = {}
         self._turn_starter: TurnStarter | None = None
@@ -1333,6 +1336,7 @@ class KasWorkflowRouter:
         parent_session_id: str,
         *,
         origin: RunOrigin = RunOrigin.CHANNEL,
+        senders: tuple[str, ...] = (),
     ) -> str:
         """A single-use observe message for *slot_key*'s next turn.
 
@@ -1340,13 +1344,14 @@ class KasWorkflowRouter:
         the chat's claimed session is still that one (:func:`observe_from_turn`).
         *origin* is the kept origin of the run the turn reads
         (:func:`router_gate._run_origin`), which the turn inherits
-        (:meth:`observe_from_channel`).
+        (:meth:`observe_from_channel`), and *senders* the teammates its origin holds on
+        (:meth:`observe_senders`).
         """
         self._expire_observes()
         while len(self._observes) >= MAX_PENDING_OBSERVES:
             self._observes.pop(next(iter(self._observes)))
         token = secrets.token_hex(16)
-        self._observes[token] = (slot_key, self._clock(), parent_session_id, origin)
+        self._observes[token] = (slot_key, self._clock(), parent_session_id, origin, senders)
         # The row the chat shows for this turn. Characters the chat would expand
         # (``$skill``, ``@prompt``) or that end the code span are dropped.
         label = re.sub(r"[`$@\n\r]", "", _redact(name)).strip()[:200] or "workflow"
@@ -1369,6 +1374,16 @@ class KasWorkflowRouter:
         """
         held = self._observes.get(self.observe_token(message) or "")
         return RunOrigin.CHANNEL if held is None else held[3]
+
+    def observe_senders(self, message: str) -> tuple[str, ...]:
+        """The teammates whose words started the run whose end observe *message* reads.
+
+        Read with :meth:`observe_from_channel`: the turn checks each again at every call,
+        as it checks a teammate who steered it. None for a message this router holds no
+        observe for.
+        """
+        held = self._observes.get(self.observe_token(message) or "")
+        return () if held is None else held[4]
 
     def take_observe(self, slot_key: str, token: str) -> str | None:
         """Consume *token* and return the session it watches, only for *slot_key*."""
@@ -1462,7 +1477,12 @@ class KasWorkflowRouter:
         row = self.mirror.row(workflow_id) or {}
         name = wire.as_str(final.get("workflowName")) or str(row.get("name") or workflow_id)
         message = self.prepare_observe(
-            slot_key, name, verb, parent, origin=_r_gate._run_origin(self, workflow_id)
+            slot_key,
+            name,
+            verb,
+            parent,
+            origin=_r_gate._run_origin(self, workflow_id),
+            senders=_r_gate._run_senders(self, workflow_id),
         )
         token = self.observe_token(message)
         try:

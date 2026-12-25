@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _mark_permission_resolved,
         _pending_elicitation_ids,
         _shared_crew_teammate,
+        _teammate_outside_session,
         base_consent_pattern,
         base_trust_patterns,
         deny_app_session_control,
@@ -247,7 +248,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     name = delegated[0] if delegated else request.match_info["slot"]
 
     def audit_caller() -> str:
-        return f"app:{request_app}" if request_app else f"dashboard:{name}"
+        if request_app:
+            return f"app:{request_app}"
+        # A teammate's card answer names them, so the record says who decided it.
+        if _shared_crew_teammate(request):
+            return ":".join((f"dashboard:{name}", str(request.get("user") or "teammate")))
+        return f"dashboard:{name}"
 
     slot = state._slots.get(name)
     if not slot:
@@ -511,7 +517,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     card_owner_set = (
         not request_app
         and request.get("internal_auth") is not True
-        and not _shared_crew_teammate(request)
+        and not _teammate_outside_session(request, owner)
     )
     card_pick: Callable[[], None] | None = None
     if action == "trust":
@@ -555,6 +561,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             card_root = str(request.get("kirocrew_crew_worker_root") or "")
             if (
                 card_owner_set
+                and not _shared_crew_teammate(request)
                 and owner is slot
                 and slot_is_owners(owner)
                 and (not delegated or creator_vouches(state, owner, card_root))

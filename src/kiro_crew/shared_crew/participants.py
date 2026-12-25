@@ -31,6 +31,8 @@ from kiro_crew.shared_crew.contracts import _PRINCIPAL_ID_RE, Principal, princip
 
 SLOT_PARTICIPANTS_ATTR = "_participants"
 SLOT_DROPPED_ATTR = "_participants_dropped"
+#: Set on a slot whose saved participants value was there but could not be read whole.
+SLOT_UNREAD_ATTR = "_participants_unread"
 
 #: Entries kept per session. The row draws a few initials and a "+N" for the
 #: rest, so the cap bounds the line and the payload; the people it drops are
@@ -132,11 +134,12 @@ def ordered(slot: Any) -> list[dict[str, Any]]:
 
 
 def metadata_value(slot: Any) -> dict[str, Any] | None:
-    """The ``participants`` value a save writes, or ``None`` to write nothing."""
+    """The ``participants`` value a save writes, or ``None`` to write nothing. A list of
+    dropped people alone is written too: it still counts who wrote."""
     entries = _entries(slot)
-    if not entries:
-        return None
     ids, more = _dropped(slot)
+    if not entries and not ids and not more:
+        return None
     return {"entries": [dict(e) for e in entries], "dropped_ids": list(ids), "dropped_more": more}
 
 
@@ -194,19 +197,30 @@ def restore_from_metadata(slot: Any, meta: Mapping[str, Any]) -> None:
     """Read the stored participants onto a slot hydrated from *meta*.
 
     An absent or unreadable value reads as nobody: a session written before this
-    field draws no initials until someone writes in it again.
+    field draws no initials until someone writes in it again. A value that is there but
+    cannot be read whole also sets :data:`SLOT_UNREAD_ATTR`, so a restart's check of who
+    wrote (``turn_sender.may_hold_teammates``) does not read it as an empty list.
     """
     raw = meta.get("participants")
     stored = raw if isinstance(raw, Mapping) else {}
     items = stored.get("entries")
+    unread = raw is not None and (
+        not isinstance(raw, Mapping) or (items is not None and not isinstance(items, list))
+    )
     entries: dict[str, dict[str, Any]] = {}
     for item in items if isinstance(items, list) else ():
         entry = _read_entry(item)
         if entry is not None:
             entries[entry["principal"]["id"]] = entry
+        else:
+            unread = True
     raw_ids = stored.get("dropped_ids")
     candidates = raw_ids if isinstance(raw_ids, list) else []
     ids = list(dict.fromkeys(i for i in candidates if _is_id(i) and i not in entries))[
         :MAX_DROPPED_IDS
     ]
     _store(slot, list(entries.values()), ids, _count(stored.get("dropped_more")))
+    try:
+        setattr(slot, SLOT_UNREAD_ATTR, unread)
+    except AttributeError:
+        pass

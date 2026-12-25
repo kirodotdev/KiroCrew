@@ -427,6 +427,9 @@ class DashboardState:
         # entry path is protected, including task/workflow continuations.
         self.kiro_prerequisite_service: Any = None
         self.subagents = subagents
+        if subagents is not None:
+            # A queued run a restart left reads its chat here (``_take_spawn_senders``).
+            subagents.spawn_dashboard_state = self
         self.channel_manager: Any = None  # lazy-init in server.py
         # A gateway launch defers legacy channel-agent relaunch until memory
         # preparation settles. Standalone dashboard callers keep the immediate

@@ -630,6 +630,7 @@ async def api_spawn(request: web.Request) -> web.Response:
     arrived_under = _session_turn_holding(request, state, caller_session or None)
     # Whether the issuing turn follows its chat's mode, read here for the same reason.
     arrived_follows = deny_override.asking_turn_follows(request, state)
+    arrived_senders = deny_override.asking_senders(request, state)
     # Whether the issuing turn's sender is denied the owner's grants, read here for
     # the same reason. The header only ever takes grants away.
     arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
@@ -977,6 +978,10 @@ async def api_spawn(request: web.Request) -> web.Response:
     # counts the submission, so the refusal carries no ``counted``.
     from kiro_crew.shared_crew.admission_entry import admit_subagent
 
+    if not await deny_override.note_asking(
+        state, request, "", parent_session, arrived=arrived_senders
+    ):
+        return deny_override.note_refused()
     child_admission = await admit_subagent(request, state, parent_session)
     if child_admission.rejected:
         return child_admission.refusal_response()
@@ -1009,7 +1014,7 @@ async def api_spawn(request: web.Request) -> web.Response:
     _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
     with (
         admitted_scope(child_admission),
-        deny_override.spawn_mode(state, _follows),
+        deny_override.spawn_mode(state, _follows, arrived_senders),
         owner_grants.dispatching(arrived_withheld),
     ):
         info = await _spawn_on_loop(
@@ -1323,6 +1328,7 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     caller_session = request.headers.get("X-Session-Key", "")
     # Both read before the handler awaits anything, as the spawn route reads them.
     arrived_follows = deny_override.asking_turn_follows(request, state)
+    arrived_senders = deny_override.asking_senders(request, state)
     arrived_withheld = owner_grants.dispatch_withheld(state, caller_session, run_of_key=_run_of_key)
     owner_denied = await require_owner_for_dashboard_caller(request, "spawn.continue")
     if owner_denied is not None:
@@ -1373,6 +1379,13 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # `continue_conversation` is synchronous. Doing it here keeps the gateway
     # responsive even when the recorded path lives on a stalled mount.
     resumed_cwd = await asyncio.to_thread(state.subagents.recorded_cwd, conv_id)
+    # After a restart the conversation is known by its first run's record alone.
+    senders_known = await deny_override.continuation_senders_known(state, conv_id)
+    # Noted in the conversation's chats and the asking one before the task reaches it.
+    if not await deny_override.note_asking(
+        state, request, conv_id, parent_session, arrived=arrived_senders
+    ):
+        return deny_override.note_refused()
     from kiro_crew.shared_crew.admission_entry import admit_subagent
 
     child_admission = await admit_subagent(request, state, parent_session)
@@ -1391,10 +1404,19 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # kept conversation's first run resolved (the prelude's own inheritance
     # still ORs in the run's recorded flag for every other caller).
     silent = await _parent_run_is_silent(state, parent_session)
-    _follows = arrived_follows and bool(parent_session) and parent_session == caller_session
+    _follows = (
+        arrived_follows
+        and senders_known
+        and bool(parent_session)
+        and parent_session == caller_session
+    )
+    from kiro_crew.shared_crew import turn_sender
+
+    # Earlier runs whose senders no record names: whatever this starts rests on them.
+    _senders = turn_sender.merge(arrived_senders, () if senders_known else turn_sender.UNNAMED)
     with (
         admitted_scope(child_admission),
-        deny_override.spawn_mode(state, _follows),
+        deny_override.spawn_mode(state, _follows, _senders),
         owner_grants.dispatching(arrived_withheld),
     ):
         info = await _continue_on_loop(

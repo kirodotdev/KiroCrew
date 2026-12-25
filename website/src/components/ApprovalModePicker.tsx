@@ -8,7 +8,7 @@ import { useAppDispatch, useAppSelector } from '../store'
 import { changeApprovalMode } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { useCanSetApprovalModes } from './approvalModeGate'
+import { APPROVAL_SESSION_PARAM, useApprovalModeGate } from './approvalModeGate'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -230,7 +230,10 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     && (!remote || mode !== 'yolo') && (!isModeBlocked(k) || k === mode)
   // The "Change default mode" link and the per-chat YOLO row: the same gate as
   // the Default Approval Mode setting (`useCanSetApprovalModes`).
-  const ownerControls = useCanSetApprovalModes(!!remote)
+  // A Shared Crew teammate in a session passes it too, for this chat (`sessionKey`).
+  const gate = useApprovalModeGate(!!remote, { sessionKey: slotKey })
+  const ownerControls = gate.can
+  const gateCheckFailedId = useId()
   // Whole-gateway YOLO holds every chat until Settings turns it off.
   const gatewayLocked = !remote && yoloScope === 'gateway'
   const chatYoloOffered = ownerControls && yoloScope === 'chat' && !isModeBlocked('yolo')
@@ -290,10 +293,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   const scopedTooltip = scopedTrust ? i18nT('components.approvalModePicker.trust_scope_tooltip') : ''
 
   // Settings > Chat > Sessions, its Default Approval Mode row highlighted.
-  const openDefaultMode = () => { navigate(settingsPath({ tab: 'chat', sub: 'sessions', highlight: 'key:dashboard.default_approval_mode' })) }
+  // The chat it came from rides along: a teammate sets the default from a session.
+  const openDefaultMode = () => { navigate(settingsPath({ tab: 'chat', sub: 'sessions', params: { [APPROVAL_SESSION_PARAM]: slotKey }, highlight: 'key:dashboard.default_approval_mode' })) }
 
   const onOpenChange = (o: boolean) => {
     setOpen(o)
+    // A teammate's access check that failed is read again on each open.
+    if (o && gate.checkFailed) void gate.retry()
     if (o) {
       // Opening by any route (trigger click included) is discovery — see
       // APPROVAL_MODE_ADJUSTED_LS_KEY. Writing here also covers keyboard opens.
@@ -480,6 +486,23 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               message={i18nT('components.approvalModePicker.mode_disabled_by_policy')}
               describedBy={policyRefusedId}
             />
+          </>
+        )}
+        {gate.checkFailed && (
+          <>
+            <ErrorNotice
+              id={gateCheckFailedId}
+              variant="inline"
+              className="px-2 py-1.5"
+              message={i18nT('components.approvalModePicker.access_check_failed')}
+            />
+            {/* The same retry Settings offers; the menu stays open for its answer. */}
+            <DropdownMenuItem
+              aria-describedby={gateCheckFailedId}
+              onSelect={event => { event.preventDefault(); void gate.retry() }}
+            >
+              {i18nT('pages.settings.chatPanel.retry')}
+            </DropdownMenuItem>
           </>
         )}
         {pickFailed && (

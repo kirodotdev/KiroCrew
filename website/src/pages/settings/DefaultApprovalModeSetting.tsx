@@ -2,27 +2,33 @@
  * Settings ▸ Chat ▸ Sessions ▸ Default Approval Mode.
  *
  * The mode new chats start on (`dashboard.default_approval_mode`). A pick here
- * reaches new chats only. Turning on "Apply to open chats" then moves the open chats the
- * owner drives as well, a chat whose mode was picked by hand included, through
+ * reaches new chats only. Turning on "Apply to open chats" then moves every open plain
+ * chat as well, the owner's and every teammate's, a chat whose mode was picked by hand
+ * included, never a Bot's chat, through
  * the All chats route (`POST /api/chat/all-chats-mode`); a chat that cannot hold
  * Approve for me gets Normal, as the route decides. A new pick turns the switch back off.
  *
  * The row is drawn for whoever passes `useCanSetApprovalModes`, the gate the
- * chat menu's "Change default mode" link uses; anyone else's save is refused.
+ * chat menu's "Change default mode" link uses; anyone else's save is refused. A
+ * Shared Crew teammate passes only when the link named the session they came from
+ * (`?session=`). Their row works as the owner's: a pick saves the new-chat default
+ * at once, naming that session (`slot`), and the switch sends an All chats press from
+ * it, which reaches exactly the chats the owner's press does (the row's help says so
+ * for everyone). The gateway checks the session and that the teammate still has access.
  * Modes the `approval_modes` policy disables are not offered. A stored one shows
  * no value, with a note naming the blocked mode, so picking Normal stores `off`.
  */
 import { useEffect, useId, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { ApiError, saveFailureText } from '../../api/apiError'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { SettingsSelect } from '../../components/settings'
-import { Toggle } from '../../components/ui'
+import { Btn, Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { claimAllChatsPress, releaseAllChatsPress, useAllChatsPressInFlight } from '../../components/allChatsPress'
-import { useCanSetApprovalModes } from '../../components/approvalModeGate'
+import { APPROVAL_SESSION_PARAM, useApprovalModeGate } from '../../components/approvalModeGate'
 import { GuideTrustRootRegion } from '../../guide/trustRoot'
 import { settingsPath } from '../../components/settingsPath'
 import { useAppSelector } from '../../store'
@@ -59,7 +65,10 @@ function failure(e: unknown): { code: string; error: string; mode: string } {
 const OVERLAY_CODES = new Set(['all_chats_overlay_owned', 'config_overlay_owned'])
 
 export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean }) {
-  const canSet = useCanSetApprovalModes()
+  const [params] = useSearchParams()
+  const sessionKey = params.get(APPROVAL_SESSION_PARAM) ?? ''
+  const gate = useApprovalModeGate(false, { sessionKey })
+  const canSet = gate.can
   const qc = useQueryClient()
   // Read again each time the row opens and each return to the window: no push says
   // another window saved a new default, and the press sends what this row shows as `shown`.
@@ -99,7 +108,9 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // power loss. A refused save keeps it; a confirmed one ends it.
   const [unconfirmed, setUnconfirmed] = useState<string | null>(null)
   const save = useMutation({
-    mutationFn: (m: StartMode) => api.updateDashboardConfig({ default_approval_mode: stored(m) }),
+    // A teammate's save names the session they came from; the gateway checks it.
+    mutationFn: (m: StartMode) => api.updateDashboardConfig(
+      gate.teammate ? { default_approval_mode: stored(m), slot: sessionKey } : { default_approval_mode: stored(m) }),
     onSuccess: (data, m) => {
       setUnconfirmed((data as { saved?: boolean } | undefined)?.saved === false ? stored(m) : null)
       qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
@@ -114,7 +125,6 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // A stored mode the policy disables shows no value (the note under the row names
   // it), so picking Normal is a real change and stores `off`.
   // No config yet means an unknown default, not Normal.
-  const value = !config.data ? '' : save.isPending && save.variables ? save.variables : refused(current) ? '' : current
   const options = OPTIONS.filter(m => !refused(m))
   const loaded = config.isSuccess
 
@@ -128,8 +138,15 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   if (yoloRefused && status !== refusedFrame && !gatewayYolo) setRefusedFrame(undefined)
   const blocked = refused(current)
   const apply = useMutation({
-    mutationFn: (m: StartMode) => api.chatAllChatsMode(m, '', shown),
+    mutationFn: (m: StartMode) => api.chatAllChatsMode(m, sessionKey, shown),
     onSuccess: (reply, m) => {
+      // The press set the default to the mode it applied: the row shows it at once,
+      // and the switch stands for it.
+      // The press stores the mode itself (`normal` stays `normal`, unlike a save), which
+      // the next press sends back as `shown`.
+      qc.setQueryData<DashboardConfig>(['dashboardConfig'], cached =>
+        cached ? { ...cached, default_approval_mode: m as DashboardConfig['default_approval_mode'] } : cached)
+      setOnFor(m)
       setApplied({ mode: m, saved: reply?.saved !== false, count: typeof reply?.applied === 'number' ? reply.applied : 0 })
       // The press saved the default again: a confirmed save ends the unconfirmed one.
       if (reply?.saved !== false) setUnconfirmed(null)
@@ -160,10 +177,32 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       void qc.invalidateQueries({ queryKey: ['dashboardConfig'] })
     },
   })
+  // A pick in the field saves the new-chat default only, the owner's and a teammate's.
+  const onPick = (v: string) => {
+    if (refused(v as StartMode)) return
+    // A new default never rides the switch: it goes back off, so open chats keep their mode.
+    setOnFor(null)
+    save.mutate(v as StartMode)
+  }
+  // A pick still saving shows as picked.
+  const pendingPick = save.isPending && save.variables ? save.variables : null
+  const value = !config.data ? '' : pendingPick ? pendingPick : refused(current) ? '' : current
   // Another stored default seen here ends the unconfirmed notice for good, so
   // coming back to that mode later does not show it again.
   if (unconfirmed !== null && !save.isPending && config.data && config.data.default_approval_mode !== unconfirmed) setUnconfirmed(null)
-  if (!canSet) return null
+  if (!canSet) {
+    // A teammate's access check that failed: say so, with a retry, rather than drop
+    // the row without a word. The row stays hidden until the gateway confirms. No
+    // hand-off, for the same New Session Folders draft as the save notice: leaving the
+    // page to ask the agent would discard it.
+    if (!gate.checkFailed) return null
+    return (
+      <ErrorNotice
+        message={i18nT('components.approvalModePicker.access_check_failed')}
+        actions={<Btn onClick={() => { void gate.retry() }}>{i18nT('pages.settings.chatPanel.retry')}</Btn>}
+      />
+    )
+  }
   // A different default seen here (a pick, or another window's) ends the switch's
   // result for good, so coming back to the earlier mode does not show it on again.
   if (onFor !== null && onFor !== current) {
@@ -205,12 +244,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
         value={value}
         options={options}
         optionLabels={options.map(modeLabel)}
-        onChange={v => {
-          if (refused(v as StartMode)) return
-          // A new default never rides the switch: it goes back off, so open chats keep their mode.
-          setOnFor(null)
-          save.mutate(v as StartMode)
-        }}
+        onChange={onPick}
         disabled={disabled || !loaded || !statusKnown || pressPending}
         busy={save.isPending}
         // A literal: the settings-search extractor reads it from the source.

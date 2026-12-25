@@ -74,6 +74,14 @@ export function createSharedCrewEndpoints({ get, post, put, del, j, jSharedCrewP
       const body = await j(r) as { owner_ok?: unknown } | null
       return typeof body?.owner_ok === 'boolean' ? body.owner_ok : null
     },
+    /** Whether this caller clears the owner gate itself, the owner or a Shared
+     *  Crew teammate (`/api/auth/me`'s `owner_gate_ok`); `null` when not reported. */
+    viewerOwnerGateOk: async (): Promise<boolean | null> => {
+      const r = await get('/api/auth/me')
+      if (r.status === 404) return null
+      const body = await j(r) as { owner_gate_ok?: unknown } | null
+      return typeof body?.owner_gate_ok === 'boolean' ? body.owner_gate_ok : null
+    },
     sharedCrewCapacity: () => read<CapacityResponse>('/api/shared-crew/capacity'),
     sharedCrewWork: (sessionKey: string) =>
       read<WorkListResponse>('/api/shared-crew/work?' + new URLSearchParams({ session_key: sessionKey })),

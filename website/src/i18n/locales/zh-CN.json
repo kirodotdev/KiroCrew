@@ -2339,6 +2339,7 @@
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "已被组织的安全策略禁用",
       "trust_default_tip_body": "你从仪表板开始的新聊天可以直接用“信任”模式，不用每个都手动切换。",
+      "access_check_failed": "无法确认你是否可以在此更改审批模式。",
       "trust_default_tip_check_failed": "无法确认是否显示“把信任设为默认”的提示。",
       "trust_default_tip_open": "更改默认模式",
       "trust_default_tip_title": "把“信任”设为默认？",
@@ -21500,7 +21501,7 @@
       },
       "defaultApprovalMode": {
         "label": "默认审批模式",
-        "description": "新聊天以此模式开始。打开“应用到已打开的聊天”，已打开聊天也会改变，包括你手动设置过的。无法使用“替我批准”的聊天使用普通模式。",
+        "description": "新聊天以此模式开始。“应用到已打开的聊天”会改变所有已打开聊天，包括你或其他人员手动设置过的。Bot 自己的聊天以及应用、定时和 Slack 聊天不会改变。无法使用“替我批准”的聊天使用常规模式。",
         "apply_to_open_chats": "应用到已打开的聊天",
         "apply_failed": "无法更改已打开的聊天。请重试。",
         "applied_not_saved_other": "已应用到 {{count}} 个已打开的聊天，但 {{productName}} 无法保存默认模式。",

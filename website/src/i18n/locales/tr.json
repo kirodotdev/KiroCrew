@@ -2020,6 +2020,7 @@
       "reads_desc": "Bu sohbet ve başlattığı oturumlar ayrıca bellekte, geçmiş sohbetlerde, becerilerde ve bilgi kitaplığında sormadan arama yapabilir. Değişiklik yapmadan önce genellikle sorarlar.",
       "reads_label": "Okuma",
       "trust_default_tip_body": "Panodan başlattığınız yeni sohbetler Güven modunda açılabilir; böylece her birini tek tek değiştirmeniz gerekmez.",
+      "access_check_failed": "Burada onay modlarını değiştirip değiştiremeyeceğiniz denetlenemedi.",
       "trust_default_tip_check_failed": "Güven modunu varsayılan yapmayla ilgili bir ipucunun gösterilip gösterilmeyeceği denetlenemedi.",
       "trust_default_tip_open": "Varsayılan modu değiştir",
       "trust_default_tip_title": "Güven varsayılan yapılsın mı?",
@@ -23027,7 +23028,7 @@
       },
       "defaultApprovalMode": {
         "label": "Varsayılan Onay Modu",
-        "description": "Yeni sohbetler bu modda başlar. Açık sohbetlerini de değiştirmek için “Açık sohbetlere uygula”yı aç; elle ayarladıkların da değişir. Benim için onayla kullanamayan sohbetler Normal modda.",
+        "description": "Yeni sohbetler bu modda başlar. “Açık sohbetlere uygula” tüm açık sohbetleri değiştirir, senin ya da diğer kişilerin elle ayarladıkları da dahil. Bot'ların kendi sohbetleri, uygulama, zamanlanmış ve Slack sohbetleri değişmez. Benim için onayla kullanamayan sohbetler Normal olur.",
         "apply_to_open_chats": "Açık sohbetlere uygula",
         "apply_failed": "Açık sohbetler değiştirilemedi. Yeniden dene.",
         "applied_not_saved_one": "{{count}} açık sohbete uygulandı, ancak {{productName}} varsayılanı kaydedemedi.",

@@ -295,16 +295,49 @@ def slot_takes_chat_mode(slot: Any) -> bool:
     )
 
 
-def turn_is_owners(slot: Any) -> bool:
-    """Whether *slot*'s running turn is one the owner sent, with no channel text in it.
+def teammate_turn_admitted(slot: Any) -> bool:
+    """Whether *slot*'s running turn is a teammate's whose senders are all still admitted.
 
-    Only a turn the OWNER sent from the dashboard (``_turn_owner_sent``, which
-    implies ``_turn_user_sent``): a turn another dashboard user sent, a cron
-    delivery, an app injection, a loop wake or a sub-agent's completion is not.
-    A messaging-channel steer admitted into the turn narrows it to channel
-    authority for the rest of the turn.
+    The teammate mark (``_turn_teammate_sent``) with who sent it (``_turn_teammate_who``,
+    ``turn_sender.Senders``), checked from memory (``turn_sender.still_admitted``). A
+    mark with nobody named, or a check that cannot answer, gives no rights. Never raises.
     """
-    if getattr(slot, "_turn_owner_sent", False) is not True:
+    if getattr(slot, "_turn_teammate_sent", False) is not True:
+        return False
+    from kiro_crew.shared_crew.turn_sender import still_admitted
+
+    return still_admitted(getattr(slot, "_turn_teammate_who", ()))
+
+
+def contributors_admitted(slot: Any) -> bool:
+    """Whether every teammate whose words *slot*'s running turn runs is still admitted.
+
+    ``_turn_contributors``: teammates who sent or steered words into the turn, whoever
+    opened it (a conductor's turn a teammate steered, a batch, a retry). True when
+    there are none, so the owner's own turn is never asked. Never raises.
+    """
+    from kiro_crew.shared_crew.turn_sender import rights_hold
+
+    return rights_hold(getattr(slot, "_turn_contributors", ()))
+
+
+def turn_is_owners(slot: Any) -> bool:
+    """Whether *slot*'s running turn holds the owner's turn rights, with no channel text in it.
+
+    A turn the OWNER sent from the dashboard (``_turn_owner_sent``, which implies
+    ``_turn_user_sent``), or one a Shared Crew teammate sent in a session
+    (``_turn_teammate_sent``, never set in a Bot's chat:
+    the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session").
+    A turn another dashboard user sent, a cron delivery, an app injection, a loop
+    wake or a sub-agent's completion is not. A messaging-channel steer admitted into
+    the turn narrows it to channel authority for the rest of the turn.
+
+    A teammate's turn holds them only while every person whose words it runs is still
+    admitted (:func:`teammate_turn_admitted`), asked again at each call.
+    """
+    if getattr(slot, "_turn_owner_sent", False) is not True and not teammate_turn_admitted(slot):
+        return False
+    if not contributors_admitted(slot):
         return False
     return not (
         getattr(slot, "_turn_channel_origin", False)
@@ -338,18 +371,34 @@ def turn_opens_in_chat_mode(owner_origin: object, *, creator_sent: bool = False)
 OUTSIDE_TEXT_META_KEY = "outsideText"
 
 
-def another_persons(user_origin: object, owner_origin: object, channel_origin: object) -> bool:
+def another_persons(
+    user_origin: object,
+    owner_origin: object,
+    channel_origin: object,
+    teammate_origin: object = False,
+) -> bool:
     """Whether text with these origin marks is a dashboard user's not shown to be the owner.
 
     *user_origin* says a person sent it from the dashboard, *owner_origin* that the machine
-    owner's own request did. A messaging channel's text is no dashboard user's: the
-    channel mark alone narrows its turn.
+    owner's own request did. *teammate_origin* that a Shared Crew teammate sent it in a
+    session (:func:`is_teammate_session`), where their text is the owner's. A messaging
+    channel's text is no dashboard user's: the channel mark alone narrows its turn.
     """
-    return bool(user_origin) and owner_origin is not True and not channel_origin
+    if owner_origin is True or teammate_origin is True:
+        return False
+    return bool(user_origin) and not channel_origin
 
 
-def _entry_is_outside(entry: Any) -> bool:
-    """:func:`opener_is_outside` for one queue *entry* a turn was drained from."""
+def _named(teammate_origin: object) -> bool:
+    """Whether a teammate mark names who sent the text (``turn_sender.Senders``)."""
+    return isinstance(teammate_origin, tuple) and bool(teammate_origin)
+
+
+def _entry_is_outside(entry: Any, session: bool = False) -> bool:
+    """:func:`opener_is_outside` for one queue *entry* a turn was drained from.
+
+    *session*: the turn's slot is a teammate's session (:func:`is_teammate_session`).
+    """
     mark = (entry.get("meta") or {}).get(OUTSIDE_TEXT_META_KEY)
     if isinstance(mark, bool):
         return mark
@@ -357,6 +406,7 @@ def _entry_is_outside(entry: Any) -> bool:
         entry.get("_directive_user_origin"),
         entry.get("_directive_owner_origin"),
         entry.get("_directive_channel_origin"),
+        session and _named(entry.get("_directive_teammate_origin")),
     )
 
 
@@ -379,12 +429,19 @@ def opener_is_outside(turn: Any) -> bool:
     ):
         return True
     entries = getattr(turn, "_queued_entries", ())
+    # A teammate's text in a session is the owner's (:func:`is_teammate_session`), read
+    # only when some text here carries the teammate mark.
+    marked = _named(getattr(turn, "_directive_teammate_origin", ())) or any(
+        _named(entry.get("_directive_teammate_origin")) for entry in entries
+    )
+    session = marked and is_teammate_session(getattr(turn, "slot", None))
     if entries:
-        return any(_entry_is_outside(entry) for entry in entries)
+        return any(_entry_is_outside(entry, session) for entry in entries)
     return another_persons(
         getattr(turn, "_directive_user_origin", False),
         getattr(turn, "_directive_owner_origin", False),
         getattr(turn, "_directive_channel_origin", False),
+        session and _named(getattr(turn, "_directive_teammate_origin", ())),
     )
 
 
@@ -395,6 +452,7 @@ def note_turn_opener(
     *,
     background: bool = False,
     creator_sent: bool = False,
+    teammate_sent: bool = False,
     outside_text: bool = False,
 ) -> None:
     """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
@@ -412,6 +470,11 @@ def note_turn_opener(
     ``_wake_foreign_wrote`` that only a job's wake reads
     (``background_tasks.wake_withholds_grants``), unless *creator_sent*: the turn runs a
     send from the chat's verified creator (``background_tasks.creator_vouches``).
+
+    *teammate_sent*: a Shared Crew teammate opened the turn in a session
+    (``_turn_teammate_sent``). It follows the chat's mode as the owner's does
+    (*owner_origin* carries it), but still marks the job wake, which stays as
+    the job-wake decision record says.
     """
     is_background = background or actor in _BACKGROUND_TURN_ACTORS
     owners = owner_origin is True and actor == "user"
@@ -419,6 +482,9 @@ def note_turn_opener(
         owners, creator_sent=creator_sent
     )
     if owners or is_background:
+        if teammate_sent and not creator_sent:
+            # A teammate's turn in a session takes the chat's mode, and marks the job wake.
+            mark_wake_foreign(slot)
         return
     if not slot._turn_mode_opener:
         slot._others_wrote = True
@@ -491,12 +557,78 @@ def steer_marks_wake(*, loop_wake: bool, creator_sent: bool) -> bool:
     return not loop_wake or not _crew_is_owners_alone()
 
 
+def is_teammate_session(slot: Any, *, is_bot: Callable[[Any], bool] | None = None) -> bool:
+    """Whether a Shared Crew teammate's turn in *slot* holds the owner's turn rights.
+
+    A session: a slot a person drives from the dashboard (:func:`slot_is_owners`)
+    that is not a Bot's (``background_tasks.is_bot_slot``). A channel-, Slack-, cron-,
+    app- or workflow-bound slot is neither, and nor is a read-only chat
+    (``relay_archive``: a relay archive or a reopened cron run's transcript), which
+    nobody drives. Never raises; unreadable is not a session.
+    *is_bot* is a check taken once for a loop (``background_tasks.bot_slot_check``).
+    """
+    try:
+        # ``import ... as`` and an attribute read: a from-import of a facade fires a
+        # ``__path__`` probe per call (``test_facade_read_budget``).
+        import kiro_crew.dashboard.state as _state
+        from kiro_crew.dashboard.background_tasks import is_bot_slot
+        from kiro_crew.dashboard.relay_archive import is_cron_run_read_only, is_relay_archive
+
+        return (
+            slot is not None
+            and slot_is_owners(slot)
+            and not is_relay_archive(slot)
+            and not is_cron_run_read_only(slot)
+            and not (is_bot or is_bot_slot)(slot)
+            # A slot a Bot opened on any template runs as the Bot, and a restored slot
+            # that may be a Bot's worker is not a session until its saved record is
+            # read (``count_restored_workers``).
+            and not _state.runs_as_bot_or_unresolved(slot)
+        )
+    except Exception:  # noqa: BLE001 -- unreadable keeps today's teammate refusal
+        return False
+
+
+def teammate_in_session(request: Any, slot: Any) -> bool:
+    """Whether *request* is a Shared Crew teammate's own, on *slot*, a session.
+
+    The check a route runs when a teammate names the session they act from (the All
+    chats press, Settings' Default Approval Mode row): :func:`is_teammate_session`.
+    Never raises.
+    """
+    try:
+        from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+
+        return is_shared_crew_teammate(request) and is_teammate_session(slot)
+    except Exception:  # noqa: BLE001 -- unreadable is not a teammate's session
+        return False
+
+
+def teammate_steer_keeps_rights(slot: Any, teammate_origin: object) -> bool:
+    """Whether a Shared Crew teammate's steer keeps *slot*'s running turn's owner rights.
+
+    Only in a session (:func:`is_teammate_session`), never a Bot's chat, and
+    only into a turn that holds them (the owner's, or a teammate's in a session),
+    as the owner's own steer would. Read before the steer clears ``_turn_owner_sent``.
+    *teammate_origin* names who sent the steer (``turn_sender.Senders``).
+    """
+    if not isinstance(teammate_origin, tuple) or not teammate_origin:
+        return False
+    if (
+        getattr(slot, "_turn_owner_sent", False) is not True
+        and getattr(slot, "_turn_teammate_sent", False) is not True
+    ):
+        return False
+    return is_teammate_session(slot)
+
+
 def note_steer(
     slot: Any,
     *,
     loop_wake: bool,
     state: Any = None,
     creator_sent: bool = False,
+    keeps_turn_rights: bool = False,
     outside_text: bool = False,
 ) -> None:
     """Record text that is not the owner's steered into *slot*'s running turn.
@@ -512,9 +644,15 @@ def note_steer(
     With *state*, a chat whose own YOLO does not reach the narrowed turn has its
     stored session policy re-derived at once, so the ``"auto"`` its sub-agents
     inherit goes before the steered text can ask for a spawn.
+
+    *keeps_turn_rights*: a teammate's steer in a session (:func:`is_teammate_session`)
+    marks only the job wake, which stays as the job-wake decision record says; the
+    turn keeps the mode it has, as under the owner's own steer, whoever started it.
     """
     if steer_marks_wake(loop_wake=loop_wake, creator_sent=creator_sent):
         mark_wake_foreign(slot)
+    if keeps_turn_rights:
+        return
     if outside_text or not (creator_sent or _crew_is_owners_alone()):
         slot._turn_foreign_steered = slot._others_wrote = True
         if state is not None:
@@ -574,6 +712,17 @@ def turn_follows_chat_mode(slot: Any) -> bool:
         getattr(slot, name, False)
         for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_foreign_steered")
     ):
+        return False
+    if not contributors_admitted(slot):
+        # A teammate whose words entered the turn lost access: refused as before,
+        # whoever opened it.
+        return False
+    if (
+        getattr(slot, "_turn_teammate_sent", False) is True
+        and getattr(slot, "_turn_owner_sent", False) is not True
+    ):
+        # A teammate's turn opened in the chat's mode by the teammate mark: reached
+        # only when ``turn_is_owners`` above found a sender that is not admitted now.
         return False
     return getattr(slot, "_turn_mode_opener", False) is True
 
@@ -740,6 +889,11 @@ def unlocked_deny_key(tier: str, reason: str) -> str | None:
 SPAWN_FOLLOWS_CHAT_MODE: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "spawn_follows_chat_mode", default=False
 )
+#: The Shared Crew teammates whose words the turn starting that run ran, set and kept the
+#: same way (``SubagentInfo._spawn_senders``): ``()`` for none.
+SPAWN_SENDERS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "spawn_senders", default=()
+)
 #: The dashboard state that spawn ran under, set and copied the same way, so the
 #: run's deny pass reads the chat it started from on a gateway with no Slack
 #: transport (``slack.handler.get_dashboard_state`` is installed only with one).
@@ -765,10 +919,19 @@ def _reset_after(*tokens: contextvars.Token[Any]) -> Iterator[None]:
             token.var.reset(token)
 
 
-def spawn_mode(state: Any, follows: bool) -> contextlib.AbstractContextManager[None]:
-    """Within it, a run that is started follows its chat's mode when *follows*, and reads
-    that chat from *state*."""
-    return _reset_after(SPAWN_FOLLOWS_CHAT_MODE.set(follows), SPAWN_DASHBOARD_STATE.set(state))
+def spawn_mode(
+    state: Any, follows: bool, senders: object = ()
+) -> contextlib.AbstractContextManager[None]:
+    """Within it, a run that is started follows its chat's mode when *follows*, while the
+    teammates in *senders* are admitted, and reads that chat from *state*. The senders
+    ride either way: a later continuation of the run runs their words too."""
+    from kiro_crew.shared_crew.turn_sender import merge
+
+    return _reset_after(
+        SPAWN_FOLLOWS_CHAT_MODE.set(follows),
+        SPAWN_SENDERS.set(merge(senders)),
+        SPAWN_DASHBOARD_STATE.set(state),
+    )
 
 
 def asking_for_run(info: Any, state: Any = None) -> contextlib.AbstractContextManager[None]:
@@ -819,7 +982,7 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
     """
     if parent_session_key.startswith("subagent:"):
         newest = live_run_on(state, parent_session_key)
-        return getattr(newest, "_deny_follows_chat_mode", False) is True
+        return answering_mode.run_follows(newest)
     if parent_session_key.startswith("cron:"):
         from kiro_crew.cron_service import run_mode
 
@@ -830,7 +993,7 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
 
         # A workflow's step: as the step itself does.
         launch = step_launch(parent_session_key, state)
-        return launch is not None and launch.follows
+        return launch is not None and launch.follows_now
     from kiro_crew.dashboard import card_send
     from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
 
@@ -846,6 +1009,320 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
         and getattr(slot, "_turn_run_from_channel", False) is not True
         and turn_follows_chat_mode(slot)
     )
+
+
+def spawned_child_senders(state: Any, parent_session_key: str) -> tuple[str, ...]:
+    """The teammates whose words the work spawning a sub-agent from *parent_session_key*
+    runs now: a chat's running turn's sender and contributors, or a parent run's own
+    (``SubagentInfo._spawn_senders``). Read with :func:`spawned_child_follows_chat_mode`."""
+    from kiro_crew.shared_crew.turn_sender import merge, of_turn
+
+    if parent_session_key.startswith("subagent:"):
+        return merge(getattr(live_run_on(state, parent_session_key), "_spawn_senders", ()))
+    if not parent_session_key.startswith("dashboard:"):
+        from kiro_crew.dashboard.workflow_step_mode import step_launch
+
+        # A workflow's step: the teammates its run's start named.
+        return merge(getattr(step_launch(parent_session_key, state), "senders", ()))
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+
+    get_slot = getattr(state, "get_slot", None)
+    slot = get_slot(dashboard_slot_key(parent_session_key)) if callable(get_slot) else None
+    if slot is None or not getattr(slot, "running", False):
+        return ()
+    return of_turn(slot)
+
+
+def asking_turn_senders(request: Any, state: Any) -> tuple[str, ...]:
+    """:func:`spawned_child_senders` for the session an internal caller presents, read with
+    :func:`asking_turn_follows`."""
+    if request.get("internal_auth") is not True:
+        return ()
+    return spawned_child_senders(state, request.headers.get("X-Session-Key", ""))
+
+
+def asking_senders(request: Any, state: Any) -> tuple[str, ...]:
+    """The teammates behind *request*: a Shared Crew teammate's own (``sender_of``), and
+    the turn an internal caller presents (:func:`asking_turn_senders`). Read on arrival."""
+    from kiro_crew.shared_crew.turn_sender import merge, sender_of
+
+    return merge(sender_of(request), asking_turn_senders(request, state))
+
+
+def teammate_wrote_in_slot(state: Any, slot: Any) -> bool:
+    """Whether a Shared Crew teammate may have written in the chat *slot*, as its saved
+    participants list says (``turn_sender.may_hold_teammates``): only a list that names
+    someone besides the owner. Never raises."""
+    from kiro_crew.shared_crew.turn_sender import may_hold_teammates
+
+    return may_hold_teammates(slot, str(getattr(state, "owner_id", "") or ""))
+
+
+def chat_slot_of(state: Any, session_key: str) -> Any:
+    """The chat slot showing the session *session_key*, else ``None``. Never raises."""
+    if not session_key or state is None:
+        return None
+    try:
+        from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+        from kiro_crew.shared_crew.memory_changes import slot_for_session
+
+        get_slot = getattr(state, "get_slot", None)
+        name = dashboard_slot_key(session_key)
+        slot = get_slot(name) if callable(get_slot) and name else None
+        return slot if slot is not None else slot_for_session(state, session_key)
+    except Exception:  # noqa: BLE001 -- no chat found asks
+        logger.warning("could not find the chat of %s", session_key, exc_info=True)
+        return None
+
+
+def teammate_wrote_in(state: Any, session_key: str) -> bool:
+    """:func:`teammate_wrote_in_slot` for the chat showing *session_key*, a sub-agent's
+    session read up through the live runs that spawned it."""
+    return teammate_wrote_in_slot(
+        state, chat_slot_of(state, _live_chat_session(state, session_key))
+    )
+
+
+def _live_chat_session(state: Any, session_key: str) -> str:
+    """*session_key*, read up through the live sub-agent runs that spawned it."""
+    agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+    for _ in range(_MAX_RUN_HOPS):
+        if not session_key.startswith("subagent:"):
+            break
+        run = agents.get(session_key.partition(":")[2])
+        session_key = str(getattr(run, "parent_session_key", "") or "")
+    return session_key
+
+
+#: Sub-agent hops :func:`_chats_of_run` reads up toward a chat before it gives up.
+_MAX_RUN_HOPS = 32
+
+
+def _run_origin(state: Any, session_key: str) -> str:
+    """*session_key*, or for a workflow step's session the session that started its run
+    (``workflow_step_mode.step_launch``), read up through runs a step started; ``""``
+    for a run this process does not know. Never raises."""
+    from kiro_crew.dashboard.workflow_step_mode import step_launch
+
+    try:
+        for _ in range(_MAX_RUN_HOPS):
+            launch = step_launch(session_key, state)
+            if launch is None:
+                return session_key
+            if launch.session_key == session_key:
+                return ""
+            session_key = launch.session_key
+    except Exception:  # noqa: BLE001 -- no chat found: the words are refused
+        logger.warning("could not find the run of %s", session_key, exc_info=True)
+    return ""
+
+
+def _chats_of_run(agents: Any, run_id: str) -> set[str]:
+    """The sessions that started the spawn trees of run *run_id* and of its conversation's
+    first run, each read up through every sub-agent that spawned it, from the live run, or
+    its record when this process holds none; ``""`` among them for one not found on the
+    way. BLOCKING (record reads)."""
+    from kiro_crew.subagent_persistence import read_state
+
+    def link(run: str) -> tuple[str, str]:
+        live = (agents or {}).get(run)
+        if live is not None:
+            return (
+                str(getattr(live, "parent_session_key", "") or ""),
+                str(getattr(live, "conversation_key", "") or ""),
+            )
+        record = read_state(run) or {}
+        return str(record.get("parent_session") or ""), str(record.get("conversation_key") or "")
+
+    def chat(run: str) -> str:
+        parent = f"subagent:{run}"
+        for _ in range(_MAX_RUN_HOPS):
+            if not parent.startswith("subagent:"):
+                return parent
+            parent = link(parent.partition(":")[2])[0]
+        return ""
+
+    root = link(run_id)[1].partition(":")[2] or run_id
+    return {chat(run_id), chat(root)}
+
+
+def chats_of_run(state: Any, run_id: str) -> set[str]:
+    """:func:`_chats_of_run` on *state*'s sub-agents. BLOCKING."""
+    return _chats_of_run(getattr(getattr(state, "subagents", None), "_agents", None), run_id)
+
+
+def note_refused() -> Any:
+    """The answer to a request :func:`note_asking` could not note: nothing was delivered.
+    No ``Retry-After``: a closed chat or a run with no chat stays so."""
+    from aiohttp import web
+
+    return web.json_response(
+        {
+            "error": "the run's chat is closed or could not be saved, so nothing was " "delivered",
+            "code": "teammate_note_unsaved",
+        },
+        status=503,
+    )
+
+
+async def note_asking(
+    state: Any, request: Any, run_id: str, *also: str, arrived: Any = None
+) -> bool:
+    """Note the teammates behind *request* in each chat whose work run *run_id* (and the
+    sessions *also*) is, before their words reach it with no row of theirs in that chat:
+    the request's own teammate (``turn_sender.note_teammate``), and everyone the asking
+    turn's chat holds (``turn_sender.note_people_of``) when the senders the handler read
+    on arrival (*arrived*, else read now) name anyone else. A restart reads those lists
+    (:func:`continuation_senders_known`). False when a list could not be saved, or a
+    chat is closed or there is none, so the words could be noted nowhere; the caller
+    then delivers nothing. Nothing to note for the owner."""
+    import asyncio
+
+    from kiro_crew.shared_crew import turn_sender
+
+    # Read whatever the preview says: a Kiro relay teammate is let in either way.
+    mine = turn_sender.sender_of(request)
+    own = bool(mine)
+    if arrived is None:
+        arrived = asking_turn_senders(request, state)
+    theirs = bool(set(arrived) - set(mine))
+    if not own and not theirs:
+        return True
+    runs = [run_id] if run_id else []
+    keys: set[str] = set()
+    pending = list(also)
+    for _ in range(_MAX_RUN_HOPS):
+        for run in runs:
+            pending += await asyncio.to_thread(chats_of_run, state, run)
+        runs = []
+        for key in pending:
+            # A sub-agent's session, or a workflow step's, is noted in the chat its
+            # spawn tree or run started from; an empty session names no chat, so words
+            # for it could be noted nowhere.
+            key = _run_origin(state, key)
+            if key.startswith("subagent:"):
+                runs.append(key.partition(":")[2])
+            else:
+                keys.add(key)
+        pending = []
+        if not runs:
+            break
+    else:
+        keys.add("")
+    source = None
+    if theirs:
+        source = chat_slot_of(
+            state,
+            _run_origin(state, _live_chat_session(state, request.headers.get("X-Session-Key", ""))),
+        )
+    found = {k: chat_slot_of(state, k) for k in sorted(keys)}
+    if any(s is None for s in found.values()):
+        # Words that can be noted nowhere are not sent: a closed chat's saved list would
+        # come back without them, and a run with no chat has no list.
+        return False
+    slots = {id(s): s for s in found.values()}
+    from kiro_crew.dashboard.chat_persistence_parts.save_transaction import save_slot_off_loop
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    saved = True
+    others = tuple(p for p in arrived if p not in mine)
+    for slot in slots.values():
+        named = turn_sender.note_teammate(slot, request) if own else True
+        if theirs:
+            named = turn_sender.note_people_of(slot, source, others) and named
+        if not named:
+            # Someone whose words these are could not be written to the list by name.
+            saved = False
+        try:
+            ok = await save_slot_off_loop(state, slot, expected_history_key=slot_history_key(slot))
+        except Exception:  # noqa: BLE001 -- refused by the caller as retryable
+            logger.warning(
+                "could not save who wrote in %s", getattr(slot, "key", ""), exc_info=True
+            )
+            ok = False
+        if not ok:
+            slot._dirty = True  # the flush retries it
+            saved = False
+    return saved
+
+
+def _saved_list_names_someone(state: Any, session_key: str) -> bool:
+    """:func:`teammate_wrote_in_slot` for the chat *session_key* that has no live slot,
+    read from its saved metadata line as a reopen reads it; True for a line that cannot
+    be read, False for no line. BLOCKING."""
+    from types import SimpleNamespace
+
+    from kiro_crew.shared_crew import participants
+
+    log = getattr(state, "conversation_log", None)
+    if log is None:
+        return False
+    try:
+        meta, readable = log.get_metadata_status(session_key)
+    except Exception:  # noqa: BLE001 -- unread asks
+        logger.warning("could not read the saved chat %s", session_key, exc_info=True)
+        return True
+    if not readable:
+        return True
+    if not meta:
+        return False
+    saved = SimpleNamespace(key=session_key)
+    participants.restore_from_metadata(saved, meta)
+    return teammate_wrote_in_slot(state, saved)
+
+
+async def continuation_senders_known(state: Any, conv_id: str) -> bool:
+    """Make sure a continuation of the sub-agent conversation *conv_id* names everyone its
+    earlier runs rested on, and say whether it may follow the chat's mode.
+
+    This process knows them for a conversation that started here, or one it already read
+    (``turn_sender.of_conversation``). One that comes through a restart is known only by
+    the saved list of the chat that started it, open or closed: where that names a
+    teammate (:func:`teammate_wrote_in_slot`), it rests on words nobody here can name, so
+    it follows no mode and asks. No chat, or a record that cannot be read, is as on main:
+    a teammate's words for a run with no chat were refused (:func:`note_asking`).
+    """
+    import asyncio
+
+    from kiro_crew.shared_crew import turn_sender
+
+    manager = getattr(state, "subagents", None)
+    if manager is None:
+        return True  # no sub-agents here
+    key = f"subagent:{conv_id}"
+    kept = manager.__dict__.setdefault("_conversation_senders", {})
+    # Known: it started in this process, or it was read here before. A run of it held now
+    # proves neither (a restart's resume holds one that read nothing).
+    born = manager.__dict__.get("_conversations_born") or {}
+    if key not in kept and key not in born:
+        try:
+            chats = await asyncio.to_thread(_chats_of_run, {}, conv_id)
+        except Exception:  # noqa: BLE001 -- no chat known: as on main
+            logger.warning("could not read the record of %s", key, exc_info=True)
+            chats = {""}
+        held = False
+        for chat in chats:
+            slot = chat_slot_of(state, _live_chat_session(state, chat))
+            if slot is not None:
+                held = held or teammate_wrote_in_slot(state, slot)
+            elif chat:
+                # A closed chat: its saved list, read as a reopen would read it.
+                held = held or await asyncio.to_thread(_saved_list_names_someone, state, chat)
+        turn_sender.remember_conversation(kept, key, turn_sender.UNNAMED if held else (), born)
+    return not any(k in turn_sender.UNNAMED for k in kept.get(key, ()))
+
+
+def stop_revoked_runs_following(state: Any) -> None:
+    """End following the chat's mode for every live sub-agent run a teammate who is not
+    admitted now started (:func:`stop_following_chat_mode`), so no reader of the run's
+    flag answers for it after a revoke. Never raises."""
+    try:
+        agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+        for agent_id, info in list(agents.items()):
+            if not answering_mode.run_senders_admitted(info):
+                stop_following_chat_mode(state, agent_id)
+    except Exception:  # noqa: BLE001 -- each run's own check still asks at every call
+        logger.warning("ending revoked runs' chat mode failed", exc_info=True)
 
 
 def asking_turn_follows(request: Any, state: Any) -> bool:
@@ -915,9 +1392,7 @@ async def spawned_child_deny_pass(
     if keys and commit is not None:
         # Another caller steered the run while the card showed (``api_spawn_steer``
         # ends its following): the allow grants nothing.
-        ask.deny_commit = lambda: (
-            getattr(info, "_deny_follows_chat_mode", False) is True and commit()
-        )
+        ask.deny_commit = lambda: (answering_mode.run_follows(info) and commit())
     return keys
 
 
@@ -962,6 +1437,11 @@ def stop_following_chat_mode(state: Any, agent_id: str) -> None:
     info = agents.get(agent_id)
     if info is not None and getattr(info, "_deny_follows_chat_mode", None) is not False:
         info._deny_follows_chat_mode = False
+    pre = getattr(info, "_pre_steer", None) if info is not None else None
+    if info is not None and pre is not None:
+        # For good: a refused steer pending now (``turn_sender.run_steer_refused``) does
+        # not bring it back.
+        info._pre_steer = (pre[0], False)
 
 
 def key_may_be_overridden(key: str) -> bool:
