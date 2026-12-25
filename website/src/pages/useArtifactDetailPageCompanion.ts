@@ -18,7 +18,7 @@ import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppStore } from '../store'
 import { deleteSlot, switchSlot } from '../store/chatSlice'
 import {
-  fetchSlots, addSlotOptimistic, removeSlotOptimistic, armConfirmedCloseHold, selectSlotListComplete, selectSlotListWaiting,
+  fetchSlots, addSlotOptimistic, removeSlotOptimistic, armConfirmedCloseHold, selectSlotListMayBeShort,
 } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { isUntouchedSession } from '../lib/untouchedSession'
@@ -123,7 +123,8 @@ export function useArtifactDetailPageCompanion({
   // The slots list is `[]` BOTH before the first fetch and when nothing is bound, and
   // a restarted gateway lists its sessions while it still restores the rest, so an
   // empty `boundSlots` alone cannot be read as "no bound session": see findBoundSlot.
-  const slotListComplete = useAppSelector(selectSlotListComplete)
+  // A list read over HTTP whose socket closed before its own list is not complete either.
+  const slotListComplete = useAppSelector((s) => s.dashboard.slotsLoaded && !selectSlotListMayBeShort(s))
   const boundSlot = useMemo(() => pickBoundSlot(boundSlots, slug), [boundSlots, slug])
   const [chatCreating, setChatCreating] = useState(false)
   // Gateway connection flag: the chat send path refuses silently while it is
@@ -175,7 +176,7 @@ export function useArtifactDetailPageCompanion({
         const check = () => {
           const state = appStore.getState()
           const found = pickBoundSlot(state.dashboard.slots, slug)
-          if (!chatLeftRef.current && !found && selectSlotListWaiting(state)) return
+          if (!chatLeftRef.current && !found && selectSlotListMayBeShort(state)) return
           unsubscribe()
           resolve(chatLeftRef.current ? undefined : found)
         }

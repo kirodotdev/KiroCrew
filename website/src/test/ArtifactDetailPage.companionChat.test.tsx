@@ -83,9 +83,14 @@ const mkSlot = (overrides: Partial<ChatSlot> = {}): ChatSlot => ({
 } as ChatSlot)
 
 /** *socketPending*: the page's first socket is still opening. No socket runs here, so
- *  without it that first try has ended and an HTTP list is all there is. */
+ *  without it the first socket is over and its list label confirmed the HTTP list. */
 function renderPage(popout = false, store = createTestStore(), socketPending = false) {
-  if (!socketPending && !store.getState().dashboard.connected) act(() => { store.dispatch(sseDisconnected()) })
+  if (!socketPending && !store.getState().dashboard.connected) {
+    act(() => {
+      store.dispatch(sseDisconnected())
+      store.dispatch(sseSlotsPartial(false))
+    })
+  }
   return renderWithProviders(
     <Routes>
       <Route path="/artifacts/:slug" element={<ArtifactDetailPage popout={popout} />} />
@@ -1134,6 +1139,22 @@ describe('ArtifactDetailPage companion chat', () => {
     await waitForLoaded()
     fireEvent.click(screen.getByLabelText('Toggle agent chat'))
     await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
+    await settleRender()
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+    act(() => { store.dispatch(sseConnected()) })
+    await frame(store, [mkSlot({ key: 'chat-bound', artifact: 'cr-queue' })], null)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-bound'))
+    expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('keeps waiting when the first socket drops before its list, and makes no second chat', async () => {
+    const store = createTestStore()
+    vi.mocked(api).chatSlots = vi.fn().mockResolvedValue([mkSlot({ key: 'chat-other' })])
+    renderPage(false, store, true)
+    await waitForLoaded()
+    fireEvent.click(screen.getByLabelText('Toggle agent chat'))
+    await waitFor(() => expect(store.getState().dashboard.slotsLoaded).toBe(true))
+    act(() => { store.dispatch(sseDisconnected()) })
     await settleRender()
     expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
     act(() => { store.dispatch(sseConnected()) })
