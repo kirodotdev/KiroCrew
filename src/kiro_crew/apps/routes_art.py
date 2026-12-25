@@ -638,6 +638,7 @@ async def _fetch_git_blob(
                 "--branch",
                 ref,
                 "--single-branch",
+                "--",
                 git_url,
                 tmp_root,
             ]

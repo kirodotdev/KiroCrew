@@ -185,7 +185,10 @@ can reorder strictness or redefine matching):
   `\\MYHOST\C$\x`), opens `C:\x` too, and a deny meets it as that path:
   `_match_path` folds it before and again after anchoring the item
   (before, because Win32 `abspath` re-roots `\??\UNC\...` under the CWD's
-  drive; after, so a relative item under a loopback-share CWD counts). The
+  drive; after, so a relative item under a loopback-share CWD counts). This
+  machine's `ADMIN$` share, named the same ways (`\\localhost\ADMIN$\x`), opens
+  `%SystemRoot%\x` and is folded to that path while `%SystemRoot%` reads as a
+  folder on a drive, so a deny naming `C:\Windows\x` meets it. The
   pattern is matched as written. The anchored item is also
   matched as written, which is the comparison made without the loopback fold, so
   a rule naming the share (`\\localhost\C$\x\**`, `\\*\C$\x\**`,
@@ -1756,7 +1759,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the auto-improvement
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the Auto-Improvement app's
 `MemberSessionRunner`) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
@@ -4906,7 +4909,9 @@ process.
 Separately, a mode report read after a requested-`auto` start has settled that puts the
 session in a mode it may not hold (`acceptEdits` or `bypassPermissions`, which it never
 requested, or an `auto` Crew withdrew, the ceiling does not permit as `trust`, or that a
-session on the foreign-`settings.local.json` exclusion path reached) schedules the same
+session on the foreign-`settings.local.json` exclusion path reached, unless the file it
+leaves out is another Crew session's seed, both file-ask builds succeeded, and its own
+start request carried all of Crew's file ask rules) schedules the same
 captured-process stop from the existing reader and waits for it before that reader can
 dispatch an agent-started turn. Any other settled `auto`, such as the end of a `plan`
 cycle approved with the adapter's "use auto mode" option, schedules nothing; a report read
@@ -5193,9 +5198,16 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   an empty `credential.helper` reset; the isolated default env forwards none, also on
   Windows, where it still reads the system config. A killed fetch keeps none of its
   download, so the check's deadline (`updates_check._GIT_FETCH_TIMEOUT_S`, 300s) must
-  cover the whole transfer of a far-behind checkout; after every fetch, timed-out ones
-  included, it reaps stale `tmp_pack_*` from the checkout's object store through
-  `git_tmp_packs`. The
+  cover the whole transfer of a far-behind checkout. In a partial clone the fetch asks
+  for the clone's own filter (`blob:none` or `tree:0`, read from any of its remotes):
+  without it the server sends new files as changes to files the clone lacks, and the fetch
+  fails. The clone then holds the commit without its files, so a caller names the files it
+  reads next (`paths=`; the check names the version file and `CHANGELOG.md`) and the
+  missing ones (first the folders above them, in a treeless clone) are fetched by id from
+  the same URL, with no commit offered as already present, since the server leaves out the
+  files of an offered commit; a failure there leaves the commit as the answer. After every
+  fetch, timed-out ones included, it reaps stale `tmp_pack_*` from the checkout's object
+  store through `git_tmp_packs`. The
   throwaway dir carries no scratch owner record and no allocator name, so the scratch sweep
   leaves it:
   it is removed on every path, including an error while it is built and a cancel that

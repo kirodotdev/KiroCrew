@@ -123,6 +123,12 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("session_lifecycle_parts/teardown.py", "swap_conversation", "new_conversation"): INTERNAL,
     # A knowledge pool worker's empty session on the process it already runs.
     ("knowledge/llm_pool_reset.py", "reset_conversation", "new_conversation"): INTERNAL,
+    # The background session's empty conversation, on the process it already runs.
+    (
+        "session_background.py",
+        "BackgroundSessionRuntime._start_new_conversation",
+        "new_conversation",
+    ): INTERNAL,
     ("agent_sdk/spec_hooks_reproject.py", "acquire_with_token", "get_or_create"): INTERNAL,
     ("session_compaction.py", "CompactionCoordinator._restart_held", "get_or_create"): INTERNAL,
     (
@@ -137,11 +143,6 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("apps/agent_turn_sdk.py", "AgentTurnSDK._gated_turn", "get_or_create"): OUTSIDE,
     ("apps/agent_turn_sdk.py", "AgentTurnSDK.run_member_turn", "get_or_create"): OUTSIDE,
     ("apps/agent_turn_sdk.py", "AgentTurnSDK.run_oneshot._call", "get_or_create"): OUTSIDE,
-    (
-        "apps/builtins/auto_improvement/spine/crew_runner.py",
-        "MemberSessionRunner._assignment",
-        "get_or_create",
-    ): OUTSIDE,  # noqa: E501
     ("channel.py", "_reacquire_cleared_session", "get_or_create"): OUTSIDE,
     ("channel.py", "_reset_busy_session", "get_or_create"): OUTSIDE,
     ("channel.py", "run_channel_agent", "get_or_create"): OUTSIDE,

@@ -854,20 +854,16 @@ class TestTheRepoSkillFileCorpus:
     """
 
     # Skill files whose frontmatter is NOT valid YAML, and which are read correctly only
-    # because SKILL_LOADER is wider than YAML on plain scalars. Both carry an unquoted
-    # ``": "`` inside `description`, which a YAML parser rejects document-wide with
-    # "mapping values are not allowed here".
+    # because SKILL_LOADER is wider than YAML on plain scalars. The usual cause is an
+    # unquoted ``": "`` inside `description`, which a YAML parser rejects document-wide
+    # with "mapping values are not allowed here". No shipped file has one.
     #
     # This set is asserted EXACTLY, in both directions. A new entry means someone shipped
     # a skill that a real YAML parse cannot read -- fine today, but it is the evidence
     # that decides whether the parser swap is ever affordable, so it must be
     # visible rather than absorbed. A removed entry means the file was quoted and the set
     # needs updating with it.
-    NOT_VALID_YAML = frozenset(
-        {
-            "src/kiro_crew/builtin_skills/web-verify/SKILL.md",
-        }
-    )
+    NOT_VALID_YAML: frozenset[str] = frozenset()
 
     @classmethod
     def _skill_files(cls) -> list[tuple[str, str]]:

@@ -268,6 +268,15 @@ first turn, `withhold` builds with `CHILD_GROUPS_WITHOUT_MEMORY`. Only a `True` 
 fingerprint. Memory is injected when a session starts, so a named `session=` is scoped
 to it (`<name>#memory`, after any `@<backend>`). The author turn always loads memory.
 
+A step's text goes to the script, and the author turn's to the runner, so both
+sessions read the rules a sub-agent reads (`sections.AGENT_READ_SOURCES`, by the
+`runtime_source="workflow"` that `WorkflowScope.prompt` passes and by the session key).
+There is no reply style, no order to print a diff, no `[OPTIONS: …]` rule, no card,
+guide or monitor-loop route, and the AWS note is one line. One line keeps
+`dashboard.preferred_language`, because a run's result is also shown to the person who
+started it. See
+[context management § 3](../../architecture/context-management.md#3-sub-agent-sessions-spawn_run).
+
 > Open question: the per-call `nudge` dict is part of the frozen signature and
 > reaches `opts`, but neither shipped `agent_fn` reads it, so today it has no
 > effect. Either wire it or document it as reserved.

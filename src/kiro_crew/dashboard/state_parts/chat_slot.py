@@ -32,6 +32,7 @@ from kiro_crew.dashboard.state_parts.slot_session import (
     NEW_SESSION_TITLE,
     VALID_MEMORY_MODES,
 )
+from kiro_crew.history import TabFiles
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security.credential_sources import CredentialEvidence
 
@@ -264,6 +265,7 @@ class _ChatSlot:
         "_tool_stall_exhausted_emitted",
         "_transient_5xx_retries",
         "_transient_ladder_started",
+        "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
         "_fallback_candidate_idx",
@@ -342,6 +344,10 @@ class _ChatSlot:
         "_disk_older_generation",
         "_disk_older_durable_count",
         "_disk_older_rotated_rows",
+        "_disk_older_chained_rows",
+        "_disk_tab_files",
+        "_disk_older_rebases",
+        "_rotation_owed",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
@@ -778,6 +784,7 @@ class _ChatSlot:
     _tool_stall_exhausted_emitted: bool
     _transient_5xx_retries: int
     _transient_ladder_started: float
+    _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int
     _fallback_candidate_idx: int
@@ -923,6 +930,10 @@ class _ChatSlot:
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
     _disk_older_rotated_rows: int
+    _disk_older_chained_rows: int
+    _disk_tab_files: TabFiles
+    _disk_older_rebases: int
+    _rotation_owed: bool
     _disk_window_len: int
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.

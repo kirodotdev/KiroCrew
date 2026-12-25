@@ -162,6 +162,16 @@ def _reserialized(head: str) -> bytes | None:
         return None
 
 
+def _title_stored(key: str, fields: dict) -> None:
+    """Tell the running session of chat *key* that *fields*, just written, hold a title."""
+    if "title" in fields:
+        # Call-time import: an MCP helper loads this module on its first calls and may never
+        # store a title.
+        from kiro_crew.session_names import title_stored
+
+        title_stored(key)
+
+
 class SessionMetadataProjection:
     """Locked metadata mutation and permanent session deletion operations."""
 
@@ -435,6 +445,10 @@ class SessionMetadataProjection:
                 # canonical key's spelling, and the lock covers all of them. So is
                 # the stem a merged dashboard copy left its segments under.
                 archive_staged: list[tuple[Path, Path]] = []
+                archive_stems: list[str] = []
+                # A move keeps the rows, so it takes none from the tab.
+                if existed and not keep_archive:
+                    self._log._note_tab_delete(key)
                 try:
                     adir = _history_facade()._archive_dir(path.parent)
                     if existed and not keep_archive:
@@ -469,10 +483,15 @@ class SessionMetadataProjection:
                                     raise OSError(f"archive directory {adir} is a link")
                                 continue
                             archive_staged += stage_archive_removal(adir, stem, path, created_at)
-                            # Derived from the segments; a refused delete rebuilds it.
-                            forget_rotated_record(adir, stem)
+                            archive_stems.append(stem)
                     path.unlink(missing_ok=True)
+                    # Only now: a refused delete must keep what the record says of a
+                    # segment that retention removed. A stop in between leaves a record
+                    # that can only make a later chat of this key stricter.
+                    for stem in archive_stems:
+                        forget_rotated_record(adir, stem)
                 except OSError:
+                    self._log._note_tab_delete(key, undo=True)
                     restore_staged_archive(archive_staged)
                     if staged is not None:
                         restore_staged_attachments(staged, path.parent, path.stem)
@@ -557,6 +576,7 @@ class SessionMetadataProjection:
         )
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
+        _title_stored(key, fields)
 
     def update_metadata_if(
         self,
@@ -634,6 +654,7 @@ class SessionMetadataProjection:
                 after_commit_under_lock()
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
+        _title_stored(key, fields)
         return True
 
     def _update_metadata_locked(self, key: str, fields: dict, *, durable: bool = False) -> bool:
@@ -892,4 +913,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _iter_splitlines,
         drop_persisted_tail_prefix,
     )
-    from kiro_crew.history_projection_reads import TranscriptReadProjection  # noqa: F401
+    from kiro_crew.history_projection_reads import (  # noqa: F401
+        _SEGMENT_FILE_CHANGES_MAX_BYTES,
+        TranscriptReadProjection,
+        _archived_file_change_rows,
+        _ArchivedFileChangeScan,
+        _file_change_row,
+        _retained_bytes,
+        _segment_file_changes,
+    )

@@ -27,6 +27,7 @@ import stat
 import sys as _sys
 import threading
 from collections import OrderedDict
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Iterable, Iterator, Literal, NamedTuple
@@ -327,6 +328,25 @@ _DOLLAR_SKILL_PATTERN = re.compile(r"(?<![\w$])\$([a-z0-9][a-z0-9/_-]*)")
 _MAX_DOLLAR_SKILLS = 5
 
 
+def prune_pending_by_ttl(loader: SkillsLoader) -> int:
+    """Prune *loader*'s pending queue by ``skills.pending_ttl_days``, read from config here.
+
+    Returns the count pruned. Removes nothing while the load stands in for a ``config.json``
+    or ``config.local.json`` that did not read or parse
+    (:func:`kiro_crew.config.unparsed.read_as_defaults`): the owner may keep candidates
+    longer than the TTL such a load holds, so none leaves by age on it; the next call
+    on an unmarked load prunes by the configured TTL as before.
+    """
+    # Deferred so importing this module does not load ``kiro_crew.config.unparsed``.
+    from kiro_crew.config.unparsed import read_as_defaults
+
+    cfg = KiroCrewConfig.load()
+    if read_as_defaults(cfg):
+        logger.info("pending skills: a config file does not read or parse, pruning nothing")
+        return 0
+    return loader.prune_pending(cfg.skills.pending_ttl_days)
+
+
 class SkillContextCapacityError(ValueError):
     """Required instructions cannot fit; never silently cut a required skill."""
 
@@ -464,11 +484,18 @@ class SkillsLoader:
         #: ``(deadline, apps root as spelled, (resolved apps root, resolved builtins
         #: root))``; see ``skill_runtime.catalog._owner_roots``.
         self._owner_roots_cache: tuple[float, str, tuple[Path, Path]] | None = None
-        #: ``id(catalog list) -> (that list, (disabled apps, released apps), visible
-        #: rows)``; see ``skill_runtime.catalog._iter_visible``.
+        #: ``id(catalog list) -> (that list, (disabled apps, released apps), all
+        #: first-per-key rows, visible rows, all first-row ``SKILL.md`` identities)``;
+        #: see ``skill_runtime.catalog._iter_visible``.
         self._visible_memo: dict[
             int,
-            tuple[list[tuple[str, Path, str | None]], tuple[frozenset[str], frozenset[str]], list],
+            tuple[
+                list[tuple[str, Path, str | None]],
+                tuple[frozenset[str], frozenset[str]],
+                list[tuple[str, Path, str | None]],
+                list[tuple[str, Path, str | None]],
+                tuple[tuple[int, int, int] | tuple[()] | None, ...],
+            ],
         ] = {}
         #: ``id(catalog list) -> what skill scoping keeps for it``; see
         #: ``skill_runtime.scoped_memo``.
@@ -507,6 +534,10 @@ class SkillsLoader:
             _discovery._read_edition_paths(self._extra_paths) or []
         )
         self._extra_paths.extend(self._edition_extra_paths)
+        # The edition roots an installed agent owns, read on first use and at each
+        # edition refresh (``skills_discovery._agent_owned_keys``).
+        self._agent_owned_roots: list[Path] | None = None
+        self._agent_owned_keys_memo: tuple[object, list[Path], set[str]] | None = None
 
         # Persistent usage ledger for hotness-ranked lazy skill injection.
         # Co-located with the skills root's parent (the KiroCrew home) so it
@@ -589,6 +620,8 @@ class SkillsLoader:
     _screen_extra_paths = staticmethod(_discovery._screen_extra_paths)
     _adopt_extra_paths = _discovery._adopt_extra_paths
     _refresh_edition_paths = _discovery._refresh_edition_paths
+    _agent_owned_keys = _discovery._agent_owned_keys
+    _agent_owned_path = _discovery._agent_owned_path
     # ── Skill body reads: ``kiro_crew.skills_body_reads`` ──
     _trusted_project_key = _body_reads._trusted_project_key
     _audit_project_skill_enforcement = _body_reads._audit_project_skill_enforcement
@@ -1319,6 +1352,7 @@ class SkillsLoader:
         discovery_only: bool = False,
         required_parts_out: list[str] | None = None,
         index_counts_out: dict[str, int] | None = None,
+        unlisted: Collection[str] = (),
     ) -> str:
         """Build a bounded directory over the agent's resolved available set.
 
@@ -1336,6 +1370,7 @@ class SkillsLoader:
             discovery_only=discovery_only,
             required_parts_out=required_parts_out,
             index_counts_out=index_counts_out,
+            unlisted=unlisted,
         )
 
     def _legacy_context(

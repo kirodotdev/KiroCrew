@@ -2545,6 +2545,15 @@ access ... is turned off for this account" with Check again for
 that lands on a 401 or 403 after its renewal stopped with no notice up mints
 again, as choosing its row does; a refused mint for a page still on the relay's
 error page shows the unavailable notice (`electron/relay-crew-open.js`).
+While the unavailable notice is up, the window runs Check again by itself every
+30 s (`AUTO_CHECK_S`), or after a throttled check's longer `retryAfter`, so a
+host that was only restarting reconnects with no click. That reconnect reloads
+the window where it is and never focuses it, unless the person chose the Crew,
+Reload or Check again while it was in flight. The new renewal starts with the window's last reported
+visibility, so a hidden one still parks. The other notices wait for the person.
+A refused automatic check leaves the notice on screen as it is, keyboard focus
+included. One that finds the account changed (`SIGN_IN_CHANGED`) closes the
+relay Crews opened under the old sign-in, never one opened under the new one.
 
 ### A relay Crew tab's top bar (desktop app)
 

@@ -14,6 +14,7 @@ import Glass from '../Glass'
 import ErrorNotice from '../ErrorNotice'
 import MarkdownRenderer from '../MarkdownRenderer'
 import MessageErrorBoundary from '../MessageErrorBoundary'
+import SkillDraftingStatus from '../SkillDraftingStatus'
 import StatusNotice from '../StatusNotice'
 import type { Notification } from '../../types'
 import {
@@ -591,12 +592,15 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
               alerted about. Lives in the controls card so it reads as part
               of the inbox's own settings, not as a notification row. */}
           <NotificationPermissionHint hasNotes={items.length > 0} />
+          {/* No hand-off: the bell floats over a page that may hold an unsaved draft, such as a skill edit. */}
+          <SkillDraftingStatus reportsFailure className="px-1 pb-1.5" />
           {footer}
         </Glass>
       ) : (
         <>
           {mutedRow}
           {searchRow}
+          <SkillDraftingStatus reportsFailure askAgent className="mb-2" />
         </>
       )}
 

@@ -106,7 +106,7 @@ _LOADER_MEMBERS = {
         _ALLOWED_CANDIDATE_TOP
     """,
     "method": """
-        __init__ _adopt_extra_paths _adopt_snapshot
+        __init__ _adopt_extra_paths _adopt_snapshot _agent_owned_keys _agent_owned_path
         _append_project_skill_bodies _archive_root _audit_project_skill_enforcement
         _auto_activity _auto_created_ts _auto_slug_available _auto_slug_claim_lock
         _body_hits _body_matches _cached_frontmatter _candidate_layout_findings_at
@@ -159,6 +159,8 @@ _LOADER_SIGNATURES = {
     "__init__": "(self, skills_path: 'Path | None' = None, install_builtins: 'bool' = True, config: 'KiroCrewConfig | None' = None)",
     "_adopt_snapshot": "(self, project_key: 'str', snapshot: '_StoredCatalog', *, generation: 'int') -> 'list[tuple[str, Path, str | None]] | None'",
     "_adopt_extra_paths": "(self, resolved_paths: 'list[Path]') -> 'None'",
+    "_agent_owned_keys": "(self, project_dir: 'str | Path | None' = None) -> 'set[str]'",
+    "_agent_owned_path": "(self, path: 'str | Path') -> 'bool'",
     "_append_project_skill_bodies": "(self, parts: 'list[str]', project_skills: 'list[dict]', project_dir: 'str | Path | None', budget: 'int | None', pinned: 'set[str] | None' = None) -> '_delivery.SkippedProjectSkills'",
     "_archive_root": "(self) -> 'Path'",
     "_audit_project_skill_enforcement": "(self, project_dir: 'str | Path', key: 'str | None', allowed: 'bool') -> 'None'",
@@ -259,7 +261,7 @@ _LOADER_SIGNATURES = {
     "find_similar": "(self, description: 'str', threshold: 'float' = 0.85, *, exclude: 'str' = '') -> 'str | None'",
     "get_always_skills": "(self, project_dir: 'str | Path | None' = None) -> 'list[str]'",
     "get_auto_skill_version": "(self, name: 'str') -> 'int'",
-    "get_context": "(self, budget: 'int | None' = None, only: 'list[str] | None' = None, project_dir: 'str | Path | None' = None, project_body_budget: 'int | None' = None, *, discovery_only: 'bool' = False, required_parts_out: 'list[str] | None' = None, index_counts_out: 'dict[str, int] | None' = None) -> 'str'",
+    "get_context": "(self, budget: 'int | None' = None, only: 'list[str] | None' = None, project_dir: 'str | Path | None' = None, project_body_budget: 'int | None' = None, *, discovery_only: 'bool' = False, required_parts_out: 'list[str] | None' = None, index_counts_out: 'dict[str, int] | None' = None, unlisted: 'Collection[str]' = ()) -> 'str'",
     "get_pending_skill": "(self, slug: 'str') -> 'dict | None'",
     "get_triggered_skills": "(self, text: 'str', project_dir: 'str | Path | None' = None, *, select: 'Callable[[], list[str] | None] | None' = None, unusable: 'Collection[str]' = (), only: 'Collection[str] | None' = None) -> 'list[str]'",
     "has_dollar_candidate": "(text: 'str') -> 'bool'",
@@ -1240,16 +1242,20 @@ class TestSeamsReachTheRuntime:
         assert loader._exact_read_while_building("alpha", ["nothing-matches"], None, 4096) is None
         assert calls[-1] == "_matches_any"
 
-    def test_the_ownership_check_anchors_at_the_package_root(self, make_loader) -> None:
+    def test_the_ownership_check_anchors_at_the_package_root(
+        self, make_loader, tmp_path, monkeypatch
+    ) -> None:
         """A builtin app's skill resolves inside ``kiro_crew/apps/builtins``, and its
         owner is the manifest name of that package directory."""
-        builtins_root = FACADE_PATH.parent / "apps" / "builtins"
-        manifest = next(
-            p for p in sorted(builtins_root.glob("*/app.json")) if (p.parent / "skills").is_dir()
-        )
-        skill = next(p for p in sorted((manifest.parent / "skills").rglob("SKILL.md")))
-        name = json.loads(manifest.read_text(encoding="utf-8"))["name"]
-        assert make_loader()._owning_app(skill.parent.name, skill) == name
+        assert sk._INSTALLED_PACKAGE_DIR == FACADE_PATH.parent
+        # No built-in app ships a skill, so the package tree is a stand-in.
+        app = tmp_path / "package" / "apps" / "builtins" / "demo_pkg"
+        skill = app / "skills" / "demo" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: demo\ndescription: d\n---\n", encoding="utf-8")
+        (app / "app.json").write_text('{"name": "demo-pkg"}', encoding="utf-8")
+        monkeypatch.setattr(sk, "_INSTALLED_PACKAGE_DIR", tmp_path / "package")
+        assert make_loader()._owning_app("demo", skill) == "demo-pkg"
 
 
 # ── Characterization of the loader's delta contracts ──────────────────────────

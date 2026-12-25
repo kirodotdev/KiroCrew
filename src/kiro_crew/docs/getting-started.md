@@ -87,7 +87,7 @@ AppArmor profile the agent sandbox needs on hosts that restrict user namespaces.
 
 ```bash
 umask 022                       # see the umask note above
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install -e ".[voice]"       # [voice] adds the optional speech-to-text extras

@@ -21,6 +21,7 @@ import logging
 import secrets
 import sys as _sys
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
@@ -784,6 +785,8 @@ async def api_hooks_agent_status(request: web.Request) -> web.Response:
 # The spelling is pinned against the source of truth by the regression tests,
 # which compare it to the real event object's kind.
 _EVENT_PERMISSION_REQUEST_KIND = "permission_request"
+#: The agent-switch event kind, spelled locally for the same reason.
+_EVENT_AGENT_SWITCHED_KIND = "agent_switched"
 
 #: What the MODEL is told when the webhook turn refuses a tool call, keyed by
 #: the SEL ``error`` code the deny branch records: (deny cause, reason). A
@@ -915,6 +918,7 @@ async def _run_hook_inner(
     from kiro_crew.messaging.driver import strip_steering_markers
     from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK  # noqa: F811
     from kiro_crew.session_directive import strip_quoted_markers
+    from kiro_crew.tool_grant_launch_audit import follow_agent_switch, session_served_agent
 
     execution: ExecutionContext = (
         execution_context
@@ -1011,12 +1015,16 @@ async def _run_hook_inner(
     # context build so prompt assembly is not charged to the turn.
     _turn_t0 = time.monotonic()
     spec_gate = SessionSpecGate(client, session_key)
+    # The agent a bound grant is checked against; this session's own switch moves it.
+    served = SimpleNamespace(served_agent=session_served_agent(client))
     # A turn on a live session it adopted, which already holds an earlier turn,
     # can open with the alternation placeholder (``drop_echo``).
     async for event in drop_echo(client.stream(full_message)):
         result_text = refusal.fold(event, result_text)
         if event.kind == EVENT_TEXT_CHUNK:
             result_text += event.text
+        elif event.kind == _EVENT_AGENT_SWITCHED_KIND:
+            follow_agent_switch(served, client, event)
         elif event.kind == _EVENT_PERMISSION_REQUEST_KIND:
             # Webhook turns are headless and their payload is untrusted
             # external input, so the default is DENY. An unanswered request
@@ -1044,6 +1052,9 @@ async def _run_hook_inner(
                         on_queue_timeout=hook_gate_busy,
                         session_key=session_key,
                         agent=agent or "",
+                        # The agent that serves the session, so a bound grant's
+                        # launch is checked.
+                        served_agent=served.served_agent,
                         **hook_gate_kwargs(event),
                     )
                 except Exception:

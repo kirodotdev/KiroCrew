@@ -7,6 +7,7 @@ Split from ``test_lesson_contradiction.py`` (file line cap); same helper under t
 from __future__ import annotations
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -142,20 +143,37 @@ async def test_a_verdict_that_names_no_shared_situation_keeps_the_lesson(reply):
 
 
 @pytest.mark.parametrize(
-    ("show_in_chat", "turn_running"),
-    [(True, False), (False, False), (True, True)],
-    ids=["shown", "not-shown", "after-the-running-turn"],
+    ("setting", "show_in_chat", "turn_running"),
+    [
+        (True, True, False),
+        (True, False, False),
+        (True, True, True),
+        (None, True, False),
+        (False, True, False),
+    ],
+    ids=["shown", "not-shown", "after-the-running-turn", "off-by-default", "turned-off"],
 )
 async def test_a_sweep_removal_is_shown_in_the_chat_that_saved_the_rule(
-    tmp_path, show_in_chat, turn_running
+    tmp_path, setting, show_in_chat, turn_running
 ):
     """No later lesson call is needed: the saving chat gets a row when the delete lands.
 
-    While the chat runs a turn the row waits for that turn to end: under the turn's open
-    rows it would strand them (``_flush_segment``).
+    Only with ``memory.show_lesson_sweep_notice`` on (off by default); the agent's own
+    notice for its next ``learn_add`` / ``learn_list`` is kept either way. While the chat
+    runs a turn the row waits for that turn to end: under the turn's open rows it would
+    strand them (``_flush_segment``).
     """
-    from kiro_crew.dashboard.handlers.cron import _resolve_and_supersede
+    from kiro_crew.config.loader import config_dir
+    from kiro_crew.dashboard.handlers.cron import (
+        _resolve_and_supersede,
+        _take_contradiction_notices,
+    )
     from kiro_crew.testing.synthetic_credentials import github_classic
+
+    if setting is not None:
+        (config_dir() / "config.json").write_text(
+            json.dumps({"memory": {"show_lesson_sweep_notice": setting}}), encoding="utf-8"
+        )
 
     token = github_classic(seed=55636)
     removed = f"Always indent with tabs {token}"
@@ -200,7 +218,12 @@ async def test_a_sweep_removal_is_shown_in_the_chat_that_saved_the_rule(
                 (after_turn,) = state._background_tasks
                 await after_turn
         assert await asyncio.to_thread(vs.get_semantic, "lesson.old") is None
-        if not show_in_chat:
+        request = MagicMock(app={"state": state})
+        request.get = {"internal_auth": True}.get
+        assert _take_contradiction_notices(request, "dashboard:chat-1") == {
+            "swept": [{"removed": removed, "cause": cause}]
+        }
+        if not (show_in_chat and setting):
             assert rows == []
             return
         state.get_slot.assert_called_with("dashboard:chat-1")

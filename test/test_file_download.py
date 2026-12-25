@@ -9,6 +9,7 @@ and that the owner's file is served as-is, with no content scan.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import mimetypes
@@ -26,6 +27,7 @@ from dashboard_owner_helpers import NoConfiguredOwner, as_owner
 
 from conftest import requires_symlinks
 from kiro_crew.dashboard.handlers import api_file_download
+from kiro_crew.testing.wait import finished
 
 
 def _make_app() -> web.Application:
@@ -340,6 +342,40 @@ async def test_a_large_file_streams_whole_with_no_confirmation(
     wide.assert_not_called()
     redact.assert_not_called()
     assert "unscanned_large_file" in _sel_errors(mock_sel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [100, 2048], ids=["in-memory", "streamed"])
+async def test_head_sends_headers_without_a_body(tmp_path, mock_sel, small_threshold, size):
+    """HEAD answers with the GET headers and no body bytes, on both download paths.
+
+    aiohttp drops a HEAD body only for ``web.Response``; a large download streams,
+    so any body it writes reaches the socket and a keep-alive client reads it as
+    the start of its next response. Two requests on one raw connection show it.
+    """
+    f = tmp_path / "notes.bin"
+    raw = bytes(random.Random(7).randrange(256) for _ in range(size))
+    f.write_bytes(raw)
+    q = urllib.parse.quote(str(f), safe="")
+    requests = (
+        f"HEAD /api/file-download?path={q} HTTP/1.1\r\nHost: t\r\n\r\n"
+        f"GET /api/file-download?path={q} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"
+    ).encode()
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            reader, writer = await asyncio.open_connection(client.host, client.port)
+            try:
+                writer.write(requests)
+                await writer.drain()
+                wire = await finished(reader.read(-1), "the HEAD then GET exchange")
+            finally:
+                writer.close()
+    head_headers, sep, rest = wire.partition(b"\r\n\r\n")
+    assert sep, wire
+    assert head_headers.startswith(b"HTTP/1.1 200 ")
+    assert f"Content-Length: {size}".encode() in head_headers
+    assert rest.startswith(b"HTTP/1.1 200 "), rest[:16]
+    assert rest.endswith(raw)
 
 
 @pytest.mark.asyncio

@@ -295,6 +295,7 @@ async def _call_llm_for_lesson(
         from kiro_crew.context import inherit_session_memory
 
         await inherit_session_memory(self._ctx, runtime_key, session_key)
+    client = None
     try:
         if runtime_key:
             client, _is_new, _resumed = await self._sessions.open_task_session(
@@ -329,8 +330,11 @@ async def _call_llm_for_lesson(
         logger.debug("LLM lesson extraction call failed", exc_info=True)
         return None
     finally:
-        self._sessions.release(session_key)
+        # Without a client the claim never returned: the permit on the shared session is
+        # the running turn's, and a recycle would wait for that turn to end.
+        if client is not None:
+            self._sessions.release(session_key)
         if runtime_key:
             await self._sessions.reset(session_key)
-        else:
+        elif client is not None:
             await self._sessions.recycle_background()

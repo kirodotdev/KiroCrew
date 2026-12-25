@@ -185,7 +185,7 @@ async def test_a_session_the_crash_left_unopened_opens_with_its_prompt_and_note(
 async def test_a_recovered_card_row_keeps_its_card_marker(tmp_path, dash_state):
     """A crash after a Dashboard card's prompt was admitted but before its row was
     saved: the recovered user row carries CARD_ORIGIN_META_KEY (it rides the accepted
-    payload), so latest_user_row_is_card stays true and a later Continue is untrusted.
+    payload), so request_marks still finds a card and a later Continue is untrusted.
     Without the marker on the payload/row it would run as a trusted owner turn.
     """
     from chat_test_helpers import _make_state
