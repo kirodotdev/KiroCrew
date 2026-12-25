@@ -1,5 +1,7 @@
 /** Clean up sessions: the archive window, its dry-run preview and the archive
  *  write (`useSessionCleanup`), and the header menu's panel that drives them. */
+import { offlineProps } from '../../utils/offline'
+import { readsOffline } from '../../lib/offlineReading'
 import { useState } from 'react'
 import { BrushCleaning, ChevronRight } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -46,6 +48,9 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
   const cleanupPreview = cleanupPreviewData?.keys ?? null
   const activeIsStale = cleanupPreviewData?.active_is_stale ?? false
   const cleanupMutation = useMutation({
+    // Sent now or failed now: an archive pressed offline must not pause and
+    // run on reconnect.
+    networkMode: 'always',
     mutationFn: () => api.cleanupSessions(cleanupDays, activeSlot || ''),
     onSuccess: (res) => {
       if (res.keys?.length) {
@@ -66,6 +71,8 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
 
 /** The cleanup panel. */
 export function renderSessionCleanupPanel(shell: SidebarScope): React.ReactNode {
+  // A panel left open as the pane went offline: Archive is held, Cancel stays.
+  const heldOffline = readsOffline() && !shell.connected && !shell.gatewayConnecting
   const { localSlots, queryClient, setCleanupOpen } = shell
   const { activeIsStale, cleanupDays, cleanupError, cleanupExpanded, cleanupMutation, cleanupPreview,
     cleanupPreviewError, cleanupPreviewLoading, setCleanupDays, setCleanupError, setCleanupExpanded } = shell.sessionCleanup
@@ -132,7 +139,8 @@ export function renderSessionCleanupPanel(shell: SidebarScope): React.ReactNode 
             <ErrorNotice message={cleanupError} askAgent className="mb-2" testId="cleanup-error" />
             <div className="flex items-center gap-2 justify-end">
               <Btn className="text-[12px] px-3 py-1" onClick={() => setCleanupOpen(false)}>{i18nT('pages.chatSidebar.cancel')}</Btn>
-              <Btn primary className="text-[12px] px-3 py-1" disabled={archivable.length === 0 || cleanupMutation.isPending || cleanupPreviewLoading} onClick={() => {
+              <Btn primary className="text-[12px] px-3 py-1" disabled={archivable.length === 0 || cleanupMutation.isPending || cleanupPreviewLoading} {...(heldOffline ? offlineProps(false, i18nT('utils.offline.close_sessions')) : {})} onClick={() => {
+                if (heldOffline) return
                 setCleanupError('')
                 cleanupMutation.mutate()
               }}>{cleanupMutation.isPending ? i18nT('pages.chatSidebar.archiving') : i18nT('pages.chatSidebar.archive_session', { count: archivable.length })}</Btn>
