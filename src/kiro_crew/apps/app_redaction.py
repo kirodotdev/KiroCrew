@@ -311,6 +311,8 @@ _NOT_CARRIED = {
     "completed": "the AWS CLI hardening steps already done, a tuple: a copy would hold None",
     "aside": "a checkout path the app registry keeps: args names the failure",
     "kirocrew_spawn_blocked_binary": "a mark the session code turns into AcpSpawnBlocked.binary",
+    "commits": "the host's missing bases, a tuple the pods code reads before it retries",
+    "answer_lost": "a mark the pods code reads: the host may have acted, args names the failure",
 }
 
 

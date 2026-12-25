@@ -68,6 +68,7 @@ _READ_STAGE_DEPARTURES = {
     # (``config/sections_app_hosts.fail_closed_app_hosts``).
     ("app_hosts", "max_live_per_app"): 0,
     ("app_hosts", "lifetime_hours"): 1,
+    ("app_hosts", "max_attached_per_app"): 0,
     ("app_hosts", "sizes"): [],
     # Resolved by the loader's own degradation rule before the enum check runs.
     ("stt", "provider"): "off",

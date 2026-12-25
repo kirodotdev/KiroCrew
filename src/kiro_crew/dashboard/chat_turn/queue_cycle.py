@@ -964,6 +964,7 @@ async def _end_turn_tail(
         slot._turn_channel_narrowed = False
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        slot._turn_steered = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
         slot._turn_row = None

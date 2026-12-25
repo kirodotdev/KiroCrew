@@ -919,6 +919,26 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   place of **Retry** and opens the page that downloads it. You can also just type.
   With Computer Use or **Streaming** off, the microphone records one request at a
   time.
+- **Live conversation.** Kiro Crew ships no service for this, so you see the row only
+  when your edition adds one. Such a service both listens and speaks in the hands-free
+  session. Under **Live conversation** on the Computer Use page, press **Use** with its
+  name to turn it on; a check mark and "is on" beside its name say that it is. It hears you
+  from the moment you start a voice conversation with Ask Kiro Crew until you press **Stop
+  listening** or listening ends in another way above, also during replies, and other people
+  near the microphone too. It speaks the replies, in place of the voice in Settings > Voice.
+  The sentence under that is the service's own: where the sound goes and what it keeps,
+  with **Learn more** to its page when it has one.
+  With **Speak replies** off, it only listens, and you read the replies. The service reads plain
+  sentences; one with an amount, a time, a path or brackets, for example, is read by the
+  voice in Settings > Voice. If the service fails or stops, the listening ends, your words stay
+  in the field, and the panel says so; start listening again, and the speech-to-text in
+  Settings > Voice listens until you change the service or load the page again. With
+  Computer Use or voice input turned off, the listening ends too. **Turn
+  off** ends it at once, also in a session, and **Use** of another service switches. A change
+  that a policy or an edited file makes ends it within about 2 seconds, or up to about 7 while
+  your disk does not answer. A
+  service that is gone shows as **Not available** and hears nothing; it turns back on if it
+  returns. **Turn off** takes it off the list.
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the

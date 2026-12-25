@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import time
@@ -886,7 +887,7 @@ def mark_permission_resolved(self: _ChatSlot, approval_id: str, decision: str = 
 def enqueue_or_run_prompt(
     self: _ChatSlot,
     prompt: str,
-    run_chat_coro: Callable[[DashboardState, _ChatSlot, str], Coroutine[Any, Any, None]],
+    run_chat_coro: Callable[..., Coroutine[Any, Any, None]],
     state: DashboardState,
     *,
     extra_meta: dict[str, Any] | None = None,
@@ -913,14 +914,15 @@ def enqueue_or_run_prompt(
     reported back to it. Ignored on the run arm: a prompt that starts its turn
     immediately has no queue entry and no later drain to tell anything to. The two
     exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
-    user row carries it on either arm, so a regenerate or continue of that row stays
+    row carries it on either arm, so a regenerate or continue of that row stays
     an untrusted turn; and the delivery id
     (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
-    *author* is the server-derived author of a relay row. It reaches the queued
-    entry for the drain and the direct user row, so busy state does not change
+    *author* is the server-derived author of a relay row, or who started the turn a
+    late approval is passed on for. It reaches the queued
+    entry for the drain and the direct row, so busy state does not change
     attribution.
 
     *gateway_prompt_kind* (a key of ``GATEWAY_PROMPT_INJECT_KINDS``: a
@@ -928,7 +930,7 @@ def enqueue_or_run_prompt(
     own words: queued under that kind, or appended directly as the ``inject``
     row that kind drains to, so neither arm draws it as the person's bubble.
     The caller hands a *run_chat_coro* that runs it as a synthetic payload
-    with ``_text_injected``; the queued entry carries ``TEXT_INJECTED_META_KEY``.
+    with ``_text_injected`` and takes the row as ``_current_message``; the queued entry carries ``TEXT_INJECTED_META_KEY``.
 
     *at_head* queues the entry at the HEAD instead of the tail, for a held
     peer steer its turn outlived: steers outrank queued messages, as the
@@ -1006,22 +1008,32 @@ def enqueue_or_run_prompt(
         # transcript rewrites.
         start_queue_persist(state, self)
         return False
+    # Function-local, as this function's other dashboard imports are.
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+
+    from_card = (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True
     if gateway_prompt_kind:
-        self.append(
+        # Named to the turn, as the drain names its row: a person's can land below it
+        # before the turn starts.
+        row = self.append(
             "inject",
             prompt,
             "msg msg-inject",
-            meta={"injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind]},
+            meta={
+                "injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind],
+                **({CARD_ORIGIN_META_KEY: True} if from_card else {}),
+                **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
+            },
         )
+        run_chat_coro = functools.partial(run_chat_coro, _current_message=row)
     else:
         # The run arm has no queue entry, so the relay facts are applied directly
         # to the user row it appends (``extra_meta`` is queue-only).
         row_meta: dict[str, Any] = {}
         # Function-local, as this function's other dashboard imports are.
-        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
         from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 
-        if (extra_meta or {}).get(CARD_ORIGIN_META_KEY) is True:
+        if from_card:
             row_meta[CARD_ORIGIN_META_KEY] = True
         if delivery_id := (extra_meta or {}).get(DELIVERY_ID_META_KEY):
             row_meta[DELIVERY_ID_META_KEY] = delivery_id

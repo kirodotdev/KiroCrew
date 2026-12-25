@@ -458,6 +458,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
     "browser-harness-ipc",
+    # The attach lane's ssh control sockets: a connect is a shell on the attached
+    # machine, so only the gateway's ssh children may; also sandbox-masked.
+    "ssh-attach",
     # Kiro's Chromium profile. Cookies from a takeover login live here, and the
     # agent must never read them as a file; also sandbox-masked.
     "browser-profile",
@@ -733,6 +736,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # agent that could write it would consent to its own egress. The owner's
     # ``PUT /api/memory/provider`` is the only writer and opens the path directly.
     "memory_provider_consent.json",
+    # The duplex voice provider the owner picked: it names who hears the microphone.
+    "duplex_voice_choice.json",
     # The owner's Shared Crew preview switch. The record is what AUTHORIZES the
     # Crew to open to other people on the next start, so an agent that could
     # write it would share the owner's machine on the owner's behalf. The

@@ -798,6 +798,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
         "desktop_agent.addressed", UNSTABLE
     ),
+    # The duplex voice socket, and the provider the owner picks for it.
+    ("GET", "/api/computer-use/desktop-agent/voice"): RouteAccess("desktop_agent.voice", UNSTABLE),
+    ("GET", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
+        "desktop_agent.voice_provider.read", UNSTABLE
+    ),
+    ("PUT", "/api/computer-use/desktop-agent/voice-provider"): RouteAccess(
+        "desktop_agent.voice_provider", UNSTABLE
+    ),
     ("POST", "/api/computer-use/desktop-agent/opened"): RouteAccess(
         "desktop_agent.opened", UNSTABLE
     ),
@@ -949,6 +957,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("DELETE", "/api/gateway/live-target/removal-lease"): RouteAccess(
         "gateway.live_target.removal_lease.release", UNSTABLE
     ),
+    # The machine owner's own session alone (dashboard/handlers_hosts_attach.py): the
+    # shared owner gate with these paths among teammate_access's owner-only routes, then
+    # the host owner; an app token, a teammate and an internal caller are refused. An
+    # app's page reaches them through =/api/hosts/attached, /api/hosts/attached/*/check
+    # and /api/hosts/attached/*/detach. Attach records a machine for an app and runs one
+    # preflight over ssh; detach stops this product's pods there and forgets it.
+    ("POST", "/api/hosts/attached"): RouteAccess("hosts.attached.attach", UNSTABLE),
+    ("GET", "/api/hosts/attached"): RouteAccess("hosts.attached.read", UNSTABLE),
+    ("POST", "/api/hosts/attached/{job_id}/check"): RouteAccess("hosts.attached.check", UNSTABLE),
+    ("POST", "/api/hosts/attached/{job_id}/detach"): RouteAccess("hosts.attached.detach", UNSTABLE),
     # Owner dashboard only, and only for the caller's own live tab; an internal
     # (agent) or app caller is refused (dashboard/handlers/guide_link.py).
     ("POST", "/api/guide/open"): RouteAccess("guide.open", UNSTABLE),

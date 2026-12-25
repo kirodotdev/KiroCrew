@@ -356,3 +356,38 @@ async def test_a_teammate_ec2_collision_with_an_ec2_launch_still_names_it(tmp_pa
     assert (resp.status, _body(resp)["code"]) == (409, "launch_already_running")
     assert _body(resp)["job"]["id"] == running.id
     assert _body(resp)["job"]["signin"]["code"] == "LANE-CODE"
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_cannot_read_an_attached_host_through_the_launch_routes(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.cloud.attach_engine import ATTACH_PROVISIONER_ID
+    from kiro_crew.shared_crew import owner
+    from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+
+    monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+    monkeypatch.setattr(owner, "_owner_subject", OWNER)
+    state = _state(tmp_path)
+    state.owner_id = OWNER
+    job = state.cloud_launch_store.create(
+        profile="me@box.example", region="", size_key="", provider_id=ATTACH_PROVISIONER_ID
+    )
+    job.attach = {"remote_user": "me", "hostname": "box.example", "app": "demo"}
+    state.cloud_launch_store.save(job)
+
+    def get(who):
+        path = f"/api/cloud/launch/{job.id}"
+        return hc.api_cloud_launch_get(
+            _as(who, "GET", path, state=state, match_info={"id": job.id})
+        )
+
+    req = _as("ssm", "GET", f"/api/cloud/launch/{job.id}", state=state, match_info={"id": job.id})
+    assert teammate_passes_owner_gate(req)
+    resp = await get("ssm")
+    assert (resp.status, _body(resp)["code"]) == (403, "owner_only")
+    assert "attach" not in _body(resp)
+
+    resp = await get("owner")
+    assert resp.status == 200
+    assert _body(resp)["attach"]["remote_user"] == "me"

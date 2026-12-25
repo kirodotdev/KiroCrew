@@ -45,6 +45,7 @@ kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
 kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
 kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal under systemd, log files on macOS, Windows and detached pods); the text form exits 1 when journalctl fails
 kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH (and PATH is gone)
+# restart, logs, api, token and url take --expect-checkout PATH too: they act only if the pin is PATH, judged and done under the pod's lock
 ```
 
 `<wt>` is a friendly worktree name. It is resolved to a checkout **git-natively**:

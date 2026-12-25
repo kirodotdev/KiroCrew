@@ -9,6 +9,7 @@ import type { TranscriptParts } from '../lib/dictationText'
 import { i18nT } from '../i18n/t'
 import { MAX_TIMER_DELAY_MS } from '../utils/timerDelay'
 import { withBase } from '@/lib/basePath'
+import { captureStopped, voiceSessionSocket } from '../lib/duplexVoice'
 import { dispatchMcNotification, DICTATION_STOPPED_KIND } from './notificationEvent'
 
 /**
@@ -306,6 +307,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     onLevelRef.current?.(0)
     setRecording(false)
     const ws = wsRef.current
+    captureStopped(ws)
     if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) || !flushCaptureRef.current) { cleanup(); return }
     setDraining(true)
     // Keep the port until its final short frame arrives; its acknowledgment
@@ -366,7 +368,9 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const query = opts?.endpoint === 'vad' ? '?endpoint=vad' : ''
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/ws/stt${query}`)
+    const url = `${proto}//${window.location.host}/api/ws/stt${query}`
+    // A hands-free session may run over the duplex provider the owner picked.
+    const ws = opts?.endpoint === 'vad' ? voiceSessionSocket(url) : new WebSocket(url)
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
     /** The asker gave the start up during a later wait: what it built goes as

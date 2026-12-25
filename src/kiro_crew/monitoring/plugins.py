@@ -16,10 +16,17 @@ nothing new. That is also why its objectives are limited to
 
 Three things a registration deliberately does NOT grant:
 
-* **No owner credentials from a channel.** A channel-created monitor on a
-  contributed kind probes without the owner's credentials, the fail-closed
-  posture every non-GitHub/GitLab built-in has. A dashboard-created monitor gets
-  them through the same recorded authorization the built-ins use.
+* **No owner credentials from a channel, by default.** A channel-created
+  monitor on a contributed kind probes without the owner's credentials, the
+  fail-closed posture every non-GitHub/GitLab built-in has. A dashboard-created
+  monitor gets them through the same recorded authorization the built-ins use.
+  A registration may set ``channel_owner_credentials=True`` to take the
+  GitHub/GitLab posture instead, and only when its provider reads with the
+  owner's own local sign-in (the same identity the owner's own CLI uses), never
+  a token or service identity the gateway holds for someone else. Such a kind's
+  ``parse_target`` must pin its own host, as the GitHub and GitLab parsers do:
+  that pin is what keeps a chat-armed watch from probing an arbitrary host with
+  the owner's sign-in.
 * **No pacing from the core.** The controller's cadence floor still applies, but
   a provider that fronts a backend which cannot take that rate must pace itself
   inside :meth:`probe`; the seam has no way to know a backend's limits.
@@ -88,6 +95,13 @@ class MonitorKindPlugin:
     #: backstop: pinning the host, and refusing ports, queries and fragments,
     #: is the parser's job, since the provider probes whatever it returns.
     parse_target: Callable[[str], str]
+    #: Probe with the owner's credentials even when the monitor was armed from a
+    #: chat or channel, as GitHub and GitLab monitors do. Set it only when the
+    #: provider's reads use the owner's own local sign-in; the default keeps a
+    #: channel-created monitor fail-closed. A kind that sets it must have a
+    #: ``parse_target`` that pins its own host, as the GitHub and GitLab parsers
+    #: do, so a chat-armed watch cannot probe an arbitrary host with that sign-in.
+    channel_owner_credentials: bool = False
 
 
 _PLUGINS: dict[str, MonitorKindPlugin] = {}

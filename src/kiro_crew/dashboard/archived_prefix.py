@@ -91,7 +91,8 @@ class RequestMarks(NamedTuple):
     Read down to the prompt that opened the turn, or through all of them without one.
     """
 
-    #: A prompt or a steer in them is a Dashboard card's.
+    #: A row in them is a Dashboard card's: its prompt, a steer, or the row of a further
+    #: turn of its request (a late approval passed on).
     card: bool = False
     #: Whether the turn took no chat mode: the newest row that says so answers, else that
     #: prompt's author. ``None`` when nothing in them says.
@@ -152,10 +153,10 @@ def request_marks(
             said = outside_text._said(row)
             outside = said if outside is None else outside
             crew = said if crew is None and not user else crew
-        if not user:
-            continue
         meta = row.get("meta")
         card = card or (isinstance(meta, dict) and meta.get(CARD_ORIGIN_META_KEY) is True)
+        if not user:
+            continue
         app = app or app_row_replay_refused(slot, row)
         if app and app_seen is not None:
             app_seen.set()
@@ -305,12 +306,14 @@ def _marks_before(
     rows counts too. BLOCKING. Raises ``OSError`` when the archive breaks before the
     prompt that opened the turn is found, or when the files keep changing under the read.
     """
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
     from kiro_crew.history_archive_tail import newest_first, other_role
     from kiro_crew.history_schema import CHANNEL_ORIGIN_META_KEY
 
     user = frozenset({"user"})
-    says = tuple(f'"{name}"'.encode() for name in (OUTSIDE_TEXT_META_KEY, CHANNEL_ORIGIN_META_KEY))
+    marks_read = (OUTSIDE_TEXT_META_KEY, CHANNEL_ORIGIN_META_KEY, CARD_ORIGIN_META_KEY)
+    says = tuple(f'"{name}"'.encode() for name in marks_read)
 
     def silent(raw: bytes) -> bool:
         return other_role(raw, user) and not any(name in raw for name in says)

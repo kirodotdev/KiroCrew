@@ -251,6 +251,31 @@ def lifecycle_refusal(app_name: str) -> str:
     return PODS_LIFECYCLE.refusal(app_name)
 
 
+async def host_owner_refusal(request: Any, operation: str) -> str:
+    """Why *request* is not the machine owner's own dashboard session, or ``""``.
+
+    The pod-token rule ``ctx.pods.mint_token`` and ``ctx.hosts.pod_open`` share:
+    :data:`NO_REQUEST` without a request, :data:`APP_TOKEN` for an app's token, and
+    :data:`NOT_OWNER` for anyone but the host owner. *operation* names the owner gate's
+    own denial row.
+    """
+    if request is None or not callable(getattr(request, "get", None)):
+        return NO_REQUEST
+    if request.get("app"):
+        return APP_TOKEN
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+    # The gate every owner-only route runs, which audits its own refusal. It admits a
+    # Shared Crew teammate too, so the host owner alone is asked next.
+    try:
+        refused = await require_owner_dashboard_request(request, operation)
+        owner = refused is None and is_host_owner_dashboard_request(request)
+    except Exception:  # noqa: BLE001 - a request whose owner cannot be read is no owner's
+        owner = False
+    return "" if owner else NOT_OWNER
+
+
 def _redacted(text: str) -> str:
     """A failure's *text* through the app credential pass; its type name if that fails."""
     from kiro_crew.apps.app_redaction import redacted_for_app
@@ -687,24 +712,9 @@ class AppPodsSDK:
 
     async def _require_host_owner(self, request: Any, row: _Row) -> None:
         """Refuse unless *request* is the machine owner's own dashboard session."""
-        if request is None or not callable(getattr(request, "get", None)):
-            raise _refuse(row, NO_REQUEST)
-        if request.get("app"):
-            raise _refuse(row, APP_TOKEN)
-        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-        from kiro_crew.dashboard.handlers.source_providers import (
-            is_host_owner_dashboard_request,
-        )
-
-        # The gate every owner-only route runs, which audits its own refusal. It admits a
-        # Shared Crew teammate too, so the host owner alone is asked next.
-        try:
-            refused = await require_owner_dashboard_request(request, f"{self._app_name}.pod_token")
-            owner = refused is None and is_host_owner_dashboard_request(request)
-        except Exception:  # noqa: BLE001 - a request whose owner cannot be read is no owner's
-            owner = False
-        if not owner:
-            raise _refuse(row, NOT_OWNER)
+        code = await host_owner_refusal(request, f"{self._app_name}.pod_token")
+        if code:
+            raise _refuse(row, code)
 
     def _mint(self, pod: str, expected: str, row: _Row) -> PodSignIn:
         from kiro_crew.pod import read_json
@@ -776,4 +786,5 @@ __all__ = [
     "PodSignIn",
     "grant_refusal",
     "lifecycle_refusal",
+    "host_owner_refusal",
 ]

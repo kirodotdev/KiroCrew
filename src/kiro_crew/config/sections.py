@@ -228,10 +228,13 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
 )
 from kiro_crew.config.sections_app_hosts import (  # noqa: F401
     DEFAULT_LIFETIME_HOURS,
+    DEFAULT_MAX_ATTACHED_PER_APP,
     DEFAULT_MAX_LIVE_PER_APP,
     DEFAULT_SIZES,
     LIFETIME_HOURS_MAX,
     LIFETIME_HOURS_MIN,
+    MAX_ATTACHED_PER_APP_MAX,
+    MAX_ATTACHED_PER_APP_MIN,
     MAX_LIVE_PER_APP_MAX,
     MAX_LIVE_PER_APP_MIN,
     SIZE_KEY_MAX_CHARS,
@@ -615,6 +618,7 @@ from kiro_crew.config.sections_stt import (  # noqa: F401
     transcribe_language_options,
     transcribe_vocabulary_name,
     valid_stt_providers,
+    voice_input_on,
     warn_deferred_stt_providers,
 )
 from kiro_crew.config.sections_tailnet import (  # noqa: F401

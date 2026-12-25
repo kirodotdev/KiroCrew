@@ -19,7 +19,7 @@ from kiro_crew.apps.builtin_unavailable import record_unavailable_builtin
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
-from kiro_crew.dashboard import app_token_denials, handlers
+from kiro_crew.dashboard import app_token_denials, handlers, handlers_hosts_attach
 from kiro_crew.dashboard.handlers import agent_plugins_list
 from kiro_crew.dashboard.handlers import automations as automations_handlers
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
@@ -74,6 +74,25 @@ async def _lazy_notification_inbox(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.handlers import notification_inbox
 
     return await notification_inbox.api_notification_inbox(request)
+
+
+async def _voice_session(request: web.Request) -> web.StreamResponse:
+    """The duplex voice routes' module, too, loads with the first request."""
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_desktop_agent_voice(request)
+
+
+async def _voice_provider_get(request: web.Request) -> web.StreamResponse:
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_voice_provider_get(request)
+
+
+async def _voice_provider_put(request: web.Request) -> web.StreamResponse:
+    from kiro_crew.dashboard.handlers import desktop_agent_voice
+
+    return await desktop_agent_voice.api_voice_provider_put(request)
 
 
 def register(app: web.Application) -> None:
@@ -149,6 +168,9 @@ def register(app: web.Application) -> None:
     # (handlers/gateway_cutover.py). The cutover is the machine owner's alone; the
     # other two answer only an app token holding the route's exact entry.
     gateway_cutover_handlers.register(app)
+    # Attach a machine the owner already has for an app, list, check and detach it
+    # (dashboard/handlers_hosts_attach.py): the machine owner's own session alone.
+    handlers_hosts_attach.register(app)
     # Only expose the simulation endpoint in dev/debug environments. Both are local
     # developer switches, which an LTS build ignores (RFC D3).
     _is_dev_env = os.environ.get("KIROCREW_HOME", "").endswith("-dev")
@@ -309,6 +331,10 @@ def register(app: web.Application) -> None:
         "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
     )
     app.router.add_post("/api/computer-use/desktop-agent/opened", _desktop_agent_opened)
+    # The duplex voice session and its provider, same gate (``handlers/desktop_agent_voice.py``).
+    app.router.add_get("/api/computer-use/desktop-agent/voice", _voice_session)
+    app.router.add_get("/api/computer-use/desktop-agent/voice-provider", _voice_provider_get)
+    app.router.add_put("/api/computer-use/desktop-agent/voice-provider", _voice_provider_put)
     # System Settings' window frame for the permission guide, under the same gate
     # (``handlers/computer_use_settings_window.py``).
     app.router.add_get(

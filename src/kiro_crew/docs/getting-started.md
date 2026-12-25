@@ -158,6 +158,12 @@ running sub-agents of an idle Kiro chat are cancelled, even ones that ran on you
 sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
 
+On a host with no dashboard, `kirocrew kas login --api-key-stdin` saves a key the
+same way: it reads one line from standard input (`< keyfile`, or a pipe) and, on a
+terminal, asks for the key without showing it. A remote crew you launch can sign
+in with the key you saved on this computer, with no device code: the launch hands
+it to the new machine sealed, so AWS never stores it.
+
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the
 Kiro Agent that uses Kiro Crew's sign-in uses that account. **Switch account**

@@ -181,7 +181,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // to the orb. A grant the person must turn on keeps it open with its card,
   // as when Open System Settings takes the keys, and so does a reply being
   // read, whose stop is on it.
-  const foldable = !panel.text && !listening && !panel.speaking && !alert && !unavailable && !panel.micBlocked && !panel.voiceOff && !grantsShow
+  const foldable = !panel.text && !listening && !panel.speaking && !alert && !panel.liveVoiceStopped && !unavailable && !panel.micBlocked && !panel.voiceOff && !grantsShow
 
   const view = useIslandView({
     live,
@@ -193,7 +193,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     request: feed.request ?? '',
     reason: state?.run.reason ?? '',
     failure,
-    alert,
+    alert: alert || panel.liveVoiceStopped,
     cardUp,
     cardFace: Boolean(cardFace),
     summons: panel.summons,
@@ -362,6 +362,9 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         <ErrorNotice variant="inline" message={panel.chatFailure} testId="desktop-agent-chat-error" />
         <ErrorNotice variant="inline" message={panel.voiceError} testId="desktop-agent-voice-error" />
         <ErrorNotice variant="inline" message={panel.listeningEnded || null} testId="desktop-agent-listening-ended" />
+        {panel.liveVoiceStopped && (
+          <div className="text-muted" role="status" data-testid="desktop-agent-live-voice-stopped">{panel.liveVoiceStopped}</div>
+        )}
         {unconfirmed && (
           <div className="text-warn-text" role="status" data-testid="desktop-agent-unconfirmed">{unconfirmed}</div>
         )}

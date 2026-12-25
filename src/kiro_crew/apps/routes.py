@@ -63,6 +63,7 @@ from kiro_crew.apps.dependency_ledger import (
     classify_and_clean_for_uninstall,
     classify_for_uninstall,
     declared_capability_keys,
+    release_dependencies,
 )
 from kiro_crew.apps.dev_mode import dev_mode_granted_root, is_dev_mode_cached
 from kiro_crew.apps.event_bus import build_broadcast_fn

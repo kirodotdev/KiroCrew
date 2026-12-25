@@ -48,6 +48,7 @@ import asyncio
 import importlib as _importlib
 import logging
 import math
+import ntpath
 import os
 import sys as _sys
 from pathlib import Path
@@ -555,7 +556,42 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
 
     A spelling the gate expands is judged by its expansions alone; Kiro Crew's own readers,
     which open it as written, add :func:`as_written_refusal`.
+
+    On Windows a stream of a file (:func:`_without_named_stream`) is refused when the file is.
     """
+    refusal = _sensitive_path_refusal_as_named(path_str, base_dir)
+    if refusal is None and (file_str := _without_named_stream(path_str)) != path_str:
+        return _sensitive_path_refusal_as_named(file_str, base_dir)
+    return refusal
+
+
+def _without_named_stream(path_str: str) -> str:
+    r"""*path_str* with a ``:stream`` or ``:stream:$TYPE`` suffix dropped from its last name.
+
+    Windows opens ``C:\d\f:s`` as a stream of ``C:\d\f`` and creates ``f`` when it is
+    absent, so the deny gates also judge the file the stream belongs to. Only a deny
+    gate calls this: what a stream spelling is ALLOWED to reach is still matched as
+    written. The drive (``C:``, a namespace prefix) is split off first, so it is never
+    read as a stream. Identity off Windows, where ``:`` is an ordinary name byte.
+    """
+    # Aliased: the bare name is a facade-mirror export, served by __getattr__ not bound
+    # as a global, and importing it unaliased redefines that export.
+    from .paths_resolver import _ON_WINDOWS as _on_windows
+    from .paths_resolver import _WIN_DEFAULT_STREAM_RE as _default_stream
+
+    if not _on_windows:
+        return path_str
+    drive, rest = ntpath.splitdrive(path_str)
+    cut = max(rest.rfind("\\"), rest.rfind("/")) + 1
+    name, colon, stream = rest[cut:].partition(":")
+    # A default stream (``::$DATA``) is the namespace fold's to drop, not this one's.
+    if not name or not colon or _default_stream.fullmatch(colon + stream):
+        return path_str
+    return drive + rest[:cut] + name
+
+
+def _sensitive_path_refusal_as_named(path_str: str, base_dir: str | None) -> str | None:
+    """:func:`sensitive_path_refusal` for *path_str* exactly as named (no stream drop)."""
     try:
         matched = _matches_gate_rows(path_str, _SENSITIVE_HOME_DIRS, base_dir, strict=True)
     except PathResolutionStalled as exc:
@@ -668,7 +704,16 @@ def _held_roots() -> tuple[str, ...]:
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
     """:func:`is_sensitive_write_path` as reason-or-``None``: same decision except the
     as-written half that boolean adds (:func:`as_written_refusal`); a stall still refuses,
-    worded as the stall :func:`sensitive_path_refusal` words it."""
+    worded as the stall :func:`sensitive_path_refusal` words it. On Windows a stream of a
+    protected file (:func:`_without_named_stream`) is refused as the file is."""
+    refusal = _sensitive_write_path_refusal_as_named(path_str, base_dir)
+    if refusal is None and (file_str := _without_named_stream(path_str)) != path_str:
+        return _sensitive_write_path_refusal_as_named(file_str, base_dir)
+    return refusal
+
+
+def _sensitive_write_path_refusal_as_named(path_str: str, base_dir: str | None) -> str | None:
+    """:func:`sensitive_write_path_refusal` for *path_str* exactly as named (no stream drop)."""
     if _is_device_namespace(path_str):
         return f"Blocked: access to sensitive path: {path_str}"  # before any candidate is built
     try:

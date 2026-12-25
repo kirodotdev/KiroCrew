@@ -228,8 +228,24 @@ READ_SLACK_HISTORY_SCHEMA = ToolSchema(
     tool_name="read_slack_history",
     fields=[
         FieldSpec("channel", str, required=True, max_len=CHANNEL_MAX_LEN, pattern=CHANNEL_ID_RE),
-        FieldSpec("thread_ts", str, max_len=30, pattern=SLACK_THREAD_TS_RE),
-        FieldSpec("oldest", str, max_len=30, pattern=SLACK_THREAD_TS_RE),
+        FieldSpec(
+            "thread_ts",
+            str,
+            max_len=30,
+            pattern=SLACK_THREAD_TS_RE,
+            pattern_hint="a Slack ts such as 1712793600.000123",
+        ),
+        # Slack's history and replies reads take whole Unix seconds as oldest too;
+        # the read_slack_history handler pads such a value to Slack's ts form.
+        FieldSpec(
+            "oldest",
+            str,
+            max_len=30,
+            pattern=re.compile(r"^[0-9]{10,}(?:\.[0-9]{6,})?$"),
+            pattern_hint=(
+                "a Slack ts such as 1712793600.000123, or whole Unix seconds such as 1712793600"
+            ),
+        ),
         FieldSpec("limit", int, min_val=1, max_val=100),
     ],
 )

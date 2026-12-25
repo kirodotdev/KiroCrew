@@ -59,6 +59,7 @@ from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_WAKE_LOOP_ID_META_KEY,
 )
 from kiro_crew.dashboard.slot_queue_repository import (
+    APPROVAL_OPENER_KEY,
     RECOVERY_SENDER_KEY,
     REPORT_AGENT_KEY,
     RESTORED_QUEUE_KEY,
@@ -1125,6 +1126,9 @@ async def _start_next_queued_turn(
                 slot.key,
                 exc_info=True,
             )
+    from kiro_crew.dashboard import approval_opener
+
+    approval_opener.narrow_queued(slot, consumed)
     directive_user_origin = bool(consumed) and all(
         item.get("_directive_user_origin") is True for item in consumed
     )
@@ -1781,6 +1785,9 @@ async def _start_next_queued_turn(
         _run_kwargs["_directive_source_channels"] = _source_channels
     if _live_sender := batch_live_sender(consumed):
         _run_kwargs["_live_sender_key"] = _live_sender
+    # A late approval answers the turn it was passed on to alone, so never a batch.
+    if len(consumed) == 1 and (_opener := consumed[0].get(APPROVAL_OPENER_KEY)):
+        _run_kwargs["_approval_opener"] = _opener
     if any(responsive_chat.priority_entry(item) for item in consumed):
         _run_kwargs["_responsive_human"] = True
         _run_kwargs["_responsive_protected"] = any(

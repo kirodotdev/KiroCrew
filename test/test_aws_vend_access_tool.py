@@ -117,6 +117,21 @@ async def test_the_tool_is_held_by_its_trusted_identity(fake_aws, shape):
     assert state.call_arguments(event) == ARGS
 
 
+@pytest.mark.parametrize(
+    ("tool", "expected"),
+    [(ACCESS_TOOL, ARGS), ("resource_status", None)],
+    ids=["this-tool", "another-tool"],
+)
+def test_a_resource_v2_envelope_is_unwrapped_only_for_the_access_tool(tool, expected):
+    event = event_from_wire("kas")
+    event.raw_tool_params = {
+        "tool_id": f"tool::{ACCESS_SERVER}::{tool}",
+        "arguments": {"task": TASK},
+    }
+
+    assert state.call_arguments(event) == expected
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shape", sorted(WIRE_SHAPES))
 async def test_a_title_or_payload_that_only_names_the_tool_is_not_the_tool(fake_aws, shape):

@@ -1282,6 +1282,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "text and the failure log never cross.",
     ),
     (
+        "An app's pods on its hosts",
+        "apps/host_pods_sdk.py",
+        "A pod's state, answers and failures on a host an app launched, through "
+        "`ctx.hosts.pod` and `pod_api` (App Kit seam level 109), on their way to the app. The "
+        "host job's error and log tails, a transport failure's detail and a bundle's note "
+        "pass `redacted_for_app` (through `hosts_sdk._redacted`), and a pod's API answer "
+        "passes `redacted_for_app` before the app reads it.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "

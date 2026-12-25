@@ -239,6 +239,8 @@ export const STREAM_ERROR_CODE_KEY: Record<string, string> = {
   // Mixed languages are picked but the gateway's amazon-transcribe package predates
   // the parameters they need. Upgrading it, or picking one language, is the fix.
   stt_transcribe_sdk_outdated: 'lib.sttProviders.stream_error_sdk_outdated',
+  // The desktop agent panel's duplex voice provider (`lib/duplexVoice.ts`).
+  duplex_failed: 'desktopAgent.panel.live_voice_failed',
 }
 
 /**

@@ -22,6 +22,7 @@ import functools
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.cloud import launch_api_key
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud.login_target import KiroLoginTarget
 from kiro_crew.dashboard.cloud_launch_controls import _cancels
@@ -103,6 +104,7 @@ async def _start_launch(
     expires_at: float = 0.0,
     label: str = "",
     admit: Optional[Callable[[Sequence[lj.LaunchJob]], Awaitable[None]]] = None,
+    signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE,
 ) -> lj.LaunchJob:
     """Create the launch job and start its worker, one launch at a time.
 
@@ -111,6 +113,10 @@ async def _start_launch(
     two billed machines the caller cannot undo. *admit*, when given, is awaited with the
     jobs read in the same hold and raises :class:`LaunchRefused` to refuse; the seam's limits run there
     so no other launch lands between its count and the create.
+
+    With *signin_mode* ``api_key`` (and the sign-in not skipped) the launch is refused
+    with ``no_saved_key`` when this computer's ``.env`` holds no usable ``KIRO_API_KEY``,
+    and with ``api_key_sign_in_unsupported`` when the lane's engine cannot hand a key over.
 
     Raises :class:`LaunchRefused` with nothing created.
     """
@@ -160,6 +166,8 @@ async def _start_launch(
             # 400, not 500: the id exists and the request is well formed, but the
             # deployment or the host stops this launch and the message says what to change.
             raise LaunchRefused(exc.code, str(exc), audit_error=f"{exc.code}: {exc}") from exc
+        if signin_mode == launch_api_key.SIGNIN_API_KEY and not skip_signin:
+            await _check_api_key_sign_in(engine)
         try:
             # create() does mkdir + a temp-write + os.replace; off the event loop.
             job = await hc._in_executor(
@@ -177,6 +185,7 @@ async def _start_launch(
                     launched_by=launched_by,
                     expires_at=expires_at,
                     label=label,
+                    signin_mode=signin_mode,
                 )
             )
         except KeyError as e:  # unknown size
@@ -203,6 +212,38 @@ def _no_worker(job: lj.LaunchJob) -> None:
     job.status = lj.FAILED
     job.created_nothing = True
     job.error = "could not start the launch worker; try again"
+
+
+def lane_takes_api_key(state: "DashboardState", provider_id: str) -> bool:
+    """Whether an ``api_key`` launch on *provider_id* passes the lane check. Blocking.
+
+    The same engine resolve and the same predicate :func:`start_launch` applies, so the
+    answer ``ctx.hosts.providers()`` publishes cannot disagree with the launch. A lane
+    whose engine cannot be built answers ``False``: its launch is refused earlier, with
+    its own code.
+    """
+    try:
+        engine = _hc()._engine(state, provider_id)
+    except Exception:  # noqa: BLE001 - KeyError, LaunchUnavailable: no hand-over here
+        return False
+    return launch_api_key.engine_takes_api_key(engine)
+
+
+async def _check_api_key_sign_in(engine: Any) -> None:
+    """Refuse an ``api_key`` launch this lane or this computer cannot carry out."""
+    if not launch_api_key.engine_takes_api_key(engine):
+        raise LaunchRefused(
+            launch_api_key.UNSUPPORTED,
+            launch_api_key.UNSUPPORTED_TEXT,
+            audit_error=launch_api_key.UNSUPPORTED,
+        )
+    if not await _hc()._in_executor(launch_api_key.has_saved_key):
+        raise LaunchRefused(
+            launch_api_key.NO_SAVED_KEY,
+            launch_api_key.NO_SAVED_KEY_TEXT,
+            409,
+            audit_error=launch_api_key.NO_SAVED_KEY,
+        )
 
 
 async def cancel_launch(state: "DashboardState", job: lj.LaunchJob) -> lj.LaunchJob:

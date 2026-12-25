@@ -27,6 +27,8 @@ const fx = vi.hoisted(() => ({
   stopSpeaking: vi.fn(),
   sendTurn: vi.fn(),
   sttReady: true,
+  /** The speech settings were read. */
+  sttKnown: true,
   /** `stt.streaming`: only a stream can carry a hands-free session. */
   streaming: true,
   sttReason: 'disabled' as 'disabled' | 'unavailable',
@@ -116,6 +118,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
         voice: { recording, transcribing: false, level: 0, partial: '', error: fx.voiceError ?? startError, errorCode: fx.voiceErrorCode, streamEnabled: fx.streaming },
         voiceOwned: true,
         sttReady: fx.sttReady,
+        sttKnown: fx.sttKnown,
         setup: { open: setupOpen, setOpen: setSetupOpen, reason: fx.sttReason },
       }
     },
@@ -295,6 +298,7 @@ export const runningStore = () => {
 export function resetDesktopAgentPageCase() {
   calls.length = 0
   fx.sttReady = true
+  fx.sttKnown = true
   fx.streaming = true
   fx.sttReason = 'disabled'
   fx.voiceErrorCode = ''

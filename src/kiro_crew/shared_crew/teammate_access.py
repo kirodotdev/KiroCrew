@@ -71,6 +71,7 @@ __all__ = [
     "COMPUTER_USE_LIVE_PATH_PREFIXES",
     "CRON_SECRET_GRANTS",
     "GATEWAY_CUTOVER_PATHS",
+    "HOSTS_ATTACHED_PATH_PREFIXES",
     "KIRO_MEMORY_PATH_PREFIXES",
     "MANAGED_ENV_PATH_PREFIXES",
     "REMOTE_ACCESS_WRITES",
@@ -95,6 +96,11 @@ MANAGED_ENV_PATH_PREFIXES = ("/api/managed-environments",)
 #: the gateway at another checkout and restarts it there, so it chooses the code the
 #: gateway runs for every person on it.
 GATEWAY_CUTOVER_PATHS = ("/api/gateway/live-target/cutover",)
+
+#: The routes that attach a machine the owner already has for an app, list and detach it
+#: (``dashboard/handlers_hosts_attach.py``): attaching lets code run on any machine the
+#: owner's ssh reaches, so a teammate does not get them as the owner does.
+HOSTS_ATTACHED_PATH_PREFIXES = ("/api/hosts/attached",)
 
 #: The Computer Use live stream's routes (``dashboard/handlers/computer_use_live.py``):
 #: they start a stream of the window the agent drives on the host's desktop, which no
@@ -174,6 +180,7 @@ def is_owner_only_for_teammates(request: Any) -> bool:
         for p in (
             *MANAGED_ENV_PATH_PREFIXES,
             *GATEWAY_CUTOVER_PATHS,
+            *HOSTS_ATTACHED_PATH_PREFIXES,
             *COMPUTER_USE_LIVE_PATH_PREFIXES,
             *COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
             *KIRO_MEMORY_PATH_PREFIXES,

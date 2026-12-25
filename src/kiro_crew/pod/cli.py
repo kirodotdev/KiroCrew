@@ -72,6 +72,46 @@ def _die(msg: str) -> NoReturn:
 
 
 @contextlib.contextmanager
+def _expected_checkout(
+    cfg: PodConfig, name: str, args: argparse.Namespace, verb: str
+) -> Iterator[None]:
+    """Run a verb's action under pod *name*'s lock, only while its pin is ``--expect-checkout``.
+
+    The one guard of every verb that acts on a pod by name for a caller that owns only one
+    checkout's pod (``restart``, ``logs``, ``api``, ``token``, ``url``; ``down`` makes the
+    same compare in ``cli_down``): the pin is read and compared under
+    :func:`rt.pod_name_mutex` (:func:`read_json.pin_refusal`), and the action runs inside
+    that same lock, so no ``down`` and ``up`` of another checkout can take the name between
+    the compare and the act. A refusal prints one ``{name, outcome, pin, checkout, refused,
+    error}`` object (``outcome`` ``failed``, ``refused`` ``expect_checkout``) and exits 1
+    with nothing done. Without the option the verb runs as it always did.
+    """
+    expected = getattr(args, "expect_checkout", None)
+    if expected is None:
+        yield
+        return
+    with rt.pod_name_mutex(cfg, name):
+        pinned = read_json.pin(cfg, name)
+        refusal = read_json.pin_refusal(cfg, name, expected, pinned)
+        if refusal:
+            _audit(f"pod.{verb}", "denied", f"name={name}", error=refusal)
+            print(
+                json.dumps(
+                    {
+                        "name": name,
+                        "outcome": "failed",
+                        "pin": pinned.get("pin"),
+                        "checkout": pinned.get("checkout"),
+                        "refused": "expect_checkout",
+                        "error": refusal,
+                    }
+                )
+            )
+            _die(f"{name}: {refusal}; nothing was done")
+        yield
+
+
+@contextlib.contextmanager
 def _stdout_to_stderr() -> Iterator[None]:
     """Re-print on stderr whatever the block prints on stdout, for a ``--json`` verb.
 
@@ -1361,7 +1401,7 @@ def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
     _require_up_user_bus(name, "restart")
     limit_updates = _limit_updates(name, args)
-    with rt.pod_name_mutex(cfg, name):
+    with _expected_checkout(cfg, name, args, "restart"), rt.pod_name_mutex(cfg, name):
         env_data = rt.read_env_file(cfg, name)
         if not env_data.get("CHECKOUT"):
             _audit("pod.restart", "denied", f"name={name}", error="no pinned checkout")
@@ -1369,12 +1409,6 @@ def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
                 f"pod {name!r} has no env file pinning its checkout, so there is "
                 f"nothing to restart. Start it with `kirocrew pod up {name}`."
             )
-        expected = getattr(args, "expect_checkout", None)
-        if expected is not None:
-            refusal = read_json.pin_refusal(cfg, name, expected)
-            if refusal:
-                _audit("pod.restart", "denied", f"name={name}", error="checkout mismatch")
-                _die(f"pod restart {name}: {refusal}")
         if limit_updates:
             rt.write_env_file(cfg, name, limit_updates)
         port = rt.derive_port(cfg, name)
@@ -1499,7 +1533,8 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
 def _token(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
     try:
-        tok = rt.mint_token(cfg, name, args.ttl)
+        with _expected_checkout(cfg, name, args, "token"):
+            tok = rt.mint_token(cfg, name, args.ttl)
     except rt.PodError as exc:
         _audit("pod.token", "failure", f"name={name}", error="mint failed")
         _die(str(exc))
@@ -1509,7 +1544,11 @@ def _token(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _url(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
-    document = read_json.url(name, rt.derive_port(cfg, name))
+    with _expected_checkout(cfg, name, args, "url"):
+        document = read_json.url(name, rt.derive_port(cfg, name))
+        if getattr(args, "expect_checkout", None) is not None:
+            # Read under the same lock: whether the pod the pin was judged for is up.
+            document = {**document, "status": "up" if read_json.running(cfg, name) else "down"}
     print(json.dumps(document) if getattr(args, "json", False) else document["base_url"])
 
 
@@ -1576,13 +1615,23 @@ def _api_envelope(name: str, method: str, path: str, status: int, ok: bool, body
 
 
 def _api(cfg: PodConfig, args: argparse.Namespace) -> None:
+    """``pod api``: :func:`_api_call`, under :func:`_expected_checkout` when it is asked for."""
+    if getattr(args, "expect_checkout", None) is None:
+        _api_call(cfg, args)
+        return
+    with _expected_checkout(cfg, rt.validate_name(str(args.name)), args, "api"):
+        _api_call(cfg, args)
+
+
+def _api_call(cfg: PodConfig, args: argparse.Namespace) -> None:
     """Make one authenticated pod request and print a stable JSON document.
 
     Every exit from this function is the envelope. The request, the decode and
     the render all sit inside one guarded region whose handlers cover any
     Exception, so a failure mode nobody enumerated degrades the body rather than
     escaping as a traceback on stdout — which an agent parsing this output reads
-    as a protocol violation, not as an error it can act on.
+    as a protocol violation, not as an error it can act on. The one exception is
+    ``--expect-checkout``'s refusal (:func:`_api`), printed before any request.
     """
     name = str(args.name)
     method = str(args.method).upper()
@@ -1622,6 +1671,11 @@ def _api(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _logs(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
+    with _expected_checkout(cfg, name, args, "logs"):
+        _logs_of(cfg, args, name)
+
+
+def _logs_of(cfg: PodConfig, args: argparse.Namespace, name: str) -> None:
     # Gate before exec'ing the log mechanism — on an unsupported host this would
     # otherwise raise a bare FileNotFoundError instead of the documented refusal.
     rt.require_backend()

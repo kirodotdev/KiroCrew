@@ -556,6 +556,22 @@ def _add_pod_limit_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_expect_checkout(parser: argparse.ArgumentParser, act: str) -> None:
+    """``--expect-checkout PATH`` on a verb that acts on a pod by name (``pod/cli.py``)."""
+    parser.add_argument(
+        "--expect-checkout",
+        dest="expect_checkout",
+        metavar="PATH",
+        default=None,
+        help=(
+            f"Only {act} if the pod's env file pins this checkout. The pin is compared "
+            "under the pod's lock and the action runs inside that lock; a pin that names "
+            "another checkout, none, or cannot be read prints one {name, outcome, pin, "
+            "checkout, refused, error} object and exits 1 with nothing done"
+        ),
+    )
+
+
 def register_pod_parser(sub: _Commands) -> None:
     # pod — isolated, throwaway, full-stack test instances per worktree (kubectl-style)
     #
@@ -726,6 +742,7 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_restart = pod_sub.add_parser("restart", help=restart_help, description=restart_description)
     pod_restart.add_argument("name", help="Worktree name")
     pod_restart.add_argument("--json", action="store_true", help="Emit the handle as JSON")
+    _add_expect_checkout(pod_restart, "restart it")
     pod_restart.add_argument(
         "--wait-secs",
         dest="wait_secs",
@@ -733,16 +750,6 @@ def register_pod_parser(sub: _Commands) -> None:
         metavar="SECS",
         default=None,
         help="Health-wait budget in seconds (same default and bounds as `pod up`)",
-    )
-    pod_restart.add_argument(
-        "--expect-checkout",
-        dest="expect_checkout",
-        metavar="PATH",
-        default=None,
-        help=(
-            "Restart only if the pod's env file pins this checkout, read under the "
-            "pod's lock before anything is written or stopped"
-        ),
     )
     _add_pod_limit_args(pod_restart)
     pod_down = pod_sub.add_parser("down", help="Evict a pod (zero residue)")
@@ -835,9 +842,11 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_token = pod_sub.add_parser("token", help="(Re)mint a dashboard token for a running pod")
     pod_token.add_argument("name", help="Worktree name")
     pod_token.add_argument("--ttl", default="2h", help="Token TTL (default: 2h)")
+    _add_expect_checkout(pod_token, "mint its token")
     pod_url = pod_sub.add_parser("url", help="Print a pod's base URL")
     pod_url.add_argument("name", help="Worktree name")
     pod_url.add_argument("--json", action="store_true", help="Emit {name, port, base_url} as JSON")
+    _add_expect_checkout(pod_url, "print its URL (and, with this, its status)")
     pod_scenarios = pod_sub.add_parser(
         "scenarios",
         help="List the seed scenarios `pod up --seed <scenario>` accepts",
@@ -891,6 +900,7 @@ def register_pod_parser(sub: _Commands) -> None:
         action="store_true",
         help="Permit POST, PUT, PATCH, or DELETE (off by default)",
     )
+    _add_expect_checkout(pod_api, "make the request")
     pod_logs = pod_sub.add_parser(
         "logs",
         help=(
@@ -907,6 +917,7 @@ def register_pod_parser(sub: _Commands) -> None:
     pod_logs.add_argument(
         "--json", action="store_true", help="Emit {name, lines, log} as one JSON object"
     )
+    _add_expect_checkout(pod_logs, "read its log")
     pod_exec = pod_sub.add_parser(
         "exec",
         help="Run a kirocrew command against a pod, using the pod's own binary and data",

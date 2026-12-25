@@ -266,6 +266,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _refuse_unsafe_app_name,
         _register_app_crons_to_scheduler,
         _register_unrecorded_builtin,
+        _release_app_dependencies,
         _resolve_install_source,
         _run_app_action_through_gateway,
         _run_app_mcp_server,

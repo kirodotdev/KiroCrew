@@ -116,6 +116,10 @@ REPORT_AGENT_KEY = "_report_agent"
 #: creator (``background_tasks.creator_vouches``, asked again when the turn opens). Never
 #: durable: the session file is agent-editable, so a stored sender would be forgeable.
 LIVE_SENDER_KEY = "_live_sender"
+#: Entry key: the opener of the turn whose card this entry passes the answer of on, or a
+#: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
+#: no other's. Gateway-written and never durable, as the sender above.
+APPROVAL_OPENER_KEY = "_approval_opener"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -161,6 +165,16 @@ def stamp_live_sender(owner: Any, queue_id: str, sender_key: str) -> None:
     for item in owner._queue:
         if item.get("id") == queue_id:
             item[LIVE_SENDER_KEY] = sender_key
+            return
+
+
+def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:
+    """Record *opener* on the queued entry *queue_id* (:data:`APPROVAL_OPENER_KEY`)."""
+    if not opener:
+        return
+    for item in owner._queue:
+        if item.get("id") == queue_id:
+            item[APPROVAL_OPENER_KEY] = opener
             return
 
 
@@ -1295,6 +1309,7 @@ class SlotQueueRepository:
             # turn reports as no sub-agent run's agent, and no creator vouches for it.
             item.pop(REPORT_AGENT_KEY, None)
             item.pop(LIVE_SENDER_KEY, None)
+            item.pop(APPROVAL_OPENER_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.

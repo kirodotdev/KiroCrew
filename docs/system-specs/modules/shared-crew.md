@@ -2029,8 +2029,12 @@ person's own `user` row, that row's `author` stamp (the slot's `_turn_row`, froz
 when the turn started; a message queued behind the turn writes its row on arrival, so
 the newest user row can be a person still waiting). A dashboard send and the queue
 drain hand the turn the row they wrote (`_current_message`), so a row another person
-writes before the turn starts never becomes its `_turn_row`; for any other turn (a recovery
-replay, a nudge, a sub-agent completion) the newest user row's stamp, past any steer the person took back. For a
+writes before the turn starts never becomes its `_turn_row`; for a turn that passes a
+late approval on, the `author` stamp on its row, which names whoever started the turn that
+asked; for a retry, the stamp of the turn it
+retries (`_queue_recovery` carries it, and the retry is charged to that person, but never for a turn restored
+from disk, whose author is not verified); for any
+other turn (a nudge, a sub-agent completion) the newest user row's stamp, past any steer the person took back. For a
 background approval it is the `Principal.system` of its source; the responder is the
 request's verified actor. Every existing gate on the approve and answer routes runs
 before the registry sees a response. A client that sends `response_id` gets 409

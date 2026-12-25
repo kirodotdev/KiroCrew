@@ -998,6 +998,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         credential_redaction_path,
         decisions_consent_path,
         denied_commands_path,
+        duplex_voice_choice_path,
         env_without_workspace_fallback,
         fallback_workspace_root,
         materialize_workspace_dir,
