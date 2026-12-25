@@ -97,7 +97,7 @@ _BASE_NAMES = frozenset("""
         _pip_install_channel_available _queue_unreadable _queued_lookup _queued_not_started
         _queued_run _queued_run_payload _queued_runs _redact _redact_all _remove_queued_by_id
         _resolve_session_link_url _resolve_session_target _retry_failed_run
-        _run_belongs_to_caller _sanitize_blocks _sel _send_to_channel_target
+        _run_belongs_to_caller _sanitize_blocks _senders_saved _sel _send_to_channel_target
         _session_link_blocks _slack_config_save_locked _spawn_on_loop _spawn_request_memory_mode
         _spawn_result_view _spawn_scope_refusal _teams_config_save _telegram_config_save_locked
         _threshold_pct_rejection _validate_discord_token _validate_slack_token

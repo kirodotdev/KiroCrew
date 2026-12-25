@@ -1243,7 +1243,7 @@ def stop_following_chat_mode(state: Any, agent_id: str) -> None:
     if info is not None and getattr(info, "_deny_follows_chat_mode", None) is not False:
         info._deny_follows_chat_mode = False
     pre = getattr(info, "_pre_steer", None) if info is not None else None
-    if pre is not None:
+    if info is not None and pre is not None:
         # For good: a refused steer pending now (``turn_sender.run_steer_refused``) does
         # not bring it back.
         info._pre_steer = (pre[0], False)
