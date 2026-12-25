@@ -425,7 +425,10 @@ anywhere below the root, a leaf link and a hard link are still refused. Windows'
 `\\?\` extended-length prefix is folded off the root, the expected path and the
 descriptor's path before they are compared (`strip_extended_length_prefix`,
 lexical), so a root spelled with it reads normally; the containment check is
-otherwise unchanged. A missing database is an explicit service
+otherwise unchanged. On macOS a real path that differs only in letter case (the
+data home's spelling against the on-disk one) is admitted only when
+`hooks._darwin_case_alias_matches` proves the expected name holds the opened
+inode. A missing database is an explicit service
 failure, never an empty learned store or a JSONL fallback.
 
 ### A store's three paths, and where the index actually lives

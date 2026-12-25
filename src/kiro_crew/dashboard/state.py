@@ -235,6 +235,7 @@ from kiro_crew.dashboard.state_parts.notification_log import (  # noqa: E402,F40
     _redact_note_value,
     _rewrite_notifications,
     _servable_note,
+    hold_file_to_ring,
     sweep_expired_notifications,
 )
 from kiro_crew.dashboard.state_parts.session_events import (  # noqa: E402,F401 -- re-exported; see state_parts
@@ -324,6 +325,7 @@ from kiro_crew.dashboard.state_parts.slot_transcript import (  # noqa: E402,F401
     _on_event_loop,
     _parse_options,
     _redact,
+    live_choice,
     load_window_off_loop,
 )
 from kiro_crew.dashboard.state_parts.slot_turns import (  # noqa: E402,F401 -- re-exported; see state_parts

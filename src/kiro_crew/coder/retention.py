@@ -156,6 +156,7 @@ def feed_notifier(state: Any) -> Optional[Notify]:
                 title=title,
                 body=body,
                 group_key="session-environment-unsaved",
+                waits_on_person=True,
             )
         )
 

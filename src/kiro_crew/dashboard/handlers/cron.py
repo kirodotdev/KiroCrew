@@ -162,9 +162,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.cron_runs import (  # noqa: F401
         _HISTORY_PAGE_MAX,
-        _ack_job,
+        _cron_write,
         _history_page,
         _member_own_job_guard,
+        _note_not_saved,
         _run_target_missing,
         api_cron_ack,
         api_cron_cancel,
@@ -261,10 +262,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         take_stored_created_at,
     )
     from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
-        cron_item_already_recorded,
+        clear_cron_item_recorded,
+        cron_ack_pending,
+        cron_item_pending,
         cron_note_transition,
         mark_cron_item_recorded,
         new_ack_id,
+        recorded_cron_item,
     )
     from kiro_crew.dashboard.cron_timeout_field import (  # noqa: F401
         timeout_secs_from_body,
@@ -295,6 +299,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
         is_owner_dashboard_request,
     )
+    from kiro_crew.dashboard.notification_coordinator import unsaved  # noqa: F401
     from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
         app_holds_gateway_key,
     )
@@ -348,6 +353,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.messaging.link import (  # noqa: F401
         is_channel_session_key,
+    )
+    from kiro_crew.notifications import (  # noqa: F401
+        inbox,
     )
     from kiro_crew.project_scope import (  # noqa: F401
         canonical_scope,

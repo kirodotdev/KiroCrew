@@ -5104,6 +5104,37 @@
       },
       "notificationCard": {
         "from_app": "De {{name}}"
+      },
+      "notificationInbox": {
+        "approve_leads_to": "Aprovar uma vez: esta chamada é executada agora. A próxima chamada que precisar de aprovação vai perguntar de novo.",
+        "approve_request_leads_to": "Aprovar: a solicitação acima é executada agora. Uma solicitação posterior que precise de aprovação perguntará de novo.",
+        "approve_session_leads_to": "{{button}}: a solicitação acima é executada agora. As solicitações posteriores do mesmo tipo são executadas sem perguntar até esta sessão terminar.",
+        "bell_count_many": "{{count}} de itens aguardando você",
+        "bell_count_one": "{{count}} item aguardando você",
+        "bell_count_other": "{{count}} itens aguardando você",
+        "brief_background": "Contexto",
+        "brief_consequences": "Consequências",
+        "brief_last_reply": "Última resposta",
+        "brief_truncated": "Encurtado aqui. Abra o chat para ler o resto.",
+        "brief_reason_given": "Motivo informado",
+        "brief_why_you": "Por que você",
+        "brief_you_asked": "Seu pedido",
+        "done": "Concluído",
+        "mark_read_leads_to": "Marcar como lida: só tira este aviso da lista. Nada é cancelado, e o trabalho continua esperando por você.",
+        "continue_in_task_runner": "Continuar no Task Runner",
+        "done_failed": "Não foi possível tirar “{{title}}” da lista. Tente de novo.",
+        "decision_not_taken": "Sua decisão sobre “{{title}}” não teve efeito: a solicitação foi decidida em outro lugar ou terminou antes.",
+        "brief_load_failed": "Não foi possível carregar o contexto deste item. Você ainda pode responder.",
+        "done_unknown": "Não foi possível verificar se você pode tirar isto da lista. O botão aparece quando a verificação funcionar.",
+        "chat_only": "Isto só pode ser respondido no próprio chat.",
+        "chat_only_options": "Algumas opções só podem ser respondidas no chat.",
+        "empty": "Nada está aguardando você",
+        "open_chat": "Abrir chat",
+        "reject_leads_to": "Rejeitar uma vez: esta chamada não é executada, e o agente é avisado. Ele pode perguntar de novo ou tentar outro caminho.",
+        "reject_request_leads_to": "Rejeitar: a solicitação não é executada, e quem a pediu é avisado de que foi rejeitada.",
+        "row_meta": "{{chat}} · {{time}}",
+        "title": "Aguardando você",
+        "waiting_title": "Aguardando sua resposta"
       }
     },
     "onboardingChapterShell": {
@@ -5477,7 +5508,8 @@
       "question_x_of_y": "Pergunta {{current}} de {{total}}",
       "submit": "Enviar",
       "select_one_rule": "Escolha uma opção. Escolha-a de novo para limpá-la.",
-      "select_many_rule": "Escolha uma ou mais opções."
+      "select_many_rule": "Escolha uma ou mais opções.",
+      "recommended": "Recomendado"
     },
     "queueStack": {
       "cancel_and_move_back_to_input": "Cancelar e voltar para a entrada",
@@ -7692,6 +7724,7 @@
       "select_pick_named": "O que você perguntou é “{{name}}”.",
       "predicate_goal_loop_running": "Nenhum loop de objetivo está em execução neste chat, então não há nada para pausar.",
       "predicate_monitor_running": "Nenhum monitor está acompanhando este chat, então não há nada para parar.",
+      "predicate_smart_notification_on": "A notificação inteligente está desativada, então o sino lista todas as notificações. Ative-a em Configurações → Notificações para ver só o que espera por você.",
       "select_the_only_one_tick": "Marque a caixa de “{{name}}”, o único desta lista. O guia continua assim que ela estiver marcada.",
       "select_the_only_one_app": "Abra o menu ⋯ de “{{name}}”, o único app desta lista. O guia continua assim que o menu estiver aberto."
     },
@@ -18563,6 +18596,10 @@
         "owner_only": "Só o dono da Crew pode gerenciar crews remotas."
       },
       "notificationsPanel": {
+        "smart_notification": "Notificações inteligentes",
+        "smart_notification_hint": "O sino mostra apenas o que aguarda você em todos os chats, como aprovações, perguntas e escolhas. Você pode responder à maioria ali mesmo. O que um job envia por conta própria a um app de chat continua chegando.",
+        "smart_notification_hides": "Oculta e silencia tudo o que não precisa de nada de você, inclusive jobs agendados e tarefas que falham. As falhas continuam visíveis nas páginas Agendamentos e Task Runner, e desativar isto mostra de novo as notificações ocultas.",
+        "smart_notification_save_failed": "Não foi possível salvar as notificações inteligentes. Tente novamente.",
         "deliver_floor_all": "Todas as prioridades",
         "deliver_floor_critical": "Apenas críticas",
         "deliver_floor_default": "Padrão e críticas",

@@ -57,6 +57,14 @@ _SLACK_ONLY_FIELDS: tuple[str, ...] = (
 )
 
 
+#: Said when Smart notification held the only copy of a send: the caller must not read it
+#: as seen (``notifications.inbox``).
+_HELD_SENTENCE = (
+    " But the user has Smart notification on, so it is stored and NOT shown to them. If they "
+    "must act on it or asked to be told, send it again with waits_on_person=true."
+)
+
+
 def send_message(name: str, args: dict[str, Any]) -> str:
     session = args.get("session") or ""
     if session and session not in _SESSION_TARGETS:
@@ -117,6 +125,8 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # resolves the caller identity and builds the URL, so no session key is sent.
     if args.get("include_session_link"):
         payload["include_session_link"] = True
+    if args.get("waits_on_person") is True:
+        payload["waits_on_person"] = True
     if session:
         payload["session"] = session
     # Always tell the gateway when the caller is a cron — even on a bare
@@ -296,23 +306,25 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # was intended (explicit session=slack or a channel session, or a cron —
     # which defaults to Slack) so the caller can detect the miss and retry
     # instead of reading a success string for a notification-only send.
+    held = _HELD_SENTENCE if resp.get("held") is True else ""
     if session == "slack":
         return (
             "Warning: Slack unavailable — delivered as dashboard notification only (NOT in Slack)."
+            + held
         )
     if session in _CHANNEL_SESSIONS:
         return (
             f"Warning: {session} unavailable (not connected, or no configured DM target) — "
-            f"delivered as dashboard notification only (NOT in {session})."
+            f"delivered as dashboard notification only (NOT in {session})." + held
         )
     if session:
-        return "Session injection unavailable — delivered as notification."
+        return "Session injection unavailable — delivered as notification." + held
     if is_cron:
         return (
             "Warning: Cron send reached the dashboard notification only — NOT posted to Slack "
-            "(owner DM unavailable: no Slack client or owner_id). Verify Slack delivery."
+            "(owner DM unavailable: no Slack client or owner_id). Verify Slack delivery." + held
         )
-    return "Notification delivered."
+    return "Notification delivered." + held
 
 
 def send_notification(name: str, args: dict[str, Any]) -> str:

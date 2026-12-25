@@ -336,6 +336,37 @@ def note_disk_tail(self: _ChatSlot, *candidates: str | None) -> None:
     self._disk_tail_ts = latest_transcript_ts(self._disk_tail_ts, *candidates)
 
 
+def _is_option_note(role: str, content: str, cls: str, meta: dict | None) -> bool:
+    """Whether the row being appended is a note a follow-up note chip wrote."""
+    from kiro_crew.dashboard.slot_row_memo import is_option_note_row
+
+    return is_option_note_row({"role": role, "content": content, "cls": cls, "meta": meta})
+
+
+def live_choice(self: _ChatSlot) -> str:
+    """The ``options_ts`` of the reply the slot list offers choices from now, else ``""``.
+
+    The slot list's own scan (``summarize_rows``) with its own predicates, so settling
+    and listing name one reply: a system notice after the reply, an echo row or inline
+    thinking reads as the list reads it.
+    """
+    from kiro_crew.dashboard.chat_utils_injected_rows import TRANSIENT_RETRY_KIND
+    from kiro_crew.dashboard.slot_projection import summary_rows
+    from kiro_crew.dashboard.slot_row_memo import summarize_rows
+
+    summary = summarize_rows(
+        summary_rows(self),
+        transient_roles=_TRANSIENT_ROLES,
+        redact=_redact,
+        parse_options=_parse_options,
+        strip_options=_strip_options,
+        is_system_notice=is_system_notice,
+        last_message_preview=lambda text: "",
+        retry_kind=TRANSIENT_RETRY_KIND,
+    )
+    return summary.options_ts if summary.has_options else ""
+
+
 def append(
     self: _ChatSlot,
     role: str,
@@ -410,6 +441,19 @@ def append(
             except Exception:
                 # A failing listener must not stop the append.
                 pass
+    # A live user row, or a follow-up note chip's note, answers the chat's live
+    # [OPTIONS:] reply, whichever path sent it: the stored notes that mirror that
+    # reply are read here, once (``inbox_settle``). The reply is the one the slot list
+    # offers, read by the same scan before this row lands (:func:`live_choice`). A copy an
+    # edit writes to before it is saved is not the chat: a refused edit answers nothing.
+    if broadcast and (
+        role in _QUESTION_RETIRING_ROLES or _is_option_note(role, content, cls, meta)
+    ):
+        owner = getattr(self._on_message, "__self__", None)
+        if owner is not None and getattr(owner, "_slots", {}).get(self.key) is self:
+            from kiro_crew.dashboard.inbox_settle import settle_answered
+
+            settle_answered(owner, self.key, lambda: live_choice(self))
     msg: dict[str, Any] = {
         "role": role,
         "content": content,

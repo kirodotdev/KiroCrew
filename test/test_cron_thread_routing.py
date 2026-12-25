@@ -700,6 +700,7 @@ class TestCronCallbackDashboardChat:
             "Cron: test-job",
             "cron output",
             meta={"job_id": "j1", "result_ts": job.last_result_ts},
+            waits_on_person=False,
         )
 
     @pytest.mark.usefixtures("_reset_surface_registry")

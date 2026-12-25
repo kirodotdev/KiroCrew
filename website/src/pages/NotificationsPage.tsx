@@ -7,8 +7,10 @@ import { ackNotification } from '../store/notificationsSlice'
 import { PageHeader, StatCard, Card, CardTitle, EmptyState } from '../components/ui'
 import InfoTip from '../components/InfoTip'
 import NotificationFeed from '../components/notifications/NotificationFeed'
+import { useShownNotes, useShownUnreadCount } from '../components/notifications/useShownNotes'
 import NotificationDetailPanel from '../components/notifications/NotificationDetailPanel'
 import { useFeedFocusOnDetailClose } from '../components/notifications/feedFocus'
+import { useSmartNotificationKept } from '../utils/smartNotification'
 import type { Notification } from '../types'
 
 import { i18nT } from '../i18n/t'
@@ -35,7 +37,9 @@ export const NOTE_KEY_DEEP_LINK_PARAM = 'note_key'
  */
 export default function NotificationsPage() {
   const dispatch = useAppDispatch()
-  const items = useAppSelector(s => s.notifications.items)
+  const items = useShownNotes()
+  // With Smart notification on the page lists only what waits on the person.
+  const smart = useSmartNotificationKept()
   const feedLoaded = useAppSelector(s => s.notifications.loaded === true)
   const [selectedTs, setSelectedTs] = useState<string | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
@@ -72,7 +76,7 @@ export default function NotificationsPage() {
     }
   }, [isMobile, selectedTs])
 
-  const unread = items.filter(n => !n.acked).length
+  const unread = useShownUnreadCount(items)
   const byCat = useCallback((k: string) => items.filter(n => n.kind === k).length, [items])
   // Derived from items so deleting/clearing the selected notification clears the
   // detail automatically (no separate selection bookkeeping needed).
@@ -165,7 +169,7 @@ export default function NotificationsPage() {
 
   return (
     <>
-      <PageHeader title={i18nT('pages.notificationsPage.notifications')} subtitle={i18nT('pages.notificationsPage.all_agent_activity_cron_results_webhooks_and_app')} />
+      <PageHeader title={i18nT('pages.notificationsPage.notifications')} subtitle={smart ? undefined : i18nT('pages.notificationsPage.all_agent_activity_cron_results_webhooks_and_app')} />
       {/* Desktop height-locks the primary/detail split so feed and detail scroll
           as independent panes. On mobile the split collapses to one column and
           the stat grid stacks several rows tall, so height-locking would pin
