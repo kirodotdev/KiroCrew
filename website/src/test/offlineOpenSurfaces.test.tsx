@@ -5,9 +5,10 @@
  * held card (copying, the hold-to-talk switch back to typing) keep working.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import UserMessage from '../pages/chat/UserMessage'
+import AssistantMessage from '../pages/chat/AssistantMessage'
 import ElicitationCard from '../pages/chat/ElicitationCard'
 import ApprovalCard from '../components/ApprovalCard'
 import { OfflineWatcher } from '../components/OfflineReading'
@@ -128,6 +129,25 @@ describe('surfaces open when the pane goes offline', () => {
     expect(screen.queryByTestId('instances-viewport-kept-pane-tunnel')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Peer · Connection lost' }))
     expect(screen.getByTestId('instances-viewport-kept-pane-tunnel')).toBeTruthy()
+  })
+
+  it('holds the latest reply version arrows offline and keeps older replies browsable', () => {
+    const variants = [{ content: 'one' }, { content: 'two' }]
+    const onSwitchVariant = vi.fn()
+    const { store } = renderWithProviders(<>
+      <OfflineWatcher />
+      <div data-testid="latest"><AssistantMessage content="two" isStreaming={false} variants={variants} variantIdx={1} onSwitchVariant={onSwitchVariant} /></div>
+      <div data-testid="older"><AssistantMessage content="two" isStreaming={false} variants={variants} variantIdx={1} /></div>
+    </>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const latestPrev = within(screen.getByTestId('latest')).getByRole('button', { name: 'Previous version' })
+    expect(latestPrev.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(latestPrev)
+    expect(onSwitchVariant).not.toHaveBeenCalled()
+    const olderPrev = within(screen.getByTestId('older')).getByRole('button', { name: 'Previous version' })
+    expect(olderPrev.hasAttribute('aria-disabled')).toBe(false)
+    fireEvent.click(olderPrev)
+    expect(within(screen.getByTestId('older')).getByText('1/2')).toBeTruthy()
   })
 
   it('reads a dropped socket as offline for a shortcut, and the first connect as online', () => {

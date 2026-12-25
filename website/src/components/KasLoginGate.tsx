@@ -281,13 +281,15 @@ function DeviceCodeCard({
           target="_blank"
           rel="noopener noreferrer"
           data-testid="kas-login-verification-link"
+          // Opens the issuer's page, which needs no crew link: live offline.
+          data-offline-local=""
           className="btn-sweep inline-flex h-11 w-full items-center justify-center rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg hover:bg-accent-hover focus-ring"
         >
           {i18nT('components.kasLogin.open_sign_in_page')}
         </a>
       ) : null}
       <ShownLink url={session.verification_uri_complete} wrap className="mt-2" testId="kas-login-verification-url" />
-      <Btn type="button" onClick={() => void copyLink()} className={`mx-auto mt-2 ${SIGN_IN_TEXT_BUTTON}`} data-testid="kas-login-copy-link-text">
+      <Btn type="button" onClick={() => void copyLink()} className={`mx-auto mt-2 ${SIGN_IN_TEXT_BUTTON}`} data-testid="kas-login-copy-link-text" data-offline-local="">
         {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
         {copied ? i18nT('components.kasLogin.copied') : i18nT('components.kasLogin.copy_link')}
       </Btn>
@@ -352,6 +354,8 @@ function CopyButton({ value, label, testId, onCopied }: {
       type="button"
       onClick={onCopy}
       data-testid={testId}
+      // Copying needs no crew link, so it stays live in a pane that is offline.
+      data-offline-local=""
       className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-bg px-2 text-[12px] font-medium text-muted hover:bg-bg-hover hover:text-text focus-ring"
     >
       {copied ? (
@@ -378,6 +382,8 @@ function LinkField({ value, onCopied }: { value: string; onCopied: (ok: boolean)
           target="_blank"
           rel="noopener noreferrer"
           data-testid="kas-login-verification-link"
+          // Opens the issuer's page, which needs no crew link: live offline.
+          data-offline-local=""
           className="min-w-0 flex-1 overflow-x-auto font-mono text-[13px] text-accent underline underline-offset-2 hover:text-accent-hover focus-ring"
         >
           {value}
