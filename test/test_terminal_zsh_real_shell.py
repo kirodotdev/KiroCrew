@@ -137,9 +137,18 @@ async def test_an_output_sent_to_two_places_ends_at_no_mark(real_tab, to):
         ("PROMPT_EOL_MARK=", "echo first\nunset PROMPT_EOL_MARK; echo second; false"),
         ("", "unset zle_bracketed_paste\necho hi; false"),
         ("unset zle_bracketed_paste", "printf '\\e[?2004l'; echo hi; false"),
+        ("", "h=($precmd_functions) precmd_functions=()\nprecmd_functions=($h); echo hi; false"),
+        ("", "disable printf\nenable printf; echo hi; false"),
         ("", "exec 4>&1 >/dev/null\nexec >&4\necho hi; false"),
     ],
-    ids=["eol mark", "paste marks", "a child's paste marks", "output elsewhere"],
+    ids=[
+        "eol mark",
+        "paste marks",
+        "a child's paste marks",
+        "no end hook",
+        "no printf",
+        "output elsewhere",
+    ],
 )
 async def test_a_command_whose_end_cannot_be_told_ends_the_marks(real_tab, rc, command):
     async with real_tab(rc) as tab:

@@ -64,7 +64,7 @@ def _zsh_start_env(token: str, env: Mapping[str, str]) -> dict[str, str]:
             if path.with_name("zshenv.zwc").exists():
                 return {}
             text = re.sub(rb"(?m)^\s*#.*$", b"", path.read_bytes())
-            if re.search(rb"ZDOTDIR|(?i:rcs)|\b(?:source|eval)\b|(?<!\S)\.\s", text):
+            if re.search(rb"ZDOTDIR|(?i:rcs)|\b(?:source|eval|set)\b|(?<!\S)\.\s", text):
                 return {}
         except OSError:
             pass  # not there, or not for us to read: zsh cannot read it either
@@ -79,7 +79,7 @@ def _zsh_copies(data: bytes) -> bool:
     """Whether one command in *data* redirects the same output twice (``>log >/dev/tty``).
     zsh copies it with a helper that it does not wait for, so the last of it can come after
     the prompt."""
-    quoted = rb"""'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|\$\([^()]*\)|\\\n"""
+    quoted = rb"""'[^'\n]*'|"(?:[^"\\\n]|\\.)*"|\$\([^()]*\)|\\[\s\S]"""
     text = re.sub(quoted, b"_", data).replace(b">|", b">")
     text = re.sub(rb"&>|>&(?!\s*[\d-])", b" 1>_ 2>", text)  # both outputs
     for command in re.split(rb"[;|\r\n]|&&", text):

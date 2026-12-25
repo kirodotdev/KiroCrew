@@ -20,9 +20,10 @@ _kirocrew_start() {
     builtin emulate -L zsh
     (( $#funcstack == 1 )) || builtin return 0
     _kirocrew_job=$!
+    # The last start got no end: what comes next would be taken for more of it.
+    (( ! _kirocrew_open )) || _kirocrew_id=
     if [[ -t 1 && -t 3 && -n $_kirocrew_id ]]; then
-      builtin printf '\e]133;C;aid=%s\a' $_kirocrew_id >/dev/tty
-      _kirocrew_open=1
+      builtin printf '\e]133;C;aid=%s\a' $_kirocrew_id >/dev/tty && _kirocrew_open=1
     fi
     builtin return 0
   } 3>&2 2>/dev/null
@@ -45,16 +46,13 @@ _kirocrew_end() {
     if (( _kirocrew_ran && ${preexec_functions[(Ie)_kirocrew_start]} )) &&
       [[ -t 1 && -t 3 && -n $_kirocrew_id && -n $sp ]] &&
       [[ ${zle_bracketed_paste[2]-} == $'\e[?2004l' ]]; then
-      builtin printf '\e]133;D;%s;aid=%s\a' $s $_kirocrew_id >/dev/tty
-    elif (( _kirocrew_open )); then
-      # A start with no end: what comes next would be taken for more of it.
-      _kirocrew_id=
+      builtin printf '\e]133;D;%s;aid=%s\a' $s $_kirocrew_id >/dev/tty && _kirocrew_open=0
     fi
     # Last again, so that what the user's own preexec hooks print is not the command's. One
     # that puts itself last after this (powerlevel10k's prints nothing) still comes behind.
     (( ! ${preexec_functions[(Ie)_kirocrew_start]} )) ||
       preexec_functions=(${preexec_functions:#_kirocrew_start} _kirocrew_start)
-    _kirocrew_job= _kirocrew_ran=1 _kirocrew_open=0
+    _kirocrew_job= _kirocrew_ran=1
     builtin return 0
   } 3>&2 2>/dev/null
 }

@@ -288,6 +288,8 @@ EVERYDAY = [
     'echo "it\'s > $x" > "my file" 2>&1',
     "cat > f <<E\nx > y\nE",
     "{ a > x; b 2>&1; } > y",
+    "find . -exec grep x {} \\; > y 2>/dev/null",
+    "echo a \\> b > c",
 ]
 COPIED = [
     "a >l >/dev/tty",
@@ -295,6 +297,8 @@ COPIED = [
     "a >/dev/tty >/dev/tty",
     "a >l \\\n >&1",
     "a >&2 >l",
+    "a >x\\;y >/dev/tty",
+    "a >x\\|y >/dev/tty",
     "a >'x;y' >&1",
     "a >|l >&1",
     "a &>l >/dev/tty",
@@ -346,9 +350,18 @@ def test_the_users_zdotdir_is_handed_over(inherited, want):
         ("zshenv", "[ -r /x ] && . /x\n", False),
         ("zshenv", "  source /x\n", False),
         ("zshenv", "unsetopt RCS\n", False),
+        ("zshenv", "set -f\n", False),
         ("zshenv.zwc", "", False),
     ],
-    ids=["harmless", "names it", "reads another", "sources another", "no other files", "compiled"],
+    ids=[
+        "harmless",
+        "names it",
+        "reads another",
+        "sources another",
+        "no other files",
+        "no others, short",
+        "compiled",
+    ],
 )
 def test_a_system_start_file_that_may_set_zdotdir_is_left_alone(
     monkeypatch, tmp_path, name, text, used
