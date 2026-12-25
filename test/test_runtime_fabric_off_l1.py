@@ -15,6 +15,8 @@ import sys
 
 import pytest
 
+from kiro_crew import platform_compat
+from kiro_crew.console_ascii import to_ascii_symbols
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _FABRIC_ONLY = (
@@ -389,6 +391,11 @@ def _config_set(tmp_path, fabric, key, value):
     return out.returncode, out.stdout, out.stderr, written.get("work_ledger", {})
 
 
+def _as_captured(text: str) -> str:
+    """*text* as a captured CLI prints it here: Windows spells the symbols in ASCII."""
+    return to_ascii_symbols(text) if platform_compat.IS_WINDOWS else text
+
+
 @pytest.mark.parametrize("key", ["work_ledger.auto_resume", "dashboard.session_create_rate"])
 @pytest.mark.xdist_group(name="subprocess_spawn")
 def test_off_config_set_of_a_fabric_key_is_refused_as_mains_unknown_key(key, tmp_path):
@@ -400,7 +407,7 @@ def test_off_config_set_of_a_fabric_key_is_refused_as_mains_unknown_key(key, tmp
             "   It is in config.json, but this version does not read it, "
             "so setting it changes nothing.\n"
         )
-    assert (rc, stdout, stderr, ledger) == (1, "", said, {"auto_resume": False})
+    assert (rc, stdout, stderr, ledger) == (1, "", _as_captured(said), {"auto_resume": False})
 
 
 @pytest.mark.xdist_group(name="subprocess_spawn")
@@ -408,7 +415,7 @@ def test_on_config_set_of_a_fabric_key_writes_it(tmp_path):
     rc, stdout, stderr, ledger = _config_set(tmp_path, "1", "work_ledger.auto_resume", "true")
     assert (rc, stdout, ledger.get("auto_resume")) == (
         0,
-        "✅ work_ledger.auto_resume = true\n",
+        _as_captured("✅ work_ledger.auto_resume = true\n"),
         True,
     ), stderr
 
