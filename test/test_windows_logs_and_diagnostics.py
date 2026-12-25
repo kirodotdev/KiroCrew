@@ -14,6 +14,7 @@ import pytest
 from _clock_isolation import assert_clock_is_private
 
 from kiro_crew import cli_doctor, cli_server, platform_compat
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.service.common import Platform
 from kiro_crew.testing.clock import ManualClock
 
@@ -358,7 +359,7 @@ def _follow_polls(windows_log, monkeypatch, capsys, start, steps, lines=1, tails
         if kind == "stop":
             raise KeyboardInterrupt
         if kind in ("replace", "remove") and windows_log.exists():
-            windows_log.replace(windows_log.with_suffix(f".log.{len(polls)}"))
+            replace_with_retry(windows_log, windows_log.with_suffix(f".log.{len(polls)}"))
         if kind != "remove":
             with windows_log.open("wb" if kind == "truncate" else "ab") as log:
                 log.write(data)
@@ -401,9 +402,11 @@ def test_follow_drops_a_code_split_across_reads(windows_log, monkeypatch, capsys
     ids=["rotated", "truncated", "same-file"],
 )
 def test_follow_half_code_stops_at_a_new_file(windows_log, monkeypatch, capsys, kind, first_line):
-    """A code the old file never finished takes no text of the file that replaces it."""
-    steps = [(kind, b"title new line\n"), ("append", b"last \x1b[3")]
-    polls = _follow_polls(windows_log, monkeypatch, capsys, b"old line \x1b]0;half", steps)
+    """A code the old file never finished takes no text of a new file the reader sees."""
+    old, new = b"old line \x1b]0;half", b"title new line\n"
+    assert len(new) < len(old)  # the reader sees a rewrite in place only by a shorter file
+    steps = [(kind, new), ("append", b"last \x1b[3")]
+    polls = _follow_polls(windows_log, monkeypatch, capsys, old, steps)
     assert polls == [["old line ", first_line, "last "]]
 
 
@@ -500,3 +503,21 @@ def test_nonfollow_prints_text_without_a_code_as_before(windows_log, capsys, lin
     cli_server._tail_log_file(windows_log, lines, False)
     assert capsys.readouterr().out == before
     assert (before == "") == (lines == 0)
+
+
+def test_follow_half_code_ends_in_the_first_line_of_an_unseen_rewrite(
+    windows_log, monkeypatch, capsys
+):
+    """A rewrite in place that leaves the file no shorter reads as an append, as before.
+
+    The read goes on from the old offset, so ``NEW`` is lost with and without the filter.
+    The held escape then takes its own tail (``T``) and no more: after that line's end
+    the filtered reader writes what the unfiltered one writes.
+    """
+    old, new = b"xy\x1b", b"NEWTEXT line\n"
+    assert len(new) >= len(old)
+    steps = [("truncate", new), ("append", b"next line\n")]
+    tails = [_tail_before_filter, cli_server._tail_log_file]
+    before, after = _follow_polls(windows_log, monkeypatch, capsys, old, steps, 1, tails)
+    assert before == ["xy\x1b", "TEXT line\n", "next line\n"]
+    assert after == ["xy", "EXT line\n", "next line\n"]
