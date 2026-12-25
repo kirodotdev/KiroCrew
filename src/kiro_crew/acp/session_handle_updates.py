@@ -669,6 +669,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 silence_server=_silence_server,
                 last_activity_ts=_awake_ts,
                 activity_parked=self._park_baseline(_awake_ts),
+                names_session=frame_sid == self._session_id,
             )
             # The shared hand-off rule stores the call by id and makes it the
             # judged one (the interactive classification rides as the aux

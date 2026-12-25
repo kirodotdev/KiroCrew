@@ -15,8 +15,8 @@ def take_open_call(provider: Any, tool: str, args: dict[str, Any]) -> bool:
     """Whether the running turn of *provider*'s session has a call of ``kirocrew-core``'s
     *tool* open with each of *args*, that nobody took before. It is taken with this.
 
-    Only a call of the session's own counts, whose server and tool the harness itself named:
-    a frame with no owner may be another session's. A session with no such handle has none.
+    Only a call whose frame names this session, the server and the tool counts: one with no
+    session id may be another session's. A session with no such handle has none.
     """
     from kiro_crew.acp._dispatch import scoped_tool_cache_key
     from kiro_crew.session_directive import CORE_MCP_SERVER
@@ -28,7 +28,7 @@ def take_open_call(provider: Any, tool: str, args: dict[str, Any]) -> bool:
     for call_id, state in tracker.states():
         if (state.mcp_server_name, state.tool_name) != (CORE_MCP_SERVER, tool):
             continue
-        if call_id in tracker.taken or call_id not in handle._counted_tool_call_ids:
+        if call_id in tracker.taken or not state.names_session:
             continue
         raw = handle._tool_call_raw_params.get(scoped_tool_cache_key(handle._session_id, call_id))
         # Tool Search and some harnesses wrap what the tool gets.

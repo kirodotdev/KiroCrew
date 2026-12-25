@@ -1333,8 +1333,8 @@ itself followed the chat's mode (`setter_follows` in `channel_host/wake_rights.p
 read from the turn, however the tool call was approved. The call names its session and not
 its turn, so the answer is yes only while the running turn itself has a `wake_me` call with
 these arguments open (`agent_sdk/open_calls.py`, looked at for up to 1 s). One open call
-vouches for one request. A late call of the turn before it gets a no, and so does any call on
-a harness that does not name the server and the tool in its frame. The key is derived from the
+vouches for one request. A late call of the turn before it gets a no, and so does any call
+whose frame does not name the session, the server and the tool. The key is derived from the
 token-signing key, which agents cannot read.
 
 | When the wake comes | Its turn |

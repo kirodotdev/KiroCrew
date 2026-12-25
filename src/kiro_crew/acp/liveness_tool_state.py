@@ -142,6 +142,9 @@ class ToolCallState:
     silence_server: str = ""
     last_activity_ts: float = 0.0
     activity_parked: float = 0.0
+    # Whether the frame itself names this session. One with no session id may be another
+    # session's call, so it vouches for no request (``agent_sdk.open_calls``).
+    names_session: bool = False
 
     @staticmethod
     def identity_of(

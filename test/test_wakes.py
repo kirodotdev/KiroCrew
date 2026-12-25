@@ -686,14 +686,15 @@ def _provider(calls: list[dict[str, Any]]) -> Any:
     tracker = InFlightToolTracker(max_calls=9)
     for number, _ in enumerate(calls):
         tracker.dispatch(
-            str(number), ToolCallState(tool_name="wake_me", mcp_server_name="kirocrew-core"), None
+            str(number),
+            ToolCallState(tool_name="wake_me", mcp_server_name="kirocrew-core", names_session=True),
+            None,
         )
     params = {f"sA|{number}": args for number, args in enumerate(calls)}
     handle = SimpleNamespace(
         _session_id="sA",
         _tool_tracker=tracker,
         _tool_call_raw_params=params,
-        _counted_tool_call_ids={str(number) for number in range(len(calls))},
     )
     return SimpleNamespace(_client=SimpleNamespace(_handle=handle))
 
@@ -952,14 +953,18 @@ async def test_a_turns_open_call_is_known_by_the_harness_frames(
     assert seen == [is_open, False, False]
 
 
+@pytest.mark.parametrize("fanned_out", [False, True])
 @pytest.mark.asyncio
-async def test_a_frame_with_no_owner_vouches_for_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The runtime hands it to every session on it, so it may be another session's call."""
+async def test_a_frame_with_no_session_id_vouches_for_nothing(
+    monkeypatch: pytest.MonkeyPatch, fanned_out: bool
+) -> None:
+    """It may be another session's call, also when only one session was there to get it."""
     clock = install_tick_clock(monkeypatch)
     seen: list[tuple[bool, bool]] = []
     kiro = {"toolName": "wake_me", "mcpServerName": "kirocrew-core"}
     frame = _update(_tool_call("c1", kind="other", kiro=kiro, raw=_ARGS))
-    frame.fanout_no_owner = True
+    del frame.params["sessionId"]
+    frame.fanout_no_owner = fanned_out
 
     def script(tick: int, handle: Any) -> list[Any]:
         if tick == 1:
