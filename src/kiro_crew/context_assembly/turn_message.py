@@ -1509,7 +1509,12 @@ def build_message(
         from kiro_crew.slack.sender_label import turn_sender
 
         _slack = turn_sender(slack_sender, user_display_name)
-    _guidance_precedes_request = bool(parts) or _has_native_history or _slack is not None
+    # A worker agent running as a sub-agent has no work item to read. The note rides
+    # ahead of the request, so a turn that carries it always has the request header.
+    _no_item_note = _turn.no_work_item_part(session_key=session_key, agent=agent)
+    _guidance_precedes_request = (
+        bool(parts) or _has_native_history or _slack is not None or bool(_no_item_note)
+    )
     # The marked rules block as this message carries it, "" when it carries none,
     # and its suggest_followup paragraph, which follows it and has its own slot.
     _rules_block = ""
@@ -1562,6 +1567,10 @@ def build_message(
         )
         if _approval_note:
             parts.append(_approval_note)
+        # Minted after every scrub too: a copy in the task or a seed is already
+        # ``[marker-removed]``, so a bound worker cannot be talked out of its brief.
+        if _no_item_note:
+            parts.append(_no_item_note)
         if _slack is not None:
             # Written after every scrub, like the request header, and from the two
             # Slack records only: a copy of the block's head or end in an untrusted

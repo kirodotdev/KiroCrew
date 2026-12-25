@@ -1125,6 +1125,14 @@ along the way. It takes no arguments: which item you are bound to is resolved fr
 your own session.
 
 """,
+    # Follows each worker's own not_bound rule, never ``brief_first``: a bound worker's
+    # first call stays unconditional. ``context_assembly.turn.NO_WORK_ITEM_NOTE`` is
+    # the line, minted only for a ``subagent:`` session and scrubbed from any seed.
+    "no_item_note": """A `[WORK ITEM]` line ahead of the request gives that answer before you ask:
+Kiro Crew writes it only into a sub-agent's session, which no conductor can bind.
+When it is there, do not call `work_brief` at all.
+
+""",
     "look_plan": """**Look, then plan, then keep going.** After `work_brief`, restate the ask and
 check State: what main (`git log origin/main`), the issue and any linked or open
 PRs already have, and whether the item is already fixed. Make your first
@@ -1251,6 +1259,7 @@ work ledger out of your reply.
 
 """,
     ),
+    ("no_item_note", _LEDGER_WORKER_RULES["no_item_note"]),
     ("look_plan", _LEDGER_WORKER_RULES["look_plan"]),
     ("false_premise", _LEDGER_WORKER_RULES["false_premise"]),
     ("budget", _LEDGER_WORKER_RULES["budget"]),

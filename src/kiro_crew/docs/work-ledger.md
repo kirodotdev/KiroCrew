@@ -210,12 +210,20 @@ returns is state. It does not return the conductor's goal or any sibling item: a
 worker has neither.
 
 A session that is not a dispatched worker gets `not_bound`, which is also how a
-root conductor learns it has no parent, and how a `kirocrew-worker` started with
-`spawn_run` learns that its task message is the whole task. A worker calls
-`work_brief` first whatever its first message says, so it never works out for
-itself whether it is bound, and one that is bound cannot skip its brief. Only
-`work_brief`'s refusal names the message as the task: a refused `work_report`
-may come from a worker whose item moved to another session.
+root conductor learns it has no parent. A worker calls `work_brief` first
+whatever its first message says, so it never works out for itself whether it is
+bound, and one that is bound cannot skip its brief. Only `work_brief`'s refusal
+names the message as the task: a refused `work_report` may come from a worker
+whose item moved to another session.
+
+A worker started with `spawn_run` or `spawn_sub_agents` (a `kirocrew-worker` or
+a Bot's worker) runs in a sub-agent session, which no conductor can bind: a bind
+needs a session `session_create` opened. Kiro Crew writes a `[WORK ITEM]` line
+ahead of such a session's request, and both worker prompts read that line as the
+`not_bound` answer given in advance, so the worker does its task without
+spending its first model call on `work_brief`. The line is written after the
+scrub that turns a copy that opens a line of any message into `[marker-removed]`,
+so a seed cannot tell a bound worker to skip its brief.
 
 ## `work_report` — what a worker writes
 

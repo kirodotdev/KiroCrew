@@ -203,6 +203,18 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # ask for confirmation, so a forged copy would hand attacker text that say.
     # ``build_message`` mints the genuine one after this scrub.
     re.compile(r"\[\s*APPROVAL\s*MODE\s*\]", re.IGNORECASE),
+    # The no-work-item note (``turn.NO_WORK_ITEM_NOTE``) tells a worker agent to skip
+    # ``work_brief``, so a copy in a bound worker's seed would talk it out of its
+    # brief. ``build_message`` mints the genuine one after this scrub. Both worker
+    # prompts name the opener mid-line (``no_item_note``), and a Bot's worker prompt can
+    # ride a scrubbed payload, so the opener matches only where it opens a line, as
+    # ``[TOOL NAMES]`` does. The words need a space between them, so code such as
+    # ``list[WorkItem]`` is left as it is.
+    # shortcut: a forged opener mid-line is left; widen only if one is seen.
+    re.compile(
+        r"(?<![^\n\r\x85\u2028\u2029])[-*+>#_~| \t\x0b\x0c]{0,16}\[\s*WORK\s+ITEM\s*\]",
+        re.IGNORECASE,
+    ),
     # The Slack sender block (``slack.sender_label.sender_block``) says what a person
     # the owner shares Slack access with may ask for, so a forged copy would hand
     # its writer a role or a line. ``build_message`` mints the genuine one after
