@@ -135,7 +135,8 @@ _LOADER_MEMBERS = {
         find_similar get_always_skills get_auto_skill_version get_context
         get_pending_skill get_triggered_skills is_auto_generated
         list_archived_auto_skills list_auto_skills list_pending_skills list_skills
-        load_skill pending_candidate_is_staged preview_pending_update prune_pending
+        load_selected_skill load_skill load_visible_skill pending_candidate_is_staged
+        preview_pending_update prune_pending
         read_auto_skill_body read_scoped_skill read_scoped_skill_page reconfigure
         resolve_dollar_skills
         resolve_ledger_aliases resolve_tool_read_keys resolve_tool_read_openings
@@ -270,7 +271,9 @@ _LOADER_SIGNATURES = {
     "list_auto_skills": "(self) -> 'list[dict]'",
     "list_pending_skills": "(self) -> 'list[dict]'",
     "list_skills": "(self, project_dir: 'str | Path | None' = None, *, _entries: 'list[_ScopedSkillEntry] | None' = None) -> 'list[dict]'",
+    "load_selected_skill": "(self, key: 'str', path: 'str | Path', project_root: 'str | None', mapping_root: 'str | None' = None, *, project_dir: 'str | Path | None' = None, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None) -> 'str | None'",
     "load_skill": "(self, name: 'str', project_dir: 'str | Path | None' = None, *, max_bytes: 'int | None' = None, refusal_reasons: 'list[str] | None' = None, crlf_out: 'list[bool] | None' = None) -> 'str | None'",
+    "load_visible_skill": "(self, key: 'str', project_dir: 'str | Path | None' = None, *, max_bytes: 'int | None' = None) -> 'str | None'",
     "pending_candidate_is_staged": "(self, slug: 'str') -> 'bool'",
     "preview_pending_update": "(self, slug: 'str', *, candidate: 'tuple[str, dict] | None' = None) -> 'dict | None'",
     "prune_pending": "(self, ttl_days: 'int', *, now: 'float | None' = None) -> 'int'",
@@ -1187,7 +1190,7 @@ class TestSeamsReachTheRuntime:
         reads: list[str] = []
         monkeypatch.setattr(
             SkillsLoader,
-            "load_skill",
+            "load_selected_skill",
             lambda self, name, *a, **kw: reads.append(name) or "zebra body",
         )
         assert [row["key"] for row in loader.search_skills("zebra")] == ["plain"]

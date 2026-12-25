@@ -8996,6 +8996,19 @@ are read at startup. Explicit reads and trigger delivery retain the descriptor-p
 reader and project byte cap. This prevents a checkout from replacing an enumerated
 file with an escaping link and persuading the agent to reopen that path directly.
 
+A reader that has already chosen a catalog row reads that row's own file, not the
+key: `load_skill` looks the key up again, global copy first, so a project row whose
+key also names a global link the walk refused would get that link's body. Project
+bodies appended to the context, the `/api/skills` search route's project bodies, the
+exact read of a scoped entry (`_read_exact_key`) and the search body fallback call
+`load_selected_skill` with the row; trigger delivery, the always-on bodies of the
+legacy renderer and the `skills.select` size estimate call `load_visible_skill`,
+which takes the key's row from `_iter_visible`, the list those readers select from. `load_selected_skill` reads
+a project row only while its project is still trusted, through the confined reader;
+a mapped row under its mapping root; and any other row under the admitted root that
+holds its target, fenced on the opened descriptor, so a link re-pointed out of every
+admitted root after selection is refused.
+
 The mutable trust-store reader likewise refuses a non-object grant row instead of
 filtering it: grant and revoke must never rewrite a partially unknown store and silently
 destroy rows a future or hand-edited schema may understand. Read-only enforcement may

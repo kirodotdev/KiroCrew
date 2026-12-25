@@ -634,6 +634,8 @@ class SkillsLoader:
     _cached_frontmatter = _body_reads._cached_frontmatter
     _confined_frontmatter_and_size = _body_reads._confined_frontmatter_and_size
     load_skill = _body_reads.load_skill
+    load_selected_skill = _body_reads.load_selected_skill
+    load_visible_skill = _body_reads.load_visible_skill
     _read_global_skill_text = _body_reads._read_global_skill_text
     _emit_lazy_load_metric = staticmethod(_body_reads._emit_lazy_load_metric)
     read_scoped_skill = _body_reads.read_scoped_skill
