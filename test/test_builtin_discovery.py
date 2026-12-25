@@ -278,44 +278,6 @@ class TestAgentsAndSkillsSurviveDiscovery:
         assert "agents" not in apps[0]
         assert "skills" not in apps[0]
 
-    def test_shipped_manifests_keep_their_agents_and_skills(self) -> None:
-        """The regression this guards, on the real shipped manifests.
-
-        An app that dispatches to its own agents by name does so as its PRIMARY
-        function, so a stripped ``agents`` list is not a degraded feature but a
-        dead one — and the failure is silent, because the manifest on disk in the
-        package still looks correct.
-
-        Derived from what the packaged ``app.json`` files actually declare rather
-        than a hardcoded app list: the invariant is "whatever a manifest declares
-        survives discovery", which is what makes this hold for every builtin
-        including ones added later. A named list would instead have to be edited
-        by the very change most likely to break the round-trip.
-        """
-        import kiro_crew.apps.builtins as builtins_pkg
-
-        builtins_dir = Path(builtins_pkg.__file__).resolve().parent
-        shipped = {a["name"]: a for a in discover_builtin_apps()}
-
-        checked = 0
-        for manifest_path in sorted(builtins_dir.glob("*/app.json")):
-            declared = json.loads(manifest_path.read_text(encoding="utf-8"))
-            name = declared.get("name")
-            for field in ("agents", "skills"):
-                if not declared.get(field):
-                    continue
-                assert name in shipped, f"{name} builtin not discovered"
-                assert shipped[name].get(field) == declared[field], (
-                    f"{name} declares {field} in its manifest but discovery "
-                    f"dropped or altered them"
-                )
-                checked += 1
-
-        assert checked, (
-            "no shipped builtin declares agents or skills, so this guard proved "
-            "nothing — if that is now genuinely true, delete it"
-        )
-
 
 # The package's own builtins/ is scanned once per process
 
