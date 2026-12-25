@@ -297,28 +297,38 @@ async def require_owner_dashboard_request(
     if is_owner_dashboard_request(request):
         return None
 
-    # SEL is warmed at gateway startup (sel.warm_sel_singleton), so this
-    # ``log_api_access`` only enqueues to the writer thread — no thread hop
-    # needed. Guarded because a FAILED warm leaves construction to
-    # retry here and possibly raise.
     caller = str(request.get("user") or "unknown")
     # The app claim token auth published, so an app token's refusal names the app
     # (``metadata.app``) beside the user it acts for. A dashboard session's ``""``
     # and an internal caller's absent claim add no key to the row.
     claim = request.get("app")
-    try:
-        from kiro_crew.sel import sel as _sel
 
-        _sel().log_api_access(
-            caller=caller,
-            operation=operation,
-            outcome="denied",
-            source="dashboard",
-            resources="non_owner_block",
-            app=claim if isinstance(claim, str) else "",
-        )
-    except Exception:  # pragma: no cover - audit must never change the outcome
-        logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
+    def _audit() -> None:
+        try:
+            from kiro_crew.sel import sel as _sel
+
+            _sel().log_api_access(
+                caller=caller,
+                operation=operation,
+                outcome="denied",
+                source="dashboard",
+                resources="non_owner_block",
+                app=claim if isinstance(claim, str) else "",
+            )
+        except Exception:  # pragma: no cover - audit must never change the outcome
+            logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
+
+    from kiro_crew.sel import sel_is_warm
+
+    # A warm log (sel.warm_sel_singleton at gateway startup) only enqueues to its
+    # writer thread. A log whose start failed retries it, with file reads, on the
+    # first write, so that write goes through a thread, off the event loop.
+    if sel_is_warm():
+        _audit()
+    else:
+        import asyncio
+
+        await asyncio.to_thread(_audit)
 
     # Deny decision made above; only the response label changes for a signed
     # pre-owner bootstrap subject (see stale_owner_session_response).

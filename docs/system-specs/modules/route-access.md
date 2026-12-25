@@ -11,6 +11,8 @@ two parts.
 arrived are listed in a baseline instead. A new route must come with a label, and
 the baseline may only shrink.
 
+The comment beside an entry records who may call the route in one of two terms. "Owner dashboard only" means the owner gate (`is_owner_dashboard_request`): the dashboard owner passes, and so does an admitted Shared Crew teammate, except on the routes `shared_crew.teammate_access.is_owner_only_for_teammates` lists. "Machine owner only" means the host owner (`is_host_owner_dashboard_request`), and a Shared Crew teammate is refused (`test_teammate_owner_gate_docs.py`).
+
 The labels are a record. No request reads them, and they do not decide which caller
 may call a route: each route's own checks do that, unchanged. For an app token the
 middleware's scope check decides first ([dashboard-token-auth](dashboard-token-auth.md)):
