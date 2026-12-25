@@ -1306,7 +1306,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/live_session_settle.py",
     ),
-    r"_requested_model = _slot_model_pick\(slot": (
+    r"_requested_model = slot\.model": (
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/turn_admission.py",
     ),

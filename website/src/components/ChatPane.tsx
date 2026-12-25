@@ -675,7 +675,7 @@ export default function ChatPane({
   const {
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, agentDD, selectionCapabilitiesQ, codexPairModels,
     jevRouteOn, modelDD, anchorAgentBtn, anchorModelBtn, shownModel, effortSupported, defaultEffort, effectiveEffort, effortNotOffered,
-    chipDefault, modelMarker, agentSetsModel,
+    chipDefault, modelMarker,
   } = pickerModels
   const appControls = useChatPaneSessionControls(slotKey, paneSlot, appSessionControls, installedAgents)
   // The pane header carries the same session colour as the sidebar row, read
@@ -1726,7 +1726,7 @@ export default function ChatPane({
           modelIsAutoChosen={modelMarker === 'auto'} modelIsAgentSet={modelMarker === 'agent'}
           // See ComposerDockView: the slot's RAW model, because `shownModel` substitutes
           // the served id and would hide every routed turn.
-          modelIsJevRouted={jevRouteOn && isUnpinnedModel(paneSlot?.model) && agentSetsModel === false}
+          modelIsJevRouted={jevRouteOn && isUnpinnedModel(paneSlot?.model)}
           harnessBackend={selectionCapabilitiesQ.data?.models_backend}
           contextPct={contextPct ?? 0}
           contextUnknown={contextPct === undefined && contextTokens?.used == null}

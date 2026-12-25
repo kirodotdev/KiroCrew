@@ -27,10 +27,7 @@ if TYPE_CHECKING:
         slot_switch_session_lock,
     )
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _crew_log_model
-    from kiro_crew.dashboard.chat_turn.model_fallback import (
-        _slot_backend_allocation_kwargs,
-        _sync_served_model,
-    )
+    from kiro_crew.dashboard.chat_turn.model_fallback import _sync_served_model
     from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _turn_outcome
@@ -158,8 +155,7 @@ def _jev_route_armed(slot: Any) -> bool:
     read and is deliberately NOT asked here: :func:`_route_model_for_turn` asks it
     once, off the loop, which is also what keeps the shipped default -- consent
     off, every slot on ``auto`` -- from paying a filesystem read on the loop for
-    every turn of every session. Whether the slot's agent pins a model is asked
-    there too, and a pin outranks both ways in.
+    every turn of every session.
     """
     if getattr(slot, "jev_route", False):
         return True
@@ -188,27 +184,6 @@ def _jev_preview_on(session_key: str) -> bool:
     except Exception:  # pragma: no cover - a build without the point
         logger.debug("model.route: preview probe failed; not routing", exc_info=True)
         return False
-
-
-def _agent_pin_state(slot: Any) -> bool | None:
-    try:
-        from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_tier_model
-
-        return bool(
-            resolve_agent_tier_model(
-                KiroCrewConfig.load(),
-                getattr(slot, "agent", "") or None,
-                selection_kind=getattr(slot, "agent_kind", "") or "",
-                backend=_slot_backend_allocation_kwargs(slot).get("backend_override"),
-            )
-        )
-    except Exception:
-        logger.debug("model.route: agent model probe failed; not routing", exc_info=True)
-        return None
-
-
-def _agent_pins_model(slot: Any) -> bool:
-    return _agent_pin_state(slot) is not False
 
 
 _JEV_ROUTE_BASELINE_ATTR = ROUTE_BASELINE_ATTR
@@ -442,17 +417,16 @@ async def _route_model_for_turn(
     *,
     prompt: str,
     retried: bool = False,
-    agent_pins: bool | None = None,
 ) -> None:
     """Ask ``model.route`` which model this turn should run on, and switch to it.
 
     Called for a NORMAL dashboard chat turn of a slot whose owner picked
     ``Auto (decision model)`` in the model picker, after the fallback restore probe and before
     the prompt is sent. Every refusal -- the seam off, the session unsampled, an
-    agent that pins its own model, an answer outside the three tiers, a pinned
-    id this account cannot run, a timeout, a provider failure, no ``set_model``
-    seam -- leaves the session on the model it was already on, which is exactly
-    what an unconsented install does. Nothing here raises except ``CancelledError``.
+    answer outside the three tiers, a pinned id this account cannot run, a
+    timeout, a provider failure, no ``set_model`` seam -- leaves the session on
+    the model it was already on, which is exactly what an unconsented install
+    does. Nothing here raises except ``CancelledError``.
 
     An UNPINNED tier is not a refusal and is the shipped state: every tier of
     ``decisions.model_route`` is ``""`` until an owner pins one, because no model id
@@ -506,10 +480,6 @@ async def _route_model_for_turn(
         # identity at the picker, and ``decide`` re-checks both switches anyway.
         if not await asyncio.to_thread(_jev_preview_on, session_key):
             return
-    if agent_pins is None:
-        agent_pins = await asyncio.to_thread(_agent_pins_model, slot)
-    if agent_pins:
-        return
     # Read BEFORE the round trip and kept apart: ``_live_model`` is the session's
     # model right now, which is what the re-pick guard below compares against, and
     # ``_baseline`` is the model it ran on before routing, which is what the receipt

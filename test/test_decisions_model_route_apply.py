@@ -198,6 +198,23 @@ class TestTheProviderGetsTheMappedModel:
         assert _switched_to(client) == ["model-a"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("explicit", [True, False])
+    async def test_an_agent_model_pin_does_not_stop_a_chat_on_auto_routing(
+        self, tmp_path, answers, monkeypatch, explicit
+    ):
+        answers("complex")
+        monkeypatch.setattr(
+            "kiro_crew.config.loader.resolve_agent_tier_model",
+            lambda *_args, **_kwargs: "model-a",
+        )
+        slot = _routed_slot("chat-agent-pin") if explicit else _slot("chat-agent-pin")
+        if not explicit:
+            slot.model = "auto"
+        client = await _run(tmp_path, slot)
+
+        assert _switched_to(client) == ["model-c"]
+
+    @pytest.mark.asyncio
     async def test_the_shipped_unpinned_map_switches_nothing_but_still_reports(
         self, tmp_path, answers, monkeypatch
     ):
@@ -255,81 +272,6 @@ class TestRefusalsKeepTheCurrentModel:
         client = await _run(tmp_path, pinned)
 
         assert _switched_to(client) == []
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("explicit", [True, False])
-    async def test_a_slot_whose_agent_pins_a_model_is_never_routed(
-        self, tmp_path, answers, monkeypatch, explicit
-    ):
-        answers("complex")
-        asked: list[tuple] = []
-
-        def _pin(_cfg, name, *, selection_kind="", backend=None):
-            asked.append((name, selection_kind, backend))
-            return "model-a"
-
-        monkeypatch.setattr("kiro_crew.config.loader.resolve_agent_tier_model", _pin)
-        slot = _routed_slot("chat-agent-pin") if explicit else _slot("chat-agent-pin")
-        if not explicit:
-            slot.model = "auto"
-        client = await _run(tmp_path, slot)
-
-        assert _switched_to(client) == []
-        assert asked == [(slot.agent or None, slot.agent_kind, None)]
-
-    def test_a_slot_backend_override_reads_its_templates_model_pin(self, monkeypatch):
-        from kiro_crew import model_registry
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
-        from kiro_crew.agent_sdk.capabilities import capabilities_for
-        from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.dashboard.chat_turn import decisions_hooks
-
-        template = "slot-template"
-        pin = "slot-model"
-        cfg = KiroCrewConfig()
-        cfg.agent.acp_backend = ACP_BACKEND_KAS
-        cfg.templates = {template: SimpleNamespace(model=pin)}
-        monkeypatch.setattr(
-            "kiro_crew.config.loader._materialized_kiro_agent",
-            lambda name, project_dir=None: template if name == template else "",
-        )
-        monkeypatch.setattr(
-            KiroCrewConfig,
-            "load",
-            classmethod(lambda cls, *args, **kwargs: cfg),
-        )
-        monkeypatch.setattr(
-            model_registry,
-            "_ADVERTISED_MODELS",
-            {
-                capabilities_for(ACP_BACKEND_KAS).model_id_namespace: ["gateway-model"],
-                capabilities_for(ACP_BACKEND_CODEX).model_id_namespace: [pin],
-            },
-        )
-        slot = _routed_slot("chat-backend-override")
-        slot.agent = template
-        slot.agent_kind = "template"
-        slot.backend = ACP_BACKEND_CODEX
-
-        assert decisions_hooks._agent_pin_state(slot) is True
-
-        slot.backend = ""
-        assert decisions_hooks._agent_pin_state(slot) is False
-
-    @pytest.mark.asyncio
-    async def test_an_unreadable_agent_pin_routes_nothing(self, tmp_path, answers, monkeypatch):
-        answers("complex")
-        calls: list[str] = []
-
-        def _broken(*_args, **_kwargs):
-            calls.append("probe")
-            raise OSError("agent file unreadable")
-
-        monkeypatch.setattr("kiro_crew.config.loader.resolve_agent_tier_model", _broken)
-        client = await _run(tmp_path, _routed_slot("chat-agent-pin-broken"))
-
-        assert _switched_to(client) == []
-        assert calls == ["probe"]
 
     @pytest.mark.asyncio
     async def test_an_unconsented_keystone_routes_nothing(self, tmp_path, answers, monkeypatch):

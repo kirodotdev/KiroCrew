@@ -121,11 +121,12 @@ describe('ComposerDockView', () => {
   })
 
   it.each([
-    [false, true],
-    [true, false],
-    [undefined, false],
-  ])('shows an auto chat as routed only once its agent is known to set no model (agent sets one: %s)', (agentSetsModel, routed) => {
-    render(<ComposerDockView {...dockProps({ jevRouteOn: true, agentSetsModel, currentSlot: { key: 'slot-a', project: '/p', model: 'auto' } as never })} />)
+    [true, 'auto', true],
+    [true, 'model-a', false],
+    [false, 'auto', false],
+    [false, 'model-a', false],
+  ])('shows a chat as routed from the routing switch and its model alone (on: %s, model: %s)', (jevRouteOn, model, routed) => {
+    render(<ComposerDockView {...dockProps({ jevRouteOn, currentSlot: { key: 'slot-a', project: '/p', model } as never })} />)
     expect(seen.chatInput!.modelIsJevRouted).toBe(routed)
   })
 
