@@ -648,8 +648,10 @@ that cap evicts is logged as a warning.
 Only that internal caller takes a notice, since it is the one reader that prints it: an
 app or the Memory tab reading with the same key leaves it pending. A session that makes
 no later lesson call, and a client that stopped waiting before the route answered, never
-see one. So each delete is also shown in the saving chat, as a `notice` row naming
-both rules, redacted the same way. The row lands at once or, while that chat runs turns,
+see one. So each delete can also be shown in the saving chat, as a `notice` row naming
+both rules, redacted the same way. The row is drawn only while
+`memory.show_lesson_sweep_notice` is on (default off, Settings > Memory > Settings); with
+it off the sweep and the agent's `swept` notice are unchanged. The row lands at once or, while that chat runs turns,
 once it stops (after any follow-up already queued): a row under a turn's open chunk or tool
 rows would stop `_flush_segment`'s backward walk and strand them (`_show_removal_in_saving_chat`, `meta.kind`
 `lesson_contradiction_removed`, which `TurnBlock.isAlwaysVisible` keeps unfolded). Only the agent's own

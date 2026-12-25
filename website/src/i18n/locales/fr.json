@@ -15618,6 +15618,8 @@
         "pinned_memory": "Mémoire épinglée",
         "pinned_memory_help": "Demande à l’agent, dans un chat, d’épingler un souvenir. L’agent voit alors ce souvenir pendant tout le chat.",
         "pinned_memory_preview": "Aperçu",
+        "lesson_sweep_notice_label": "Afficher dans le chat l’avis de leçon supprimée",
+        "lesson_sweep_notice_hint": "Ton agent est quand même prévenu de chaque suppression.",
         "lessons": "Leçons",
         "lessons_empty_subtitle": "Les corrections et préférences sont enregistrées ici lorsque vous enseignez à l'agent.",
         "lessons_refresh_failed": "Leçon supprimée, mais la liste n’a pas pu être actualisée",
