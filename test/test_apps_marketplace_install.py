@@ -341,7 +341,9 @@ def test_entry_named_by_a_unicode_path_field_unpacks_under_that_name(tmp_path):
 
     dest = _unpack(data, tmp_path)
 
-    assert _tree(dest) == {"caf\u00e9", str(Path("caf\u00e9") / "r.txt")}
+    # A file system may hand the name back decomposed (HFS+), so compare in NFC.
+    found = {unicodedata.normalize("NFC", name) for name in _tree(dest)}
+    assert found == {"caf\u00e9", str(Path("caf\u00e9") / "r.txt")}
     assert (dest / "caf\u00e9" / "r.txt").read_bytes() == b"data"
 
 
