@@ -532,5 +532,6 @@
   "components.notifications.systemNote.trust_turned_off_in_chats_body",
   "components.notifications.systemNote.reads_turned_off_in_chats_body",
   "settings.chat.defaultApprovalMode.applied_not_saved",
-  "pages.botMessaging.unread_count"
+  "pages.botMessaging.unread_count",
+  "pages.chatSidebar.search_older_window"
 ]

@@ -5639,7 +5639,7 @@ when the parent's own call already returned every member it carries:
   a turn on an engine that does not note landing: a monitor nudge into a Slack
   thread, a webhook `hook:` session, a channel agent (whose lifetime lease also
   parks such a completion until the agent ends), side threads, workflow agents,
-  Issue Radar and the auto-improvement runner. Two windows can still lose a
+  Issue Radar and the Auto-Improvement app's runner. Two windows can still lose a
   result, and both need kiro-cli to stop waiting for a call the server is not
   told to drop: a cut turn's `spawn_sub_agents` call whose first member's POST
   reaches the gateway only after the successor's prompt is in flight (the MCP

@@ -281,7 +281,8 @@ class TestPrivacyAndOwnership:
         for base in (visible, mixed):
             _write(base, "late", "pipeline release rollout", age=3600)
 
-        found = [_search(base, "deploy") for base in (visible, mixed)]
+        # As a caller that hides private rows asks: the owner's counts include them.
+        found = [_search(base, "deploy", visible_only=True) for base in (visible, mixed)]
 
         assert found[0].semantic == found[1].semantic == {"complete": False}
         notes = [(search_coverage_note(rows), semantic_coverage_note(rows)) for rows in found]

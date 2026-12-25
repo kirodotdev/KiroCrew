@@ -633,6 +633,72 @@
         "route": "/auto-improvement",
         "icon": "Brain"
       },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/auto-improvement",
+            "/api/apps/auto-improvement/*",
+            "/api/chat",
+            "/api/chat/slots/*",
+            "/api/chat/folders",
+            "/api/source/pull-request"
+          ],
+          "events": [
+            "notification"
+          ],
+          "network": true,
+          "storage": true,
+          "members": true,
+          "agentTurns": true,
+          "unattended": true,
+          "pullRequests": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/auto-improvement",
+            "/api/apps/auto-improvement/*",
+            "/api/chat",
+            "/api/chat/slots/*",
+            "/api/chat/folders",
+            "/api/source/pull-request"
+          ],
+          "events": [
+            "notification"
+          ],
+          "members": [
+            "ownBots"
+          ],
+          "unattended": [
+            "ownAgentTurns"
+          ],
+          "pullRequests": [
+            "read"
+          ]
+        },
+        "mcpServers": {
+          "auto-improvement": {
+            "command": "python3",
+            "args": [
+              "-m",
+              "kiro_crew.apps.builtins.auto_improvement.backend.mcp_server"
+            ],
+            "autoApprove": [
+              "get_status",
+              "get_ruler",
+              "list_findings",
+              "get_finding",
+              "get_progress",
+              "get_deps"
+            ]
+          }
+        },
+        "agentNames": [
+          "auto-improvement-discovery",
+          "auto-improvement-pr-author",
+          "auto-improvement-scout",
+          "auto-improvement-engineer"
+        ]
+      },
       "disclosure": {
         "permissions": {
           "members": true,
