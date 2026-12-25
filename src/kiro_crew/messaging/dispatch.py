@@ -56,7 +56,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.llm_helpers import record_interaction_event
 from kiro_crew.memory_stores import UnknownMemoryStore
-from kiro_crew.messaging import turn_ceiling
+from kiro_crew.messaging import owner_grants, turn_ceiling
 from kiro_crew.messaging.dispatch_admission import (
     conversation_is_muted,
     delivery_is_muted,
@@ -1327,9 +1327,11 @@ class ChannelTurns:
                     approval_mode=approval_mode,
                     decider=decider,
                     # The process-wide YOLO grant channels honour (``PROCESS_GRANT``).
-                    # A monitor wake has nobody watching: it runs as before, audited.
+                    # A monitor wake has nobody to ask: its cloud commands run audited,
+                    # and YOLO still lifts a held limit (``person_holds.yolo_answers``).
                     soft_confirm_yolo=_channel_yolo if monitor is None else None,
                     auto_approve_session=auto_approve_session if honor_auto_approve else None,
+                    owners_turn=honor_auto_approve,
                     deny_all_tools=deny_all_tools,
                     auto_approve_tool=(
                         build_auto_approve(ctx_builder) if honor_auto_approve else None
@@ -1343,6 +1345,8 @@ class ChannelTurns:
                     script_hooks=hook_turn,
                     hook_agent=session_agent,
                     is_new_session=is_new,
+                    stopped=lambda: session_stop_generation(sessions, session_key)
+                    != stop_gen_at_entry,
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:
@@ -1397,7 +1401,9 @@ class ChannelTurns:
                     )
                     verdict = Verdict.ABANDONED
                     return self._outcome(verdict, monitor, acquired=True)
-                accumulated = await driver.run(full_message)
+                # The grants this turn's sender is denied do not reach what it dispatches.
+                with owner_grants.withheld_turn(session_key, honor_auto_approve):
+                    accumulated = await driver.run(full_message)
 
                 # Defensive lookup, like every other attribute read on this seam: a
                 # driver stand-in may predate this field. A missing reason means "no
@@ -1475,8 +1481,14 @@ class ChannelTurns:
             if landed:
                 # Per-interaction telemetry, on the landed verdict alone and
                 # before delivery is judged: a reply the channel failed to carry
-                # was still a model turn. On the provider this turn ran on.
-                record_interaction_event(_turn_provider, session_key, channel)
+                # was still a model turn. On the provider this turn ran on, with the
+                # driver's completion usage, which folds every prompt of a continued turn.
+                record_interaction_event(
+                    _turn_provider,
+                    session_key,
+                    channel,
+                    usage=getattr(driver, "completion_usage", None),
+                )
             stop_reason = (
                 (getattr(driver, "last_stop_reason", "") or "")
                 if getattr(driver, "completion_observed", False)

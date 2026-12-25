@@ -9,7 +9,8 @@ to check, so its final HostName must be a dotted name or an IP literal and no
 other word may spell an address or name this machine. Host patterns treat only ``*``
 and ``?`` as wildcards, as in OpenSSH. A matching Host or Match block
 that sets a destination key, other proxies, extra flags, hop chains and
-nonliteral hop destinations refuse. Proxy forms require a literal final HostName
+nonliteral hop destinations refuse; in a hop's block an exact ``ProxyCommand none``
+is a direct connection and does not count. Proxy forms require a literal final HostName
 and check its IP literal or locally resolved addresses, without checking its Host
 block; a literal name with no local DNS answer is left for the proxy to resolve.
 A route-cleared name has the same standing as a DNS-cleared name: outer
@@ -91,6 +92,10 @@ class _Block:
     kind: str  # "all", "host" or "match"
     patterns: "list[str]"
     routes: bool = False  # it sets one of _DESTINATION_KEYS
+    # The same, less exact ``ProxyCommand none`` lines: such a line makes a hop
+    # connect directly, but ssh keeps the first ProxyCommand it reads, so for a
+    # target's spellings it can still decide which later route each one gets.
+    hop_routes: bool = False
 
 
 def _config_roots() -> "list[tuple[str, str]]":
@@ -115,6 +120,22 @@ def _keyword(line: str) -> str:
     """The keyword ssh reads from *line*, even when it is quoted or escaped."""
     words = _ssh_config_words(_bare(line))
     return words[0] if words else ""
+
+
+def _connects_directly(line: str) -> bool:
+    """True for exactly ``ProxyCommand none``, which every OpenSSH release reads as no proxy.
+
+    Only the unquoted lowercase value alone counts: some releases compare it
+    case-sensitively, and ``"none"`` or a trailing comment is a command. ``ProxyJump
+    none`` is not one: OpenSSH 7.x and older jump through a host named ``none``.
+    """
+    key = "proxycommand"
+    if line[: len(key)].lower() != key:
+        return False
+    value = line[len(key) :].strip(" \t")
+    if value.startswith("="):
+        value = value[1:].lstrip(" \t")
+    return value == "none"
 
 
 def _is_match_exec(line: str) -> bool:
@@ -289,6 +310,8 @@ def _read_config(
             if not blocks:
                 blocks.append(_Block("all", []))
             blocks[-1].routes = True
+            if not _connects_directly(stripped):
+                blocks[-1].hop_routes = True
         out.append(line)
 
 
@@ -314,14 +337,15 @@ def _host_pattern_matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name, pattern.replace("[", "[[]"))
 
 
-def _config_routes(name: str, blocks: "list[_Block]") -> bool:
+def _config_routes(name: str, blocks: "list[_Block]", *, hop: bool = False) -> bool:
     """True if a section that applies to *name* sets a destination key.
 
-    Match sections are conservatively assumed to apply, without evaluating them.
+    For a *hop*, an exact ``ProxyCommand none`` line does not count. Match
+    sections are conservatively assumed to apply, without evaluating them.
     A section counts when it applies to the name as written or lowercased.
     """
     for block in blocks:
-        if not block.routes:
+        if not (block.hop_routes if hop else block.routes):
             continue
         if block.kind in ("all", "match"):
             return True
@@ -431,7 +455,7 @@ def _hop_is_remote(host: str, blocks: "list[_Block]") -> bool:
 
     if not _is_literal_host(host) or _host_is_self(host.lower(), dns_fallback=False):
         return False
-    if _config_routes(host, blocks):
+    if _config_routes(host, blocks, hop=True):
         return False
     try:
         addrs = [ipaddress.ip_address(host)]

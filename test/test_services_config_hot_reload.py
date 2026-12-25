@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -476,6 +477,141 @@ class TestHookManagerWatchConfig:
         cfg.hooks = _hooks_flat_section()  # type: ignore[assignment]
         await _dispatch(cfg, "session.timeout_secs")
         assert manager._config.auto_replies == []
+
+    _GRANT = {"auto_approve_tools": ["@kirocrew-core/*"]}
+
+    @staticmethod
+    def _manager_built_while_a_file_was_unreadable(home: Path, local: str = '{"agent": {}}'):
+        from kiro_crew import hooks as hooks_mod
+
+        (home / "config.json").write_text(
+            '{"hooks": {"auto_approve_tools": ["@kirocrew-core/*"]}}', encoding="utf-8"
+        )
+        (home / "config.local.json").write_text(local, encoding="utf-8")
+        manager = hooks_mod.HookManager(
+            hooks_mod.HooksConfig(
+                auto_approve_tools=["@kirocrew-core/*"], confirm_tools_unknown=True
+            )
+        )
+        manager.watch_config()
+        return manager
+
+    @pytest.mark.asyncio
+    async def test_a_reload_that_reads_every_file_again_clears_the_unknown_confirm_list(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The reload changes no ``hooks`` key, so the rebuilt section differs only in the flag."""
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        manager = self._manager_built_while_a_file_was_unreadable(tmp_path)
+        cfg = replace(
+            KiroCrewConfig(), hooks=dict(self._GRANT), _degraded_sections=frozenset({"*"})
+        )
+        await _dispatch(cfg, "skills.project_skills_enabled")
+        assert manager._config.confirm_tools_unknown is False
+        assert manager._config.auto_approve_tools == ["@kirocrew-core/*"]
+
+    @pytest.mark.asyncio
+    async def test_the_cleared_flag_comes_with_the_confirm_patterns_of_the_reload(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The watcher's own load read the overlay the manager's load could not, so
+        no ``hooks`` change is ever dispatched; the pattern it names must still ask."""
+        local = '{"hooks": {"confirm_tools": ["@kirocrew-core/write*"]}}'
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        manager = self._manager_built_while_a_file_was_unreadable(tmp_path, local)
+        cfg = replace(
+            KiroCrewConfig(), hooks={**self._GRANT, "confirm_tools": ["@kirocrew-core/write*"]}
+        )
+        await _dispatch(cfg, "agent.bot_name")
+        assert manager._config.confirm_tools_unknown is False
+        assert manager._config.confirm_tools == ["@kirocrew-core/write*"]
+
+    @pytest.mark.asyncio
+    async def test_a_reload_while_a_file_still_cannot_be_read_keeps_the_unknown_confirm_list(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config import loader
+
+        def _unreadable(_path):
+            raise OSError("permission denied")
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        manager = self._manager_built_while_a_file_was_unreadable(tmp_path)
+        monkeypatch.setattr(loader, "read_config_text", _unreadable)
+        cfg = replace(KiroCrewConfig(), _degraded_sections=frozenset({"*"}))
+        await _dispatch(cfg, "agent.max_subagents")
+        assert manager._config.confirm_tools_unknown is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "old", "base_unreadable", "overlay_unreadable"),
+        [
+            ("agent.bot_name", "same", False, False),
+            ("credentials.EXAMPLE_KEY", "other", False, False),
+            ("agent.bot_name", None, True, False),
+            ("agent.bot_name", None, False, True),
+        ],
+        ids=[
+            "retry-of-the-held-snapshot",
+            "env-change-beside-a-kept-read",
+            "load-that-could-not-read-the-base-file",
+            "load-that-could-not-read-the-overlay",
+        ],
+    )
+    async def test_a_reload_without_a_whole_load_keeps_the_unknown_confirm_list(
+        self,
+        path: str,
+        old: str | None,
+        base_unreadable: bool,
+        overlay_unreadable: bool,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The files read whole now, but the dispatched ``hooks`` lacks the overlay's
+        pattern; building from it would auto-approve a call the operator confirms."""
+        local = '{"hooks": {"confirm_tools": ["@kirocrew-core/write*"]}}'
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        manager = self._manager_built_while_a_file_was_unreadable(tmp_path, local)
+        new = replace(
+            KiroCrewConfig(),
+            hooks=dict(self._GRANT),
+            _degraded_sections=frozenset({"*"}),
+            _base_unreadable=base_unreadable,
+            _overlay_unreadable=overlay_unreadable,
+        )
+        live.watch().prime(new)
+        prior = {"same": new, "other": KiroCrewConfig(), None: None}[old]
+        await live.watch()._dispatch(_change(new, path, old=prior))
+        assert manager._config.confirm_tools_unknown is True
+
+    @pytest.mark.asyncio
+    async def test_the_rebuild_reads_the_config_files_off_the_event_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stalled read on a network-backed config directory must not hold the loop."""
+        from kiro_crew.platform import governance
+
+        real = governance.confirm_tools_unknown
+        on_loop: list[bool] = []
+
+        def _spy() -> bool:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop.append(False)
+            else:
+                on_loop.append(True)
+            return real()
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        manager = self._manager_built_while_a_file_was_unreadable(tmp_path)
+        monkeypatch.setattr(governance, "confirm_tools_unknown", _spy)
+        cfg = replace(
+            KiroCrewConfig(), hooks=dict(self._GRANT), _degraded_sections=frozenset({"*"})
+        )
+        await _dispatch(cfg, "skills.project_skills_enabled")
+        assert on_loop and not any(on_loop)
+        assert manager._config.confirm_tools_unknown is False
 
     def test_a_widened_auto_approve_set_is_sel_audited_by_count(self) -> None:
         """config.json is agent-writable, so a reload that widens what runs without a

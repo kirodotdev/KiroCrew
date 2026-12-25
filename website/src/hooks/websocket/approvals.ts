@@ -28,6 +28,7 @@ import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { attendArrival, crewWorkerRoot, isSlotOnScreen } from './attention'
 import { recordInBoundedLog, resolvedSince } from './retiredIds'
 import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
+import { showInvisible } from '../../utils/invisibleText'
 import type { FrameData } from './frames'
 
 type AuthorityApproval = Awaited<ReturnType<typeof api.approvals>>[number]
@@ -44,9 +45,10 @@ function crewApprovalTarget(slot: string): { slot: string; crew_member: string; 
 }
 
 /** What a note's title names: the prompt, without a spawn approval's reason
- *  (`spawnPromptLabel`), which the note's body carries. */
+ *  (`spawnPromptLabel`), which the note's body carries, with hidden characters
+ *  as their code (`showInvisible`), as in the body. */
 function promptLabel(id: unknown, tool: unknown): string {
-  return typeof tool === 'string' ? spawnPromptLabel(id, tool) : ''
+  return typeof tool === 'string' ? showInvisible(spawnPromptLabel(id, tool)) : ''
 }
 
 /** A spawn approval's reason for its note, when it carries one (`spawnHoldReason`). */
@@ -287,6 +289,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
               ...withReason(a.id, a.tool),
               _local: true,
               ...(a.deny_override_rule ? { deny_override: true } : {}),
+              ...(a.session_allow ? { session_allow: a.session_allow } : {}),
               ...(target.slot ? { slot: target.slot } : {}),
               ...crewApprovalTarget(target.slot),
             } as Notification))
@@ -351,6 +354,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           ...withReason(target.id, data.tool),
           _local: true,
           ...(typeof data.deny_override_rule === 'string' && data.deny_override_rule ? { deny_override: true } : {}),
+          ...(typeof data.session_allow === 'string' && data.session_allow ? { session_allow: data.session_allow } : {}),
           ...(approvalSlot ? { slot: approvalSlot } : {}),
           ...crewTarget,
         } as Notification

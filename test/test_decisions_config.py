@@ -124,6 +124,8 @@ class TestMigrationFromThePreviewSpelling:
             {"preview": True, "points": {"skills.select": {"arm": "shadow", "impl": "jev"}}},
             {"points": {"skills.select": {"arm": "live", "bucket": 100}}},
             {"preview": True, "points": {"skills.dedupe": {"arm": "live"}}},
+            # `tool.risk` is not a shipped point, so it reads as any other stale name.
+            {"points": {"tool.risk": {"arm": "live"}}},
         ],
     )
     def test_a_legacy_config_parses_to_the_default_knobs(self, legacy):

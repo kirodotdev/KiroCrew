@@ -51,6 +51,8 @@ from kiro_crew.atomic_write import (
     pinned_parent_replace_supported,
 )
 from kiro_crew.context import steering_target_admissible, steering_target_refusal
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.handlers.prompts_reading import _code_parser
 from kiro_crew.dashboard.state import DashboardState
@@ -77,7 +79,7 @@ logger = logging.getLogger(__name__)
 STEERING_MAX_FILES = 500
 # Directory entries the listing walk reads per root, documents or not.
 STEERING_MAX_WALK_ENTRIES = 20_000
-STEERING_FILE_MAX_BYTES = 262_144  # 256 KiB per steering document
+STEERING_FILE_MAX_BYTES = 256 * 1024
 
 # ``user`` → ~/.kiro/steering, ``workspace`` → <project>/.kiro/steering
 STEERING_SOURCES = ("user", "workspace")
@@ -320,7 +322,10 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
     # ``cap`` bytes long; only ``cap`` is decoded.
     try:
         raw = safe_read_file_bytes_nolink(
-            str(path), within_root=str(within_root), max_bytes=cap + 1, allow_truncate=True
+            _share_as_drive(str(path)),
+            within_root=str(within_root),
+            max_bytes=cap + 1,
+            allow_truncate=True,
         )
     except (OSError, FileTooLargeError):
         return _empty_meta()
@@ -891,7 +896,9 @@ def _resolve_and_read_blocking(key: str, project_dir: Path | None) -> tuple[str,
         return "", display, f"toolarge:{pre.st_size}"
     try:
         data = safe_read_file_bytes_nolink(
-            str(target), within_root=str(within_root), max_bytes=STEERING_FILE_MAX_BYTES
+            _share_as_drive(str(target)),
+            within_root=str(within_root),
+            max_bytes=STEERING_FILE_MAX_BYTES,
         )
     except FileTooLargeError:
         # Grew past the cap between the lstat and the descriptor read.
@@ -1315,7 +1322,13 @@ async def api_steering_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "content is required", "code": "content_required"}, status=400
         )
-    if len(content.encode("utf-8")) > STEERING_FILE_MAX_BYTES:
+    encoded = _utf8_or_none(content)
+    if encoded is None:
+        return web.json_response(
+            {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > STEERING_FILE_MAX_BYTES:
         return web.json_response(
             {
                 "error": f"content too large (cap {STEERING_FILE_MAX_BYTES} bytes)",
@@ -1618,7 +1631,13 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         content = _apply_declaration(content, body)
     except _DeclarationError as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=400)
-    if len(content.encode("utf-8")) > STEERING_FILE_MAX_BYTES:
+    encoded = _utf8_or_none(content)
+    if encoded is None:
+        return web.json_response(
+            {"error": "content is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > STEERING_FILE_MAX_BYTES:
         return web.json_response(
             {
                 "error": f"content too large (cap {STEERING_FILE_MAX_BYTES} bytes)",

@@ -21,9 +21,11 @@ from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.dashboard import handlers
 from kiro_crew.dashboard.handlers import agent_plugins_list
+from kiro_crew.dashboard.handlers import automations as automations_handlers
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
+from kiro_crew.dashboard.handlers.deny_scope_route import api_denied_commands_scope
 from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_get,
     api_remote_control_put,
@@ -48,8 +50,20 @@ _log = logging.getLogger(__name__)
 RELEASED_BUILTIN_PACKAGES = web.AppKey("released_builtin_packages", frozenset)
 
 
+async def _desktop_agent_opened(request: web.Request) -> web.StreamResponse:
+    """The panel's answer to an ``open_in_app``. Its module loads with the first open, as the
+    session tools' own routes do, never at gateway boot."""
+    from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import (
+        api_desktop_agent_opened,
+    )
+
+    return await api_desktop_agent_opened(request)
+
+
 def register(app: web.Application) -> None:
     """Register the system routes on *app*."""
+    # Every trigger store, for the Automations tab (Feature Preview ``automations``).
+    automations_handlers.register(app)
     # Blocked link cards: allowed hosts (Settings -> Security).
     app.router.add_get(
         "/api/redaction/allowed-hosts", redaction_handlers.api_redaction_allowed_hosts
@@ -205,6 +219,7 @@ def register(app: web.Application) -> None:
     app.router.add_patch(
         "/api/security/denied-commands/builtins/{id}", handlers.api_denied_command_builtin_toggle
     )
+    app.router.add_patch("/api/security/denied-commands/scope", api_denied_commands_scope)
     app.router.add_post("/api/security/denied-commands/user", handlers.api_denied_command_user_add)
     app.router.add_patch(
         "/api/security/denied-commands/user/{id}", handlers.api_denied_command_user_toggle
@@ -270,6 +285,16 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/computer-use/desktop-agent/resume", handlers.api_desktop_agent_resume)
     app.router.add_post(
         "/api/computer-use/desktop-agent/panel-input", handlers.api_desktop_agent_panel_input
+    )
+    app.router.add_post(
+        "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
+    )
+    app.router.add_post("/api/computer-use/desktop-agent/opened", _desktop_agent_opened)
+    # System Settings' window frame for the permission guide, under the same gate
+    # (``handlers/computer_use_settings_window.py``).
+    app.router.add_get(
+        "/api/computer-use/desktop-agent/settings-window",
+        handlers.api_desktop_agent_settings_window,
     )
     handlers.bind_desktop_agent(app)
 

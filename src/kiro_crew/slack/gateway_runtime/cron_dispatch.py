@@ -286,6 +286,7 @@ async def _await_cron_fire_time_gate(
         # Already True from above; kept so this handler still reads correctly on
         # its own and a later reordering cannot silently drop the retention.
         job.run_never_started = True
+        logger.warning("Cron '%s' (%s): not started: %s", job.name, job.id, job.last_error)
         try:
             sel().log_tool_invocation(
                 session_key=f"cron:{job.id}",
@@ -584,15 +585,17 @@ async def _cron_stream_with_posttoken_resume(
     job_name: str,
     directive_refusals: list[str],
     directives_completed: set[str] | None = None,
+    mcp_servers_called: set[str] | None = None,
     on_resume: Callable[[], None] | None = None,
+    live_tab: tuple[Any, str] | None = None,
     **stream_kwargs: Any,
 ) -> tuple[str, float | None]:
     """Run a cron agent turn, resuming once per model after a post-token transient error.
 
-    stream_and_collect's in-stream retry stops once tokens have streamed, and
-    _cron_callback's whole-callback retry stops once the prompt is dispatched,
-    so a transient error after the first token would fail the cycle while the
-    live session still holds the turn's context.
+    stream_and_collect's in-stream retry stops once text has streamed or a tool
+    call has fired, and _cron_callback's whole-callback retry stops once the
+    prompt is dispatched, so a transient error after that point would fail the
+    cycle while the live session still holds the turn's context.
 
     Like chat_runner's ``_posttoken_retry_used`` branch, the streamed partial is
     kept and the SAME session is re-prompted with a continuation instruction
@@ -610,7 +613,8 @@ async def _cron_stream_with_posttoken_resume(
     text), and a candidate the turn already left, whether in that pre-token
     walk or on an earlier turn of this session (the provider's sticky marker
     names it), is never revisited. Only ``acp_error_is_transient`` errors
-    qualify, and only after tokens streamed.
+    qualify, and only after text streamed or a tool call fired (the dashboard's
+    ``_turn_emitted`` counts a tool call as output too).
 
     Returns ``(text, carried_credits)``. ``carried_credits`` is ``None``
     without a resume; otherwise it is the sum of every interrupted prompt's
@@ -641,10 +645,24 @@ async def _cron_stream_with_posttoken_resume(
     result with (``person_only_directive_refuser``, shared with workflow agent
     steps). Each directive tool the turn completes, by the same call identity,
     is added to *directives_completed* when the caller passes one, so it can
-    tell a run that ended on ``nothing_to_do`` (``_cron_quiet_end``).
+    tell a run that ended on ``nothing_to_do`` (``_cron_quiet_end``). The MCP
+    server each tool call of the turn names is added to *mcp_servers_called*
+    when the caller passes one, for the job's MCP check
+    (``cron_service.mcp_check``).
+
+    *live_tab*, the dashboard state and the slot key of the job's tab whose live
+    stream record the caller opened (``crew_api_chat_stream.open_run``), gets the
+    text the run delivers as it streams: through a ``StreamRedactor`` as the
+    dashboard's wire is, cut at each tool call and at each continue, and dropped
+    where a refusal hop cuts it, so the record holds what the delivered text holds.
     """
+    from copy import copy
+
+    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL
     from kiro_crew.cron_turn_agents import cron_turn_agent
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
+    from kiro_crew.security import StreamRedactor
     from kiro_crew.session_directive import strip_quoted_markers
 
     _refuse_person_only = person_only_directive_refuser(
@@ -658,19 +676,60 @@ async def _cron_stream_with_posttoken_resume(
     refusal = RefusalHopText()
     delivered = ""
 
+    live_state, live_key = live_tab or (None, "")
+    wsred = StreamRedactor()
+    # wsred as the record's last cut left it, which a refusal hop withdrawing the
+    # text after that cut restores.
+    mark = copy(wsred)
+
+    def _live(text: str) -> None:
+        if live_key and text:
+            _live_stream.note_text(live_state, live_key, text)
+
+    def _live_cut() -> None:
+        # A tool call or a continue ends the record's item, not the text: a run wsred
+        # still holds may start a value the text after the cut ends, so it opens the
+        # item after the cut, redacted with that text.
+        nonlocal mark
+        if live_key:
+            _live(wsred.release_at_boundary())
+            mark = copy(wsred)
+            _live_stream.cut(live_state, live_key)
+
     def _on_chunk(chunk: str) -> None:
         nonlocal delivered
         parts.append(chunk)
         delivered += chunk
+        if live_key:
+            _live(wsred.feed(chunk) + wsred.release_sentence_end())
 
     async def _on_event(event: Any) -> None:
-        nonlocal delivered
+        nonlocal delivered, wsred
+        before = delivered
         delivered = refusal.fold(event, delivered)
+        server = getattr(event, "mcp_server_name", "")
+        if mcp_servers_called is not None and isinstance(server, str) and server:
+            mcp_servers_called.add(server)
         await _refuse_person_only(event)
+        if live_key:
+            if event.kind == EVENT_TOOL_CALL:
+                _live_cut()
+            elif len(delivered) < len(before):
+                # The hop withdraws the text since the last cut, so the redactor goes
+                # back to the cut: the text before it, and a run it still held there,
+                # redact the fallback's text as the delivered text does.
+                wsred = copy(mark)
+                _live_stream.drop(live_state, live_key)
+            elif len(delivered) > len(before):
+                # The refused text put back at the turn's end.
+                _live(wsred.feed(delivered[len(before) :]))
 
     preserved = ""
     unanswered = ""
     carried_credits: float | None = None
+    # The last snapshot's credits while its prompt's stats are still the provider's
+    # (no continuation sent yet): a caller's own usage read counts those already.
+    pending_snapshot = 0.0
     _resume_used = False  # one-shot, same style as slot._posttoken_retry_used
     # Throttle-exhaustion fallback chain (agent.fallback_model) for the
     # post-token arm, from the same kwarg stream_and_collect walks before any
@@ -679,117 +738,150 @@ async def _cron_stream_with_posttoken_resume(
     # sees the marker the pre-token walk may have published during this call.
     _fb_chain = tuple(stream_kwargs.get("fallback_models") or ())
     _fb_state: FallbackState | None = None
+    # A turn a background job's end started is read, not sent; its continue is a prompt.
+    agent_started = bool(stream_kwargs.pop("agent_started", False))
     msg = message
-    while True:
-        try:
-            # A spawn from this turn is judged as the agent its tool gate judges
-            # it as, so one task profile decides both (``cron_turn_agents``).
-            with cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")):
-                text = await stream_and_collect(
-                    client,
-                    msg,
-                    on_chunk=_on_chunk,
-                    # The continuation call owns NO further transient budget: its
-                    # in-stream retry re-sends the prompt whenever no text has
-                    # streamed, so a mutating tool completed by the continuation
-                    # followed by a pre-text transient would be re-run by the
-                    # inner replay — amplifying the one-shot. The first call keeps
-                    # the default (existing pre-token behaviour, unchanged).
-                    retry_transient=not _resume_used,
-                    # A continuation is the same turn, not a new one: no
-                    # start-of-turn restore probe, which would hand it straight
-                    # back to the primary the session just left for throttling.
-                    probe_restore=not _resume_used,
-                    on_event=_on_event,
-                    refused_text=unanswered,
-                    **stream_kwargs,
-                )
-            # A directive tool result the reply quotes is protocol, not the run's result.
-            return strip_quoted_markers(preserved + text), carried_credits
-        except Exception as exc:
-            partial = "".join(parts)
-            if _resume_used:
-                # The continuation's own tag sees only the continuation. The
-                # first prompt already produced output and may have run tools,
-                # so a caller must never re-send the task after this.
-                try:
-                    setattr(exc, TOOL_ACTIVITY_ATTR, True)
-                except Exception:
-                    # An exception type that refuses attributes cannot carry the tag.
-                    pass
-                # This model's one continue is spent. A capacity or throttle
-                # error is one another model may serve, so the live session
-                # moves to the next agent.fallback_model candidate and that
-                # candidate gets its own continue -- never the task again. The
-                # shared helper answers None for any other error, an empty
-                # chain or a spent one (its story then rides on *exc*).
-                if _fb_state is None:
-                    _fb_state = _posttoken_fallback_state(client, _fb_chain)
-                _candidate = await advance_fallback_after_activity(
-                    client, _fb_state, exc, surface="cron", log_suffix=f", job={job_name}"
-                )
-                if _candidate is None:
+    try:
+        while True:
+            try:
+                # A spawn from this turn is judged as the agent its tool gate judges
+                # it as, so one task profile decides both (``cron_turn_agents``).
+                with cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")):
+                    pending_snapshot = 0.0
+                    text = await stream_and_collect(
+                        client,
+                        msg,
+                        on_chunk=_on_chunk,
+                        # The continuation call owns NO further transient budget: its
+                        # in-stream retry re-sends the prompt whenever no text has
+                        # streamed, so a mutating tool completed by the continuation
+                        # followed by a pre-text transient would be re-run by the
+                        # inner replay — amplifying the one-shot. The first call keeps
+                        # the default (existing pre-token behaviour, unchanged).
+                        retry_transient=not _resume_used,
+                        # A continuation is the same turn, not a new one: no
+                        # start-of-turn restore probe, which would hand it straight
+                        # back to the primary the session just left for throttling.
+                        probe_restore=not _resume_used,
+                        on_event=_on_event,
+                        refused_text=unanswered,
+                        agent_started=agent_started and not _resume_used,
+                        **stream_kwargs,
+                    )
+                _live(wsred.flush())
+                # A directive tool result the reply quotes is protocol, not the run's result.
+                return strip_quoted_markers(preserved + text), carried_credits
+            except Exception as exc:
+                partial = "".join(parts)
+                if _resume_used:
+                    # The continuation's own tag sees only the continuation. The
+                    # first prompt already produced output and may have run tools,
+                    # so a caller must never re-send the task after this.
+                    try:
+                        setattr(exc, TOOL_ACTIVITY_ATTR, True)
+                    except Exception:
+                        # An exception type that refuses attributes cannot carry the tag.
+                        pass
+                    # This model's one continue is spent. A capacity or throttle
+                    # error is one another model may serve, so the live session
+                    # moves to the next agent.fallback_model candidate and that
+                    # candidate gets its own continue -- never the task again. The
+                    # shared helper answers None for any other error, an empty
+                    # chain or a spent one (its story then rides on *exc*).
+                    if _fb_state is None:
+                        _fb_state = _posttoken_fallback_state(client, _fb_chain)
+                    _candidate = await advance_fallback_after_activity(
+                        client, _fb_state, exc, surface="cron", log_suffix=f", job={job_name}"
+                    )
+                    if _candidate is None:
+                        raise
+                    # What the spent continue delivered once a refusal hop's cut is
+                    # applied, and what a hop nothing answered yet hands on to the
+                    # next candidate's continue (the same fold as the first resume
+                    # below).
+                    preserved += delivered
+                    unanswered = "" if delivered[refusal.start :].strip() else refusal.kept
+                    parts.clear()
+                    refusal, delivered = RefusalHopText(kept=unanswered), ""
+                    _live_cut()
+                    # The failed continuation's own spend, before the next
+                    # continuation's carry_over() zeroes it (see below).
+                    # A wake's snapshot leaves the published total for the caller's read,
+                    # which a cut before the next attempt still counts (``pending_snapshot``).
+                    pending_snapshot = (
+                        provider_last_turn_usage(client, consume=not agent_started).credits or 0.0
+                    )
+                    carried_credits = (carried_credits or 0.0) + pending_snapshot
+                    _delay = transient_retry_delay(1)
+                    logger.warning(
+                        "Cron '%s': capacity/throttle error after the continue — live session "
+                        "moved to fallback %s, CONTINUE re-prompt in %.1fs: %s",
+                        job_name,
+                        _candidate,
+                        _delay,
+                        exc,
+                    )
+                    if on_resume is not None:
+                        on_resume()
+                    await asyncio.sleep(_delay)
+                    msg = _CRON_POSTTOKEN_CONTINUE_MSG
+                    continue
+                # A fired tool call counts as output, as streamed text does.
+                emitted = bool(partial) or acp_error_after_tool_activity(exc)
+                if not emitted or not acp_error_is_transient(exc):
                     raise
-                # What the spent continue delivered once a refusal hop's cut is
-                # applied, and what a hop nothing answered yet hands on to the
-                # next candidate's continue (the same fold as the first resume
-                # below).
-                preserved += delivered
+                _resume_used = True
+                # Whether to resume reads what streamed; what is kept is what it delivers.
+                preserved = delivered
+                # A hop nothing has answered yet hands its cut text to the continuation,
+                # which puts it back if it too ends ``refusal`` with no text. Text after
+                # the hop answered it, whether or not a later event cleared ``kept``.
                 unanswered = "" if delivered[refusal.start :].strip() else refusal.kept
                 parts.clear()
+                # The continue's own fold starts with the hop's text, as
+                # stream_and_collect's does from ``refused_text``, so a continue that
+                # throttles before any text still hands it to the next candidate.
                 refusal, delivered = RefusalHopText(kept=unanswered), ""
-                # The failed continuation's own spend, before the next
-                # continuation's carry_over() zeroes it (see below).
-                carried_credits = (carried_credits or 0.0) + provider_last_turn_usage(
-                    client
+                # The continuation's fold starts over, so the record's item does too: a
+                # refusal hop in it withdraws only the continuation's own text.
+                _live_cut()
+                # Snapshot the interrupted prompt's billing NOW: sending the
+                # continuation runs AcpPromptStats.carry_over(), which zeroes the
+                # per-turn credit counter, and the caller's single post-turn read
+                # would otherwise bill only the continuation.
+                carried_credits = provider_last_turn_usage(
+                    client, consume=not agent_started
                 ).credits
+                pending_snapshot = carried_credits or 0.0
                 _delay = transient_retry_delay(1)
                 logger.warning(
-                    "Cron '%s': capacity/throttle error after the continue — live session "
-                    "moved to fallback %s, CONTINUE re-prompt in %.1fs: %s",
+                    "Cron '%s': transient backend error after %d chars streamed — "
+                    "one-shot CONTINUE re-prompt of live session in %.1fs: %s",
                     job_name,
-                    _candidate,
+                    len(preserved),
                     _delay,
                     exc,
                 )
+                # The continuation is a second turn inside this claim. The
+                # interrupted prompt's attempt ends here, before the backoff, so
+                # what it received inline from a spawn_sub_agents call is revoked
+                # and delivered, never confirmed by the continuation's landing.
                 if on_resume is not None:
                     on_resume()
                 await asyncio.sleep(_delay)
                 msg = _CRON_POSTTOKEN_CONTINUE_MSG
-                continue
-            if not partial or not acp_error_is_transient(exc):
-                raise
-            _resume_used = True
-            # Whether to resume reads what streamed; what is kept is what it delivers.
-            preserved = delivered
-            # A hop nothing has answered yet hands its cut text to the continuation,
-            # which puts it back if it too ends ``refusal`` with no text. Text after
-            # the hop answered it, whether or not a later event cleared ``kept``.
-            unanswered = "" if delivered[refusal.start :].strip() else refusal.kept
-            parts.clear()
-            # The continue's own fold starts with the hop's text, as
-            # stream_and_collect's does from ``refused_text``, so a continue that
-            # throttles before any text still hands it to the next candidate.
-            refusal, delivered = RefusalHopText(kept=unanswered), ""
-            # Snapshot the interrupted prompt's billing NOW: sending the
-            # continuation runs AcpPromptStats.carry_over(), which zeroes the
-            # per-turn credit counter, and the caller's single post-turn read
-            # would otherwise bill only the continuation.
-            carried_credits = provider_last_turn_usage(client).credits
-            _delay = transient_retry_delay(1)
-            logger.warning(
-                "Cron '%s': transient backend error after %d chars streamed — "
-                "one-shot CONTINUE re-prompt of live session in %.1fs: %s",
-                job_name,
-                len(preserved),
-                _delay,
-                exc,
-            )
-            # The continuation is a second turn inside this claim. The
-            # interrupted prompt's attempt ends here, before the backoff, so
-            # what it received inline from a spawn_sub_agents call is revoked
-            # and delivered, never confirmed by the continuation's landing.
-            if on_resume is not None:
-                on_resume()
-            await asyncio.sleep(_delay)
-            msg = _CRON_POSTTOKEN_CONTINUE_MSG
+    except BaseException as exc:
+        # A wake read that ends any way but a reply (an engine exit, a cut at its
+        # cutoff, even during a backoff) keeps what it delivered, folded as a reply
+        # is, and the credits its earlier prompts carried, for the caller to keep.
+        if agent_started:
+            try:
+                exc.partial_output = strip_quoted_markers(  # type: ignore[attr-defined]
+                    preserved + delivered
+                )
+                exc.carried_credits = (  # type: ignore[attr-defined]
+                    None if carried_credits is None else carried_credits - pending_snapshot
+                )
+            except Exception:  # noqa: BLE001 -- an exception that refuses attributes keeps none
+                pass
+        raise

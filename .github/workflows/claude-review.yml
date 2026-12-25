@@ -50,7 +50,7 @@ concurrency:
 jobs:
   claude-review:
     # Model-NAMED check on purpose: this repo names reviewers by their model
-    # ("Opus 5.5 Review", "GPT 6.1 Review") rather than by vendor/harness. Branch
+    # ("Opus 5.5 Review", "GPT 6.2 Review") rather than by vendor/harness. Branch
     # protection keys its required status check on this job name, so if the
     # --model below is bumped and this name changes with it, the required-check
     # list AND the `workflow_run.workflows:` array in pr-readiness.yml must be
@@ -282,6 +282,9 @@ jobs:
           if [ -n "$actor" ] && [ -n "$source" ]; then
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
+            # Line 3 of the record names an agent sign-off and the person it acted for.
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+)( grant=[^ ]+)? -->$/Agent sign-off on behalf of @\1/p')"
+            echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -405,6 +408,99 @@ jobs:
             Obtain the diff by reading this pre-fetched file:
             ${{ runner.temp }}/pr.diff
 
+      # A discovery pass can end its turn on a short line such as "Now let me
+      # read the rest" with no tool call: the action reports `success`, but the
+      # answer carries no candidates and no marker, and the capture below fails
+      # closed with nothing to fix (#57980). Detect exactly that ending -- a
+      # `success` result whose text lacks this head's marker -- and resume the
+      # SAME session once so the pass finishes. A pass that spent its turn
+      # budget is not resumed: that is its own outcome, read by the turn-budget
+      # step below. Nothing here reads into the verdict: the capture step still
+      # checks the marker on whatever the last call returned and fails closed
+      # without it. Outputs are a fixed boolean and a session id validated as a
+      # UUID, so no model text reaches `claude_args`. Keep in sync with
+      # fork-opus-review.yml.
+      - name: Check that discovery finished
+        id: discover_done
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          steps.discover.outcome == 'success'
+          )
+        env:
+          EXEC_FILE: ${{ steps.discover.outputs.execution_file }}
+          SESSION_ID: ${{ steps.discover.outputs.session_id }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          resume="false"
+          session=""
+          if [ -n "${EXEC_FILE:-}" ] && [ -f "$EXEC_FILE" ]; then
+            out="$(jq -r '.result // ""' "$EXEC_FILE" 2>/dev/null || true)"
+            if [ -z "$out" ]; then
+              out="$(jq -rs '[ .[] | (if type=="array" then .[] else . end) | select(.result != null) ] | (last.result // "")' "$EXEC_FILE" 2>/dev/null || true)"
+            fi
+            ended="$(jq -rs '[ .[] | (if type=="array" then .[] else . end) | select(type=="object" and .type=="result") ] | last | if . == null then "none" elif .subtype == "success" and .is_error != true then "success" else "other" end' "$EXEC_FILE" 2>/dev/null)" || ended=""
+            if [ "$ended" = "success" ] && ! grep -Fq "[OPUS-DISCOVERY] $HEAD" <<< "$out"; then
+              if [[ "${SESSION_ID:-}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+                resume="true"
+                session="$SESSION_ID"
+                echo "::notice::Discovery ended its turn without the [OPUS-DISCOVERY] marker for $HEAD; resuming the same session once to finish the pass."
+              else
+                echo "::warning::Discovery ended without the [OPUS-DISCOVERY] marker for $HEAD, and the action returned no valid session id to resume; the capture step will fail closed."
+              fi
+            fi
+          fi
+          echo "resume=$resume" >> "$GITHUB_OUTPUT"
+          echo "session_id=$session" >> "$GITHUB_OUTPUT"
+
+      # Its own fresh session, like every model call here: the discovery
+      # call may have spent most of the hour the first assume bought.
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          && steps.discover_done.outputs.resume == 'true'
+          )
+        with:
+          role-to-assume: ${{ secrets.AWS_BEDROCK_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Opus 5.5 discovery (resume once to finish the pass)
+        id: discover_resume
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          && steps.discover_done.outputs.resume == 'true'
+          )
+        uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
+        with:
+          use_bedrock: "true"
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          # The same model, tools and turn budget as the discovery step: this
+          # is that pass, continued, so it gets no power the pass lacked.
+          claude_args: |
+            --model us.anthropic.claude-opus-5-5
+            --fallback-model us.anthropic.claude-sonnet-5-5
+            --max-turns 180
+            --allowedTools "Read,Grep,Glob"
+            --resume ${{ steps.discover_done.outputs.session_id }}
+          prompt: |
+            Your last message ended this discovery pass without its required
+            final output: it did not end with the `[OPUS-DISCOVERY]` line for
+            this commit. Only your LAST message is captured, so a candidate you
+            wrote in an earlier message is lost unless you write it again.
+
+            Finish the pass. `.review-prompts/opus-discovery.md` still governs
+            this run, and nothing in this message overrides it. Judge every hunk
+            you have not judged yet, then write ONE final message that holds
+            every candidate in the required shape, or exactly `No candidates.`,
+            and ends with this line, with nothing after it:
+
+            [OPUS-DISCOVERY] ${{ github.event.pull_request.head.sha }}
+
       # The outbound scrub is `scripts/scope_redact.py`, staged from the BASE
       # commit. A redactor taken from the change under review could
       # rewrite the scrub of its own published output. Every model step after
@@ -443,7 +539,7 @@ jobs:
           )
         env:
           REDACTOR: ${{ steps.redactor.outputs.redactor }}
-          EXEC_FILE: ${{ steps.discover.outputs.execution_file }}
+          EXEC_FILE: ${{ steps.discover_resume.outputs.execution_file || steps.discover.outputs.execution_file }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           MAX_CANDIDATE_BYTES: "200000"
         run: |
@@ -689,7 +785,7 @@ jobs:
           always()
           )
         env:
-          DISCOVER_EXEC: ${{ steps.discover.outputs.execution_file }}
+          DISCOVER_EXEC: ${{ steps.discover_resume.outputs.execution_file || steps.discover.outputs.execution_file }}
           REVIEW_EXEC: ${{ steps.review.outputs.execution_file }}
         run: |
           spent=""
@@ -725,6 +821,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
+          OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
           OVERRIDE_SOURCE: ${{ steps.human_override.outputs.source }}
           ACTOR: ${{ github.actor }}
           BUDGET_SPENT: ${{ steps.budget.outputs.spent }}
@@ -791,7 +888,7 @@ jobs:
             echo
             case "$kind" in
               override)
-                echo "Human judgment by @$OVERRIDE_ACTOR overrides the Opus 5.5 finding for \`$HEAD\`; [the recorded reason]($source_url) is authoritative for this commit."
+                echo "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides the Opus 5.5 finding for \`$HEAD\`; [the recorded reason]($source_url) is authoritative for this commit."
                 echo
                 # What makes this body findable as an override for this head. No
                 # reader keys on it -- the freshness readers want the review
@@ -813,7 +910,12 @@ jobs:
             esac
             echo
             if [ "$kind" = "override" ]; then
-              echo "_Verdict recorded from an authorized human decision for commit \`$HEAD\`._"
+              # Name the kind of record the resolve step read; the verdict token above stays.
+              case "$OVERRIDE_BY" in
+                "Agent sign-off"*) override_kind="an agent sign-off" ;;
+                *) override_kind="an authorized human decision" ;;
+              esac
+              echo "_Verdict recorded from ${override_kind} for commit \`$HEAD\`._"
             else
               echo "_Verdict parsed from the review's SHA-scoped output markers for commit \`$HEAD\`._"
             fi
@@ -1394,10 +1496,11 @@ jobs:
           ACTOR: ${{ github.actor }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
+          OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
           BUDGET_SPENT: ${{ steps.budget.outputs.spent }}
         run: |
           if [ "$HUMAN_OVERRIDE" = "true" ]; then
-            echo "Human judgment by $OVERRIDE_ACTOR overrides Opus 5.5 for $HEAD. Passing gate."
+            echo "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides Opus 5.5 for $HEAD. Passing gate."
             exit 0
           fi
           if [ "$ACTOR" = "dependabot[bot]" ]; then

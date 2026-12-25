@@ -19,6 +19,7 @@ import { truncateCommandLabel } from '../../utils/trustPatterns'
 import { permissionRowTarget } from '../../types/approvalTarget'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import type { CoordinatorApprovalTarget, SubagentActivity } from '../../types'
+import type { DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { i18nT } from '../../i18n/t'
 import { fmtTime } from '../../i18n/format'
 import { crewRootOf } from '../../lib/crewMode'
@@ -30,8 +31,10 @@ import { refusalText } from '../../utils/toolGrantRefusal'
 import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { COMMAND_WRAP } from './commandWrap'
+import { asNamed, sessionAllowLabel } from './sessionAllow'
 import { CommandFamily } from './commandFamily'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
+import { showInvisible } from '../../utils/invisibleText'
 
 /* The slot's approval chrome as state: the pending tool approval (its
    decision submit, the approval-mode discovery hint and nudge, the ghost
@@ -85,7 +88,7 @@ export const approvalBtnClass = 'inline-flex items-center gap-1 px-2 py-1 rounde
 function decisionReceipt(decision: string, origin: string | undefined, ttlSeconds: number | undefined, fullCommand: string, baseCommand: string, siteClass: '' | 'read' | 'act'): { kind: 'granted' | 'rejected'; standing: boolean; line: ReactNode } | null {
   const commandLine = (i18nKey: string, values?: Record<string, string>) => createElement(Trans, {
     i18nKey, values,
-    components: { mono: createElement('span', { className: `bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border` }, truncateCommandLabel(fullCommand, 80)) },
+    components: { mono: createElement('span', { className: `bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border` }, showInvisible(truncateCommandLabel(fullCommand, 80))) },
   })
   const time = ttlSeconds !== undefined ? fmtTime(Date.now() + ttlSeconds * 1000) : ''
   // The family as the Trust menu's family row prints it (each name in mono,
@@ -154,6 +157,30 @@ function paneTranscript(el: HTMLElement | null): HTMLElement | null {
 function foldMovesRows(scroller: HTMLElement): boolean {
   const room = parseFloat(getComputedStyle(scroller).paddingBottom) || 0
   return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= room
+}
+
+/** What a card prints of a call's input beside *shown*, the command it already
+ *  shows whole. A shell call's command is then not printed again; whatever else
+ *  the call carries (a working directory, a timeout) is, since it changes what
+ *  the command does. Any other input (a tool's arguments, a command the gateway
+ *  could not give a grantable form) is shown as the transcript shows it. */
+export function callPayload(isShell: boolean, shown: string, input: string): string {
+  if (!isShell || !shown) return input
+  // Input the card cannot split shows as it came, unless it is only the command.
+  const whole = input.trim() === shown.trim() ? '' : input
+  try {
+    const parsed: unknown = JSON.parse(input)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return whole
+    // Only the `command` field, the one the gateway reads the command from,
+    // is dropped, and only when it is the string shown. Every other field
+    // stays, even one whose value happens to equal the command (a `cwd` of
+    // `make` beside `make`): it changes what the command does.
+    const rest = Object.entries(parsed).filter(([key, value]) => !(key === 'command' && typeof value === 'string' && value.trim() === shown.trim()))
+    return rest.length > 0 ? JSON.stringify(Object.fromEntries(rest)) : ''
+  } catch {
+    // Not JSON: shown as it came, unless it is only the command.
+    return whole
+  }
 }
 
 export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch }: {
@@ -320,6 +347,16 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   /** The refused command itself, redacted as the label is, shown on the card so
    *  the person reads what an allow would run. */
   const approvalDenyCommand = typeof approvalMeta?.deny_override_command === 'string' ? approvalMeta.deny_override_command : ''
+  /** Why that command cannot be undone, when it is one of the high-risk rows. */
+  const approvalDenyIrreversible = typeof approvalMeta?.deny_override_irreversible === 'string' ? approvalMeta.deny_override_irreversible : ''
+  /** The one answer the server takes for this override: its kind for the rest of the
+   *  session, with every scope that covers (Trust, `sessionLabel`), or this one call (a
+   *  rule held for a person). Empty offers both. */
+  const approvalDenySession = typeof approvalMeta?.deny_override_session_only === 'string' ? approvalMeta.deny_override_session_only : ''
+  const approvalDenyOnly: DenyOverrideOnly | undefined = approvalDenySession ? 'session'
+    : approvalMeta?.deny_override_once_only === '1' ? 'once' : undefined
+  /** What a yes on this card covers for the rest of the session (see `allowLabel`). */
+  const approvalSessionAllow = typeof approvalMeta?.session_allow === 'string' ? approvalMeta.session_allow : ''
   /** Set on a soft-confirm card (`security.soft_confirm`): the catalog row this
    *  cloud command that cannot be undone was held under, and its one-line reason.
    *  `approvalSoftConfirmAlways` is the server's word that this chat is the
@@ -512,7 +549,8 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // standing was recorded. A timed grant's time is the client's estimate
       // from the click: the server's deadline starts on receipt, so the grant
       // never ends before the time shown here.
-      const receipt = withReceipt ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
+      // A yes the server keeps for the session is not "Allowed once"; its button said so.
+      const receipt = withReceipt && !(effective === 'approved' && sessionAllowLabel(approvalSessionAllow)) ? decisionReceipt(effective, approvalTarget?.origin, effective === decision ? ttlSeconds : undefined, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass) : null
       // Not shown when the composer has moved to another session since the
       // click: the line would sit over a session it says nothing about.
       const answered = approvalKey
@@ -635,9 +673,11 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // (a trust verb with no slot to hold it) goes out as a reject, so the
       // receipt names a reject.
       if (decision !== 'approved' && decision !== 'rejected_once') effective = 'rejected'
-      api.decideApproval(approvalTarget, toApiDecision(decision), responseId).then(finish).catch(fail)
+      // A saved Always allow approves this one call: what the owner saved is the rest.
+      const target = withReceipt ? asNamed(approvalTarget, approvalSessionAllow) : approvalTarget
+      api.decideApproval(target, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
-  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, dispatch, teamAttribution, viewerIds, markSettled, qc])
+  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc])
 
   // The reject-approval chord reaches this pane's bar as an event on its action
   // row (`rejectPendingApproval`). State, not a ref: the row mounts with the
@@ -683,7 +723,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason, approvalMid, approvalKey,
     approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
     approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
     approvalActionsRef, approvalSpawnReason,

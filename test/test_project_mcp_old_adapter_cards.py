@@ -18,6 +18,7 @@ import pytest
 
 from kiro_crew import project_mcp_approvals as approvals
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
 from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
 from kiro_crew.agent_sdk.held_project_refusal import ClaudeHeldProjectServersUnroutable
@@ -65,8 +66,7 @@ async def test_a_hold_alone_is_refused_with_the_way_forward_for_a_surface_withou
     assert str(exc) == (
         "claude-agent-acp 0.83.0 can't hold back the .mcp.json servers you haven't "
         "allowed (0.84.0 or newer can), so this chat didn't start. Allow them in a "
-        "dashboard Claude Code chat on the same folder, or upgrade: "
-        "npm i -g @agentclientprotocol/claude-agent-acp"
+        f"dashboard Claude Code chat on the same folder, or upgrade: {CLAUDE_ACP_TESTED_INSTALL}"
     )
     assert "cards" not in str(exc)
     assert (exc.backend, exc.folder) == (ACP_BACKEND_CLAUDE, str(folder))

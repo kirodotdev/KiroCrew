@@ -135,11 +135,19 @@ export const changeApprovalMode = createAsyncThunk<
       // YOLO to Trust or Reads would see YOLO come back on the next status
       // frame. Send `normal` first: it is the documented way to turn YOLO off,
       // and the chosen mode is then applied to this slot alone.
-      const current = (getState() as { dashboard?: DashboardState }).dashboard?.approvalMode
+      const dashboard = (getState() as { dashboard?: DashboardState }).dashboard
+      // While YOLO is on for the whole gateway, a pick in one chat would turn it off
+      // for every chat (the picker is locked; Settings turns it off).
+      if (slot && mode !== 'yolo' && dashboard?.status?.yolo_scope === 'gateway') {
+        return rejectWithValue({ code: 'gateway_yolo_on', message: 'gateway_yolo_on' })
+      }
+      const current = dashboard?.approvalMode
       if (current === 'yolo' && slot && (mode === 'trust' || mode === 'trust_reads')) {
         await api.chatMode('normal', slot)
       }
-      await api.chatMode(mode, slot)
+      const answer = await api.chatMode(mode, slot) as { scope?: string } | undefined
+      // One chat's own YOLO is not the gateway's mode: the slot list carries it.
+      if (mode === 'yolo' && answer?.scope === 'chat') return ''
     } catch (e) {
       const body = e instanceof ApiError ? e.body : ''
       let code = ''
@@ -1693,7 +1701,7 @@ const dashboardSlice = createSlice({
         state.unreadSlots = state.unreadSlots.filter(k => k !== slot)
         _relayUnreadToParent(JSON.stringify(relayedUnreadKeys(state)))
       })
-      .addCase(changeApprovalMode.fulfilled, (state, action) => { state.approvalMode = action.payload })
+      .addCase(changeApprovalMode.fulfilled, (state, action) => { if (action.payload) state.approvalMode = action.payload })
       // The created slot joins the list on the SAME action that activates it
       // (chatSlice's createSlot.fulfilled), so the sidebar row and the empty
       // transcript land in one commit. A separate optimistic dispatch ahead of

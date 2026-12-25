@@ -82,7 +82,7 @@ _CORS_OK_TYPES = frozenset({
 # like "A" past this gate that the store's own validator then rejects by
 # RAISING — an uncaught ArtifactValidationError on an auth-bypassed route
 # is an unauthenticated 500 an attacker can drive repeatedly.
-_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$")
+_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\Z")
 _TOKEN_TTL_SECS = 15 * 60
 _MAX_FILE_BYTES = 32 * 1024 * 1024  # single-file cap; previews are static builds
 
@@ -135,7 +135,7 @@ def _resolve_webroot(slug: str) -> Path | None:
 # the (strictly validated) public CloudFront URL once and tell the card whether
 # a remote iframe would render. Any uncertainty answers "not framable" — the
 # card then shows its status hero with the plain link instead of a blank frame.
-_CF_HOST_RE = re.compile(r"^[a-z0-9]+\.cloudfront\.net$")
+_CF_HOST_RE = re.compile(r"^[a-z0-9]+\.cloudfront\.net\Z")
 _FRAMABLE_CACHE: dict[str, tuple[float, bool]] = {}
 _FRAMABLE_CACHE_TTL = 300.0
 _FRAMABLE_CACHE_MAX = 128
@@ -150,7 +150,7 @@ def _probe_url_allowed(url: str) -> bool:
         return False
     if parsed.scheme != "https" or parsed.username or parsed.password:
         return False
-    return bool(parsed.hostname and _CF_HOST_RE.match(parsed.hostname))
+    return bool(parsed.hostname and _CF_HOST_RE.fullmatch(parsed.hostname))
 
 
 async def _remote_framable(url: str) -> bool:
@@ -201,7 +201,7 @@ async def api_artifact_app_preview(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     slug = request.match_info.get("slug", "")
-    if not _SLUG_RE.match(slug):
+    if not _SLUG_RE.fullmatch(slug):
         return web.json_response({"error": "invalid slug"}, status=400)
     if not is_direct_local_request(request):
         _audit("webapp_preview.mint", "denied_remote", slug)
@@ -245,7 +245,7 @@ async def serve_artifact_app_file(request: web.Request) -> web.Response:
     slug = request.match_info.get("slug", "")
     token = request.match_info.get("token", "")
     rel = request.match_info.get("path", "")
-    if not _SLUG_RE.match(slug) or not _PLATFORM_SUPPORTED:
+    if not _SLUG_RE.fullmatch(slug) or not _PLATFORM_SUPPORTED:
         raise web.HTTPNotFound()
     # The whole resolve→validate→read pipeline is blocking
     # filesystem I/O — run it in a worker thread and keep the event loop

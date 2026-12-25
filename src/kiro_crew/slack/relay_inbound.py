@@ -15,6 +15,10 @@ answers 2xx at once and routes the envelope after, through the same
 So who may drive the Crew is decided as in socket mode: the owner and
 ``slack.shared_access`` users, with every channel rule unchanged.
 
+An event from a channel a Bot's Slack connection claims (its
+``allow_conversations``) is journaled for that Bot's channel server instead
+(:mod:`kiro_crew.channel_host.slack_relay`), never routed to the built-in Slack.
+
 The relay waits about 2 seconds for the answer, and asks Slack to send an event
 again on a 503: the door answers 503 while the Crew cannot take an event yet (no
 Slack client, or an update restart holds new work).
@@ -63,15 +67,22 @@ def _kind_and_route(body: Any) -> Optional[tuple[str, str, str]]:
     """``(kind, team, channel)`` for a body the relay carries, else ``None``.
 
     The same fields the relay's delivery table reads: an event's outer
-    ``team_id`` and ``event.channel``; a click's ``team.id`` and ``channel.id``.
+    ``team_id`` and ``event.channel`` (a reaction's ``event.item.channel``, only
+    on a message: a reaction to a file names no channel); a click's ``team.id``
+    and ``channel.id``.
     """
     if not isinstance(body, dict):
         return None
     if body.get("type") == "event_callback":
         event = body.get("event")
-        team, channel = body.get("team_id"), (
-            event.get("channel") if isinstance(event, dict) else None
-        )
+        event = event if isinstance(event, dict) else {}
+        if event.get("type") == "reaction_added":
+            item = event.get("item")
+            on_message = isinstance(item, dict) and item.get("type") == "message"
+            channel = item.get("channel") if isinstance(item, dict) and on_message else None
+        else:
+            channel = event.get("channel")
+        team = body.get("team_id")
         kind = "events_api"
     elif body.get("type") == "block_actions":
         team_obj, channel_obj = body.get("team"), body.get("channel")
@@ -136,6 +147,24 @@ class SlackRelayDoor:
             # None: the check could not run yet (the relay will have Slack send
             # the event again). False: the workspace is refused.
             return 503 if workspace is None else 403
+        bots = getattr(orch, "_bot_slack_relay", None)
+        if bots is None and not getattr(orch, "_bot_slack_settled", False):
+            from kiro_crew.channel_host.slack_relay import configured_claims
+
+            if channel in configured_claims(orch):
+                # The channel host has not built the Bots' relay yet: held, so the
+                # relay has Slack send it again, never answered by the built-in Slack.
+                return 503
+        if bots is not None and bots.claimed(channel):
+            # A channel a Bot's conversation list names is that Bot's, never the
+            # built-in Slack's: journaled for its channel server before the answer.
+            try:
+                await bots.take(kind, body, channel)
+            except OSError as exc:
+                # Not taken: the relay has Slack send it again.
+                logger.warning("a relayed Slack event for a Bot was not journaled: %s", exc)
+                return 503
+            return 200
         admitted: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         task = asyncio.create_task(self._route(kind, body, admitted), name="slack-relay-event")
         orch._handler_tasks.add(task)
@@ -209,7 +238,7 @@ async def init_relay_mode(orch: GatewayOrchestrator, seen: SeenCache) -> None:
     from kiro_crew.slack import events
     from kiro_crew.slack.events_queue import _CHANNEL, _drain_slack_queue
     from kiro_crew.slack.shared_access import install as install_shared_access
-    from kiro_crew.slack.web_api import async_web_client
+    from kiro_crew.slack.web_api import async_web_client, system_proxy_off_loop
 
     if not orch._slack_enabled:
         return
@@ -218,7 +247,7 @@ async def init_relay_mode(orch: GatewayOrchestrator, seen: SeenCache) -> None:
     # As init_socket_mode does: slack.shared_access checks each listed id with this
     # client (users.info), and code channels probe the install with it. In relay
     # mode it calls the relay's answer door (install_relay_route), on no Slack token.
-    web_client = async_web_client(orch._bot_token)
+    web_client = async_web_client(orch._bot_token, proxy=await system_proxy_off_loop())
     install_shared_access(web_client)
     events._wire_slack_code_capability_probe(orch, web_client)
     orch._slack_relay_door = SlackRelayDoor(orch, seen)
@@ -262,6 +291,9 @@ def _gate(orch: GatewayOrchestrator) -> str:
     if door is not None and door.last_channel:
         return str(door.last_channel)
     configured = [*getattr(orch._cfg, "slack_channels", {}), *sorted(orch._tracking_channels)]
+    # Then a Bot's own channel: a Crew whose relayed channels are all Bots' has no other.
+    bots = getattr(orch, "_bot_slack_relay", None)
+    configured += sorted(bots.claims) if bots is not None else []
     return next((c for c in configured if isinstance(c, str) and c.startswith(("C", "G"))), "")
 
 

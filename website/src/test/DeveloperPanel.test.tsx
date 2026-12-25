@@ -84,7 +84,7 @@ describe('DeveloperPanel', () => {
 
     it('renders the preview toggles under their group headings', () => {
       renderPanel()
-      for (const name of ['Crew and bots', 'Chats and Dashboards', 'Engines and Workspaces', 'Publishing and Sign-in']) {
+      for (const name of ['Crew and bots', 'Channels and integrations', 'Chats and Dashboards', 'Engines and Workspaces', 'Publishing and Sign-in']) {
         expect(screen.getByRole('heading', { name })).toBeInTheDocument()
       }
       // The old separate Bots section is gone: its switch is a Crew and bots row.
@@ -99,7 +99,9 @@ describe('DeveloperPanel', () => {
       renderPanel()
       const headings = screen.getAllByRole('heading').map(h => h.textContent)
       expect(headings.indexOf('Crew and bots')).toBeGreaterThanOrEqual(0)
-      expect(headings.indexOf('Crew and bots')).toBeLessThan(headings.indexOf('Chats and Dashboards'))
+      // Channels and integrations sits right after Crew and bots, before Chats and Dashboards.
+      expect(headings.indexOf('Channels and integrations')).toBe(headings.indexOf('Crew and bots') + 1)
+      expect(headings.indexOf('Channels and integrations')).toBeLessThan(headings.indexOf('Chats and Dashboards'))
       expect(headings.indexOf('Publishing and Sign-in')).toBeLessThan(headings.indexOf('Developer Tools'))
     })
 

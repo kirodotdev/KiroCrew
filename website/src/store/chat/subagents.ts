@@ -5,7 +5,7 @@
  *  bucket, so every aggregate skips the active key there. */
 import { createSelector, type PayloadAction } from '@reduxjs/toolkit'
 import type { RootState } from '../index'
-import type { CoordinatorApprovalTarget, SubagentActivity, SubagentInfo } from '../../types'
+import type { CoordinatorApprovalTarget, SubagentActivity, SubagentInfo, SubagentToolCallRecord } from '../../types'
 import { sameApprovalTarget } from '../../types/approvalTarget'
 import { parseSubagentQueuedReason, type SubagentQueuedEvent } from '../../pages/chat/subagentQueuedReason'
 import { i18nT } from '../../i18n/t'
@@ -157,8 +157,11 @@ export const SUBAGENT_TOOL_CALLS_CAP = 50
  *  count does not move past the held one. Returns whether the entry it
  *  wrote is the newest, which is when the caller's `lastTool` takes the title.
  *  Must run BEFORE the caller stores the frame's `tool_count`. */
-function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | undefined, callId: string | undefined, refinement = false): boolean {
+function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | undefined, callId: string | undefined, refinement = false, kind?: string): boolean {
   const calls = (a.toolCalls ??= [])
+  // A refinement names no kind (and a coalesced one can carry an earlier call's),
+  // so only a call or permission frame sets the row's.
+  const callKind = !refinement && typeof kind === 'string' && kind ? kind : undefined
   const newest = calls[calls.length - 1]
   const id = callId || undefined
   if (refinement && id) {
@@ -186,11 +189,32 @@ function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | u
   if (same && newest) {
     newest.tool = tool
     if (id) newest.id = id
+    if (callKind) newest.kind = callKind
     return true
   }
-  calls.push(id ? { tool, id } : { tool })
+  calls.push({ tool, ...(id ? { id } : {}), ...(callKind ? { kind: callKind } : {}) })
   if (calls.length > SUBAGENT_TOOL_CALLS_CAP) calls.splice(0, calls.length - SUBAGENT_TOOL_CALLS_CAP)
   return true
+}
+
+/** What a finished call's record says, in the card row's own field names; a
+ *  field the record leaves out stays out. */
+function callDetail(rec: SubagentToolCallRecord): Partial<NonNullable<SubagentActivity['toolCalls']>[number]> {
+  return {
+    ...(typeof rec.tool_kind === 'string' && rec.tool_kind ? { kind: rec.tool_kind } : {}),
+    ...(typeof rec.input === 'string' && rec.input ? { input: rec.input } : {}),
+    ...(typeof rec.output === 'string' && rec.output ? { output: rec.output } : {}),
+    ...(typeof rec.status === 'string' && rec.status ? { status: rec.status } : {}),
+    ...(typeof rec.duration_ms === 'number' && Number.isFinite(rec.duration_ms) ? { durationMs: rec.duration_ms } : {}),
+  }
+}
+
+/** Attach a finished call's record to the card row its id names, the newest
+ *  such row; a record naming no listed row changes nothing. */
+function attachCallDetail(a: SubagentActivity, rec: SubagentToolCallRecord) {
+  const id = rec.tool_call_id
+  const row = id ? a.toolCalls?.findLast(call => call.id === id) : undefined
+  if (row) Object.assign(row, callDetail(rec))
 }
 
 /** A replayed snapshot is older than the held card when it carries a lower
@@ -242,6 +266,15 @@ export const isChipSubagent = (a: SubagentActivity) =>
  *  other value. */
 const engineTurnOf = (v: unknown): string | undefined =>
   typeof v === 'string' && /^[0-9a-f]{1,32}$/.test(v) ? v : undefined
+
+/** A frame's `computer_use` stamp (epoch seconds) in ms, or undefined for any other value. */
+const computerUseOf = (v: unknown): SubagentActivity['computerUse'] => {
+  const { since, started, row, top } = (v && typeof v === 'object' ? v : {}) as { since?: unknown; started?: unknown; row?: { mid?: unknown; ts?: unknown }; top?: unknown }
+  const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+  const text = (t: unknown) => (typeof t === 'string' ? t : '')
+  if (!ok(since) || !ok(started)) return undefined
+  return { since: since * 1000, started: started * 1000, ...(row ? { row: { mid: text(row.mid), ts: text(row.ts) } } : {}), ...(top ? { top: text(top) } : {}) }
+}
 
 /** The start (ms) a replayed engine card's done frame names, or undefined. */
 const engineStartOf = (p: { engine?: boolean; started?: unknown }): number | undefined =>
@@ -474,7 +507,26 @@ export function markParentStopped(state: ChatState, slot: string) {
   }
 }
 
+/** *a*'s card leaves *slot*'s list. The window it drove stays in the transcript, which is a
+ *  record, so what its card says there is kept: its names alone, as the list cuts them. */
+function keepDrivenRun(state: ChatState, slot: string | null, a: SubagentActivity) {
+  if (!a.computerUse || !slot || isUnsafeKey(slot) || isUnsafeKey(a.id)) return
+  const { id, label, agent, childSession, computerUse } = a
+  const all = (state.drivenRuns ??= {})
+  // A chat may have the name of an Object method, which `??=` would take for its record.
+  if (!Object.hasOwn(all, safeKey(slot))) all[safeKey(slot)] = {}
+  all[safeKey(slot)][safeKey(id)] = { id, label, agent, childSession, computerUse, task: a.task.slice(0, 81) }
+}
+
 export const subagentReducers = {
+  /** Dismissed runs whose card and picture are both gone (`useForgetGoneRuns`). */
+  forgetDrivenRuns(state: ChatState, action: PayloadAction<{ slot: string; ids: readonly string[] }>) {
+    const kept = state.drivenRuns?.[safeKey(action.payload.slot)]
+    if (!kept) return
+    for (const id of action.payload.ids) delete kept[safeKey(id)]
+    if (!Object.keys(kept).length) delete state.drivenRuns![safeKey(action.payload.slot)]
+  },
+
   /** Start reconciling the held subagent view against the replay the gateway
    *  sends after `subscribe_subagents`. Every card except a pending spawn
    *  approval is marked unconfirmed rather than dropped: the replay's snapshot
@@ -520,13 +572,15 @@ export const subagentReducers = {
     const unconfirmed = state.subagentReplayUnconfirmed
     if (!unconfirmed) return
     state.subagentReplayUnconfirmed = null
-    const sweep = (subs: Record<string, SubagentActivity>) => {
+    const sweep = (slot: string | null, subs: Record<string, SubagentActivity>) => {
       for (const id of Object.keys(subs)) {
-        if (unconfirmed[id] && subs[id].status !== 'pending') delete subs[id]
+        if (!unconfirmed[id] || subs[id].status === 'pending') continue
+        keepDrivenRun(state, slot, subs[id])
+        delete subs[id]
       }
     }
-    sweep(state.subagents)
-    for (const activity of Object.values(state.slotActivity)) sweep(activity.subagents)
+    sweep(state.activeSlot, state.subagents)
+    for (const [slot, activity] of Object.entries(state.slotActivity)) sweep(slot, activity.subagents)
   },
   /** The gateway's `subagent_replay_truncated`: per slot, how many finished
    *  runs the replay left out. Each slot named is SET from its own entry; a
@@ -729,6 +783,9 @@ export const subagentReducers = {
       ? (state.slotActivity[safeKey(action.payload.slot)] ??= { toolLog: [], subagents: {} }).subagents
       : state.subagents
     const existing = subs[action.payload.id]
+    // A harness names an agent's later work by the id of its first, so a spawn on an
+    // ended card is a new run: it takes over the card's names, not its time or text.
+    const sameRun = existing && isActiveSubagent(existing) ? existing : undefined
     if (existing?.status === 'pending') {
       existing.status = 'running'
       existing.agent = action.payload.agent || existing.agent || 'kirocrew'
@@ -757,23 +814,34 @@ export const subagentReducers = {
       batchId: action.payload.batch_id || existing?.batchId || undefined,
       engine: action.payload.engine === true || existing?.engine || undefined,
       engineTurn: engineTurnOf(action.payload.engine_turn) || existing?.engineTurn,
-      status: 'running', streaming: existing?.streaming || '', lastTool: '', startedAt: existing?.startedAt || Date.now(), elapsed: 0,
-      ...(existing?.thinking ? { thinking: existing.thinking } : {}),
+      computerUse: sameRun?.computerUse,
+      status: 'running', streaming: sameRun?.streaming || '', lastTool: '', startedAt: sameRun?.startedAt || Date.now(), elapsed: 0,
+      ...(sameRun?.thinking ? { thinking: sameRun.thinking } : {}),
       // Reusing an entry's start time inherits whether that time was ASSUMED.
       // Rebuilding the entry without this would silently promote an assumption
       // to an assertion, because a spawn frame carries no start time of its own
       // -- `Date.now()` is only genuine for an entry being created here.
-      startedAtAssumed: existing?.startedAt ? existing.startedAtAssumed : undefined,
+      startedAtAssumed: sameRun?.startedAt ? sameRun.startedAtAssumed : undefined,
       toolCount: 0, stalled: false,
     }
   },
-  sseSubagentTool(state: ChatState, action: PayloadAction<{ slot: string; id: string; tool: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }>) {
+  /** The run drives a window of this machine (`subagent_computer_use`): the gateway
+   *  names the chat, which draws that window's live view beside the run. */
+  sseSubagentComputerUse(state: ChatState, action: PayloadAction<{ slot: string; id: string; child_session?: string; computer_use?: unknown }>) {
+    const { slot, id, child_session } = action.payload
+    const computerUse = computerUseOf(action.payload.computer_use)
+    const a = computerUse && upsertSlotSub(state, slot, id)
+    if (!a || a.computerUse) return
+    a.computerUse = computerUse
+    if (child_session) a.childSession = child_session
+  },
+  sseSubagentTool(state: ChatState, action: PayloadAction<{ slot: string; id: string; tool: string; tool_kind?: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }>) {
     const { slot, id } = action.payload
     // Prototype-pollution guard is centralized in upsertSlotSub, which also
     // creates the entry when this is the first frame naming the agent.
     const a = upsertSlotSub(state, slot, id)
     if (a) {
-      const newest = !action.payload.tool || recordToolCall(a, action.payload.tool, action.payload.tool_count, action.payload.tool_call_id, action.payload.is_update === true)
+      const newest = !action.payload.tool || recordToolCall(a, action.payload.tool, action.payload.tool_count, action.payload.tool_call_id, action.payload.is_update === true, action.payload.tool_kind)
       if (newest) a.lastTool = action.payload.tool
       a.status = 'tool'
       // A tool frame proves the run launched: a retired verdict must not
@@ -785,6 +853,46 @@ export const subagentReducers = {
       a.stalledAt = undefined
       a.retrying = false
     }
+  },
+  /** A finished call's input, result, status and duration (`subagent_tool_result`).
+   *  It decorates a row, so a card or row it names that is not held takes nothing;
+   *  a held card's next status read adds that row (`fillSubagentToolCalls`). */
+  sseSubagentToolResult(state: ChatState, action: PayloadAction<SubagentToolCallRecord & { slot: string; id: string }>) {
+    const { slot, id } = action.payload
+    const held = getSlotSub(state, slot, id)
+    if (held) attachCallDetail(held, action.payload)
+    for (const [, copy] of otherSlotCopies(state, slot, id)) {
+      if (copy !== held) attachCallDetail(copy, action.payload)
+    }
+  },
+  /** The finished calls a run's status read returned (`tool_calls`), oldest
+   *  first: each fills the row its id names, and a titled call the card does not
+   *  list is added before the first row a later call names, else after the last
+   *  row a call names (first when none is), so a running row stays last. A row no
+   *  call names keeps its place; on a card with rows, a call with no id adds none. */
+  fillSubagentToolCalls(state: ChatState, action: PayloadAction<{ slot: string; id: string; calls: SubagentToolCallRecord[] }>) {
+    const { slot, id, calls } = action.payload
+    const a = getSlotSub(state, slot, id)
+    if (!a || !Array.isArray(calls)) return
+    const rows = a.toolCalls ?? []
+    for (const rec of calls) attachCallDetail(a, rec)
+    const listed = new Set(rows.map(c => c.id))
+    const adds = calls.flatMap((rec, i) => typeof rec.tool === 'string' && rec.tool && (rec.tool_call_id ? !listed.has(rec.tool_call_id) : !rows.length)
+      ? [{ i, row: { tool: rec.tool, ...(rec.tool_call_id ? { id: rec.tool_call_id } : {}), ...callDetail(rec) } }]
+      : [])
+    if (!adds.length) return
+    const at = new Map(calls.map((rec, i) => [rec.tool_call_id, i]))
+    const merged: typeof rows = []
+    let k = 0
+    let after = 0
+    for (const row of rows) {
+      const j = row.id ? at.get(row.id) : undefined
+      while (j !== undefined && k < adds.length && adds[k].i < j) merged.push(adds[k++].row)
+      merged.push(row)
+      if (j !== undefined) after = merged.length
+    }
+    merged.splice(after, 0, ...adds.slice(k).map(add => add.row))
+    a.toolCalls = merged.slice(-SUBAGENT_TOOL_CALLS_CAP)
   },
   sseSubagentRetrying(state: ChatState, action: PayloadAction<{ slot: string; id: string; attempt?: number }>) {
     // Fired for both transient-backend retries (subagent_retrying) and the
@@ -818,7 +926,7 @@ export const subagentReducers = {
   /** One coalesced ~1s frame carrying the latest delta per agent (scale
    *  plumbing — replaces per-event tool/stalled/retrying frames when many
    *  agents run). Field presence decides what to apply; latest wins. */
-  sseSubagentBatchUpdate(state: ChatState, action: PayloadAction<{ updates: { id: string; slot: string; tool?: string; tool_count?: number; tool_call_id?: string; is_update?: boolean; stalled?: boolean; idle_secs?: number; attempt?: number }[] }>) {
+  sseSubagentBatchUpdate(state: ChatState, action: PayloadAction<{ updates: { id: string; slot: string; tool?: string; tool_kind?: string; tool_count?: number; tool_call_id?: string; is_update?: boolean; stalled?: boolean; idle_secs?: number; attempt?: number }[] }>) {
     for (const u of action.payload.updates || []) {
       const a = upsertSlotSub(state, u.slot, u.id)
       if (!a) continue
@@ -826,7 +934,7 @@ export const subagentReducers = {
       // the same merged entry — meaning work resumed — clears it last.
       if (typeof u.attempt === 'number') { a.retrying = true; a.stalled = false; a.idleSecs = undefined; a.stalledAt = undefined }
       if (typeof u.tool === 'string' && u.tool) {
-        if (recordToolCall(a, u.tool, u.tool_count, u.tool_call_id, u.is_update === true)) a.lastTool = u.tool
+        if (recordToolCall(a, u.tool, u.tool_count, u.tool_call_id, u.is_update === true, u.tool_kind)) a.lastTool = u.tool
         if (a.status === 'running') a.status = 'tool'
         a.retrying = false
       }
@@ -879,7 +987,9 @@ export const subagentReducers = {
     if (!subs) return
     for (const id of Object.keys(subs)) {
       const st = subs[id]?.status
-      if (st === 'done' || st === 'error' || st === 'stopped') delete subs[id]
+      if (st !== 'done' && st !== 'error' && st !== 'stopped') continue
+      keepDrivenRun(state, slot, subs[id])
+      delete subs[id]
     }
   },
   sseSubagentDone(state: ChatState, action: PayloadAction<{ slot: string; id: string; elapsed: number; credits?: number; cost_usd?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; result?: string; engine?: boolean; engine_turn?: string; started?: number }>) {
@@ -988,7 +1098,7 @@ export const subagentReducers = {
       if (copy !== a && isActiveSubagent(copy)) copy.status = doneStatus
     }
   },
-  sseSubagentSnapshot(state: ChatState, action: PayloadAction<{ id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean; idle_secs?: number; engine?: boolean; engine_turn?: string }>) {
+  sseSubagentSnapshot(state: ChatState, action: PayloadAction<{ id: string; slot: string; task: string; agent: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; streaming: string; last_tool: string; last_tool_call_id?: string; started: number; tool_count?: number; stalled?: boolean; idle_secs?: number; engine?: boolean; engine_turn?: string; computer_use?: unknown }>) {
     const d = action.payload
     // A snapshot without an owning slot is an orphan, not evidence that it
     // belongs to whichever chat this browser happens to show. Popout windows
@@ -997,6 +1107,8 @@ export const subagentReducers = {
     // unresolved-parent agents. Fail closed: ownerless runs remain available
     // through the global spawn inventory, but never appear inside a chat.
     if (!d.slot || isUnsafeKey(d.slot) || isUnsafeKey(d.id)) return
+    // Held from before this subscription, and named by nothing since.
+    const unconfirmed = state.subagentReplayUnconfirmed?.[d.id] === true
     confirmReplayed(state, d.id)
     // One card per run, as in sseSubagentSpawn. The replay lists a run from
     // admission, before its approval: while that is outstanding the approval
@@ -1008,6 +1120,10 @@ export const subagentReducers = {
     const subs = d.slot !== state.activeSlot
       ? (state.slotActivity[safeKey(d.slot)] ??= { toolLog: [], subagents: {} }).subagents
       : state.subagents
+    const held = subs[d.id]
+    // An ended card from before the subscription is older than the replay that lists
+    // its id as running: the agent got new work while the socket was down.
+    if (unconfirmed && held && !isActiveSubagent(held) && !isSpawnApprovalRetired(held)) delete subs[d.id]
     const existing = subs[d.id]
     // Live events can interleave with replay because subscription starts before
     // snapshots are sent. Never let a stale running snapshot demote a terminal card.
@@ -1030,6 +1146,7 @@ export const subagentReducers = {
         batchId: d.batch_id || existing.batchId,
         engine: d.engine === true || existing.engine || undefined,
         engineTurn: engineTurnOf(d.engine_turn) || existing.engineTurn,
+        computerUse: existing.computerUse ?? computerUseOf(d.computer_use),
         startedAt: d.started * 1000, startedAtAssumed: undefined,
       }
       if (!jsonEqual(withoutUndefined(existing), withoutUndefined(hydrated))) subs[safeKey(d.id)] = hydrated
@@ -1062,6 +1179,7 @@ export const subagentReducers = {
       batchId: d.batch_id || existing?.batchId || undefined,
       engine: d.engine === true || existing?.engine || undefined,
       engineTurn: engineTurnOf(d.engine_turn) || existing?.engineTurn,
+      computerUse: existing?.computerUse ?? computerUseOf(d.computer_use),
       // No replayed frame restores a Stop, so a reconnect keeps the mark it left.
       parentStopped: existing?.parentStopped || undefined,
       status: d.last_tool ? 'tool' : 'running', streaming: d.streaming, lastTool: d.last_tool,

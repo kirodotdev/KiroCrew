@@ -46,6 +46,7 @@ def test_sign_in_bind_logs_the_port_and_errno(monkeypatch, caplog, errno):
         with pytest.raises(CrewOAuthError) as err:
             asyncio.run(_run())
     assert err.value.code == "callback_port_busy"
+    assert getattr(err.value, "port", None) == 49680
     assert _bind_records(caplog) == [
         f"Crew OAuth loopback bind refused for github: port 49680, errno={errno}"
     ]
@@ -62,6 +63,7 @@ def test_shared_listener_bind_logs_the_port_and_errno(monkeypatch, caplog, errno
         with pytest.raises(CrewOAuthError) as err:
             asyncio.run(crew_oauth_dcr.listen("state", _handler, slug="stripe"))
     assert err.value.code == "callback_port_busy"
+    assert getattr(err.value, "port", None) == crew_oauth_dcr.DCR_CALLBACK_PORT
     assert _bind_records(caplog) == [
         f"Crew OAuth loopback bind refused for stripe: port "
         f"{crew_oauth_dcr.DCR_CALLBACK_PORT}, errno={errno}"

@@ -4,7 +4,8 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
-import { applyCardUpdate, cardsQueryKey, WORKFLOW_DEFINITIONS_QUERY_KEY, wroteWorkflowLibrary, type Card } from './cards'
+import { applyCardUpdate, cardsQueryKey, changedGoals, WORKFLOW_DEFINITIONS_QUERY_KEY, wroteWorkflowLibrary, type Card } from './cards'
+import { MEMBER_GOALS_QUERY_PREFIX } from './membersQuery'
 import { MEMORY_QUERY_PREFIXES } from './memoryQueryKeys'
 
 const card = (kind: string, status: Card['status']): Card => ({
@@ -78,5 +79,20 @@ describe('memory refresh', () => {
     } finally {
       qc.clear()
     }
+  })
+})
+
+describe('goals refresh', () => {
+  it('re-reads the Goals record when a goal card is applied or undone, wherever it was applied', () => {
+    expect(changedGoals(card('crewmate.goal', 'applied'))).toBe(true)
+    expect(changedGoals(card('crewmate.key_results', 'undone'))).toBe(true)
+    expect(changedGoals(card('crewmate.goal', 'pending'))).toBe(false)
+    expect(changedGoals(card('setting.change', 'applied'))).toBe(false)
+    const qc = new QueryClient()
+    const spy = vi.spyOn(qc, 'invalidateQueries')
+    applyCardUpdate(qc, card('crewmate.goal', 'pending'))
+    expect(spy).not.toHaveBeenCalledWith({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
+    applyCardUpdate(qc, { ...card('crewmate.goal', 'applied'), self_applied: true } as Card)
+    expect(spy).toHaveBeenCalledWith({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
   })
 })

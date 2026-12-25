@@ -29,8 +29,8 @@ const PROSE_CODE_OPTIONS = { overflow: 'wrap' } as const
 const WRAPPED_SURFACE_STYLE = { '--diffs-scrollbar-gutter-override': '0px' } as CSSProperties
 
 /** Where the sticky header stops: under the chat transcript's title row and
- *  pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt), else
- *  the top of its scroller. */
+ *  pinned prompt (`--mc-transcript-top-inset`, which usePinnedPrompt writes on
+ *  this header itself), else the top of its scroller. */
 const STICKY_HEADER_STYLE: CSSProperties = { top: 'var(--mc-transcript-top-inset, 0px)' }
 
 /** The nearest ancestor that scrolls vertically, or null for the page itself. */
@@ -45,23 +45,49 @@ function verticalScroller(el: HTMLElement): HTMLElement | null {
 }
 
 /** Whether the block is taller than the part of its scroller the header can
- *  stick in: the scroller's height less `--mc-transcript-top-inset` at the top
- *  and less its bottom padding (the strip the floating composer covers). Only
- *  then does the header need to stick: a block that fits shows its header and
- *  its last line together, and a sticky header on it only slides down over
- *  its code while it scrolls past the stop line. */
-function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>): boolean {
+ *  stick in: the scroller's height less the transcript's top inset and less
+ *  its bottom padding (the strip the floating composer covers). Only then does
+ *  the header need to stick: a block that fits shows its header and its last
+ *  line together, and a sticky header on it only slides down over its code
+ *  while it scrolls past the stop line.
+ *
+ *  The inset (the title row plus the pinned prompt) changes while the
+ *  transcript scrolls. usePinnedPrompt publishes it on the scroller as
+ *  `data-transcript-top-inset`, an attribute no selector reads, and writes
+ *  `--mc-transcript-top-inset` only on the headers marked
+ *  `data-transcript-sticky-header`: a custom property on the scroller is
+ *  inherited by every row, and each write restyled all of them mid-scroll.
+ *  So this marks the header, and gives it the current value, only when the
+ *  block's own scroller is the transcript (`.chat-container`). A block inside
+ *  a scroll box nested in a row (a capped card body, a sideways table) sticks
+ *  to that box's top: its header is not marked and the property stays unset.
+ *
+ *  A box that clips only for a while stops being the scroller when it opens:
+ *  SmoothResize's wrapper around a streaming block turns `overflow: visible`
+ *  when the fence closes, and a Reveal drops `overflow-hidden` once it has
+ *  slid open. So while the scroller is not the transcript, a change to its
+ *  `style` or `class` looks for the scroller again.
+ *  shortcut: a box that starts clipping after the block mounted (a Reveal
+ *  closing) is not seen, so its header keeps the transcript's line for that
+ *  animation; watch every ancestor if such a box ever stays clipped. */
+function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>, headerRef: React.RefObject<HTMLElement | null>): boolean {
   const [tall, setTall] = useState(false)
+  const [rescan, setRescan] = useState(0)
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
     const scroller = verticalScroller(el)
+    const transcript = scroller?.classList.contains('chat-container') ? scroller : null
+    const header = headerRef.current
+    const marked = transcript && header ? header : null
+    if (marked && transcript) {
+      marked.setAttribute('data-transcript-sticky-header', '')
+      const value = transcript.dataset.transcriptTopInset
+      if (value) marked.style.setProperty('--mc-transcript-top-inset', value)
+    }
     const measure = () => {
-      // Read on the scroller: usePinnedPrompt writes the inset there, and
-      // chat-transcript.css resets it to 0px on any scroller inside a transcript.
-      const style = getComputedStyle(scroller ?? el)
-      const inset = parseFloat(style.getPropertyValue('--mc-transcript-top-inset')) || 0
-      const floor = scroller ? parseFloat(style.paddingBottom) || 0 : 0
+      const inset = transcript ? parseFloat(transcript.dataset.transcriptTopInset ?? '') || 0 : 0
+      const floor = scroller ? parseFloat(getComputedStyle(scroller).paddingBottom) || 0 : 0
       const view = (scroller ? scroller.clientHeight : window.innerHeight) - inset - floor
       setTall(el.getBoundingClientRect().height > view)
     }
@@ -77,11 +103,21 @@ function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>): boolea
     if (scroller) ro?.observe(scroller)
     if (onWindow) window.addEventListener('resize', measure)
     // The inset (pinned prompt expanding) and the bottom padding (composer
-    // height) are written on the scroller's inline style without resizing it.
-    const mo = scroller && typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null
-    if (scroller) mo?.observe(scroller, { attributes: true, attributeFilter: ['style'] })
-    return () => { if (onWindow) window.removeEventListener('resize', measure); ro?.disconnect(); mo?.disconnect() }
-  }, [rootRef])
+    // height) change on the scroller without resizing it.
+    const onMutation = () => {
+      if (!transcript && verticalScroller(el) !== scroller) setRescan(n => n + 1)
+      else measure()
+    }
+    const mo = scroller && typeof MutationObserver !== 'undefined' ? new MutationObserver(onMutation) : null
+    if (scroller) mo?.observe(scroller, { attributes: true, attributeFilter: transcript ? ['style', 'data-transcript-top-inset'] : ['style', 'class'] })
+    return () => {
+      if (onWindow) window.removeEventListener('resize', measure)
+      ro?.disconnect()
+      mo?.disconnect()
+      marked?.removeAttribute('data-transcript-sticky-header')
+      marked?.style.removeProperty('--mc-transcript-top-inset')
+    }
+  }, [rootRef, headerRef, rescan])
   return tall
 }
 
@@ -362,7 +398,8 @@ export const CodeBlock = memo(function CodeBlock(
   const highlighted = useStagedMount(!complete, `cb\u0000${lang ?? ''}\u0000${code.length}\u0000${code.slice(0, 40)}`, !near)
   // Right edge only: a left fade would fade the line-number gutter.
   const fadeRight = useCodeFadeRight(nearRef, isWrapped, code)
-  const stickHeader = useTallerThanView(nearRef)
+  const headerRef = useRef<HTMLDivElement>(null)
+  const stickHeader = useTallerThanView(nearRef, headerRef)
 
   // ── Line-anchored commenting (artifact pages only) ───────────────────────
   // Selection capture and highlight painting for prose live in light DOM and
@@ -463,10 +500,11 @@ export const CodeBlock = memo(function CodeBlock(
           header stays in view while any part of a long block is on screen. A
           shorter block's header scrolls with it and never covers its code.
           In a chat transcript it stops under the title row and the
-          pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt);
+          pinned prompt (`--mc-transcript-top-inset`, written on this header
+          by usePinnedPrompt);
           elsewhere at the top of its scroller. z-[1] over the code body's own
           stacking context, and under the transcript's top overlay. */}
-      <div className={`${stickHeader ? 'sticky' : 'relative'} z-[1] bg-bg-elevated flex items-center justify-between px-3 py-1`} style={stickHeader ? STICKY_HEADER_STYLE : undefined}>
+      <div ref={headerRef} className={`${stickHeader ? 'sticky' : 'relative'} z-[1] bg-bg-elevated flex items-center justify-between px-3 py-1`} style={stickHeader ? STICKY_HEADER_STYLE : undefined}>
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
           <button

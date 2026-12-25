@@ -951,6 +951,9 @@ class McpSessionReport:
     #: ``time.monotonic()`` when :meth:`begin_session` last ran: how long this
     #: session's servers have had to start (:meth:`given_up`).
     began_at: float = 0.0
+    #: ``JsonRpcMessage.received_at`` of the frame that first reported each server up
+    #: or failed in this attempt, for the start's MCP timing line: marked names only.
+    settled_at: dict[str, float] = field(default_factory=dict)
 
     def begin_session(self, servers: Any) -> None:
         """Start a report for a new session attempt, discarding any prior one.
@@ -966,6 +969,7 @@ class McpSessionReport:
         not at any one of them.
         """
         self.began_at = time.monotonic()
+        self.settled_at = {}
         self._cut.clear()
         self.configured, _ = self._keep("configured", _roster(servers))
         self.unresolved_refs = ()
@@ -1365,6 +1369,7 @@ class McpSessionReport:
         for name in stale:
             self._failures.pop(name, None)
             self._reported.pop(name, None)
+            self.settled_at.pop(name, None)
         self._start_timed_out -= stale
         self._host_disabled -= stale
         self._host_pending -= stale
@@ -1389,6 +1394,7 @@ class McpSessionReport:
             self._reported[name] = self._folds
         else:
             self._reported.pop(name, None)
+            self.settled_at.pop(name, None)
 
     def hand_over(self, successor: McpSessionReport) -> None:
         """Move this report's reader to *successor*, the report replacing it, and tell it.
@@ -1618,10 +1624,13 @@ class McpSessionReport:
                     continue
                 changed = self._record(action, name, error) or changed
                 self._mark_reported(name)
+                if action != _ACTION_OAUTH and name in self._reported:
+                    self.settled_at.setdefault(name, msg.received_at)
             # A name the snapshot dropped from the host's sets keeps no mark.
             tracked = self._tracked()
             for name in [name for name in self._reported if name not in tracked]:
                 del self._reported[name]
+                self.settled_at.pop(name, None)
             self._start_timed_out &= tracked
             more = snapshot.omitted + self._cut.get("reports", 0) - refused
             if more:
@@ -1647,6 +1656,8 @@ class McpSessionReport:
         self._heard = True
         changed = self._record(action, name, error)
         self._mark_reported(name)
+        if action != _ACTION_OAUTH and name in self._reported:
+            self.settled_at.setdefault(name, msg.received_at)
         return changed
 
     def record_event(
@@ -1738,6 +1749,7 @@ class McpSessionReport:
                 self._start_timed_out.discard(evicted)
                 if evicted not in self._host_disabled and evicted not in self._host_pending:
                     self._reported.pop(evicted, None)
+                    self.settled_at.pop(evicted, None)
             target.append(name)
         if action == _ACTION_INIT_FAILURE:
             # A name that reaches this point always landed in the bucket: the

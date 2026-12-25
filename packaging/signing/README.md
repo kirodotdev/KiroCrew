@@ -24,6 +24,10 @@ warnings).
 
 - `Entitlements.entitlements` — macOS entitlements for the Electron app.
   JIT + disable-library-validation are required for V8/Node.js + native addons.
+- `AskApp.entitlements`: the nested Ask app's (`Contents/Applications/`), an
+  empty dict: it holds no entitlement. `sign.sh` copies it beside the app's own,
+  and `generate-manifest.py` names it for each `.app` there. The local lane's
+  copy is `website/electron/build/entitlements.ask-app.plist`; keep them equal.
 - `manifest-template.json` — signing manifest with embedded requirements
   for all Electron helper processes and frameworks.
 - `generate-manifest.py` — builds the app signing manifest from the template and
@@ -37,7 +41,7 @@ warnings).
   `plan` cuts the backend files under `Contents/Resources` of an oversized
   manifest into part requests under 90,000 bytes each, plus one final request.
   Every request, parts and final, also lists the shell entries (helper apps,
-  frameworks, their Helpers, ShipIt): each task ends with the service's app
+  frameworks, their Helpers, ShipIt, the nested Ask app): each task ends with the service's app
   pass, which signs the frameworks and fails on one whose nested executables
   are unsigned. A task takes as long as the tree it is given, so `stage` builds
   each part its own input: the app without the backend files that part does not
@@ -48,6 +52,14 @@ warnings).
 - `sign-dmg.sh` — the second signing task: Developer-ID signs the rebuilt DMG
   through the signing service with a `type: dmg` manifest, so Gatekeeper accepts
   it and it can be stapled. Mirrors `sign.sh`'s flow.
+- `verify-nested-apps.sh`: the nested apps' own checks, which `sign.sh` sources
+  for the signed artifact. `codesign --verify --deep --strict` on the app does not
+  reach `Contents/Applications`, so each `.app` there must pass
+  `codesign --verify --strict` and hold no entitlement (none, or an empty dict),
+  or `sign.sh` exits 6 as for the app itself; `spctl --assess` on it only warns,
+  as on the app. The local lane's twin is `website/electron/scripts/mac-sign.js`.
+  `test/test_signing_nested_app_verify.py` drills it with fakes and, on a Mac,
+  with the real `codesign`.
 - `cdsigner-submit.sh` — the sign-task submission `sign.sh` and `sign-dmg.sh`
   source. A throttled answer (HTTP 429, `Too Many Requests`) is resubmitted with
   jittered doubling backoff, five attempts and at most 300s of waiting; any other

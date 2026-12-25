@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import os
 import threading
 from contextlib import closing
 from datetime import datetime, timezone
@@ -1297,3 +1298,83 @@ class TestTheLegacyMemoryProbeRunsOffTheLoop:
         assert _body(resp)["has_legacy_memory"] is True
         assert len(seen) == 1
         assert seen[0] != loop_thread
+
+
+# ── 12. The stats name the global memory files that are not UTF-8 ─────────────
+
+
+class TestTheStatsNameTheUndecodableMemoryFiles:
+    """Every markdown reader skips a file that is not UTF-8 with only a log line, so
+    ``undecodable_files`` is how the Memory page learns which ones. It is install-wide
+    like ``has_legacy_memory``: the global memory folder, whichever store is asked about.
+    """
+
+    @pytest.mark.asyncio
+    async def test_the_global_folder_names_its_damaged_files(self, env) -> None:
+        env.declare(_FINANCE)
+        mem = env.markdown(DEFAULT_MEMORY_STORE)
+        assert env.home in mem._preferences_file.parents, mem._preferences_file
+        mem._preferences_file.write_bytes(b"- caf\xff\n")
+        day = mem._history_dir / "2026-01-01.md"
+        day.parent.mkdir(parents=True, exist_ok=True)
+        day.write_bytes(b"# 2026-01-01\n\xff\n")
+        env.markdown(_FINANCE)._projects_file.write_bytes(b"\xff")
+
+        for query in ({}, {"store": _FINANCE}):
+            resp = await memory_handlers.api_memory_stats(
+                _request("GET", "/api/memory/stats", env.state(), query=query, owner=True)
+            )
+            assert resp.status == 200, query
+            body = _body(resp)
+            assert body["undecodable_files"] == [
+                "preferences.md",
+                "history/2026-01-01.md",
+            ], query
+            assert body["undecodable_files_more"] == 0, query
+
+    @pytest.mark.asyncio
+    async def test_clean_files_name_nothing(self, env) -> None:
+        env.markdown(DEFAULT_MEMORY_STORE)
+        resp = await memory_handlers.api_memory_stats(
+            _request("GET", "/api/memory/stats", env.state())
+        )
+        assert resp.status == 200
+        assert _body(resp)["undecodable_files"] == []
+        assert _body(resp)["undecodable_files_more"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_history_folder_that_cannot_be_listed_keeps_the_stats(
+        self, env, monkeypatch
+    ) -> None:
+        """A bullet in ``preferences.md`` lets the legacy probe answer before it lists
+        ``history/``, so an I/O error there first reaches the UTF-8 probe, which keeps
+        the counts and the damaged document it already found."""
+        mem = env.markdown(DEFAULT_MEMORY_STORE)
+        mem._preferences_file.write_text("- one preference\n", encoding="utf-8")
+        mem._projects_file.write_bytes(b"\xff")
+        history = mem._history_dir
+        history.mkdir(parents=True, exist_ok=True)
+        (history / "2026-01-01.md").write_bytes(b"\xff")
+        real_glob = Path.glob
+        real_scandir = os.scandir
+
+        def failing_glob(self: Path, pattern: str, *args: Any, **kwargs: Any) -> Any:
+            if self == history:
+                raise OSError(5, "Input/output error", str(self))
+            return real_glob(self, pattern, *args, **kwargs)
+
+        def failing_scandir(path: Any = ".") -> Any:
+            if not isinstance(path, int) and Path(path) == history:
+                raise OSError(5, "Input/output error", str(path))
+            return real_scandir(path)
+
+        monkeypatch.setattr(Path, "glob", failing_glob)
+        monkeypatch.setattr(os, "scandir", failing_scandir)
+        resp = await memory_handlers.api_memory_stats(
+            _request("GET", "/api/memory/stats", env.state())
+        )
+        assert resp.status == 200
+        body = _body(resp)
+        assert body["has_legacy_memory"] is True
+        assert body["undecodable_files"] == ["projects.md"]
+        assert body["undecodable_files_more"] == 0

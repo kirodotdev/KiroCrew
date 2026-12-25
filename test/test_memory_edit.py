@@ -763,7 +763,11 @@ def test_restore_refuses_a_version_that_is_not_kept_for_that_record(store):
     assert json.loads(store.get_semantic("user.city")["value_json"]) == "Seattle"
 
 
-@pytest.mark.parametrize("stored", ["Infinity", "-Infinity", "NaN", "[1e400]"])
+@pytest.mark.parametrize(
+    "stored",
+    ["Infinity", "-Infinity", "NaN", "[1e400]", "[" * 100_000 + "]" * 100_000],
+    ids=["Infinity", "-Infinity", "NaN", "[1e400]", "nested-past-the-limit"],
+)
 def test_restore_refuses_a_version_whose_value_is_not_finite_json(store, stored):
     assert store.set_semantic("user.city", "Seattle", 1.0, "user_explicit") is None
     _edit(store, "user.city", {"type": "set", "value": "Boston"})

@@ -34,6 +34,7 @@ def _pin_private_agent_assignment(
     authorized_store: str | None = None,
     memory_mode: str = "persistent",
     validate_only: bool = False,
+    created_at: str = "",
 ) -> str:
     """Pin an authorized member selection, never a name recovered from history.
 
@@ -107,6 +108,7 @@ def _pin_private_agent_assignment(
         replace_existing=previous is not None,
         expected=previous,
         vouch=True,
+        created_at=created_at,
     )
     return store
 
@@ -402,8 +404,12 @@ async def pin_private_agent_store(
     *,
     memory_mode: str = "persistent",
     validate_only: bool = False,
+    created_at: str = "",
 ) -> str:
     """Pin one dashboard selection from current private ownership off the loop.
+
+    *created_at* is the creation time a record this pin creates carries (the slot's
+    ``created_at_for_new_record``).
 
     ``native_context`` is whether the session already has a live or resumable
     provider: such a session carries V1 context no transcript row shows yet.
@@ -508,6 +514,7 @@ async def pin_private_agent_store(
             native_context=native_context,
             memory_mode=memory_mode,
             validate_only=validate_only,
+            created_at=created_at,
         )
 
     return await asyncio.to_thread(pin_current_assignment)

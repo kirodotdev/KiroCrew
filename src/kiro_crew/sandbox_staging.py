@@ -130,11 +130,14 @@ def _materialize_declared_mask_dirs(established: list[str] | None = None) -> lis
     Seatbelt needs nothing here: its denies hold for a name that does not exist yet.
 
     An app whose tree is on disk with its data directory at neither spelling refuses the
-    spawn: it is mid-install, in the instant between publishing the tree and creating
-    ``data/`` (``install_app`` does both before any record write that can fail), or an
-    install was killed there, and the ``data/`` it gets next would hold the directory
-    unmasked for the rest of this agent's session. With no tree either, nothing of the app is on disk and the
-    entry is skipped (``app-kit-platform.md`` §37 records what a session started then sees).
+    spawn: its ``data/`` was deleted or moved, or it is mid-install, in the instant between
+    publishing the tree and creating ``data/`` (``install_app`` does both before any record
+    write that can fail), or an install was killed there, and the ``data/`` it gets next
+    would hold the directory unmasked for the rest of this agent's session. The app's own
+    backend start and hook load create ``data/``, so the refusal names turning the app off
+    and on, or installing it again when no record lists it. With no tree either, nothing of
+    the app is on disk and the entry is skipped (``app-kit-platform.md`` §37 records what a
+    session started then sees).
 
     Fail-closed like :func:`_materialize_maskable_dirs`: a link above the name or at it, a
     non-directory at the name, or a creation failure other than the benign race refuses
@@ -189,10 +192,10 @@ def _materialize_declared_mask_dirs(established: list[str] | None = None) -> lis
             raise SandboxCeilingUnsealable(
                 f"app {app!r} declares the credential-mask directory "
                 f"{safe_terminal_line(os.path.join(root, leaves[0]))}, but its data directory "
-                "is missing: the app is being installed, or an install of it stopped part-way. "
-                "Launching now would leave that directory unmasked once the data directory is "
-                "created. Retry when the install finishes; if this persists, install "
-                f"{app!r} again (uninstall it first if it is listed as installed)."
+                "is missing: it was deleted or moved, or an install of the app has not "
+                "finished. Launching now would leave that directory unmasked once the data "
+                f"directory is created. Disable and re-enable {app!r} in Apps \u203a Library "
+                "to create it again, then retry; if it is not listed there, install it again."
             )
         for target in targets:
             try:

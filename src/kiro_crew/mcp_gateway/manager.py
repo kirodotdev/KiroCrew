@@ -33,13 +33,15 @@ from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
 from kiro_crew.env import (
+    fit_child_path,
     hand_registered_path_dirs,
     mcp_runtime_path,
     pinned_gateway_spec_path,
     resolve_krb5_ccname,
 )
 from kiro_crew.jsonl_util import rotate_jsonl_at
-from kiro_crew.mcp_gateway import agent_socket, backend_record, transport
+from kiro_crew.mcp_gateway import agent_socket, backend_record, daemon_endpoint, transport
+from kiro_crew.mcp_gateway.daemon_endpoint import _SOCKET_POLL_INTERVAL_SECS
 from kiro_crew.mcp_gateway.folder_scope import shared_crew_off
 from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, gateway_path
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
@@ -67,8 +69,6 @@ _SOCKET_READY_TIMEOUT_SECS = 5.0
 # common on Windows) can take longer than 5s to bind; killing that daemon drops
 # every session to per-session MCP, which spawns many more cold processes.
 _SOCKET_READY_SLOW_START_SECS = 30.0
-# Polling interval while waiting for the socket.
-_SOCKET_POLL_INTERVAL_SECS = 0.1
 # Ping/pong round-trip deadline after the socket appears. The daemon is
 # serving if it echoes a pong within this window; otherwise we treat the
 # spawn as failed and fall back to per-session MCP.
@@ -289,6 +289,8 @@ class GatewayManager:
     _owner_port_warned: bool = False
     #: Whether adopting an unowned daemon was already logged at WARNING.
     _unowned_adoption_warned: bool = False
+    #: Whether a socket path too long to bind was already logged at WARNING.
+    _socket_refusal_warned: bool = False
 
     def __init__(self, spec: GatewaySpec) -> None:
         self._spec = spec
@@ -462,6 +464,9 @@ class GatewayManager:
         # no _process, so this explicit guard is required.
         if self._adopted:
             return True
+        # Also refused before the adoption ping, whose connect would warn on the same limit.
+        if self._socket_path_refused():
+            return False
 
         # Singleton adoption: if a healthy daemon already owns the socket
         # (a sibling manager in this process won the spawn race, or a
@@ -791,6 +796,8 @@ class GatewayManager:
 
         try:
             await self._spawn_once()
+        except daemon_endpoint.SocketPathRefused:
+            return None
         except Exception:
             logger.exception("mcp-gateway: initial spawn failed")
             return None
@@ -877,8 +884,19 @@ class GatewayManager:
         await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS)
         await self._clear_stale_socket()
 
+    def _socket_path_refused(self) -> bool:
+        """Whether gatewayd cannot bind the socket path; WARNING the first time, DEBUG after."""
+        refusal = daemon_endpoint.socket_path_refusal(self._spec.socket_path)
+        if refusal is not None:
+            log = logger.debug if self._socket_refusal_warned else logger.warning
+            self._socket_refusal_warned = True
+            log("mcp-gateway: %s", refusal)
+        return refusal is not None
+
     async def _spawn_once(self) -> None:
         """Low-level spawn — sets ``self._process``. Raises on failure."""
+        if self._socket_path_refused():  # here, so that no spawn path can bypass it
+            raise daemon_endpoint.SocketPathRefused(self._spec.socket_path)
         # Scrub credential env vars — the gateway daemon and every MCP
         # backend it forks would otherwise inherit AWS secrets, SSH agent
         # sockets, etc.  See ``_scrub_sensitive_env`` docstring for why the
@@ -917,14 +935,13 @@ class GatewayManager:
         # inherited daemon PATH, not a spec-authored PATH; treating it as the
         # latter would move system entries ahead of managed launcher dirs.
         #
-        # Off the loop, like the other blocking calls in this method: on a cold
-        # cache ``mcp_runtime_path`` calls ``augmented_path``, which globs every
-        # version-manager root for Node bin dirs (``_node_all_bin_dirs``, whose
-        # own docstring calls repeating that glob a GIL-contention risk).
-        # Measured 5ms warm-cache against 35 such dirs, but it is filesystem work
-        # with no ceiling on a slow or remote home, and this method already
-        # offloads a single chmod.
-        env["PATH"] = await asyncio.to_thread(mcp_runtime_path, env.get("PATH", ""))
+        # Off the loop, like the other blocking calls in this method (it offloads even a
+        # single chmod): on a cold cache ``mcp_runtime_path`` calls ``augmented_path``, which
+        # globs every version-manager root for Node bin dirs (``_node_all_bin_dirs``, whose
+        # own docstring calls repeating that glob a GIL-contention risk). Measured 5ms
+        # warm-cache against 35 such dirs, but no ceiling on a slow or remote home.
+        kept = env.get("PATH", "")
+        env["PATH"] = fit_child_path(await asyncio.to_thread(mcp_runtime_path, kept), kept)
         # The agent socket this gateway was started with, for the shared backends
         # the operator named in ssh_auth_sock_consent.json: added after the scrub,
         # under a name the scrub matches, and only with a grant, so without one the
@@ -933,15 +950,15 @@ class GatewayManager:
         backend_agent_socket = await asyncio.to_thread(self._backend_agent_socket)
         if backend_agent_socket:
             env[agent_socket.DAEMON_ENV] = backend_agent_socket
-        # ``-P``: the daemon inherits this process's cwd -- the home directory
-        # under the service unit -- and ``-m`` would put it ahead of the stdlib.
+        own_start = await asyncio.to_thread(platform_compat.get_process_start_id, os.getpid())
+        # ``-P``: the daemon inherits our cwd (home, under the service unit); -m puts it on sys.path.
         argv = platform_compat.isolated_python_argv(
             "-P", "-m", _GATEWAYD_MODULE,
             "--socket", str(self._spec.socket_path),
-            # This process is the daemon's one owner: it exits when we are
-            # gone (start-time-checked, so a recycled PID does not count)
-            # instead of lingering for the next gateway to adopt.
+            # The daemon's one owner: it exits once we are gone, and our start token
+            # (read above, off the loop) keeps a recycled pid from passing as us.
             "--owner-pid", str(os.getpid()),
+            *(("--owner-start", own_start) if own_start else ()),
             "--idle-timeout-secs", str(self._spec.idle_timeout_secs),
             "--max-backends", str(self._spec.max_backends),
         )
@@ -992,17 +1009,17 @@ class GatewayManager:
         # Nothing else rotates this file and every spawn appends to it, so bound
         # it here: past the cap it moves to ``.1`` and this spawn starts fresh.
         await asyncio.to_thread(rotate_jsonl_at, log_path, _GATEWAYD_LOG_MAX_BYTES)
-        # 0600 from creation: this log captures every pooled backend's
-        # stdout/stderr, which routinely includes tokens / API keys in error
-        # output — never world-readable on a multi-user host. fchmod also
-        # tightens a pre-existing looser file. Opened off the loop, and wrapped in
-        # the same hop: a cancellation that abandons the thread's result then
-        # drops a file object, which closes its descriptor, not a bare int that
-        # would leak it.
+        # 0600 from creation: it holds every pooled backend's stdout/stderr (tokens, API keys).
+        # Windows: an append-only handle. Opened off the loop in one hop: a cancel drops a file.
 
         def _open_log() -> BinaryIO:
-            fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            return os.fdopen(fd, "ab", buffering=0)
+            from kiro_crew.owner_only_files import open_append_only
+
+            log = open_append_only(log_path, "ab", buffering=0)
+            if log is None:
+                fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                log = os.fdopen(fd, "ab", buffering=0)
+            return log
 
         log_fh = await asyncio.to_thread(_open_log)
         try:
@@ -1634,6 +1651,8 @@ class GatewayManager:
                     try:
                         await self._clear_stale_socket()
                         await self._spawn_once()
+                    except daemon_endpoint.SocketPathRefused:
+                        return
                     except Exception:
                         logger.exception(
                             "mcp-gateway: re-spawn after adopted-daemon "
@@ -1662,6 +1681,8 @@ class GatewayManager:
                 try:
                     await self._clear_stale_socket()
                     await self._spawn_once()
+                except daemon_endpoint.SocketPathRefused:
+                    return
                 except Exception:
                     logger.exception(
                         "mcp-gateway: owner respawn failed — will retry"
@@ -1802,6 +1823,8 @@ class GatewayManager:
             try:
                 await self._clear_stale_socket()
                 await self._spawn_once()
+            except daemon_endpoint.SocketPathRefused:
+                return
             except Exception:
                 logger.exception("mcp-gateway: respawn failed — will retry")
                 continue
@@ -1972,29 +1995,6 @@ class GatewayManager:
         )
 
     async def _clear_stale_socket(self) -> None:
-        """Remove an endpoint left behind by a prior crash.
+        await daemon_endpoint._clear_stale_socket(self._spec.socket_path)
 
-        Delegates to :func:`transport.remove_stale`, which verifies the
-        endpoint is not live before removing it (a live one means another
-        daemon is bound; leaving it in place lets the bind fail with
-        EADDRINUSE, which is the correct user-visible error) and offloads the
-        blocking probe so the event loop is never stalled. A no-op on Windows,
-        where a named pipe leaves nothing behind to clean up.
-        """
-        await transport.remove_stale(self._spec.socket_path)
-
-    @staticmethod
-    async def _wait_for_socket(path: Path, timeout: float) -> bool:
-        """Poll until the endpoint is reachable, or the deadline passes.
-
-        Reachability rather than a directory entry: a Windows named pipe has no
-        filesystem presence, so ``transport.endpoint_exists`` probes it. The
-        Windows probe blocks briefly, so it runs off the loop.
-        """
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
-        while loop.time() < deadline:
-            if await asyncio.to_thread(transport.endpoint_exists, path):
-                return True
-            await asyncio.sleep(_SOCKET_POLL_INTERVAL_SECS)
-        return await asyncio.to_thread(transport.endpoint_exists, path)
+    _wait_for_socket = staticmethod(daemon_endpoint._wait_for_socket)

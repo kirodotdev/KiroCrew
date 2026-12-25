@@ -713,11 +713,13 @@ _NUMERIC_FIELD_DEFAULTS = {
     "last_failure_at": 0.0,
     "secret_env_pending_ts": 0.0,
     "last_retry_run_ts": 0.0,
+    "crew_api_run_at": 0.0,
     "run_generation": 0,
     "user_pause_generation": 0,
     "consecutive_dupes": 0,
     "consecutive_failures": 0,
     "limit_hold_until": 0.0,
+    "usage_hold_until": 0.0,
     "last_retry_count": 0,
     "timeout_secs": 1800,  # _JOB_TIMEOUT_SECS
     "auto_pause_after_failures": 5,  # _AUTO_PAUSE_THRESHOLD

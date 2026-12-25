@@ -32,6 +32,9 @@ from kiro_crew.testing.wait import async_wait_until, until_parked
 #: that line instead of hanging the xdist worker.
 _RELEASED_TASK_TIMEOUT_SECS = 30.0
 
+#: The start-up the ``seams`` fixture replaces, for the one test that runs it.
+_REAL_INIT_SOCKET_MODE = slack_events.init_socket_mode
+
 GOOD = {
     "SLACK_APP_TOKEN": "xapp-placeholder",
     "SLACK_BOT_TOKEN": "xoxb-placeholder",
@@ -160,7 +163,9 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             orch.slack = None
 
     monkeypatch.setattr(slack_events, "init_socket_mode", _init)
-    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token: f"client:{token}")
+    monkeypatch.setattr(
+        slack_client_mod, "RealSlackClient", lambda token, proxy=None: f"client:{token}"
+    )
     monkeypatch.setattr(slack_handler, "set_owner_id", seen.owner_ids.append)
     monkeypatch.setattr(slack_handler, "set_allowed_users", seen.allowed.append)
     return seen
@@ -321,6 +326,22 @@ def test_missing_tokens_disable_slack_without_a_handshake(seams) -> None:
     assert seams.init_calls == []
     orch.old_socket.close.assert_awaited_once()
     assert orch.dashboard_state.slack_client is None
+
+
+def test_a_reconnect_that_fails_forgets_the_workspace_it_left(seams, monkeypatch) -> None:
+    """A channel server's owner check matches against the built-in Slack's
+    workspace, so a connection that is closed names none."""
+    from kiro_crew.slack import enterprise
+
+    monkeypatch.setattr(enterprise, "_validated_team_id", "T0SAME")
+    monkeypatch.setattr(enterprise, "_validated_enterprise_id", "E0ORG")
+    monkeypatch.setattr(enterprise, "_workspace_connected", True)
+    assert enterprise.validated_workspace() == "E0ORG"
+    seams.creds = {"KIROCREW_OWNER_ID": "U0NEWOWNER"}
+    orch = _Orch()
+
+    assert _run(orch) == {"connected": False, "connect_error": rc.TOKENS_MISSING}
+    assert enterprise.validated_workspace() == ""
 
 
 def test_missing_owner_is_named(seams) -> None:
@@ -517,7 +538,7 @@ def _code_channel_turn_across_a_reconnect(
 
     old, new = _StatusClient(), _StatusClient()
     orch.slack = old
-    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token: new)
+    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token, proxy=None: new)
     monkeypatch.setattr(cc_status, "_gate", lambda: True)
     monkeypatch.setattr(cc_status, "_slack_provider", lambda: orch.slack)
 
@@ -1358,3 +1379,60 @@ def test_the_handshake_runs_under_the_dashboard_config_lock(seams, monkeypatch) 
     monkeypatch.setattr(slack_events, "init_socket_mode", _init)
     assert _run(_Orch()) == {"connected": True, "connect_error": ""}
     assert held == [True]
+
+
+def test_the_real_start_up_retires_stale_marks_without_waiting_on_the_held_lock(
+    seams, monkeypatch
+) -> None:
+    # The start-up's stale-mark retirement is a config write, which takes the
+    # config lock the reconnect holds around the handshake. Only module-state
+    # setters and client builders are stubbed; the retirement writes for real.
+    from kiro_crew.config.loader import KiroCrewConfig, config_path
+    from kiro_crew.dashboard.handlers.agents import _get_config_lock
+
+    path = config_path()
+    path.write_text(
+        '{"slack":{"channels":{"C1":{"agent":"A","shared_agent":"A"}}}}', encoding="utf-8"
+    )
+    KiroCrewConfig.load()
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["slack"]["channels"]["C1"]["agent"] = "B"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    monkeypatch.setattr(slack_events, "init_socket_mode", _REAL_INIT_SOCKET_MODE)
+    for name in (
+        "set_allowed_users",
+        "set_tracking_channels",
+        "set_open_channels",
+        "set_owner_id",
+        "set_orch_cfg",
+        "set_dashboard_state",
+        "install_code_channels",
+        "code_channel_store",
+        "async_web_client",
+        "install_shared_access",
+        "_wire_slack_code_capability_probe",
+        "register_drain",
+    ):
+        monkeypatch.setattr(slack_events, name, MagicMock())
+    socket_cls = MagicMock()
+    socket_cls.return_value.socket_mode_request_listeners = []
+    monkeypatch.setattr(slack_events, "WSSocketModeClient", socket_cls)
+    gate = MagicMock()
+    gate.return_value.slack_gate.validate_enterprise.return_value = True
+    monkeypatch.setattr(slack_events, "current_context", gate)
+    orch = _Orch()
+    orch._cfg = SimpleNamespace(slack_enterprise_ids=set())
+    orch._open_channels = set()
+    orch.dashboard_state.push_slots_update = MagicMock()
+
+    async def _go() -> tuple[dict[str, Any], bool]:
+        attempt = asyncio.ensure_future(rc.reconnect_slack(orch))  # type: ignore[arg-type]
+        await async_wait_until(
+            attempt.done, describe=lambda: f"config lock held: {_get_config_lock().locked()}"
+        )
+        return attempt.result(), _get_config_lock().locked()
+
+    result, still_locked = asyncio.run(_go())
+    assert result == {"connected": True, "connect_error": ""}
+    assert still_locked is False
+    assert json.loads(path.read_text(encoding="utf-8"))["slack"]["channels"]["C1"] == {"agent": "B"}

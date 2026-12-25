@@ -641,3 +641,14 @@ class TestSelHookRejectedRedaction:
         _sel_hook_rejected("preToolUse", "c" * 250, "denied")
         assert len(events) == 1
         assert events[0].resources == f"event=preToolUse command={'c' * 200}"
+
+
+def test_a_renamed_spec_that_declares_the_name_still_resolves(tmp_path):
+    """Renaming a shadowing spec does not unshadow it: the declared ``name`` is
+    what the lookup matches, so the card says to move or remove the file."""
+    from kiro_crew.agent_parts.spec_lookup import agent_spec_path
+
+    renamed = tmp_path / "old-copy.json"
+    renamed.write_text(json.dumps({"name": "reviewer-agent"}), encoding="utf-8")
+
+    assert agent_spec_path("reviewer-agent", agents_dir=tmp_path) == renamed

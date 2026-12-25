@@ -597,6 +597,32 @@ def test_the_store_is_closed_when_a_key_fails(fake_vector_store):
     fake_vector_store.return_value.close.assert_called_once_with()
 
 
+def test_an_ollama_backend_binds_the_store_with_no_model_file(fake_vector_store):
+    """An Ollama server makes the vectors, so the pass's store embeds with no model file."""
+    from kiro_crew import embeddings
+    from kiro_crew.cli import _consolidate_cmd
+
+    fake_vector_store.return_value.embed_fn = None
+    with (
+        patch("kiro_crew.cli.sel"),
+        patch("kiro_crew.cli.SkillsLoader"),
+        patch("kiro_crew.cli.SessionManager"),
+        patch("kiro_crew.cli.MemoryStore"),
+        patch("kiro_crew.cli.KiroCrewConfig"),
+        patch("kiro_crew.cli.build_provider_factory"),
+        patch("kiro_crew.cli.ConversationLog") as log,
+        patch("kiro_crew.cli.HistoryConsolidator") as consolidator,
+        patch("kiro_crew.embeddings.model_file_present", return_value=False),
+        patch("kiro_crew.embeddings.ollama_backend_selected", return_value=True),
+    ):
+        log.return_value.unconsolidated_count.return_value = 3
+        consolidator.return_value.consolidate_now = AsyncMock(
+            side_effect=_draining(log.return_value)
+        )
+        _consolidate_cmd(argparse.Namespace(session_key="test_session", consolidate_all=False))
+    assert fake_vector_store.return_value.embed_fn is embeddings.make_sync_embed_fn()
+
+
 def _peer_run(consolidate_now, live, counts):
     """Run ``kirocrew consolidate test_session`` with a peer's lease read as *live*.
 

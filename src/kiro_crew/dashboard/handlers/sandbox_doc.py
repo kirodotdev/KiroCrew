@@ -48,6 +48,9 @@ from typing import NamedTuple
 
 from aiohttp import web
 
+from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES
+from kiro_crew.dashboard.instance_pane_body_redaction import SCAN_MAX_BYTES
+from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 from kiro_crew.dashboard.origin import frame_ancestors_value
 from kiro_crew.sel import sel
 
@@ -67,21 +70,25 @@ _TOKEN_TTL_SECS = 900
 #: Bounds on the stash. A widget is typically a few KB; the cap is generous
 #: enough for a large artifact and small enough that the ceiling is bounded.
 #:
-#: ``_MAX_BYTES`` is the most ONE document may be. It is sized for a large dashboard
-#: document: a page at
-#: ``dashboard_frame.MAX_PAGE_BYTES`` (3 MiB), the 20 or so KB the host adds around it,
-#: and a data island of 4 MiB, which is 64 fields of one crew-log entry (64 KiB) each.
-#: An island has no bound of its own, so a composed document over 8 MiB is refused
-#: outright (413), and a retry cannot change that.
+#: ``_MAX_BYTES`` is the most ONE document may be. It is sized for the largest
+#: artifact the store keeps (``ARTIFACT_MAX_CONTENT_BYTES``, 25 MiB) plus room for
+#: what the host adds around it (theme, height reporter, link bridge: tens of KB),
+#: the same margin ``artifact_download`` gives the HTML export. Anything the store
+#: accepted therefore opens in the viewer. A composed document over it is refused
+#: outright (413 ``too_large``), and a retry cannot change that, so the viewer
+#: offers Download instead.
 #:
 #: ``_MAX_TOTAL_BYTES`` is the most ALL documents not yet served may be together.
 #: Every MCP App mints here, and one can be several MB (the PDF viewer's is 4.3 MB),
 #: so two apps mounting at once (two transcript rows in view, or side-panel app tabs)
-#: would overflow one document's worth and refuse the second. Four documents at the
-#: per-document cap fit, and each leaves the stash when it is served.
+#: would overflow one document's worth and refuse the second. ``_IN_FLIGHT_BUDGET``
+#: is that budget: four large dashboard documents (a 3 MiB page and a 4 MiB data
+#: island each). One maximum-size artifact fits beside it, and each document
+#: leaves the stash when it is served.
 _MAX_ENTRIES = 64
-_MAX_BYTES = 8 * 1024 * 1024
-_MAX_TOTAL_BYTES = 4 * _MAX_BYTES
+_MAX_BYTES = ARTIFACT_MAX_CONTENT_BYTES + 2 * 1024 * 1024
+_IN_FLIGHT_BUDGET = 4 * 8 * 1024 * 1024
+_MAX_TOTAL_BYTES = _IN_FLIGHT_BUDGET + _MAX_BYTES
 
 #: Per-process, so tokens do not survive a restart. That is intentional: the
 #: stash does not either, and the frame re-mints on mount.
@@ -229,6 +236,10 @@ async def api_stash_sandbox_doc(request: web.Request) -> web.Response:
     """
     try:
         body = await request.json()
+    except web.HTTPRequestEntityTooLarge:
+        # Past the app's client_max_size: the same document is refused on every
+        # retry, so it is answered like any other oversize document.
+        return web.json_response({"error": "document too large", "code": "too_large"}, status=413)
     except Exception:
         return web.json_response({"error": "invalid json", "code": "bad_body"}, status=400)
     html = body.get("html") if isinstance(body, dict) else None
@@ -248,6 +259,12 @@ async def api_stash_sandbox_doc(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "document is not encodable", "code": "bad_encoding"}, status=400
         )
+    # A frame in a relayed pane fetches the document through the hub's doc relay,
+    # which reads a text body whole to scan it and answers one past
+    # SCAN_MAX_BYTES with a bare 502 inside the frame. Refuse it here instead, so
+    # the viewer gets the too-large notice and its Download.
+    if relayed_by_pane(request) and len(raw) > SCAN_MAX_BYTES:
+        return web.json_response({"error": "document too large", "code": "too_large"}, status=413)
 
     # An MCP App keeps what its frame grants (see McpAppPolicy). A malformed
     # policy refuses the mint rather than being trimmed, so the caller learns its

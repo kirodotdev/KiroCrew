@@ -18,7 +18,14 @@ from test_cli_config_defaults import _args, _run
 from kiro_crew.config import superseded_defaults as SD
 from kiro_crew.config.memory_sections import MemoryConfig
 
-KEYS = ("memory.fact_origin_gate", "memory.member_lesson_dedup")
+KEYS = (
+    "memory.fact_origin_gate",
+    "memory.member_lesson_dedup",
+    "memory.kind_routing",
+    "memory.lesson_fold",
+    "memory.rule_authority_order",
+    "memory.relevance_rule",
+)
 
 
 def _config(key: str, stored: str) -> dict:
@@ -65,7 +72,7 @@ def test_config_defaults_lists_both_and_keep_silences_one_without_a_rewrite(home
 
     _run(_args(), home)
     out = capsys.readouterr().out
-    assert all(key in out for key in KEYS) and "#53167" in out
+    assert all(key in out for key in KEYS[:2]) and "#53167" in out
 
     _run(_args(keys=[KEYS[1]], keep=True), home)
     capsys.readouterr()

@@ -529,14 +529,16 @@ describe('DisplayPanel – font family setting', () => {
     // code font change reads the option as broken.
     // Since OpenDyslexic shipped, the description also carves out that option:
     // it applies its own OpenDyslexicMono to code surfaces, so the "follows the
-    // active theme" rule doesn't hold for it. The assertion pins both halves so
-    // a future edit can't silently drop either.
+    // active theme" rule doesn't hold for it. Atkinson Hyperlegible is the second
+    // such a11y option and supplies its own mono face the same way, so the
+    // sentence names both. The assertion pins all three halves so a future edit
+    // can't silently drop any of them.
     renderPanel()
 
     expect(screen.getByText('Font Family')).toBeInTheDocument()
     // The sentence is the row's info tip (its `title` while closed).
     expect(
-      screen.getByTitle('UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.'),
+      screen.getByTitle('UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.'),
     ).toBeInTheDocument()
   })
 })
@@ -888,6 +890,22 @@ describe('DisplayPanel – dropped overrides notice', () => {
   })
 })
 
+describe('DisplayPanel – themes that ship with Kiro Crew', () => {
+  beforeEach(() => {
+    displaySub = 'theme'
+  })
+
+  it('leaves them out of the list with Edit and Delete', () => {
+    const official = { value: 'custom-kiro-christmas', label: '🎄 Kiro Christmas', custom: true, installed: true, official: true }
+    const own = { value: 'custom-manrope', label: 'Manrope', custom: true, installed: true }
+    mockUseTheme.mockImplementation(() => ({ ...DEFAULT_THEME, allThemes: [...DEFAULT_THEME.allThemes, official, own] }))
+    renderPanel()
+    const [remove, ...others] = screen.getAllByRole('button', { name: 'Delete' })
+    expect(others).toEqual([])
+    expect(remove.parentElement?.parentElement).toHaveTextContent('Manrope')
+  })
+})
+
 describe('DisplayPanel – Experience parts of the active Level-2 pack', () => {
   const RECORD_KEY = 'mc-theme-experience-bikini-bottom'
   const GRANT_KEY = 'mc-theme-consent-bikini-bottom'
@@ -1124,6 +1142,15 @@ describe('DisplayPanel – Font Family picker (OpenDyslexic option)', () => {
     expect(screen.getByRole('radio', { name: 'Mono' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'System' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'OpenDyslexic' })).toBeInTheDocument()
+  })
+
+  it('lists Atkinson Hyperlegible as a fifth font family option alongside the others', () => {
+    // The second built-in a11y option, added after OpenDyslexic. Its label is
+    // the proper noun 'Atkinson Hyperlegible' (the CSS family is the longer
+    // 'Atkinson Hyperlegible Next'), resolved through the same catalog key as
+    // OpenDyslexic.
+    renderPanel()
+    expect(screen.getByRole('radio', { name: 'Atkinson Hyperlegible' })).toBeInTheDocument()
   })
 })
 

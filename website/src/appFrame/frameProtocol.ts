@@ -14,6 +14,8 @@
  * @module appFrame/frameProtocol
  */
 
+import { sliceCodePoints } from '../utils/codePoints'
+
 export const APP_FRAME_TAG = 'kirocrew-app-frame'
 
 /** Messages a frame may send in a burst, and how fast that allowance refills. */
@@ -115,13 +117,13 @@ export function readInvocationMessage(data: unknown): InvocationMessage | null {
     case 'capabilityExpired':
       return { type: m.type }
     case 'failed':
-      return { type: 'failed', message: str(m.message).slice(0, 200) }
+      return { type: 'failed', message: sliceCodePoints(str(m.message), 0, 200) }
     case 'invocation.resize':
       return { type: 'invocation.resize', invocationId, width: finite(m.width), height: finite(m.height) }
     case 'invocation.close':
       return { type: 'invocation.close', invocationId }
     case 'invocation.error':
-      return { type: 'invocation.error', invocationId, message: str(m.message).slice(0, 200) }
+      return { type: 'invocation.error', invocationId, message: sliceCodePoints(str(m.message), 0, 200) }
     case 'result.offer':
       return {
         type: 'result.offer',

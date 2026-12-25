@@ -25,7 +25,7 @@ import { extractToolFilePath } from '../utils/toolFilePath'
 import { deriveToolCallTitle } from '../utils/toolCallTitle'
 import { isSafePath } from '../utils/safePath'
 import { pathBasename } from '../utils/pathBasename'
-import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
+import { isHiddenInvisibleAssistantRow, showInvisible } from '../utils/invisibleText'
 import AssistantMessage from '../pages/chat/AssistantMessage'
 import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
@@ -407,7 +407,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
   const pillBody = (
     <>
       <Icon size={12} className={iconClass} />
-      <span className="truncate">{label}</span>
+      <span className="truncate">{hasPendingPerm ? showInvisible(label) : label}</span>
     </>
   )
 
@@ -434,11 +434,11 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
       {filePath && onFileOpen && (
         <button
           onClick={() => onFileOpen(filePath)}
-          title={i18nT('appSdk.chatMessageList.open_path', { path: filePath })}
+          title={i18nT('appSdk.chatMessageList.open_path', { path: hasPendingPerm ? showInvisible(filePath) : filePath })}
           aria-label={i18nT('appSdk.chatMessageList.open_path', { path: filePath })}
           className="inline-flex items-center gap-1 text-[12px] leading-5 font-mono px-1.5 py-0.5 rounded-md border border-border text-muted cursor-pointer hover:text-text hover:border-border-strong transition-all"
         >
-          {pathBasename(filePath)}
+          {hasPendingPerm ? showInvisible(pathBasename(filePath)) : pathBasename(filePath)}
           <PanelRight size={11} />
         </button>
       )}
@@ -468,7 +468,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
             />
           ) : (
             <pre ref={panelRef} className={`w-full text-[11px] leading-4 font-mono text-muted bg-bg-elevated rounded-md p-2 ${showAll ? TOOL_PANEL_EXPANDED_MAX_H : 'max-h-40'} overflow-auto whitespace-pre-wrap break-all border border-border`}>
-              {panelText}
+              {hasPendingPerm ? showInvisible(panelText) : panelText}
             </pre>
           )}
           {/* A row of its OWN, below the panel. `website/AUTOSDE.yaml`'s
@@ -900,7 +900,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
           {cronLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1"><Clock size={11} className="inline mr-0.5" />{cronLabel}</span>}
           {!cronLabel && appLabel && <span className="text-muted text-[11px] leading-4 font-medium px-1 mb-1 cursor-help" title={i18nT('components.mcpApp.from_app_tooltip')}><AppWindow size={11} className="inline mr-0.5" />{i18nT('components.mcpApp.from_app', { app: appLabel.split('/')[0] })}</span>}
           <div className="mc-message-font-scope msg-content px-4 py-3 leading-relaxed rounded-lg bg-warn-subtle text-text ring-1 ring-inset forced-colors:border ring-warn/30 rounded-bl-[4px] overflow-hidden min-w-0" style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
-            <MessageErrorBoundary rawContent={cleanContent}><MarkdownRenderer content={cleanContent} onArtifactOpen={ctx.onArtifactOpen} softBreaks /></MessageErrorBoundary>
+            <MessageErrorBoundary rawContent={cleanContent}><MarkdownRenderer content={cleanContent} onArtifactOpen={ctx.onArtifactOpen} softBreaks claimChatLinks /></MessageErrorBoundary>
           </div>
         </>,
       )

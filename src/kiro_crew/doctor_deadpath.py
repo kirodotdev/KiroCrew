@@ -51,7 +51,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew import user_json
+from kiro_crew import provider_check_settings, user_json
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files
 from kiro_crew.config.paths import kiro_agents_dir, peek_data_home
@@ -228,10 +228,16 @@ def _looks_like_single_absolute_path(value: str) -> bool:
     scoped to the POSIX list-separator shape (see
     :func:`_colon_scan_rejects`), leaving a bare drive-letter colon alone.
 
-    Only absolute paths are considered: a bare token, a URL, a flag, or a
-    relative value is not something whose absence on THIS host is meaningful.
+    Only fully qualified paths are considered
+    (:func:`provider_check_settings.is_fully_qualified`): a bare token, a URL, a
+    flag, a relative value, or a drive-less Windows value is not something whose
+    absence on THIS host is meaningful. A rooted value with no drive (``/c``,
+    ``\\x``) is a ``cmd /c`` switch far more often than a path, and Python up to
+    3.12 calls it absolute while 3.13 does not; requiring the drive gives one
+    answer on every version. A ``command`` is no switch and keeps
+    ``os.path.isabs``.
     """
-    if not value or not os.path.isabs(value):
+    if not value or not provider_check_settings.is_fully_qualified(value):
         return False
     # Windows PATH-style list — never a single path.
     if ";" in value:
@@ -422,7 +428,12 @@ def _container_side_args(command: object, args: list) -> set[int]:
     """
     if _launcher(command) not in _CONTAINER_LAUNCHERS or not all(isinstance(a, str) for a in args):
         return set()
-    i = 1 if args[:1] == ["run"] else 2 if args[:2] == ["container", "run"] else len(args)
+    if args[:1] == ["run"]:
+        i = 1
+    elif args[:2] == ["container", "run"]:
+        i = 2
+    else:
+        i = len(args)
     container_side: set[int] = set()
     while i < len(args):
         arg = args[i]
@@ -449,7 +460,7 @@ def _is_dead_candidate(where: str, path: str) -> bool:
     return not (where.startswith("env[") and _not_yet_written(path))
 
 
-def _server_path_candidates(server: str, entry: dict) -> list[tuple[str, str, str]]:
+def _server_path_candidates(entry: dict) -> list[tuple[str, str, str]]:
     """``(where, path, shown)`` for every value of one ``mcpServers`` entry the walk would probe.
 
     The shape screens live here, so every consumer of the walk agrees on what
@@ -493,7 +504,7 @@ def _walk_server_paths(server: str, entry: dict) -> list[DeadPath]:
     """Collect dead absolute paths from one ``mcpServers`` entry."""
     return [
         DeadPath(spec="", server=server, where=where, path=shown)
-        for where, path, shown in _server_path_candidates(server, entry)
+        for where, path, shown in _server_path_candidates(entry)
         if _is_dead_candidate(where, path)
     ]
 
@@ -515,7 +526,7 @@ def server_path_rows(data: dict) -> set[tuple[str, str, str]]:
         (str(server), where, path)
         for server, entry in servers.items()
         if isinstance(entry, dict)
-        for where, path, _shown in _server_path_candidates(str(server), entry)
+        for where, path, _shown in _server_path_candidates(entry)
     }
 
 

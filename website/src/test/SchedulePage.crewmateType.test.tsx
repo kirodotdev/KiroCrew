@@ -295,6 +295,28 @@ describe('Schedule list mate schedules', () => {
     expect(screen.queryByText('Orphan job')).toBeNull()
   })
 
+  // A re-read of a default-agent readout that never loaded clears `error`
+  // while it runs (the failed read re-reads every 30s): the notice and its
+  // message hold through it.
+  it('keeps the default-agent notice and its message up while the failed read re-reads', async () => {
+    const { api } = await import('../api/client')
+    const answer = { default_agent: 'kirocrew', default_template: 'kirocrew' }
+    vi.mocked(api).defaultAgent.mockRejectedValue(new Error('Default agent read failed (HTTP 500)'))
+    try {
+      vi.mocked(api).crons.mockResolvedValue({ jobs: JOBS })
+      const { queryClient } = renderWithProviders(<SchedulePage />)
+      expect(await screen.findByTestId('schedule-default-agent-error', {}, { timeout: 5000 })).toHaveTextContent('Default agent read failed (HTTP 500)')
+      vi.mocked(api).defaultAgent.mockReturnValue(new Promise(() => {}))
+      const calls = vi.mocked(api).defaultAgent.mock.calls.length
+      void queryClient.refetchQueries({ queryKey: ['default-agent'] })
+      await waitFor(() => expect(vi.mocked(api).defaultAgent.mock.calls.length).toBe(calls + 1))
+      expect(queryClient.getQueryState(['default-agent'])?.fetchStatus).toBe('fetching')
+      expect(screen.getByTestId('schedule-default-agent-error')).toHaveTextContent('Default agent read failed (HTTP 500)')
+    } finally {
+      vi.mocked(api).defaultAgent.mockResolvedValue(answer)
+    }
+  })
+
   it('offers no mate filter when no job belongs to a mate', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).crons.mockResolvedValue({ jobs: [JOBS[0]] })

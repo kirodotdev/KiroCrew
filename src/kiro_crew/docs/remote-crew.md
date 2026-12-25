@@ -107,6 +107,15 @@ launcher registers that record for you, and the task runs no gateway to reach.
    crew whose tunnel dropped keeps retrying on its own for up to an hour.
 3. Click **Connect**. The hub opens the tunnel and mints the token.
 
+A crew that was connected when the hub gateway stopped is connected again when it
+starts. If that first try fails, for example because the SSH agent or a
+short-lived SSH certificate is not ready yet, the hub tries again, up to
+`instances.max_recovery_attempts` tries in all with at most
+`instances.recover_backoff_max_secs` between them (about 90 seconds of waiting
+with the defaults), and then stops. A crew that you disconnect, disable, stop or
+remove in that time stays closed. A crew that still fails keeps its last error,
+and **Retry** connects it again.
+
 The registry file (`~/.kiro/crew/instances.json`) holds connection coordinates
 only. No key, password or token is ever written there.
 
@@ -249,6 +258,12 @@ not this one — owns the session:
 
 Only **live** sessions appear here. The other machine's closed ones are reachable
 through search.
+
+The same switch adds a connected machine's **Channels rooms** to the Channels
+page: one section per crew, under its name, below your own rooms. Open one to
+read it and post in it; it refreshes every few seconds while open. Everything
+else a room offers (closing it, adding or changing members, answering an
+approval, WhatsApp and Weixin setup) stays on that machine's own tab.
 
 ## Searching every machine's history
 
@@ -561,6 +576,12 @@ connection, still shows on the Tunnel tile, and so does a failure it can't recov
 you turned on with `remote-control on` shows every reason on the Tunnel tile in
 Settings → About.
 
+While Remote Control is connected, the Remote Control card shows this Crew's relay
+**Endpoint ID** with a copy button. A relay admin maps a Slack channel to that id.
+The row is hidden while Remote Control is stopped or locked, and after any failed
+read of the card's status, since the id it last read may be stale.
+`/api/remote-control` carries it as `endpoint_id` only while connected.
+
 A Shared Crew on the Kiro relay leases with its crew API key. Store the key under
 **Settings → Secrets**, then name it:
 
@@ -575,6 +596,25 @@ a person's sign-in and refuses it; the Tunnel tile and the Remote Control card i
 **Settings → Remote Crew** then name `tunnel.relay_lease_token_type`. A running
 Kiro Crew picks up either setting only after a restart: `kirocrew config set` says
 so, and the card offers the restart.
+
+#### Crew key or personal key
+
+Two Kiro API keys look alike, and only one of them can host a Shared Crew:
+
+| Key | Starts with | Comes from | Use it for |
+|---|---|---|---|
+| Crew API key | `kck_` | The admin who set up the Shared Crew | `tunnel.relay_lease_credential` |
+| Personal API key | `ksk_` | Your own Kiro account | **Use a Kiro API key** on the **Kiro account** tab |
+
+A personal `ksk_` key in `tunnel.relay_lease_credential` is refused by the lease
+service, and the Crew does not connect:
+
+```text
+This operation can only be called by a Crew host.
+```
+
+Put the crew `kck_` key in its place and restart. The personal key signs in a
+person; it never holds a Crew's lease.
 
 The key names no Region, so the Crew leases from us-east-1. A Crew registered
 outside us-east-1 needs one more line, naming its Region (`eu-central-1` or
@@ -605,19 +645,23 @@ the tunnel status names `tunnel.relay_lease_credential`. A host with a workload
 identity never falls back to the sign-in.
 
 The lease key does not run the Crew's chats. For the Crew's model turns to use
-the same key, put it in the data home's `.env` as `KIRO_API_KEY`, turn on
-`agent.kas_api_key_sign_in`, and restart:
+the same key, put it in the data home's `.env` as `KIRO_API_KEY` and restart.
+`agent.kas_api_key_sign_in` is on by default; if it is `false`, turn it on first:
 
 ```bash
 kirocrew config set agent.kas_api_key_sign_in true
 kirocrew restart
 ```
 
-Without the setting, Kiro Crew's own engine ignores the key and a chat asks for a
-Kiro sign-in; only kiro-cli's route reads the key unasked. A stored Kiro Crew
+With the setting `false`, Kiro Crew's own engine ignores the key and a chat asks for a
+Kiro sign-in. A stored Kiro Crew
 sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
-removes it). On this route the agent's own commands can read the key, so anyone
-who can chat on the Crew can read it.
+removes it). On this route the agent's commands do not inherit the key, but they
+run as the same user as the engine and can read its process environment, so anyone
+who can chat on the Crew can still read it.
+
+To write the key into `.env`, follow
+[Troubleshooting](troubleshooting.md#dashboard-asks-for-sign-in-on-a-host-that-signs-in-with-an-api-key).
 
 A Shared Crew pod under the Restricted Pod Security Standard has no inner sandbox;
 set `agent.sandbox_allow_unsandboxed_exec=true` and the container is the only
@@ -720,8 +764,8 @@ over a normal link.
 | `instances.ssh_compression` | `true` | Compresses the tunnel. The whole remote dashboard travels over it, so this usually wins; turn it off on a fast local link. |
 | `instances.connect_timeout_secs` | SSH 15s, SSM 25s | How long to wait for a tunnel to start accepting connections. Raise it for a host behind a jump host or `ProxyCommand`. |
 | `instances.mint_timeout_secs` | SSH 30s, SSM 90s | How long to wait for the remote to mint a token. |
-| `instances.max_recovery_attempts` | `8` | How many times a dropped tunnel retries itself before it gives up. |
-| `instances.recover_backoff_max_secs` | `30.0` | Cap on the wait between those retries. |
+| `instances.max_recovery_attempts` | `8` | How many times a dropped tunnel retries itself before it gives up. A crew that the hub reconnects at startup gets the same number of tries. |
+| `instances.recover_backoff_max_secs` | `30.0` | Cap on the wait between those retries. Must be more than 0: `kirocrew config set` and Settings refuse 0 or less and write nothing. |
 | `instances.probe_failure_threshold` | `3` | How many failed health probes tear down a tunnel that has stopped forwarding. |
 
 ```bash

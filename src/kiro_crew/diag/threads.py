@@ -569,6 +569,14 @@ def main_thread_stack(max_depth: int = 40) -> dict[str, Any]:
 #: A cumulative counter answers "how much CPU since boot", which is never the
 #: question; the delta since the last sample is.
 _prev_reading: dict[int, tuple[float, int | None, int | None, int | None]] = {}
+#: The on-demand reads' own baseline (:func:`ledger_now`). Only the recorder's
+#: samples write ``_prev_reading``, so a ``debug_threads mode=now`` read between
+#: two samples leaves the next row covering its whole window. Each sample also
+#: refreshes this one, so an on-demand read still measures from the newest
+#: reading of either kind. shortcut: a read that overlaps a sample can put its
+#: older reading back here, so the next read measures a longer window; serialize
+#: the builds if a read must start at the newest sample.
+_ondemand_prev: dict[int, tuple[float, int | None, int | None, int | None]] = {}
 _prev_lock = threading.Lock()
 
 
@@ -593,8 +601,14 @@ def _interpret(gil_wait_p95: float | None, runqueue_wait_pct: float | None) -> s
     return "no contention signal"
 
 
-def _build_ledger(gil_wait: dict[str, Any]) -> dict[str, Any]:
-    """Build the thread ledger around the caller's one probe distribution."""
+def _build_ledger(gil_wait: dict[str, Any], *, on_demand: bool = False) -> dict[str, Any]:
+    """Build the thread ledger around the caller's one probe distribution.
+
+    A recorder sample measures from the recorder's previous sample; an
+    *on_demand* read measures from the newest reading of either kind and moves
+    only its own baseline. Only :func:`window_stats`, the recorder's source,
+    leaves *on_demand* false.
+    """
     now = time.time()
     frames = _top_frames()
     threads: list[dict[str, Any]] = []
@@ -604,7 +618,7 @@ def _build_ledger(gil_wait: dict[str, Any]) -> dict[str, Any]:
     measured_any = False
 
     with _prev_lock:
-        previous = dict(_prev_reading)
+        previous = dict(_ondemand_prev if on_demand else _prev_reading)
 
     fresh: dict[int, tuple[float, int | None, int | None, int | None]] = {}
     for thread in threading.enumerate():
@@ -663,12 +677,14 @@ def _build_ledger(gil_wait: dict[str, Any]) -> dict[str, Any]:
         threads.append(entry)
 
     if fresh:
+        baselines = (_ondemand_prev,) if on_demand else (_prev_reading, _ondemand_prev)
         with _prev_lock:
-            _prev_reading.update(fresh)
-            # Drop exited threads so a long-lived gateway's dict does not grow
-            # by one entry per short-lived worker thread.
-            for stale in set(_prev_reading) - set(fresh):
-                _prev_reading.pop(stale, None)
+            for baseline in baselines:
+                baseline.update(fresh)
+                # Drop exited threads so a long-lived gateway's dict does not grow
+                # by one entry per short-lived worker thread.
+                for stale in set(baseline) - set(fresh):
+                    baseline.pop(stale, None)
 
     runqueue_pct: float | None = None
     if measured_any and (total_run_ns + total_runqueue_ns) > 0:
@@ -702,7 +718,7 @@ def ledger_now() -> dict[str, Any]:
     ident, daemon, top frame) and the probe distribution, and are not handed a
     fabricated substitute.
     """
-    return _build_ledger(_probe.recent(30.0))
+    return _build_ledger(_probe.recent(30.0), on_demand=True)
 
 
 def window_stats() -> dict[str, Any]:

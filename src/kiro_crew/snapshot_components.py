@@ -292,7 +292,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "config.json, config.local.json, session_map.json, hooks.json, "
             "ui-prefs.json (dashboard browser settings), notification_settings.json "
             "(notification mutes and priorities), mcp.json (servers added on the MCP "
-            "Servers page), project_dir, workspace_dir"
+            "Servers page), project_dir, workspace_dir. session_map.json, project_dir and "
+            "workspace_dir ride in the bundle but a restore never installs them; chat "
+            "transcripts (sessions/) are not a component"
         ),
         files=(
             "config.json",
@@ -708,6 +710,11 @@ _CONFIG_SETTINGS_DOCUMENTS: frozenset[str] = frozenset(
         "mcp.json",
     }
 )
+
+#: The settings documents a running gateway applies within seconds of their installation.
+#: A Replace leaves a live copy of these alone unless the user picks them by name
+#: (``--include-config``, the import dialog's checkbox); a missing live file is still filled.
+SETTINGS_PICK_FILES: tuple[str, ...] = ("config.json", "config.local.json", "hooks.json")
 
 #: Files a MERGE deliberately never installs from the bundle, even when this install has
 #: no copy. Kept beside the component tables so the pre-flight validator and the merge

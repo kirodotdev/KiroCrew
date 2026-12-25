@@ -599,6 +599,12 @@ class TaskRunner:
             raise ValueError("Cannot retry a running task")
         if run.status in ("cancelling", "pausing"):
             raise ValueError("Cannot retry while cancel is in progress")
+        if (
+            not isinstance(from_task, int)
+            or isinstance(from_task, bool)
+            or (run.tasks and not any(t.index >= from_task and not t.superseded for t in run.tasks))
+        ):
+            raise ValueError(f"No runnable step at or after {from_task!r}")
         # The status flips terminal BEFORE the prior run's finally-block
         # finishes -- git finalize (which removes the worktree) runs after
         # the terminal status is persisted. A retry accepted in that window

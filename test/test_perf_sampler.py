@@ -278,9 +278,9 @@ class TestPySpy:
     def test_unavailable_message_explains_macos_and_the_dependency(self):
         message = perf_sampler.pyspy_unavailable_message()
         assert "task_for_pid" in message
-        # Names py-spy itself. `pip install kirocrew[perf]` cannot resolve --
-        # this project is published on no index -- so advising it would send the
-        # user to a guaranteed failure.
+        # Names py-spy itself. Installing `kirocrew[perf]` by name can fetch a
+        # different project -- Kiro Crew is not on PyPI -- so advising it would
+        # install the wrong software.
         assert "py-spy" in message
         assert "pip install" in message
         assert "kirocrew[" not in message

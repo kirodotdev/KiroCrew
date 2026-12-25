@@ -31,6 +31,7 @@ from kiro_crew.config.paths import data_home, ensure_data_home
 from kiro_crew.crew_log import CrewLog, lease, store
 from kiro_crew.security.paths import is_sensitive_path
 from kiro_crew.session_ledger import _store_name
+from kiro_crew.testing.links import make_dir_link
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _isolated_home = crew_log_core_helpers._isolated_home
@@ -197,7 +198,7 @@ def test_a_kind_root_resolving_outside_the_data_home_is_refused(tmp_path):
         for child in sorted(logs.rglob("*"), reverse=True):
             child.unlink() if child.is_file() else child.rmdir()
         logs.rmdir()
-    logs.symlink_to(outside, target_is_directory=True)
+    make_dir_link(logs, outside)
 
     with _raises(lg.CODE_BAD_ROOT) as exc:
         lg.crew_log_dir(lg.KIND_SESSION, "ancestor-victim")

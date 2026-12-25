@@ -258,7 +258,7 @@ unset here -- see "Reconnect is not resume" below for what it is for.
 | `session/released` | `on_session_released`, when a session is released from its parent | `previous_parent` when there was one |
 | `session/spawned` | `on_session_spawned`, from `_record_spawn` (`dashboard/session_control_parts/session_create.py`) when a minted create or fork commits, into the CREATOR's log (its slot's newest unit once a carry moved past the one the caller named, as an adoption or release is); nothing when the creator has no ACP session yet | the child's slot |
 | `panel/published` | `on_panel_published`, from `panel_publish`, into the member's own DM session log | the published panel |
-| `crew/dispatch` / `crew/report` | `on_crew_dispatch` / `on_crew_report`, into the crew kind's log | the dispatch and the child's report |
+| `crew/dispatch` / `crew/report` | `on_crew_dispatch` / `on_crew_report`, into the crew kind's log; a report's `thread` is the newest dispatch for its item over the whole file, which `emit_crew` keeps per crew in process (at most 64 crews and 1,024 items each; seeded by one walk from seq 1, then resumed at its `ResumePoint` so each report decodes only the entries appended since; walked whole again after a cut, a refused point or a kept dispatch that no longer names its item, and for a miss once items were dropped) | the dispatch and the child's report |
 | `object/observed` | `monitoring.controller.MonitorController.tick`, after the service has published a probe's observation whose fingerprint differs from the one it held, into the log of the monitor's OWNER session, named by the host's resolver; and `warm_task_brief_inputs.read_live_prs`, once per pull request whose fresh read changed, into the conductor slot's own session (`producer: warm_brief`). No extra GitHub call: each records a read it already made | `producer` (closed: `probe`, `warm_brief`), the monitored `kind`, the subject's full `target` URL, the probe's `fingerprint`, the canonical `facts` snapshot verbatim (short by named members in `facts_omitted` only when the line would not fit), `observed_at` -- no turn |
 | `card/proposed` | `dashboard.chat_cards.record_change_proposed`, called by `POST /api/cards/agent/propose` after the store accepted the card and beside the append of its `card` transcript row | slot, `card_id`, kind, redacted title, revision, risk, the live turn when one is, the row's `mid` -- never a parameter |
 | `card/finished` | `dashboard.chat_cards.record_change_status`, from the card routes' one `_broadcast`, when the store publishes a card ENTERING a finished status this process has not logged for it | `card_id`, `status` (closed: the store's finished statuses), revision -- no turn |
@@ -1700,7 +1700,8 @@ graceful stop, which runs the drain off the loop, and an `atexit` handler for ev
 exit -- a CLI run, a cron subprocess, a signal the server never sees. The gateway's exit
 path, its in-place restart and the owner's `/kirocrew restart` end in `os._exit` or an exec,
 which run neither, so each calls the drain itself through
-`pre_exec_stops.drain_queued_writes()`.
+`pre_exec_stops.drain_queued_writes()`, and the second-signal force exit through its
+blocking twin, `drain_queued_writes_blocking()`.
 
 The `atexit` handler is registered on the FIRST drain pass, not at import: the emitter's
 executor adapter registers it immediately before the writer pool is first asked for work.
@@ -1892,7 +1893,14 @@ last slot `session_ledger._slots_named_for` names from that key, a `cron:<id>` k
 tab (its filename fold `cron_<id>` names no slot) and any other key's filename fold
 (`late_writes._joining_slot`). Its ledger write is also looked up in that slot's units, which all
 fold after it, and handed to that slot's newest unit once one of them carried the ledger, so a
-write captured before that slot's carry is never replaced by it. A unit the writer has no slot key for (closed, which drops its key, or not opened
+write captured before that slot's carry is never replaced by it. A report, steer or relay destination
+is never chosen from the slot index's unconfirmed no-wait map: the two lookups that name one
+(`session_ledger.newest_work_unit`, `work_crew_log_units`) read inside
+`store_units.destination_reads`, and every module that files a work record picks its unit through
+them, so the work folds that read through them wait as on main. The work-ledger rebuild
+(`work_ledger.rebuild_from_projection`) reads inside it too; other projection and prompt
+reads keep the no-wait path. A unit the writer has no
+slot key for (closed, which drops its key, or not opened
 by this process) is claimed alone, so its writer notes the key first, a header read before the
 job, and for a raw-key header that key is the joining slot's (`late_writes.note_writer_slot`): the
 writer keeps the key a queued job was admitted under while the unit owes work, so a raw key would

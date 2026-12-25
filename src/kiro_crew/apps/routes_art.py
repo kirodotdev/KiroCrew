@@ -582,7 +582,9 @@ async def _fetch_git_blob(
             # would freeze every concurrent chat turn and the liveness heartbeat —
             # offload it, exactly like the adjacent reads.
             clone_mode = await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
-            clone_env = minimal_env()
+            # Git LFS downloads nothing before an install: an LFS-tracked image
+            # stays its pointer file.
+            clone_env = minimal_env(GIT_LFS_SKIP_SMUDGE="1")
             # Escalating this clone from anonymous+strict to owner credentials is
             # a security-relevant permission decision — leave an SEL audit record,
             # mirroring the merged carve-out's grants at the manifest/install sites.
@@ -625,7 +627,7 @@ async def _fetch_git_blob(
                 return False
             # TRANSFER only (``--no-checkout``) under the isolated transfer env plus
             # the owner subset when owner-designated; the LOCAL checkout below runs
-            # under the normal env so a filter-driven or LFS-tracked blob resolves.
+            # under the normal env so a filter-driven blob resolves.
             clone_cmd = [
                 git_bin,
                 *_HOOKS_NEUTRALIZER_ARGV,
@@ -636,6 +638,7 @@ async def _fetch_git_blob(
                 "--branch",
                 ref,
                 "--single-branch",
+                "--",
                 git_url,
                 tmp_root,
             ]
@@ -692,7 +695,7 @@ async def _fetch_git_blob(
                     _loggable_git_transport_output(clone_output, credentialed=False),
                 )
                 return await _retry_with_gh(clone_output)
-            # LOCAL checkout under the normal env so an LFS/filter-driven blob
+            # LOCAL checkout under the normal env so a filter-driven blob
             # materialises before it is read.
             co_code, _co_out = await _local_checkout(
                 git_bin, git_url, ref, Path(tmp_root), clone_mode, clone_env, owner_designated
@@ -857,10 +860,23 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
         resolved_parent.relative_to(cache_root_resolved)
     except ValueError:
         return web.json_response({"error": "invalid path"}, status=400)
+    resources = f"repo={_strip_git_target_userinfo(repo)} path={file_path}"
     resolved = await asyncio.to_thread(cache_path.resolve)
     try:
         resolved.relative_to(cache_root_resolved)
+        # Case can distinguish sibling cache entries even on Windows.
+        lexical = cache_root_resolved / repo_key / ref / file_path
+        strip_prefix = platform_compat.strip_extended_length_prefix
+        if strip_prefix(str(resolved)) != strip_prefix(str(lexical)):
+            raise ValueError("redirected cache path")
     except ValueError:
+        sel().log_api_access(
+            caller="dashboard",
+            operation="app_blob_proxy",
+            outcome="denied",
+            resources=resources,
+            error="redirected_cache_path",
+        )
         return web.json_response({"error": "invalid path"}, status=400)
 
     # Safe to create directories now that path is validated
@@ -961,22 +977,40 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
         await asyncio.get_running_loop().run_in_executor(None, _touch_served_blob, cache_path)
     except (OSError, NotImplementedError):
         pass
+    # Served from this one open, never by name again: the cache tree is
+    # agent-writable, so a name swapped for a link after the checks above would
+    # otherwise be followed by a second open. `open_checked` refuses a link at the
+    # name, and a descriptor whose real path is not the checked path (a parent
+    # swapped for a link) or that has a second name (a hard link). Local import: a
+    # module-level name would be served by this module's facade.
+    from kiro_crew.dashboard.opened_file_response import OpenedFileResponse, open_checked
+
+    fobj = await asyncio.to_thread(open_checked, cache_path, resolved)
+    if fobj is None:
+        sel().log_api_access(
+            caller="dashboard",
+            operation="app_blob_proxy",
+            outcome="denied",
+            resources=resources,
+            error="descriptor_refused",
+        )
+        return web.json_response({"error": "blob not found", "code": "blob_not_found"}, status=404)
     sel().log_api_access(
         caller="dashboard",
         operation="app_blob_proxy",
         outcome="served",
-        resources=f"repo={_strip_git_target_userinfo(repo)} path={file_path}",
+        resources=resources,
     )
     # The same sandbox CSP as the app-art route above, for the same reason: these
     # bytes come from a registry author's repo, and a top-level open of a scripted
     # `.svg` would otherwise run as a document on the dashboard's own origin. It
     # does not apply when the bytes load as an `<img>`, so store rendering is
     # unchanged.
-    return web.FileResponse(  # type: ignore[return-value]
-        cache_path,
+    return OpenedFileResponse(  # type: ignore[return-value]
+        fobj,
         headers={
             "Content-Type": content_type,
-            "Cache-Control": "public, max-age=86400",  # 24h browser cache
+            "Cache-Control": f"public, max-age={24 * 60 * 60}",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         },
     )

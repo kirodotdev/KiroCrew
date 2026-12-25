@@ -21,7 +21,7 @@ from chat_mode_security_helpers import (  # noqa: F401 -- the fixtures are used 
     state_fixture,
 )
 
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import chat_handlers, chat_yolo
 from kiro_crew.dashboard.routes import sessions
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.safety_override import safety_override
@@ -83,7 +83,9 @@ def _yolo_off_rows(audit: list[dict]) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_the_owner_ends_yolo_and_every_chat_keeps_its_mode(state, audit) -> None:
+async def test_the_owner_ends_yolo_and_every_chat_keeps_its_mode(state, audit, monkeypatch) -> None:
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     a = state.get_or_create_slot("a", origin=SlotOrigin.USER)
     b = state.get_or_create_slot("b", origin=SlotOrigin.USER)
     c = state.get_or_create_slot("c", origin=SlotOrigin.USER)

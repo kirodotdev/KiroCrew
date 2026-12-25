@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from kiro_crew import memory_v2
 from kiro_crew._sqlite_compat import sqlite3
 
 logger = logging.getLogger(__name__)
@@ -244,6 +245,13 @@ def record_id_for(kind: str, record_id: str) -> str:
     return record_id if kind == "episode" or record_id.startswith("key:") else f"key:{record_id}"
 
 
+def kinds_in_record_id_space(kind: str) -> tuple[str, ...]:
+    """Metadata kinds whose record ids share *kind*'s identity space."""
+    if kind not in _KINDS:
+        raise ValueError("Memory record kind is required")
+    return ("episode",) if kind == "episode" else ("fact", "directive")
+
+
 def record_identity_or_none(kind: str, record_id: Any) -> str | None:
     """The record id for a row, or ``None`` when its identity is NULL or empty.
 
@@ -259,6 +267,29 @@ def record_identity_or_none(kind: str, record_id: Any) -> str | None:
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+#: The only column of a memory row that holds binary data by design.
+_BINARY_COLUMNS = frozenset({"embedding"})
+
+
+def binary_columns(row: dict | sqlite3.Row) -> list[str]:
+    """The columns of *row* that hold a BLOB where text belongs, in name order.
+
+    Kiro Crew writes text (or a number) in every column of a memory row but its
+    embedding, so a BLOB anywhere else is a row edited by hand or restored from a
+    damaged copy. JSON, the journal's hash and the model prompt have no form for
+    bytes, and no text stands for them faithfully, so the paths that read whole rows
+    (the open-time journal, the lesson reads, consolidation, the Records list) leave
+    such a row out and do not change it. A write that names the row's key still
+    reaches :func:`sync_record`, which cannot journal the bytes, so that write fails
+    and rolls back: the row stays as stored until a person repairs it.
+    """
+    return sorted(
+        name
+        for name, value in dict(row).items()
+        if name not in _BINARY_COLUMNS and isinstance(value, (bytes, bytearray, memoryview))
+    )
 
 
 def snapshot(row: dict | sqlite3.Row | None) -> dict | None:
@@ -465,12 +496,19 @@ def _emails(row: dict | None) -> list[str]:
     if not row:
         return []
     parts = [str(row.get("text", "")), str(row.get("key", ""))]
-    value = row.get("value_json", "")
+    raw = value = row.get("value_json", "")
     try:
         value = json.loads(value) if isinstance(value, str) else value
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: a value nested past the interpreter's limit does not
+        # decode either; its stored text is still searched below.
         pass
-    parts.append(_json(value))
+    try:
+        parts.append(_json(value))
+    except (TypeError, ValueError, RecursionError):
+        # A value that decodes but cannot be written back (too deep, or not JSON
+        # data): search its stored text instead of failing the whole write.
+        parts.append(raw if isinstance(raw, str) else "")
     # Preserve display spelling; casefold only deduplicates the search metadata.
     found = {match.group().casefold(): match.group() for match in _EMAIL.finditer(" ".join(parts))}
     return [found[key] for key in sorted(found)]
@@ -677,7 +715,9 @@ def sync_record(
             (record_id,),
         )
         if after and not after.get("is_deleted") and current["status"] == "active":
-            body = " ".join(str(after.get(key) or "") for key in ("key", "text", "value_json"))
+            # A fact's value_json writes a line break as an escape; index its visible text.
+            value = memory_v2.visible_text(str(after.get("value_json") or ""))
+            body = " ".join((str(after.get("key") or ""), str(after.get("text") or ""), value))
             db.execute("INSERT INTO memory_fts (path,content) VALUES (?,?)", (record_id, body))
     return result
 
@@ -940,7 +980,31 @@ def _marker_is_trusted(db: sqlite3.Connection) -> bool:
     return True
 
 
-def _reconcile_row(db: sqlite3.Connection, kind: str, pk: str, row: dict) -> bool:
+#: How much of a row's key a warning about that row repeats.
+_KEY_CHARS_SHOWN = 120
+#: How many rows left out for binary data one warning names; it counts the rest.
+_BINARY_ROWS_NAMED = 20
+#: How many adopted lessons one log line names; it counts the rest.
+_ADOPTED_LESSONS_NAMED = 20
+
+
+class _Adopted:
+    """The live lessons one pass adopts with no history: how many, and the first few keys."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.shown: list[str] = []
+
+    def add(self, key: str) -> None:
+        self.count += 1
+        if len(self.shown) < _ADOPTED_LESSONS_NAMED:
+            self.shown.append(repr(key[:_KEY_CHARS_SHOWN]))
+
+
+def _reconcile_row(
+    db: sqlite3.Connection, kind: str, pk: str, row: dict, adopted: _Adopted | None = None
+) -> bool:
+    """Journal *row* when its content changed; *adopted* counts a live lesson seen first."""
     identity = row[pk]
     actual_kind = "directive" if str(row.get("key", "")).startswith("lesson.") else kind
     record_id = record_id_for(actual_kind, identity)
@@ -956,6 +1020,9 @@ def _reconcile_row(db: sqlite3.Connection, kind: str, pk: str, row: dict) -> boo
         else None
     )
     prior = json.loads(last[0]) if last and last[0] else None
+    if not previous and actual_kind == "directive" and not row.get("is_deleted"):
+        if adopted is not None:
+            adopted.add(str(identity))
     sync_record(
         db,
         kind=actual_kind,
@@ -1070,6 +1137,9 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
             names = [column[0] for column in cursor.description]
             rows = cursor
         skipped = 0
+        binary: list[str] = []
+        binary_rows = 0
+        adopted = _Adopted()
         for values in rows:
             row = dict(zip(names, values))
             if not isinstance(row[pk], str) or not row[pk]:
@@ -1077,7 +1147,14 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
                 # wrote such rows. They cannot carry metadata; one of them must
                 # not stop the whole store from opening, so leave it untouched.
                 skipped += 1
-            elif _reconcile_row(db, kind, pk, row):
+            elif columns := binary_columns(row):
+                # Edited by hand: the journal has no faithful form for the bytes, so
+                # the row is left out of it and untouched (binary_columns). Its
+                # metadata stays as it was; a repair is noted and journalled then.
+                binary_rows += 1
+                if len(binary) < _BINARY_ROWS_NAMED:
+                    binary.append(f"{row[pk][:_KEY_CHARS_SHOWN]!r} ({', '.join(columns)})")
+            elif _reconcile_row(db, kind, pk, row, adopted):
                 changed += 1
         if skipped:
             logger.warning(
@@ -1085,6 +1162,32 @@ def reconcile(db: sqlite3.Connection, *, full: bool = False) -> int:
                 skipped,
                 relation,
                 "id" if kind == "episode" else "key",
+            )
+        if adopted.count:
+            # A lesson stored by a path that kept no history never ran the write-time
+            # copy check, so a copy of an older lesson can be among these. Keys only;
+            # a WARNING, so a pass run in the reconcile child sends it back too.
+            logger.warning(
+                "Memory reconcile adopted %d lesson(s) that had no history, so the "
+                "write-time copy check never ran on them: %s%s",
+                adopted.count,
+                ", ".join(adopted.shown),
+                (
+                    f"; and {adopted.count - len(adopted.shown)} more"
+                    if adopted.count > len(adopted.shown)
+                    else ""
+                ),
+            )
+        if binary_rows:
+            # Names the row and its columns, never the value.
+            logger.warning(
+                "Memory reconcile left out %d %s row(s) holding binary data where text "
+                "belongs: %s%s. Memory leaves such a row out and does not change it; "
+                "rewrite that column as text, or delete the row, to repair it.",
+                binary_rows,
+                relation,
+                "; ".join(binary),
+                f"; and {binary_rows - len(binary)} more" if binary_rows > len(binary) else "",
             )
     if incremental and not db.in_transaction and noted <= _DIRTY_KEEP:
         # shortcut: up to _DIRTY_KEEP noted rows are re-checked on each start, so a

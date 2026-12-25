@@ -433,3 +433,32 @@ def _probe_persisted_session(slot_name: str) -> tuple[bool, str | None]:
     if len(modes) != 1:
         return True, None
     return True, modes.pop()
+
+
+def _probe_full_key_transcript(session_key: str) -> tuple[bool, str | None]:
+    """``(file_exists, memory_mode_or_None)`` for the transcript of the FULL *session_key*.
+
+    :func:`_probe_persisted_session` gets the key with its namespace stripped, so
+    a key with a second colon (a stateless cron run ``cron:<job>:<run>``, a
+    sequence step ``cron:<job>:<agent>``) reaches it still holding a colon and
+    is refused there. The transcript such a session writes is named by
+    :func:`kiro_crew.history.transcript_stem`, which folds every character
+    outside ``[\\w\\-.]`` to ``_``: no separator, colon or NUL survives it, and
+    the leading-dot guard of :func:`_persisted_session_paths` is kept here.
+    Exactly one name is probed, so no other session's file can answer.
+
+    Blocking I/O, like :func:`_probe_persisted_session`.
+    """
+    from kiro_crew.history import transcript_stem
+
+    stem = transcript_stem(session_key)
+    if not stem or stem.startswith("."):
+        return False, None
+    path = config_dir() / "sessions" / f"{stem}.jsonl"
+    try:
+        exists = path.exists()
+    except OSError:  # a name past the filesystem's limit names no session
+        return False, None
+    if not exists:
+        return False, None
+    return True, _read_memory_mode(path)

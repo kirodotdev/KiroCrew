@@ -366,7 +366,7 @@ PROJECTIONS: dict[str, McpProjection] = {
         "stdio flag, the same shape opencode advertises, and it "
         "is the same non-evidence: ACP's McpCapabilities schema has exactly two boolean "
         "fields and no stdio field, so a conforming agent cannot advertise stdio. Rather "
-        "than infer either way this was driven end to end against goose 1.62.0: the "
+        "than infer either way this was driven end to end against goose 1.63.0: the "
         "element acp.session_mcp.acp_server_element already emits is accepted, and the "
         "named stdio child is asked initialize, notifications/initialized, tools/list AND "
         "tools/call by goose itself, with the tool's own result arriving on "
@@ -532,7 +532,7 @@ HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
     (ACP_BACKEND_KAS, ROUTE_BUNDLE): (
         GuaranteeClaim(
             guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
-            min_version=(0, 66, 173),
+            min_version=(0, 66, 179),
             fixtures=(
                 "kas/tools-allowlist-default-live.jsonl",
                 "kas/tools-allowlist-mcp-json-files-live.jsonl",
@@ -547,8 +547,8 @@ HARNESS_GUARANTEES: dict[tuple[str, str], tuple[GuaranteeClaim, ...]] = {
     (ACP_BACKEND_CLAUDE, ROUTE_DEFAULT): (
         GuaranteeClaim(
             guarantee=HarnessGuarantee.TOOLS_ALLOWLIST,
-            min_version=(0, 113, 0),
-            max_version=(0, 114, 0),
+            min_version=(0, 115, 0),
+            max_version=(0, 116, 0),
             fixtures=(
                 "claude/tools-allowlist-default-live.jsonl",
                 "claude/tools-allowlist-user-files-live.jsonl",

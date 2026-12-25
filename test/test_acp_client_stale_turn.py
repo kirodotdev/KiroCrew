@@ -11,6 +11,7 @@ from acp_client_helpers import _native_projection_for_fake_processes  # noqa: F4
 from acp_client_helpers import _pin_the_installed_kiro_cli_version  # noqa: F401 - fixture
 
 import kiro_crew.acp.client as acp_client
+from kiro_crew import platform_compat
 from kiro_crew.acp.client import AcpClient, AcpProcessDied
 from kiro_crew.acp.liveness import (
     EVIDENCE_SAMPLING,
@@ -52,6 +53,7 @@ class TestAcpClientStaleTurn:
         # read cost exactly 50 ms of it, whatever the host's speed.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = self._client_with_silent_stdout(tmp_path)
 
         # Emulate the stderr drain refreshing _last_activity on every poll, so
@@ -87,7 +89,7 @@ class TestAcpClientStaleTurn:
         """Silence on BOTH stdout and stderr still trips the stale-turn guard."""
         client = self._client_with_silent_stdout(tmp_path)
         # _last_activity never refreshes → genuinely silent on both clocks.
-        client._last_activity = time.monotonic()
+        client._last_activity = platform_compat.awake_now()
 
         with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 0.05):
             with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
@@ -105,6 +107,7 @@ async def test_watchdog_completion_carries_idle_time_only_for_its_turn(tmp_path,
 
     clock = ManualClock()
     clock.install(monkeypatch, acp_client)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     client = AcpClient(work_dir=tmp_path)
     client._is_process_alive = MagicMock(return_value=True)
     client._consult_liveness_model_wait = AsyncMock(return_value=(VERDICT_DEAD, "no activity"))
@@ -164,7 +167,7 @@ class TestAcpClientStaleTurnOracleGate:
         client._read_message = AsyncMock(return_value=None)
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
-        client._last_activity = time.monotonic()
+        client._last_activity = platform_compat.awake_now()
         return client
 
     @pytest.mark.asyncio
@@ -225,6 +228,7 @@ class TestAcpClientStaleTurnOracleGate:
         # oracle compares counters, not times, and keeps its own clock.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._is_process_alive = MagicMock(return_value=True)
@@ -282,6 +286,7 @@ class TestAcpClientStaleTurnOracleGate:
         """One gateway log carries every session, so the cutoff names the one it ended."""
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = AcpClient(work_dir=tmp_path, session_key="dashboard:slot-a")
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
@@ -759,7 +764,7 @@ class TestStaleTurnOpenToolCall:
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
         client._tool_dispatched = tool_dispatched
-        client._last_activity = time.monotonic()
+        client._last_activity = platform_compat.awake_now()
         # The verdict every /proc-less host returns — the reporter's own log line.
         client._consult_liveness_model_wait = AsyncMock(
             return_value=(VERDICT_UNKNOWN, "no readable counters")
@@ -793,6 +798,7 @@ class TestStaleTurnOpenToolCall:
         # its 20 ms on it, so the 50 ms cutoff is passed on the third read.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = self._silent_client(tmp_path, tool_dispatched=True)
         client._last_activity = clock.monotonic()
 
@@ -853,7 +859,7 @@ class TestStaleTurnProbeAccounting:
         client._read_message = AsyncMock(return_value=None)
         client._is_process_alive = MagicMock(return_value=True)
         client._stale_eligible = True
-        client._last_activity = time.monotonic()
+        client._last_activity = platform_compat.awake_now()
         return client
 
     @pytest.mark.asyncio
@@ -894,6 +900,7 @@ class TestStaleTurnProbeAccounting:
         # and no wall-clock wait stands in for it.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = self._silent_client(tmp_path)
         client._last_activity = clock.monotonic()
         consults = {"n": 0}
@@ -944,6 +951,7 @@ class TestToolStallWatchdog:
         # manual clock, so the turn's length is counted in reads, not host time.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -1031,7 +1039,7 @@ class TestToolStallWatchdog:
         client._turn_done.clear()
         client._tool_dispatched = True  # a tool was dispatched this turn
         client._stale_eligible = False
-        client._last_activity = time.monotonic() - 10.0  # stderr/keepalive silent
+        client._last_activity = platform_compat.awake_now() - 10.0  # stderr/keepalive silent
         client._kill_process = AsyncMock()
 
         # One progress frame, then silence forever.
@@ -1140,6 +1148,7 @@ class TestToolStallKeepalive:
         # whether a ping lands inside the stall window.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -1187,6 +1196,7 @@ class TestToolStallKeepalive:
         # One manual clock for the stall window, the turn deadline and the reads.
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
 
         client = AcpClient(work_dir=tmp_path)
         client._turn_done.clear()
@@ -1245,6 +1255,7 @@ class TestStaleTurnRetryableProviderLine:
     def _client(self, tmp_path, monkeypatch, *, stale_eligible, memory_mode="persistent"):
         clock = ManualClock()
         clock.install(monkeypatch, acp_client)
+        monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         client = AcpClient(work_dir=tmp_path, session_key="subagent:run-1")
         client.memory_mode = memory_mode
         client._is_process_alive = MagicMock(return_value=True)

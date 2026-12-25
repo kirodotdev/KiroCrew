@@ -801,6 +801,21 @@ def _clamp(value: int, lo: int, hi: int) -> int:
     return max(lo, min(int(value), hi))
 
 
+def memory_thresholds_mb(cfg: object, total_gb: float | None = None) -> tuple[float, float]:
+    """The (tight, critical) memory lines in MB, as ``resource_status.resolve_memory_lines`` gives them.
+
+    Critical is NOT clamped to tight: the gate still pauses at critical when
+    tight was lowered and critical was not. *total_gb* is the memory agents can
+    use; omitted, it is read, which touches cgroup files, so a caller on the
+    event loop passes the last total it read off the loop.
+    """
+    # Lazy: resource_status pulls in the config loader; the policy stays pure to import.
+    from kiro_crew.resource_status import resolve_memory_lines
+
+    pressure_gb, critical_gb = resolve_memory_lines(cfg, total_gb)
+    return pressure_gb * 1024.0, critical_gb * 1024.0
+
+
 def params_from_config(
     cfg: object,
     *,
@@ -808,14 +823,16 @@ def params_from_config(
     gate_ceiling: int = DEFAULT_GATE_CEILING,
     gate_initial: int = DEFAULT_INITIAL,
     gate_floor: int = DEFAULT_FLOOR,
+    memory_total_gb: float | None = None,
 ) -> PolicyParams:
     """Build :class:`PolicyParams` from ``cfg.agent.adaptive_*`` keys.
 
     Every read has a default so a partial or duck-typed config works; the
-    memory thresholds come from the same ``resource_pressure_gb`` /
-    ``resource_critical_gb`` pair the advisory surfaces use (they shape the
-    spawn gate only). ``agent.adaptive_initial`` is not read: the execution cap
-    starts at its ceiling (the key is deprecated and inert).
+    memory thresholds are the advisory surfaces' own lines
+    (:func:`memory_thresholds_mb` of *memory_total_gb*; they shape the spawn
+    gate only).
+    ``agent.adaptive_initial`` is not read: the execution cap starts at its
+    ceiling (the key is deprecated and inert).
     """
     agent = getattr(cfg, "agent", None)
 
@@ -825,12 +842,13 @@ def params_from_config(
     mode = str(_get("adaptive_concurrency_mode", MODE_AIMD))
     if mode not in MODES:
         mode = MODE_AIMD
+    mem_pressure_mb, mem_critical_mb = memory_thresholds_mb(cfg, memory_total_gb)
     thresholds = Thresholds(
         lag_decrease_ms=DEFAULT_LAG_DECREASE_MS,
         lag_increase_ms=DEFAULT_LAG_INCREASE_MS,
         lag_severe_ms=DEFAULT_LAG_SEVERE_MS,
-        mem_pressure_mb=_f(_get("resource_pressure_gb", 4.0), 4.0) * 1024.0,
-        mem_critical_mb=_f(_get("resource_critical_gb", 2.0), 2.0) * 1024.0,
+        mem_pressure_mb=mem_pressure_mb,
+        mem_critical_mb=mem_critical_mb,
         timeout_rate=DEFAULT_TIMEOUT_RATE,
     )
     return PolicyParams(
@@ -843,14 +861,6 @@ def params_from_config(
         mode=mode,
         thresholds=thresholds,
     )
-
-
-def _f(value: object, default: float) -> float:
-    try:
-        out = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return out if math.isfinite(out) else default
 
 
 def _i(value: object, default: int) -> int:

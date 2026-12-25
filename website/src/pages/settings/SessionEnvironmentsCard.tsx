@@ -7,13 +7,14 @@ import { AnimatePresence, motion } from 'framer-motion'
 import type { ReactNode } from 'react'
 
 import { api, type SessionEnvironmentsCheck } from '../../api/client'
-import { ApiError } from '../../api/apiError'
+import { ApiError, saveFailureText } from '../../api/apiError'
 import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { fmtDateTime, fmtList, fmtNumber } from '../../i18n/format'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { isMemberThreadSlot, memberSlugOfSlot } from '../../hooks/unreadOnAttention'
 import { resumeFromHistory } from '../../store/chatSlice'
 import { reportForError } from '../../utils/errorReport'
+import { secureRandomId } from '../../utils/secureId'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { BoxdIcon, CoderIcon, FlyIcon } from '../../components/BrandIcon'
 import Clickable from '../../components/Clickable'
@@ -77,7 +78,7 @@ type EnvironmentDraft = Omit<EnvironmentSettings, 'profiles' | 'sprites_profiles
   boxd_profiles?: ProfileDraft<BoxdProfile>[]
 }
 function newProfileDraft<T>(profile: T): ProfileDraft<T> {
-  return { ...profile, [PROFILE_ROW_ID]: crypto.randomUUID() }
+  return { ...profile, [PROFILE_ROW_ID]: secureRandomId() }
 }
 /** Configuration responses carry fields, not editor identity. Match against
  * the submitted draft on save (ids are editable), or the last saved rows on
@@ -1272,7 +1273,7 @@ export function SessionEnvironmentsCard() {
         * already sits under its box, so the banner only points there. A refused
         * token is reported on its own field instead. */}
       <ErrorNotice report={reportForError(mutation.error)} message={mutation.isError && !(mutation.error instanceof TokenSaveError)
-        ? (urlRefused ? t('sessionEnvironments.saveErrorUrl') : t('sessionEnvironments.saveError', { detail: saveDetail }))
+        ? saveFailureText(mutation.error, urlRefused ? t('sessionEnvironments.saveErrorUrl') : t('sessionEnvironments.saveError', { detail: saveDetail }))
         : null} />
     </form>
   )

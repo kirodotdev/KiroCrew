@@ -299,6 +299,8 @@ STATE_KEY_DESKTOP_AGENT_SCREENSHOTS = "desktop_agent_screenshots"
 # handful of apps are ever in play in one turn; the cap bounds sidecar RSS.
 SNAPSHOT_TTL_SECS = 90
 MAX_INDEXED_APPS = 8
+#: Sessions a :class:`TurnFence` remembers, the one whose turn is the oldest dropped first.
+MAX_FENCED_SESSIONS = 4096
 
 # ── Screenshot ──
 # Computer use does NOT inherit browse's 1920/q70: the tree is the primary
@@ -937,6 +939,34 @@ class AmbiguousLaunchTarget(ComputerUseError):
         self.count = count
 
 
+class TurnFence:
+    """The latest turn each session used or released one thing in: an earlier one is late.
+
+    A turn's number only rises (``live_source.DrivingRegistry``). Not thread-safe: its owner
+    asks under the lock that guards the thing itself.
+    """
+
+    def __init__(self) -> None:
+        self._latest: dict[str, int] = {}
+
+    def late(self, session_key: str, turn: int | None) -> bool:
+        """Whether a later turn than *turn* was here; else *turn* is the latest now.
+
+        A call with no number (``kirocrew computer call``) is never late.
+        """
+        latest = self._latest.get(session_key, 0)
+        if turn is None or turn == latest:
+            return False
+        if turn < latest:
+            return True
+        # Last in the dict, so the first one is the session whose turn is the oldest.
+        self._latest.pop(session_key, None)
+        self._latest[session_key] = turn
+        if len(self._latest) > MAX_FENCED_SESSIONS:
+            del self._latest[next(iter(self._latest))]
+        return False
+
+
 # ── Frozen data containers ──
 
 
@@ -955,6 +985,12 @@ class AppRef:
     as the kernel reports it. An ``allowed_apps`` entry matches an anchored ref only
     when the driver vouches for that anchor (see ``app_identity``); ``key``,
     ``window_key`` and ``label`` do not read either field.
+
+    ``program_bundle_id`` is the id of a macOS ``.bundle`` that is not an application,
+    for a program with no ``.app`` above it. Only the deny paths of ``policy`` read it.
+    It is no part of ``bundle_id``, ``key`` or ``label``, so name resolution and the
+    allow-list answer as they do for a program with no id. A listing shows such a
+    program by its name, and leaves it out when a deny refuses it by that id.
     """
 
     name: str
@@ -964,6 +1000,7 @@ class AppRef:
     window_title: str = ""
     anchor: str = ANCHOR_UNSET
     image_path: str = ""
+    program_bundle_id: str = ""
 
     @property
     def key(self) -> str:

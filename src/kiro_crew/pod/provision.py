@@ -92,6 +92,12 @@ _STEP_INDEX = itertools.count()
 _last_failed_step: tuple[int, list[str]] | None = None
 
 
+#: Set by the gateway on the pod CLI child it runs for an app (``apps/pods_cli.py``): that
+#: ``pod up`` refuses a checkout without a current venv instead of building one, so a
+#: checkout's build hooks run only in the app's own sandbox.
+NO_BUILD_ENV = "KIROCREW_POD_NO_BUILD"
+
+
 def _say(msg: str) -> None:
     """Progress goes to STDERR so a ``pod up --json`` stdout stays pure JSON.
 
@@ -162,11 +168,14 @@ _PROBE_TIMEOUT_S = 60
 #: and the provision steps do not carry one.
 _PROBE_DROPPED_ENV = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")
 
-#: Runs INSIDE the throwaway venv: the version floor, and ``ensurepip``, which
+#: Runs INSIDE the throwaway venv: the version floor, ``ensurepip``, which
 #: the pip path needs and a stripped bundled interpreter (the desktop app's)
-#: does not ship.
+#: does not ship, and the C extensions the gateway imports at boot. Those link
+#: libraries outside libpython (``libffi``, ``libssl``, ``libsqlite3``) that a
+#: relocatable build may find only through its launcher's library path.
 _PROBE_SNIPPET = (
-    "import sys, ensurepip; " f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
+    "import sys, ensurepip, ctypes, ssl, sqlite3; "
+    f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
 )
 
 

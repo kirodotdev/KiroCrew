@@ -53,10 +53,10 @@ SHIPPED_PINS = [
     {
         "name": "file-explorer",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-        "commit": "864051f69c16992562f30ebd087644672a9b29fd",
-        "version": "1.0.3",
-        "treeSha256": "977aa98acbbc5eeb6f9bcdb124432de34c402c690045179a13e9edb02b30a2d3",
-        "archiveSha256": "5f15e57bf915cd3d0be73ef0e05468ae00894ce89329558ffa4b4e18380c21d6",
+        "commit": "3b582876cc18652ae2d972652a2adfb764418275",
+        "version": "1.0.5",
+        "treeSha256": "bc3c16ea8d91fb5b4c4e613e9e928e716d2654f38d3c78844bf5f60430c31d06",
+        "archiveSha256": "ef6ccb5230c233bfb8e1ecbb26641c720ace39138ad4efb05e12db1f71455adb",
         "minAppSdkLevel": 46,
         "legacyNav": {"route": "/file-explorer", "icon": "FolderTree"},
         # ``adoption_pin.py freeze file-explorer``: the copy at the parent of the commit
@@ -522,11 +522,11 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "834855c597b9571a081e1907ff30ce685cf8cf59",
-        "version": "1.0.16",
-        "treeSha256": "20ba1efa50eb9df5182dfd6f3dc6bac5ac82c6f535e95a2f157fc8a36c51f49f",
-        "archiveSha256": "036bc389393bc70cae1bf3a5ebe544417b0226b6f72adef31ebb384896773648",
-        "minAppSdkLevel": 94,
+        "commit": "0a6f93d75675aa6836b08555e3472b757dd261fa",
+        "version": "1.0.19",
+        "treeSha256": "3c90dbcf10c1ad782fb945684fcd2ba5d8df1cce93aa4de3b4a0c341c1d9f0d6",
+        "archiveSha256": "903cbcacd29a4acfff78bb64fcc1ff264ca9bf8edd8710de94cf2138ba041629",
+        "minAppSdkLevel": 98,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
     },
     {
@@ -720,10 +720,10 @@ SHIPPED_PINS = [
     {
         "name": "dev-fleet",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-        "commit": "ce32b3ad72a582cf6ff9975ec97ba576da2d5a42",
-        "version": "1.1.8",
-        "treeSha256": "32aba7bf91652671b275dfa0eb4fd4d1b27c5886ea4a0689c630d478b4020973",
-        "archiveSha256": "1c8a840fd2ff3fdf07d2c223f57410dba2b60fc72afacfa71e517cdd6f9678c0",
+        "commit": "2bf15c17c71d670c192434ab7ea0329f194d9cf1",
+        "version": "1.1.10",
+        "treeSha256": "f2e2561c84d230481f9b95ca0d663edf146bc90c750e28206252a5bd671be040",
+        "archiveSha256": "fecf2410cbfa324f1c69de7c6c2782840f15b439207234ee3dfbc3fb87ac7659",
         "minAppSdkLevel": 100,
         "legacyNav": {"route": "/dev-fleet", "icon": "Server"},
         # ``adoption_pin.py freeze dev-fleet``: the copy at the parent of the commit
@@ -769,6 +769,7 @@ SHIPPED_PINS = [
                 ],
                 "pods": [
                     "pinnedCheckouts",
+                    "detachedLifecycle",
                 ],
                 "agentTools": [
                     "pod_up@399f04141cbd6151c9bf95d3c0b22042520eaf5019e641c0e28696edce9967e8",
@@ -1450,6 +1451,21 @@ SHIPPED_PINS = [
 # Each row's `disclosure`, as `adoption_pin.py compute` printed it: what the store's
 # trust card shows when a catalog row takes that pin.
 SHIPPED_DISCLOSURES = {
+    "auto-improvement": {
+        "permissions": {
+            "members": True,
+            "unattended": True,
+            "pullRequests": True,
+            "api": [
+                "/api/apps/auto-improvement",
+                "/api/apps/auto-improvement/*",
+                "/api/chat",
+                "/api/chat/slots/*",
+                "/api/chat/folders",
+                "/api/source/pull-request",
+            ],
+        }
+    },
     "dev-fleet": {
         "permissions": {
             "pods": True,
@@ -1515,6 +1531,7 @@ SHIPPED_DISCLOSURES = {
             ]
         },
     },
+    "file-explorer": {"permissions": {"api": ["/apps/file-explorer/api"]}},
     "pptx-maker": {"permissions": {"api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"]}},
 }
 for _row in SHIPPED_PINS:

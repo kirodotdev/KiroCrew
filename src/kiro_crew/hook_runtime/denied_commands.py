@@ -91,7 +91,8 @@ def load_denied_commands_state() -> dict:
     parsed from the same path, so the gate keeps the owner's rules. It serves that
     state's ``user_added`` rules and, as ``enabled_ids``, the built-in rules it had
     turned on (its ``enabled_ids`` less its ``disabled_ids``, none under
-    ``disable_all``), so a read that fails turns no rule on or off. Only with no
+    ``disable_all``), and its ``scope`` stops, so a read that fails turns no rule
+    on or off and moves no stop. Only with no
     earlier good read does it fall back to ``{}``.
     """
     return _read_denied_commands_state()[0]
@@ -175,6 +176,9 @@ def _last_good_rules(raw: object) -> dict:
     served: dict = {"user_added": raw.get("user_added", []) if isinstance(raw, dict) else []}
     if on:
         served["enabled_ids"] = [i for i in parsed.denied_commands_enabled_ids if i in on]
+    if isinstance(raw, dict) and isinstance(raw.get("scope"), dict):
+        # Each rule's scope stop: dropping it would move a YOLO stop back to Trust.
+        served["scope"] = raw["scope"]
     return served
 
 

@@ -74,6 +74,8 @@ HEADLESS_ONLY = (
     "approval_mode",
     "until_done",
     "cwd",
+    "folder",
+    "title",
     "timeout",
     "budget",
     "json",
@@ -87,6 +89,9 @@ HEADLESS_ONLY = (
 _OWNED_RUN_FLAGS = ("until_done", "idle_grace", "timeout", "budget", "keep_open", "continue_slot")
 #: What a ``--continue-slot`` key may hold: it goes into request paths.
 _SLOT_KEY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")
+#: The longest ``--title`` the run sends: ``POST /api/chat/slots`` keeps ``title[:200]``,
+#: so a longer one is refused rather than cut without notice.
+_MAX_TITLE = 200
 
 #: Seconds between status reads. Overridable for tests.
 POLL_SECS = float(os.environ.get("KIROCREW_HEADLESS_POLL_SECS") or 5.0)
@@ -137,6 +142,10 @@ class Options:
     until_done: bool = False
     idle_grace: float = 900.0
     cwd: str = ""
+    #: The sidebar folder the new chat is filed in: an id or a path of existing folders.
+    folder: str = ""
+    #: The new chat's title, instead of ``headless <UTC time>``.
+    title: str = ""
     timeout: float = DEFAULT_TIMEOUT_SECS
     budget: float = 0.0
     json: bool = False
@@ -225,6 +234,9 @@ def options_from_args(args: argparse.Namespace) -> Options:
             raise UsageError(f"--{flag.replace('_', '-')} must be a finite number")
         if value is not None and value < 0:
             raise UsageError(f"--{flag.replace('_', '-')} must not be negative")
+    # No length cap here: the folder resolver refuses an over-long path itself.
+    folder = _text_flag(args, "folder")
+    title = _text_flag(args, "title", _MAX_TITLE)
     continue_slot = getattr(args, "continue_slot", None) or ""
     if continue_slot and not (len(continue_slot) <= 128 and set(continue_slot) <= _SLOT_KEY_CHARS):
         raise UsageError("--continue-slot must be a slot key (letters, digits, _ . : -)")
@@ -233,6 +245,12 @@ def options_from_args(args: argparse.Namespace) -> Options:
         raise UsageError(
             "--continue-slot takes no --agent, --cwd, --model or --approval-mode: "
             "the chat keeps its own"
+        )
+    if continue_slot and (folder or title):
+        # Both name a chat at its creation; the open chat keeps where it is filed and
+        # its title, and a rename or a move is the dashboard's.
+        raise UsageError(
+            "--continue-slot takes no --folder or --title: they apply to a new chat only"
         )
     detach = bool(getattr(args, "detach", False))
     if detach:
@@ -258,6 +276,8 @@ def options_from_args(args: argparse.Namespace) -> Options:
         until_done=bool(args.until_done),
         idle_grace=900.0 if args.idle_grace is None else float(args.idle_grace),
         cwd=cwd,
+        folder=folder,
+        title=title,
         timeout=DEFAULT_TIMEOUT_SECS if args.timeout is None else float(args.timeout),
         budget=float(args.budget or 0),
         json=bool(args.json),
@@ -265,6 +285,44 @@ def options_from_args(args: argparse.Namespace) -> Options:
         continue_slot=continue_slot,
         detach=detach,
     )
+
+
+def _text_flag(args: argparse.Namespace, name: str, limit: int | None = None) -> str:
+    """``--<name>`` stripped: refused when given empty, over *limit* or with a control character."""
+    raw = getattr(args, name, None)
+    if raw is None:
+        return ""
+    value = str(raw).strip()
+    if not value:
+        raise UsageError(f"--{name} must not be empty")
+    if limit is not None and len(value) > limit:
+        raise UsageError(f"--{name} must be at most {limit} characters")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise UsageError(f"--{name} must not contain control characters (a newline, a tab)")
+    return value
+
+
+def resolve_folder(client: "GatewayClient", ref: str) -> tuple[str, str]:
+    """``(folder_id, error)`` for ``--folder``, against the gateway's folder tree.
+
+    Resolved by the folder tools' own chokepoint, as ``session_create``'s ``folder``
+    is, but read-only: an unknown folder is an error, never created, so the chat is
+    not filed somewhere the caller did not name.
+    """
+    # Imported here: the module brings the MCP client helpers, which only a run with
+    # --folder needs.
+    from kiro_crew.mcp_dashboard import _resolve_chat_folder_id
+
+    rows = client.call("GET", "/api/chat/folders")
+    if not isinstance(rows, list):
+        return "", "could not read the sidebar folders"
+    folder_id, err = _resolve_chat_folder_id(ref, [r for r in rows if isinstance(r, dict)])
+    if err:
+        return "", f"--folder: {err}"
+    if not folder_id:
+        # "root" or "/" name the top level, which is where a chat with no --folder goes.
+        return "", "--folder names the top level; leave --folder out for that"
+    return folder_id, ""
 
 
 def refuse_headless_flags_without_headless(args: argparse.Namespace) -> str:
@@ -418,12 +476,14 @@ def usage_credits(slots: set[str], since: float) -> float:
     is not enough: it sits on the turn's reply row, so a turn that ends on tool calls
     with no reply (a conductor turn that stops after ``autonudge_stop``) has no
     footer and its credits were missed. The window starts at the run's own start, so
-    a run of any length keeps every turn it paid for.
+    a run of any length keeps every turn it paid for. The read is
+    ``usage_rows.slot_turn_rows``, outside ``kiro_crew.dashboard.handlers``, so counting
+    a run's credits does not import that package.
     """
-    from kiro_crew.dashboard.handlers.usage import slot_turn_usage
+    from kiro_crew.usage_rows import slot_turn_rows
 
     days = max(time.time() - since, 0.0) / 86400
-    return sum(float(row.get("credits", 0.0)) for k in slots for row in slot_turn_usage(k, days))
+    return sum(float(row.get("credits", 0.0)) for k in slots for row in slot_turn_rows(k, days))
 
 
 def ledger_items(client: "GatewayClient", slot: str) -> list[dict[str, Any]]:
@@ -868,8 +928,15 @@ def run(
     if opts.continue_slot:
         return _continue(opts, client, res, t0, clock, sleep, poll)
     create: dict[str, Any] = {
-        "title": "headless " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        "title": opts.title or "headless " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     }
+    if opts.folder:
+        # Resolved before the create, so an unknown folder opens no chat at all.
+        folder_id, folder_error = resolve_folder(client, opts.folder)
+        if folder_error:
+            res.error = folder_error
+            return res
+        create["folder_id"] = folder_id
     if agent:
         create["agent"] = agent
     if agent_kind:

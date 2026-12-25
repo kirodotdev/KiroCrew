@@ -13,7 +13,7 @@ it on each call (``seams``).
 
 Instance fields written: ``_held_run_records``, ``_held_settlements``.
 
-Instance fields read: ``_held_run_records_guard``, ``_jobs``, ``_load_failed``,
+Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_jobs``, ``_load_failed``,
 ``_path``.
 """
 
@@ -24,6 +24,7 @@ import copy
 import logging
 from typing import TYPE_CHECKING
 
+from kiro_crew.cron_service.auto_vouch import carry_unchecked
 from kiro_crew.cron_service.execution import (
     apply_run_record,
     one_shot_consume_owed,
@@ -208,6 +209,7 @@ def _save_held_run_records_locked(self: CronService) -> None:
         if record is not None and job.run_generation == record.run_generation:
             live = job
             job = copy.copy(job)
+            carry_unchecked(self._dir, live, job)  # unchecked while its job is (auto_vouch)
             apply_run_record(job, record)
             job.enabled = live.enabled
             job.user_paused = live.user_paused

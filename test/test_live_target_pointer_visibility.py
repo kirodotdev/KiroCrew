@@ -943,7 +943,7 @@ class TestTheSiblingRefusalsAreDefusedToo:
         does not own, which is why both halves exist.
 
         Asserted on what the handler HANDS ``ui.fail``, not on captured stdout. ``ui``
-        binds its colour constants at import from ``sys.stdout.isatty()``, and ``RED`` is
+        binds its colour constants at import from ``stdout_renders_escapes()``, and ``RED`` is
         ``\x1b[31m`` -- a byte-for-byte substring of the payload here -- so a run with
         ``-s`` on a terminal would fail on the UI's own decoration while the refusal text
         was escaped correctly.

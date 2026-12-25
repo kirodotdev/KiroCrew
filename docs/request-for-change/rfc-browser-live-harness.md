@@ -146,8 +146,8 @@ names only the shape a reviewer has to agree to.
 | Windows without Chrome | Edge |
 | Linux with no display (a server, a remote Linux gateway), or Chrome's debugging policy off | Kiro's own Chromium, headless, with its own profile |
 
-Kiro's Chromium speaks CDP over a pipe on macOS and Linux, so it opens no port.
-On Windows it keeps a loopback port (decision D5). The person can pick a
+Kiro's Chromium speaks CDP over a pipe, so it opens no port; on Windows the
+pipe is two inherited pipe handles (decision D5). The person can pick a
 browser by hand in Settings.
 
 ### 3. The live card
@@ -241,7 +241,7 @@ up.
 | D2 | **The browser is on by default.** `capabilities.browse` defaults to allow, and the gateway installs Harness at start without a click. | A fresh install downloads a Python package (and, on a host with no Chrome, a Chromium build) the person did not ask for by name. |
 | D3 | **One governance row turns the whole browser off.** A deny on `capabilities.browse` is checked in the tool and again, fail-closed, at every browser route, the engine start and every helper call. It never falls back to another driver. The first refusal stops a running browser. | An organisation cannot allow the live view but forbid driving, or the reverse; it is one switch. |
 | D4 | **The decision model is optional and off by default.** A decision model is a small, fast model, separate from the chat model, that answers narrow questions. An owner may arm one to pick an element from a description, check a step, or run a fast `reflex` loop. Providers come from one closed registry; nothing is sent until the owner consents, and `capabilities.decisions` withdraws it with the rest of that feature. With it off, every op runs exactly as listed above. | Two paths per op (with and without the model) to test and keep equal. |
-| D5 | **Windows keeps a loopback debugging port for Kiro's Chromium.** Python cannot hand a Windows child the pipe file descriptors CDP's pipe mode needs. | Any local process on that Windows host can find the port and drive Kiro's Chromium. The person's own Chrome is not affected: Chrome asks "Allow" for every new connection. |
+| D5 | **Windows runs Kiro's Chromium on the debugging pipe through two inherited pipe handles.** Python cannot hand a Windows child the file descriptors 3 and 4 that `--remote-debugging-pipe` reads, so the launch passes `--remote-debugging-io-pipes=<in>,<out>` (`browser_harness/chromium_io_pipes.py`). A browser that does not answer `Browser.getVersion` on the pipe is stopped, a warning is logged, and it is started on a loopback debugging port instead. | Only on that fallback port can any local process on that Windows host find the port and drive Kiro's Chromium. The person's own Chrome is not affected: Chrome asks "Allow" for every new connection. |
 | D6 | **Playwright-CLI is removed outright, with no flag.** The CLI path, its `show` relay, the native-panel command bus, and the `dashboard.use_builtin_browser` and `dashboard.browser_view_port` keys go in the same release that adds the new stack. | No fallback if Harness breaks on some host; the fix is a new release. An installed CLI is left on disk and reported by `kirocrew doctor`, not deleted. |
 
 ## Security model
@@ -270,8 +270,10 @@ What the gateway trusts, and what it does not:
 not what the agent decides to do on a public page. CDP on the person's Chrome is
 browser-wide, so a bug in
 the relay's tab filter would reach their tabs; tests pin the filter and the card
-shows which tab is live. DNS rebinding (a public name resolving to a private
-address) is not seen, because names are not resolved. D1 and D5 above.
+shows which tab is live. The navigate gate resolves a host name once and refuses
+one that answers with a loopback, unspecified or IPv4 link-local address
+(`browser_harness/host_vet.py`); DNS rebinding (an answer that changes between
+that lookup and Chrome's own) is not seen. D1 and D5 above.
 
 ## Alternatives considered
 

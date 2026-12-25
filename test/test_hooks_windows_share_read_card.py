@@ -29,12 +29,14 @@ import pytest
 from test_messaging_driver import _RecordingRenderer
 from test_messaging_driver import _run as _run_channel_turn
 from test_messaging_driver import _ScriptedProvider
+from test_tool_call_classification_kas import _kas_builtin_flow
 from test_tool_permission import RecordingWire, Scripted
 from test_tool_permission import _event as _permission_event
 from test_tool_permission import _policy
 
 from kiro_crew import hooks, platform_compat, security
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.kas_permissions import allowed_command_pattern
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -48,8 +50,11 @@ from kiro_crew.hooks import (
     TOOL_DENY,
     HookManager,
     HooksConfig,
+    hook_gate_kwargs,
 )
 from kiro_crew.messaging import APPROVAL_AUTO, APPROVAL_INTERACTIVE
+from kiro_crew.platform import context as ctx_mod
+from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.security import paths_resolver
 from kiro_crew.tool_permission import Ask, settle
 
@@ -526,6 +531,52 @@ class TestUnattendedPathsKeepTheirVerdict:
 
         assert TOOL_DENY not in (result.action, before.action)
         assert _approved_read_only(before) and result.action == TOOL_ALLOW
+
+
+@pytest.fixture
+def no_profiles(tmp_path, _floor_monkeypatch):
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    _floor_monkeypatch.setattr(gp, "_PROFILES_DIR", profiles)
+    gp.reset_store()
+    yield
+    gp.reset_store()
+    ctx_mod.reset_context()
+
+
+@pytest.mark.parametrize(
+    ("command", "attended", "mapped", "home", "granted"),
+    [
+        ("make build > //host.invalid/share/o.txt", True, False, False, False),
+        ("make build < //host.invalid/share/o.txt", True, False, False, False),
+        ("make build > //host.invalid/share/o.txt", False, False, False, True),
+        ("make build > //host.invalid/share/o.txt", True, True, False, True),
+        # The target is one path: its comma does not split it out of the home folder.
+        ("make build > //host.invalid/roaming/Smith,John/o.txt", True, False, True, True),
+        # Judged after its ``::`` too: PowerShell opens the share a ``FileSystem::`` path names.
+        ("make build > FileSystem:://host.invalid/share/o.txt", True, False, False, False),
+    ],
+)
+def test_a_granted_commands_redirect_to_a_share_asks(
+    windows, no_profiles, command, attended, mapped, home, granted
+):
+    """An ``allowedCommands`` grant does not skip the card for a share its redirect opens."""
+    if mapped:
+        windows.drives["Z:"] = "\\\\host.invalid\\share"
+    if home:
+        windows.profile.home = "\\\\host.invalid\\roaming\\Smith,John"
+    event = _kas_builtin_flow(
+        "run_command", title="Run Command", kind="execute", raw_input={"command": command}
+    )
+    event.spec_granted_commands = (allowed_command_pattern("make build"),)
+    event.spec_write_cwd = os.path.abspath(os.sep + "proj")  # absolute on any host
+
+    result = _gate(event.title, attended=attended, **hook_gate_kwargs(event))
+
+    if granted:
+        assert (result.action, result.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
+    else:
+        assert result.action == TOOL_ALLOW, result
 
 
 class _Provider:

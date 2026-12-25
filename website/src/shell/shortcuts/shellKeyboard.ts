@@ -14,6 +14,7 @@ import { performAgentSlotSwitch } from '../../lib/agentSwitch'
 import { focusComposerElement, queryComposerOrExpand } from '../../pages/chat/composerFocus'
 import { agentSwitchErrorNotice, agentSwitchFailureNotice, modelSwitchDeferredMessage } from '../../utils/agentSwitchFeedback'
 import { api } from '../../api/client'
+import { pickRefusalNotice, slotApprovalMode } from '../../utils/slotApprovalMode'
 import { newTerminalByChord, toggleTerminalByChord } from '../../lib/terminalChordFocus'
 import { TERMINAL_TAB_COMMAND_EVENT, TOGGLE_SIDE_TERMINAL_EVENT, type TerminalTabCommand } from '../../lib/panelToggleShortcuts'
 import { focusPopout as focusTerminalPopout } from '../../utils/terminalPopout'
@@ -44,7 +45,21 @@ function sessionEffortLevels(queryClient: QueryClient, slot: string, model: stri
 }
 // Approval-mode DISCRIMINANTS in escalating order, cycled by keyboard shortcut.
 // Sent to the backend and compared, never rendered — the picker has its own copy.
-const APPROVAL_MODE_LEVELS = ['normal', 'trust_reads', 'trust', 'yolo']
+// YOLO is not one: it is turned on in Settings > Security.
+const APPROVAL_MODE_LEVELS = ['normal', 'trust_reads', 'trust']
+
+/** The mode *slot* is in, as its picker reads it: its own YOLO, Trust or Reads, not the dashboard-wide value. */
+function activeSlotMode(state: ReturnType<typeof store.getState>, slot: string): string {
+  return slotApprovalMode(state.dashboard.approvalMode, state.dashboard.slots?.find(s => s.key === slot))
+}
+
+/** A cycle shortcut's pick the gateway refused with the mode unchanged: say so,
+ *  as the picker does (`pickRefusalNotice`). */
+function reportPickRefusal(r: { meta: { requestStatus: string }; payload?: unknown }): void {
+  if (r.meta.requestStatus !== 'rejected') return
+  const notice = pickRefusalNotice(r.payload)
+  if (notice) store.dispatch(setAgentSwitchNotice(notice))
+}
 
 /**
  * The shell's global keyboard entry points: the shortcuts modal, the command
@@ -271,20 +286,24 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
     onCycleApprovalMode: () => {
       const state = store.getState()
       const activeSlot = state.chat.activeSlot
-      if (!activeSlot) return
-      const current = state.dashboard.approvalMode || 'normal'
-      const idx = APPROVAL_MODE_LEVELS.indexOf(current)
+      // While YOLO is on for the whole gateway the picker is locked; so is the cycle,
+      // since any step from YOLO would turn it off for every chat.
+      if (!activeSlot || state.dashboard.status?.yolo_scope === 'gateway') return
+      const current = activeSlotMode(state, activeSlot)
+      // YOLO sits above the cycle, so one step on from it wraps to its bottom, Normal.
+      const idx = current === 'yolo' ? -1 : APPROVAL_MODE_LEVELS.indexOf(current)
       const next = APPROVAL_MODE_LEVELS[(idx + 1) % APPROVAL_MODE_LEVELS.length]
-      store.dispatch(changeApprovalMode({ mode: next, slot: activeSlot }))
+      void store.dispatch(changeApprovalMode({ mode: next, slot: activeSlot })).then(reportPickRefusal)
     },
     onCyclePrevApprovalMode: () => {
       const state = store.getState()
       const activeSlot = state.chat.activeSlot
-      if (!activeSlot) return
-      const current = state.dashboard.approvalMode || 'normal'
-      const idx = APPROVAL_MODE_LEVELS.indexOf(current)
+      if (!activeSlot || state.dashboard.status?.yolo_scope === 'gateway') return
+      const current = activeSlotMode(state, activeSlot)
+      // YOLO sits above the cycle, so one step back from it is its top, Trust.
+      const idx = current === 'yolo' ? APPROVAL_MODE_LEVELS.length : APPROVAL_MODE_LEVELS.indexOf(current)
       const prev = APPROVAL_MODE_LEVELS[(idx - 1 + APPROVAL_MODE_LEVELS.length) % APPROVAL_MODE_LEVELS.length]
-      store.dispatch(changeApprovalMode({ mode: prev, slot: activeSlot }))
+      void store.dispatch(changeApprovalMode({ mode: prev, slot: activeSlot })).then(reportPickRefusal)
     },
     onCycleModel: async () => {
       const activeSlot = store.getState().chat.activeSlot

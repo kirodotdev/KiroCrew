@@ -54,6 +54,9 @@ from kiro_crew.voice_reply import (
     text_to_ssml,
 )
 
+# SynthesizeSpeech refuses a request text over 6,000 characters, tags included.
+_POLLY_MAX_REQUEST_CHARS = 6000
+
 
 class TestStripMarkdown:
     def test_removes_code_blocks(self) -> None:
@@ -308,6 +311,35 @@ class TestTextToSsml:
             body = result.removeprefix("<speak>").removesuffix("</speak>")
             assert body.endswith(last_word)
             assert len(body) <= MAX_CHARS
+
+    @pytest.mark.parametrize("engine", ["generative", "neural", "standard"])
+    def test_a_list_heavy_reply_fits_one_polly_request(self, engine) -> None:
+        # Each line break adds a 21-character tag, so 2,900 characters of short
+        # lines grow past the request limit unless the text is cut further.
+        reply = "Test results:\n\n" + "\n".join(f"- test_{i:03d}: passed" for i in range(200))
+        result = text_to_ssml(reply, engine=engine)
+        assert len(result) <= _POLLY_MAX_REQUEST_CHARS
+        assert result.startswith("<speak>") and result.endswith("</speak>")
+        assert "Test results:" in result
+
+    def test_the_polly_cut_keeps_as_many_sentences_as_fit(self) -> None:
+        reply = "\n".join(f"Item {i} is done." for i in range(400))
+        result = text_to_ssml(reply, engine="generative")
+        assert len(result) <= _POLLY_MAX_REQUEST_CHARS
+        assert result.startswith('<speak><prosody rate="100%">Item 0 is done.')
+        assert result.endswith(" is done.</prosody></speak>")
+        one_more_line = '<break time="300ms"/>\nItem 400 is done.'
+        assert len(result) > _POLLY_MAX_REQUEST_CHARS - len(one_more_line)
+
+    def test_a_reply_that_fits_is_unchanged(self) -> None:
+        reply = "The build passed and every check is green. " * 60
+        expected = f'<speak><prosody rate="100%">{reply.strip()}</prosody></speak>'
+        assert text_to_ssml(reply) == expected
+
+    def test_a_long_reply_of_one_line_is_cut_at_max_chars(self) -> None:
+        head = ("word. " * 1000)[:MAX_CHARS]
+        expected = f"<speak>{head[: head.rfind('.') + 1]}</speak>"
+        assert text_to_ssml("word. " * 1000, engine="neural") == expected
 
     def test_adds_paragraph_breaks(self) -> None:
         result = text_to_ssml("para one\n\npara two")

@@ -2,15 +2,19 @@
 
 ``terminate_and_reap`` has no graceful step on Windows, so a forced tree kill left
 the profile marked ``Crashed`` and lost the cookies Chromium had not committed.
-There is no Windows host here: ``IS_WINDOWS`` is faked, the browser is a stand-in
-process object, and its debugging endpoint is a loopback websocket this test owns.
-The real Windows behaviour is for a maintainer to check on Windows.
+Off Windows ``IS_WINDOWS`` is faked, the browser is a stand-in process object, and
+its debugging endpoint is a loopback websocket this test owns. The pipe launch's
+own test runs on Windows only, against a stand-in browser that adopts the two
+inherited handles as Chromium does.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import os
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -20,6 +24,7 @@ import pytest_asyncio
 from aiohttp import WSMsgType, web
 
 from kiro_crew.browser_harness import supervisor
+from kiro_crew.browser_harness.relay import PipeUpstream
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.testing.wait import await_until, finished
 
@@ -41,12 +46,16 @@ class _Browser:
         self._exited = asyncio.Event()
         #: When set, ``wait`` reports the grace expiring once this event is set.
         self.expire_on: asyncio.Event | None = None
+        #: Set when its pipe closed: it closes in its own time, so a stop that waits sees it exit.
+        self.closing = False
 
     def exit(self) -> None:
         self.returncode = 0
         self._exited.set()
 
     async def wait(self) -> int | None:
+        if self.closing:
+            self.exit()
         if self.expire_on is not None:
             await self.expire_on.wait()
             raise asyncio.TimeoutError
@@ -57,8 +66,14 @@ class _Browser:
 class _Relay:
     closed = False
 
+    def __init__(self, browser: _Browser | None = None) -> None:
+        #: A browser on the debugging pipe: it closes when the relay closes the pipe.
+        self.browser = browser
+
     async def close(self) -> None:
         self.closed = True
+        if self.browser is not None:
+            self.browser.closing = True
 
 
 class _Endpoint:
@@ -136,18 +151,20 @@ def sup(tmp_path: Path, endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch) ->
     return s
 
 
-async def _stop(sup: HarnessSupervisor, browser: _Browser, path: str) -> None:
+async def _stop(
+    sup: HarnessSupervisor, browser: _Browser, path: str, relay: _Relay | None = None
+) -> None:
     if path == "stop_handle":
         handle = supervisor.HarnessHandle(
             choice=None,  # type: ignore[arg-type]
-            relay=_Relay(),  # type: ignore[arg-type]
+            relay=relay or _Relay(),  # type: ignore[arg-type]
             daemon=None,
             worker=None,
             browser=browser,  # type: ignore[arg-type]
         )
         await sup._stop_handle(handle, close_tabs=False)
     elif path == "abandon_start":
-        await sup._abandon_start(_Relay(), browser, None)  # type: ignore[arg-type]
+        await sup._abandon_start(relay or _Relay(), browser, None)  # type: ignore[arg-type]
     else:
         await supervisor._stop_unowned(browser, sup.profile_dir)  # type: ignore[arg-type]
 
@@ -194,12 +211,94 @@ async def test_windows_close_request_that_never_completes_is_cut_at_the_grace(
 
 
 @pytest.mark.asyncio
-async def test_windows_without_a_debugging_port_goes_straight_to_the_forced_stop(
-    sup: HarnessSupervisor, endpoint: _Endpoint
+@pytest.mark.parametrize("path", ["stop_handle", "abandon_start"])
+async def test_windows_lets_a_browser_on_the_pipe_close_before_any_forced_stop(
+    sup: HarnessSupervisor, endpoint: _Endpoint, path: str
+) -> None:
+    """No port: the relay closing the pipe is the close request, and its exit is waited for."""
+    (sup.profile_dir / supervisor.DEVTOOLS_PORT_FILE).unlink()
+    relay = _Relay(endpoint.browser)
+    await finished(_stop(sup, endpoint.browser, path, relay), "the stop")
+    assert endpoint.events == [], "a browser that closed needs no forced stop"
+    assert endpoint.browser.returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_windows_stops_a_browser_on_the_pipe_that_does_not_close_in_the_grace(
+    sup: HarnessSupervisor, endpoint: _Endpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (sup.profile_dir / supervisor.DEVTOOLS_PORT_FILE).unlink()
+    monkeypatch.setattr(supervisor, "_STOP_GRACE_SECS", _SHORT_GRACE)  # flake-ok: bound under test
     await finished(_stop(sup, endpoint.browser, "stop_handle"), "the stop")
     assert endpoint.events == [_FORCED]
+
+
+@pytest.mark.asyncio
+async def test_a_windows_pipe_launch_that_fails_falls_back_to_the_port_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The browser tool keeps working where the pipe launch fails, and the log says why."""
+    sup = HarnessSupervisor(tmp_path, base_env={})
+    launched: list[list[str]] = []
+
+    async def _no_pipe(self: HarnessSupervisor, argv: list[str], profile: Path) -> Any:
+        raise supervisor.BrowserUnavailable("Kiro's Chromium did not answer on the debugging pipe")
+
+    async def _port(self: HarnessSupervisor, argv: list[str], profile: Path) -> Any:
+        launched.append(argv)
+        return _Browser(), "ws://127.0.0.1:9/devtools/browser/port"
+
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", _no_pipe)
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", _port)
+    with caplog.at_level(logging.WARNING, logger=supervisor.__name__):
+        _proc, url = await finished(sup._launch_chromium_windows(["chromium"], tmp_path), "start")
+    assert isinstance(url, str) and url.endswith("/port") and launched == [["chromium"]]
+    assert "did not answer on the debugging pipe" in caplog.text
+
+
+#: A stand-in for Kiro's Chromium: it adopts the two handles named by
+#: ``--remote-debugging-io-pipes`` as Chromium does (``_open_osfhandle``), answers
+#: every request with its id and whether its argv carries a debugging port, and
+#: exits when the gateway closes its end of the pipe.
+_PIPE_BROWSER = r"""
+import json, msvcrt, os, sys
+arg = next(a for a in sys.argv if a.startswith("--remote-debugging-io-pipes="))
+h_in, h_out = (int(v) for v in arg.split("=", 1)[1].split(","))
+fd_in, fd_out = msvcrt.open_osfhandle(h_in, os.O_RDONLY), msvcrt.open_osfhandle(h_out, 0)
+port = any(a.startswith("--remote-debugging-port") for a in sys.argv)
+buf = b""
+while chunk := os.read(fd_in, 65536):
+    buf += chunk
+    while b"\0" in buf:
+        raw, buf = buf.split(b"\0", 1)
+        reply = {"id": json.loads(raw)["id"], "result": {"product": "Chrome/1.0", "port": port}}
+        os.write(fd_out, json.dumps(reply).encode() + b"\0")
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="inherited pipe handles are Windows")
+@pytest.mark.asyncio
+async def test_on_windows_the_browser_speaks_cdp_over_two_inherited_handles_and_no_port(
+    tmp_path: Path,
+) -> None:
+    sup = HarnessSupervisor(tmp_path, base_env=dict(os.environ))
+    python = getattr(sys, "_base_executable", sys.executable)
+    (tmp_path / supervisor.DEVTOOLS_PORT_FILE).write_text("9\n/devtools/browser/old\n")
+    launch = sup._launch_chromium_windows([python, "-I", "-c", _PIPE_BROWSER], tmp_path)
+    proc, upstream = await finished(launch, "the pipe launch")
+    try:
+        assert isinstance(upstream, PipeUpstream), "the launch fell back to a port"
+        try:
+            await upstream.send(json.dumps({"id": 7, "method": "Browser.getVersion"}))
+            reply = json.loads(await finished(anext(upstream.messages()), "the reply"))
+            assert reply == {"id": 7, "result": {"product": "Chrome/1.0", "port": False}}
+            assert not (tmp_path / supervisor.DEVTOOLS_PORT_FILE).exists()
+        finally:
+            await upstream.close()
+        assert await finished(proc.wait(), "the browser's exit on the closed pipe") == 0
+    finally:
+        # A no-op once it exited; a failed check above still kills and reaps it.
+        await supervisor._stop_process(proc)
 
 
 @pytest.mark.asyncio
@@ -337,6 +436,13 @@ def _held_profile(
     else:
         earlier.lock.write_text("", encoding="utf-8")
     sup._spawn = earlier.spawn  # type: ignore[method-assign]
+
+    async def _no_pipe(self: HarnessSupervisor, argv: list[str], profile: Path) -> Any:
+        raise supervisor.BrowserUnavailable("no pipe here")
+
+    # These cases are the fallback port's: a browser on the pipe closes with its gateway.
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", _no_pipe, raising=False)
 
     async def _forced(proc: Any, **_kw: Any) -> None:
         earlier.forced.append(proc)

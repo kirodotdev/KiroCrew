@@ -16,8 +16,8 @@
 // emits in analyze mode (see vite.config.ts), so a normal `npm run build` stays
 // byte-for-byte unaffected -- CI runs the analyze build and then this script.
 import path from 'path'
-import { pathToFileURL } from 'url'
 import { checkChunkBudgets, failGate, firstLoadBytes, formatBytes, loadSummaryOrExit } from './lib/bundleReport.mjs'
+import { isMain } from './lib/isMain.mjs'
 
 const KB = 1024
 
@@ -270,6 +270,13 @@ export const CHUNK_BUDGETS = {
   // no native HEIC decoder, so it is never on the first load. The size is the
   // vendor's decoder; no app code reaches this chunk. Re-measure on an upgrade.
   'heic-to': 3231 * KB, // measured 3,150,907 B (heic-to 1.6.6)
+
+  // The chunk the Mochi app's windows (pet, panel, avatar, settings, snip) share
+  // through `apps/mochi/mochiLanguage.tsx`; it is not on the dashboard's first load.
+  // Most of it is the dashboard's compiled stylesheet as one string
+  // (`apps/mochi/src/shared/themes.ts` imports `index.css?inline`), so it grows with
+  // every Tailwind utility class the dashboard uses for the first time.
+  mochiLanguage: 525 * KB, // measured 511,949 B
 }
 
 const REPORT_PATH = path.resolve('dist', 'bundle-report.json')
@@ -354,6 +361,6 @@ export function main(argv = process.argv.slice(2)) {
   )
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main()
 }

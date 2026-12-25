@@ -18,6 +18,10 @@ export interface SkillFormData {
   frontmatter?: string
   /** Raw markdown content (frontmatter + body). Used in raw editing mode. */
   raw?: string
+  /** Set when the file on disk ends every line with CRLF. The form works on the
+   *  newline-folded text and a save writes CRLF back, so the file keeps its own
+   *  ending instead of being rewritten line by line. */
+  eol?: '\r\n'
 }
 
 interface SkillFormProps {
@@ -46,14 +50,36 @@ function splitBlock(raw: string): { block: string; body: string } | null {
   if (!raw.startsWith('---')) return null
   const end = raw.indexOf('\n---', 3)
   if (end === -1) return null
-  return { block: raw.slice(4, end), body: raw.slice(end + 4).trim() }
+  // A CRLF fence's CR belongs to the fence, not to the first or last line of the
+  // block: left in, the last value would read with a trailing `\r`.
+  const start = raw.startsWith('---\r\n') ? 5 : 4
+  const blockEnd = raw[end - 1] === '\r' ? end - 1 : end
+  return { block: raw.slice(start, blockEnd), body: raw.slice(end + 4).trim() }
+}
+
+/** Whether *text* has a line break and every one of them is CRLF. A file that
+ *  mixes endings is edited as it is, since writing it back as CRLF would rewrite
+ *  the LF lines its author kept. */
+function isCrlf(text: string): boolean {
+  return text.includes('\r\n') && !/\r(?!\n)|(?<!\r)\n/.test(text)
+}
+
+/** *text* with CRLF folded to LF when every break in it is CRLF, else unchanged. */
+function foldCrlf(text: string): string {
+  return isCrlf(text) ? text.replace(/\r\n/g, '\n') : text
 }
 
 /** Parse a block for READING. Deliberately tolerant: a file with a duplicate key
  *  or a stray tab still has fields worth showing in the meta strip, and a display
- *  surface cannot corrupt anything. Writing uses `isRewritable` instead. */
+ *  surface cannot corrupt anything. Writing uses `isRewritable` instead.
+ *
+ *  The block is parsed with the line break before the closing fence, as the skill
+ *  loader reads it: under keep chomping (`|+`) that break is part of the last value.
+ *  Without it the form read a keep-chomped last description one break short of the
+ *  loader and sent the skill to the raw editor. A block value that ends the block
+ *  then has a source range ending one past `block`. */
 function readBlock(block: string): Document.Parsed | null {
-  const doc = parseDocument(block)
+  const doc = parseDocument(`${block}\n`)
   return isMap(doc.contents) ? doc : null
 }
 
@@ -401,6 +427,44 @@ function hasDocumentEndMarker(block: string): boolean {
   return block.split('\n').some(line => /^\.\.\.(\s|$)/.test(line))
 }
 
+/** Each top-level field's parsed value, nested ones included, read as `readBlock`
+ *  reads a block. */
+function fieldValues(block: string): Record<string, string> {
+  const doc = readBlock(block)
+  const items = doc && isMap(doc.contents) ? (doc.contents.items as Pair<unknown, unknown>[]) : []
+  return Object.fromEntries(items.map(pair => [pairKey(pair), JSON.stringify(pair.value ?? null)]))
+}
+
+/** Whether clearing managed fields would change a field the user did not clear.
+ *
+ *  A cleared field loses its line and the bytes around it are copied through, so the
+ *  lines below it now follow the field above. Under keep chomping (`|+`) a block's
+ *  trailing blank lines are content, so a blank line below a removed `tags: [a]`
+ *  joins the description above it. Rather than list such layouts, this runs the
+ *  writer: it clears every field the form can clear except one, in turn (an empty one
+ *  too, which the writer leaves in place), and compares the parsed value of every
+ *  top-level field it did not clear, nested ones included.
+ *  Clearing more lines only brings more of them up against a value, so that covers
+ *  every combination. */
+function clearingChangesAnotherField(block: string, doc: Document.Parsed): boolean {
+  const before = fieldValues(block)
+  const meta = metaOf(doc, block)
+  const original: SkillFormData = {
+    name: meta.name ?? '', category: '', body: '',
+    description: meta.description ?? '', triggers: meta.triggers ?? '', tags: meta.tags ?? '',
+    always: (meta.always ?? '').trim().toLowerCase() === 'true',
+  }
+  const clearable = ['description', 'triggers', 'tags', 'always'] as const
+  return [undefined, ...clearable].some(kept => {
+    const data = { ...original, description: '', triggers: '', tags: '', always: false }
+    if (kept === 'always') data.always = original.always
+    else if (kept) data[kept] = original[kept]
+    const after = fieldValues(spliceBlock(block, doc, data))
+    return Object.keys(before).some(key =>
+      (key === kept || !(clearable as readonly string[]).includes(key)) && after[key] !== before[key])
+  })
+}
+
 /** Every reason a block cannot be spliced, in one place.
  *
  *  One list, two questions: `isRewritable` asks whether ANY rule refuses, and
@@ -419,6 +483,7 @@ const REFUSAL_RULES: { id: 'comment' | 'other'; refuses: (block: string, doc: Do
   { id: 'comment', refuses: (_b, doc) => managedFieldCarriesComment(doc) },
   { id: 'other', refuses: (_b, doc) => managedListUnrepresentable(doc) },
   { id: 'other', refuses: (block, doc) => !everyTopKeyAtColumnZero(block, doc) },
+  { id: 'other', refuses: (block, doc) => clearingChangesAnotherField(block, doc) },
 ]
 
 function isRewritable(block: string, doc: Document.Parsed | null): boolean {
@@ -695,7 +760,7 @@ function renderManaged(key: string, data: SkillFormData): string | null {
  *  re-folded — and both are byte changes to a field the form does not own, which
  *  the recorded invariant forbids. A managed field whose value the user did not
  *  change is copied too, so its original style, quoting and spacing survive. */
-function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData): string {
+function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData, alwaysOffInPlace = false): string {
   const original = metaOf(doc, block)
   const items = isMap(doc.contents) ? (doc.contents.items as Pair<unknown, unknown>[]) : []
   const written = new Set<string>()
@@ -715,7 +780,8 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
     if (!key || !keyRange) continue
     const valueRange = pair.value ? (pair.value as Node).range : null
     const start = keyRange[0]
-    let end = valueRange ? valueRange[1] : keyRange[1]
+    // A value that ends the block ends one past it: see `readBlock`.
+    let end = Math.min(valueRange ? valueRange[1] : keyRange[1], block.length)
     if (end > lastFieldEnd) lastFieldEnd = end
     // A BLOCK value's range ends PAST its terminating newline (measured: a `|`
     // or `>` scalar and a block sequence all report an end pointing at the next
@@ -750,13 +816,16 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
       continue
     }
 
-    const rendered = renderManaged(key, data)
+    const rendered = renderManaged(key, data) ?? (key === 'always' && alwaysOffInPlace ? 'always: false' : null)
     if (rendered === null) {
       // The field is gone. Take the rest of its line with it, or removing
       // `always: true` would leave a blank line where the key used to be. A
       // comment cannot be on this line -- `isRewritable` refuses such a block --
       // and a comment on the line ABOVE is untouched, since only this line goes.
+      // The block's last line has no break after it, so the one before it goes
+      // instead, or the closing fence would gain a blank line.
       const newline = block.indexOf('\n', cursor)
+      if (newline === -1) out = out.replace(/\r?\n$/, '')
       cursor = newline === -1 ? block.length : newline + 1
       continue
     }
@@ -804,15 +873,39 @@ function spliceManaged(block: string, doc: Document.Parsed, data: SkillFormData)
   return head ? `${head}\n${joined}${after}` : `${joined}${after}`
 }
 
+/** Splice the block, turning Always off in place when removing its line would change
+ *  another field.
+ *
+ *  Removing `always: true` copies the lines below it up against the field above, and
+ *  under keep chomping (`|+`) that field's trailing blank lines are content: a blank
+ *  line below the removed line would join its value. Then `always: false` is written
+ *  instead, which keeps every byte of the author's; every reader of the flag takes only
+ *  `true` as on. It is judged on the finished splice, after a value written `|+` has
+ *  dropped the blank lines below it, so where that already makes removal safe the line
+ *  still goes. */
+function spliceBlock(block: string, doc: Document.Parsed, data: SkillFormData): string {
+  const removed = spliceManaged(block, doc, data)
+  const inPlace = spliceManaged(block, doc, data, true)
+  if (inPlace === removed) return removed
+  const before = fieldValues(inPlace)
+  const after = fieldValues(removed)
+  return Object.keys(before).some(key => key !== 'always' && after[key] !== before[key]) ? inPlace : removed
+}
+
 /** Assemble YAML frontmatter + body from structured fields */
 export function assembleSkillContent(data: SkillFormData): string {
+  const text = assembleFolded(data)
+  return data.eol ? text.replace(/\r?\n/g, data.eol) : text
+}
+
+function assembleFolded(data: SkillFormData): string {
   // If raw mode was used, return raw content directly
   if (data.raw !== undefined) return data.raw
 
   const block = data.frontmatter
   const doc = block === undefined ? null : readBlock(block)
   const front = block !== undefined && isRewritable(block, doc)
-    ? spliceManaged(block, doc as Document.Parsed, data)
+    ? spliceBlock(block, doc as Document.Parsed, data)
     : MANAGED_ORDER
       .map(key => renderManaged(key, data))
       .filter((line): line is string => line !== null)
@@ -833,7 +926,7 @@ export function frontmatterError(raw: string): string | null {
   // Parse with one leading newline so the reported line numbers match the
   // textarea, which shows the opening `---` as line 1 while `block` starts after
   // it. Without the shift the message points one line above the offending key.
-  // This copy is for the MESSAGE only; the splice always parses `block` itself.
+  // This copy is for the MESSAGE only; the splice parses the block through `readBlock`.
   const doc = parseDocument('\n' + split.block)
   /* First line only, and without its trailing colon. The parser appends a caret
      excerpt quoting the offending lines, which sit directly above in the textarea
@@ -850,7 +943,7 @@ export function frontmatterError(raw: string): string | null {
  *  in both cases the form would show empty inputs over content that a save then
  *  overwrites, so the editor stays raw instead. */
 export function canEditStructured(raw: string): boolean {
-  const split = splitBlock(raw)
+  const split = splitBlock(foldCrlf(raw))
   // An opener with no closer is refused: see `parseSkillContent`.
   if (!split) return !raw.startsWith('---')
   if (!split.block.trim()) return true
@@ -863,7 +956,13 @@ export function canEditStructured(raw: string): boolean {
  *  `frontmatter`, which opens the raw editor. The structured form would have to
  *  guess where its fields live in bytes it could not parse, and a wrong guess
  *  rewrites the file. */
-export function parseSkillContent(raw: string, key: string): SkillFormData {
+export function parseSkillContent(raw: string, key: string, eol?: 'crlf' | 'lf'): SkillFormData {
+  // *eol* is the ending the server found on disk; the text it sends is folded.
+  const parsed = parseFolded(foldCrlf(raw), key)
+  return eol === 'crlf' || isCrlf(raw) ? { ...parsed, eol: '\r\n' } : parsed
+}
+
+function parseFolded(raw: string, key: string): SkillFormData {
   const slash = key.indexOf('/')
   const name = slash > 0 ? key.slice(slash + 1) : key
   const category = slash > 0 ? key.slice(0, slash) : ''
@@ -1054,7 +1153,8 @@ export default function SkillForm({ data, onChange, hideIdentity, allowRaw = tru
       : i18nT('components.skillForm.name_preview', { filename: stem })
 
   const switchToRaw = () => {
-    const assembled = assembleSkillContent({ ...data, raw: undefined })
+    // The textarea holds LF text; `data.eol` stays set, so a save still writes CRLF.
+    const assembled = assembleSkillContent({ ...data, raw: undefined, eol: undefined })
     onChange({ ...data, raw: assembled })
     setRawMode(true)
   }
@@ -1064,7 +1164,7 @@ export default function SkillForm({ data, onChange, hideIdentity, allowRaw = tru
       // Never hand the structured form a block it cannot represent: it would show
       // empty inputs, and the next save would write them over the real content.
       if (!canEditStructured(data.raw)) return
-      const parsed = parseSkillContent(data.raw, data.category ? `${data.category}/${data.name}` : data.name)
+      const parsed = parseSkillContent(data.raw, data.category ? `${data.category}/${data.name}` : data.name, data.eol ? 'crlf' : undefined)
       onChange({ ...parsed, raw: undefined })
     }
     setRawMode(false)

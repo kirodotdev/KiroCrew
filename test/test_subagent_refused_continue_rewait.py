@@ -12,10 +12,12 @@ coordinator, with a millisecond backoff.
 from __future__ import annotations
 
 import logging
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from overload_fakes import Clock, backoff
 from test_runloop_integration import (
     _complete,
     _fast_coordinator,
@@ -148,6 +150,7 @@ async def _drive(
     chain=(),
     advertised=None,
     max_attempts=None,
+    frozen_clock=False,
     unheld_later=False,
     stop_hook=None,
     **spawn_kw,
@@ -155,7 +158,9 @@ async def _drive(
     """Run one sub-agent to its end; returns the run, its parks and whether a row exists.
 
     *advertised* is the model ids the provider lists, *max_attempts* the scope's
-    attempts cap. With *unheld_later* the coordinator holds only the first park.
+    attempts cap. With *frozen_clock* the scope's clock stands still and each retry is
+    due at once, so a woken probe never ages past the backoff cap however long it
+    streams. With *unheld_later* the coordinator holds only the first park.
     *stop_hook* stands in for ``child_stop_continuation``.
     """
     sessions = _mock_sessions(factory)
@@ -164,7 +169,10 @@ async def _drive(
             return_value=[{"modelId": m} for m in advertised]
         )
     mgr = await _ready_manager(sessions)
-    _fast_coordinator(mgr, **({} if max_attempts is None else {"max_attempts": max_attempts}))
+    overrides: dict = {} if max_attempts is None else {"max_attempts": max_attempts}
+    if frozen_clock:
+        overrides.update(clock=Clock(time.time()), backoff=backoff(0.0, 0.0))
+    _fast_coordinator(mgr, **overrides)
     events = _spy_events(mgr)
     if unheld_later:
         real_yield = mgr._yield_for_dependency
@@ -465,7 +473,7 @@ async def test_a_wait_the_scope_gives_up_ends_the_run(continue_streams, caplog):
     else:
         calls, factory = _script("kiro-user-limit", 1)
     with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent"):
-        info, parks, _ = await _drive(factory, max_attempts=1)
+        info, parks, _ = await _drive(factory, max_attempts=1, frozen_clock=True)
 
     assert (info.outcome, parks) == ("failed", 1)
     assert calls[1:] == [_TRANSIENT_CONTINUE_MSG]

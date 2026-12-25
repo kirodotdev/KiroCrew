@@ -1016,7 +1016,7 @@ def _macos_verify(root: Path) -> None:
     """
     global _macos_check
     from kiro_crew.computer_use import backend as backend_mod
-    from kiro_crew.computer_use import capture_macos, desktop_check, enable_state
+    from kiro_crew.computer_use import capture_macos, desktop_check, enable_state, macos_ffi
 
     session = desktop_session.detect_macos()
     if not session.supported or not session.check_identity:
@@ -1036,11 +1036,16 @@ def _macos_verify(root: Path) -> None:
 
     def work() -> None:
         try:
-            outcome = desktop_check.run(
-                backend_mod.get_shared_backend(),
-                enable_state.load_policy_config(),
-                measure=capture_macos.measure_snapshot_image,
-            )
+            # The person's click on a setup step: the one place an accessibility
+            # request leaves without the grant. macOS shows its alert here only when
+            # this is the gateway's first trust check; once the gate has read the
+            # grant, the app is already listed in System Settings, switched off.
+            with macos_ffi.ax_setup_click():
+                outcome = desktop_check.run(
+                    backend_mod.get_shared_backend(),
+                    enable_state.load_policy_config(),
+                    measure=capture_macos.measure_snapshot_image,
+                )
             passed, detail = outcome.passed, outcome.detail
         except Exception as exc:  # noqa: BLE001 - a worker must record, never raise
             logger.debug("the macOS desktop check failed", exc_info=True)

@@ -74,6 +74,10 @@ STARTED_TTL_SECS = 300
 #: The most chats whose started continue is remembered at once; the oldest goes first.
 STARTED_CAP = 64
 
+#: 3000-12-31T23:59:59Z, the last second ``datetime.fromtimestamp`` renders on every platform
+#: (Windows' ``gmtime`` stops there; Linux and macOS go on to year 9999).
+_LAST_EPOCH = 32535215999
+
 
 @dataclass
 class _Armed:
@@ -120,15 +124,26 @@ _STARTED: dict[str, _Started] = {}
 _FIRING: set[asyncio.Task[None]] = set()
 
 
-def _instant(raw: object) -> float | None:
-    """Epoch seconds of an ISO instant with a zone; ``None`` for anything else."""
+def _parsed_instant(raw: object) -> float | None:
+    """Epoch seconds of an ISO instant with a zone, with no upper bound; else ``None``."""
     if not isinstance(raw, str):
         return None
     try:
         moment = datetime.fromisoformat(raw)
-    except ValueError:
+        return moment.timestamp() if moment.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
         return None
-    return moment.timestamp() if moment.tzinfo is not None else None
+
+
+def _instant(raw: object) -> float | None:
+    """Epoch seconds of a reset to schedule; ``None`` for anything else or past year 3000.
+
+    The resume time (reset plus margin) is printed as a UTC date, which stops at year 3000 on Windows.
+    """
+    epoch = _parsed_instant(raw)
+    if epoch is None or epoch > _LAST_EPOCH - RESUME_MARGIN_SECS:
+        return None
+    return epoch
 
 
 #: System notice kinds that follow a person's own change to the chat, so they
@@ -138,11 +153,11 @@ def _instant(raw: object) -> float | None:
 _PERSON_CHANGE_KINDS = frozenset({SESSION_SWITCH_KIND, SESSION_RELOAD_KIND})
 
 
-def limit_reset_of(messages: list[dict]) -> float | None:
-    """When the limit the chat ends on resets (epoch seconds), else ``None``.
+def usage_limit_row(messages: list[dict]) -> dict[str, Any] | None:
+    """The ``meta`` of the usage-limit row the chat ends on, else ``None``.
 
-    Walks back to the newest ``error`` row. It counts only when it is a usage-limit
-    row naming a readable ``reset_at``; a user or assistant row with content first
+    Walks back to the newest ``error`` row, which counts only when it is a
+    usage-limit row; a user or assistant row with content first
     means the chat moved on. A system notice is not a turn and is walked past,
     except a session switch or reload row (``_PERSON_CHANGE_KINDS``), which follows
     a person's own change to the chat and still ends the wait.
@@ -152,12 +167,19 @@ def limit_reset_of(messages: list[dict]) -> float | None:
         raw = m.get("meta")
         meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
         if role == "error":
-            return _instant(meta.get("reset_at")) if meta.get("kind") == USAGE_LIMIT_KIND else None
+            return meta if meta.get("kind") == USAGE_LIMIT_KIND else None
         if is_system_notice(role, meta) and meta.get("kind") not in _PERSON_CHANGE_KINDS:
             continue
         if role in ("user", "assistant") and m.get("content"):
             return None
     return None
+
+
+def limit_reset_of(messages: list[dict]) -> float | None:
+    """When the limit the chat ends on (:func:`usage_limit_row`) resets, in epoch
+    seconds; ``None`` with no such row or no readable ``reset_at``."""
+    meta = usage_limit_row(messages)
+    return None if meta is None else _instant(meta.get("reset_at"))
 
 
 def cancel(slot_key: str) -> bool:
@@ -364,7 +386,8 @@ async def _sent_reset_at(request: web.Request) -> tuple[float | None, str]:
     raw = body.get("reset_at")
     if raw is None:
         return None, ""
-    sent = _instant(raw)
+    # Compared as sent: only the stored reset that gets scheduled is bounded.
+    sent = _parsed_instant(raw)
     if sent is None:
         return None, "reset_at is not an ISO instant with a time zone, so it was ignored"
     return sent, ""

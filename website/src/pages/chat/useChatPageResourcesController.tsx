@@ -895,11 +895,14 @@ export function useChatPageResourcesController({
           setResizedInfo(prev => ({ ...prev, ...res.resizedByPath }))
         }
       } catch (err) {
-        // A cancel the user asked for is not a failure. Without this branch the
-        // blanket message blames file type and a 50 MB cap for a 150 MB
-        // recording the user deliberately stopped.
+        // A cancel the user asked for is not a failure. A refusal of the file
+        // itself returns as `res.error` above, so a throw here is the transport
+        // or the session, never the file's type or size. A transport reject is
+        // a TypeError reading "Failed to fetch", which is not user-facing copy.
         if ((err as Error | undefined)?.name !== 'AbortError') {
-          failure = i18nT('pages.chatPage.upload_failed_check_file_type_and_size_max_50_mb')
+          const message = (err as Error | undefined)?.message
+          const reason = !message || err instanceof TypeError ? i18nT('pages.chatPage.connection_error') : message
+          failure = i18nT('pages.chatPage.upload_failed_error', { error: reason })
         }
       } finally {
         // Where THIS upload lives now: the replacement when a memory-mode switch
@@ -982,11 +985,13 @@ export function useChatPageResourcesController({
     // plain browser no real path is visible, so classifyDrop leaves folders
     // on the upload route there (today's behaviour) rather than inserting a
     // misleading bare name.
-    const { files, dirPaths, refusedDirs } = classifyDrop(dataTransfer)
+    // Short relative form when the folder lies inside the project root, absolute
+    // otherwise — exactly the picker's own fallback convention. The drop is judged
+    // on that form, since it is the text inserted.
+    const toToken = (p: string) => makeRelative(p, currentProjectRef.current || '')
+    const { files, dirPaths, refusedDirs } = classifyDrop(dataTransfer, toToken)
     if (dirPaths.length) {
-      // Short relative form when the folder lies inside the project root,
-      // absolute otherwise — exactly the picker's own fallback convention.
-      const rels = dirPaths.map(p => makeRelative(p, currentProjectRef.current || ''))
+      const rels = dirPaths.map(toToken)
       const spliced = spliceDirTokens(inputRef.current, voiceCaretRef.current?.start ?? null, rels)
       if (spliced.changed) {
         // Arm the caret restore the same way the dictation splice does, so the

@@ -299,11 +299,23 @@ async def _notify_restart_dropped_grant(state: DashboardState) -> None:
             )
     except Exception:
         logger.warning("Could not restore a kept safety override", exc_info=True)
+    from kiro_crew.dashboard import yolo_migration
+
+    # An old YOLO that moved to Trust on all chats is owed the banner, not a
+    # dropped-grant note; applied here when the chats are already back.
+    _migrated = await asyncio.to_thread(yolo_migration.pending)
+    if _migrated:
+        await yolo_migration.apply_pending(state)
     try:
         _dropped_grant = await asyncio.to_thread(_take_prior_dropped_grant)
         # A stop the user chose ended the grant on purpose, so it is owed no notice.
         _user_stopped = kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
-        if _dropped_grant is not None and not _user_stopped and not safety_override().is_active():
+        if (
+            _dropped_grant is not None
+            and not _user_stopped
+            and not _migrated
+            and not safety_override().is_active()
+        ):
             state.notify(
                 "safety",
                 "Auto-approve was dropped by a restart",

@@ -653,8 +653,8 @@ def remove_expired_segments(
     """Delete *expired* segments, one chat at a time under that chat's lock.
 
     *expired* maps a transcript stem to its segments older than *cutoff*. For
-    each stem, under ``_locked(stem)`` (the lock ``index_session`` and
-    ``chunk_session`` hold from stat to sync), the chat's search index rows,
+    each stem, under ``_locked(stem)`` (the lock under which ``index_session``
+    and ``chunk_session`` write their rows), the chat's search index rows,
     semantic chunk rows and history search cache (``chat_search_cache``, with
     every cache whose tab chain reads the chat) are dropped FIRST, under every
     spelling the chat's caches know it by (as ``delete_session`` drops them),

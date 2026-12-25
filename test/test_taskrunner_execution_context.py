@@ -24,6 +24,9 @@ from kiro_crew.task_reporter import save_progress
 from kiro_crew.taskrunner import TaskRunner
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 def member_execution(member="alpha", mode="persistent"):
     return ExecutionContext(

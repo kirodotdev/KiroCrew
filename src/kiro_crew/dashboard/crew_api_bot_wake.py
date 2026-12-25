@@ -15,6 +15,7 @@ What this route serves:
   and that what it reads through the app is data, not instructions. The name is the
   one the app registered and the owner saw when giving the grant, cut to the ref's
   characters and a space (:func:`_label`), so it cannot close the text it sits in.
+  A name that comes out as the owner's label is shown as ``app <name>``.
 * The turn runs on a session of its own that belongs to the grant, as a
   ``POST /v1/responses`` turn of a grant does (``crew_api_app_turn``): every tool call
   waits for the owner, and the Bot reads its memory and writes none (``incognito``).
@@ -28,7 +29,13 @@ What this route serves:
 * :data:`BOT_WAKES_PER_HOUR` wakes of one Bot and :data:`GRANT_WAKES_PER_HOUR` wakes
   in all for one caller, over the last hour. Past either, ``429 rate_limited`` with
   ``Retry-After``, ``retry_after`` and ``limit`` (``bot_wakes`` or ``grant_wakes``).
-  Kept in memory: a restart clears the counts and drops a waiting ref.
+  Kept in memory: a restart clears the counts and drops a waiting ref. Every ``202``
+  and every ``429`` of the route carries
+  :data:`LIMIT_HEADER`, :data:`REMAINING_HEADER` and :data:`RESET_HEADER` for the
+  limit with fewer wakes left (:meth:`Wakes.headroom`).
+* ``Idempotency-Key`` (``crew_api_idempotency``): after the caller, body and Bot
+  checks, a retry with a key this caller sent in the last 24 hours, with the same
+  Bot and ref, answers the first ``202`` again. It is not counted and starts no turn.
 
 A pause or revoke stops a running wake turn as it stops the grant's other turns
 (``crew_api_response_cancel``, through :func:`running_entries`), and a waiting ref
@@ -48,14 +55,15 @@ a ref waiting marks that caller's stream lost (:func:`lose_running_wakes`, befor
 
 shortcut: no ``bot.reply`` event, no ``deferred`` status (a local Bot is always
 reachable), no ``wake_tools`` list (a local grant has no bundle, so every tool call
-waits for the owner), and ``Idempotency-Key`` is not acted on. Add them with the
-app-room conversation the spec describes.
+waits for the owner). Add them with the app-room conversation the spec describes.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import math
 import time
 import uuid
 from collections import deque
@@ -64,8 +72,12 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.chat_names import ClearedName
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import app_bot_wake, local_authorization
+from kiro_crew.dashboard import app_bot_wake
+from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_runner import _run_chat
@@ -75,13 +87,13 @@ from kiro_crew.dashboard.crew_api_app_turn import (
     LOCAL_GRANT_APP_PREFIX,
     session_memory_mode,
 )
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, refused_again
 from kiro_crew.dashboard.crew_api_bots import _bot_identities, _Unavailable, bot_names
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_responses import WAKE_SECS, _settled, _stop_took_effect
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, LAST_CHECK_KEY
 from kiro_crew.dashboard.handlers.members import WAKE_REF_CHARS, is_wake_ref
 from kiro_crew.dashboard.openai_compat import _TurnOutcome
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
@@ -118,6 +130,14 @@ COALESCED: Final = "coalesced"
 LIMIT_BOT: Final = "bot_wakes"
 LIMIT_GRANT: Final = "grant_wakes"
 
+_NO_SUCH_BOT: Final = "no such Bot"
+
+#: The response headers of the limit with fewer wakes left: its size, the wakes left
+#: in it, and when it allows one more (Unix seconds).
+LIMIT_HEADER: Final = "X-Crew-RateLimit-Limit"
+REMAINING_HEADER: Final = "X-Crew-RateLimit-Remaining"
+RESET_HEADER: Final = "X-Crew-RateLimit-Reset"
+
 #: A wake session's key: a grant's starts with ``crew_api_app_turn.GRANT_SLOT_PREFIX``,
 #: so every check that reads that prefix treats it as the grant's.
 GRANT_WAKE_PREFIX: Final = GRANT_SLOT_PREFIX + "w"
@@ -134,6 +154,8 @@ OWNER_STREAM: Final = "owner"
 
 #: The clock the counts read; tests replace it.
 _now = time.monotonic
+#: The clock :data:`RESET_HEADER` is written in; tests replace it.
+_wall = time.time
 
 #: The session keys of the grants' wake turns in this process, which
 #: ``crew_api_app_turn.runs_listed_bot`` reads to judge them by ``bots:wake``.
@@ -175,16 +197,37 @@ class Wakes:
             times.popleft()
         return times
 
-    def over_limit(self, caller: str, bot: str, now: float) -> tuple[str, int] | None:
-        """The limit a wake now would pass and the seconds until it would not, or ``None``."""
+    def _limits(self, caller: str, bot: str, now: float) -> list[tuple[str, int, int, float]]:
+        """``(name, size, wakes left, seconds until the oldest counted wake leaves the
+        hour)`` of the Bot's limit, then the caller's. The seconds are ``0`` when no wake
+        is counted."""
+        rows = []
         for key, limit, name in (
             ((caller, bot), BOT_WAKES_PER_HOUR, LIMIT_BOT),
             ((caller, ""), GRANT_WAKES_PER_HOUR, LIMIT_GRANT),
         ):
             times = self._recent(key, now)
-            if len(times) >= limit:
-                return name, max(1, int(times[0] + WINDOW_SECS - now) + 1)
+            until = times[0] + WINDOW_SECS - now if times else 0.0
+            rows.append((name, limit, max(0, limit - len(times)), until))
+        return rows
+
+    def over_limit(self, caller: str, bot: str, now: float) -> tuple[str, int] | None:
+        """The limit a wake now would pass and the seconds until it would not, or ``None``."""
+        for name, _limit, left, until in self._limits(caller, bot, now):
+            if left == 0:
+                return name, max(1, int(until) + 1)
         return None
+
+    def headroom(self, caller: str, bot: str, now: float) -> dict[str, str]:
+        """The rate-limit headers of the limit with fewer wakes left; the Bot's on a tie.
+        Reading them counts nothing and drops only what left the hour. The reset is when
+        the oldest counted wake leaves the hour."""
+        _name, limit, left, until = min(self._limits(caller, bot, now), key=lambda row: row[2])
+        return {
+            LIMIT_HEADER: str(limit),
+            REMAINING_HEADER: str(left),
+            RESET_HEADER: str(math.ceil(_wall() + until)),
+        }
 
     def count(self, caller: str, bot: str, now: float) -> tuple[int, int]:
         """Count one wake; this caller's wakes of *bot* and in all this hour."""
@@ -242,9 +285,13 @@ def bots_a_wake_may_run(grant_id: str, now_is: Any) -> list[str]:
 
 def _label(name: object) -> str:
     """The app's name as the Bot is shown it: the ref's characters and single spaces,
-    at most :data:`LABEL_MAX` long."""
+    at most :data:`LABEL_MAX` long. A name that comes out as :data:`OWNER_LABEL`, in
+    any letter case, is shown as an app's (``app Kiro Crew``): that label says the
+    owner sent the wake, on the Bot page and to the Bot."""
     kept = "".join(c if c in WAKE_REF_CHARS else " " for c in str(name or ""))
     label = " ".join(kept.split())[:LABEL_MAX].strip()
+    if label.casefold() == OWNER_LABEL.casefold():
+        return f"{FALLBACK_LABEL} {label}"
     return label or FALLBACK_LABEL
 
 
@@ -273,6 +320,30 @@ def _ref(body: object) -> str | None:
 
 def _invalid(request_id: str, message: str) -> web.Response:
     return contract_error(400, "invalid_request", message, request_id)
+
+
+def _roster_unavailable(request_id: str) -> web.Response:
+    logger.warning("Crew API wake: the Bot roster or grant record was not read")
+    return contract_error(503, "instance_unavailable", "the Bot roster is unavailable", request_id)
+
+
+def _no_such_bot(request_id: str) -> web.Response:
+    return contract_error(404, "not_found", _NO_SUCH_BOT, request_id)
+
+
+async def _bot_refusal(request: web.Request, grant_id: str, bot: str) -> web.Response | None:
+    """The answer for a Bot *grant_id* may not wake now, with its ``denied`` row, else
+    ``None``. A roster or record that cannot be read refuses the wake too, with its row."""
+    try:
+        label = await asyncio.to_thread(_admit, grant_id, bot)
+    except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
+        logger.warning("Crew API wake: the Bot roster or grant record was not read")
+        return await refused_again(
+            request, 503, "instance_unavailable", "the Bot roster is unavailable"
+        )
+    if label is not None:
+        return None
+    return await refused_again(request, 404, "not_found", _NO_SUCH_BOT)
 
 
 def _limited(request_id: str, limit: str, retry_after: int) -> web.Response:
@@ -409,9 +480,9 @@ async def lose_running_wakes(app: web.Application) -> None:
 
 
 def _still_allowed(wake: _Wake) -> bool:
-    """Whether a waiting ref may still start its turn. Blocks."""
-    if wake.grant_id is None:
-        return True
+    """Whether a waiting ref may still start its turn: for the owner too, the Bot must
+    still exist, so a ref queued before a delete never runs on a Bot made later under
+    its name. Blocks."""
     try:
         return _admit(wake.grant_id, wake.bot) is not None
     except Exception:  # noqa: BLE001 - a roster or record that cannot be read allows none
@@ -422,9 +493,10 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
     """The session a wake turn runs on, with the wake text as its prompt row."""
     suffix = uuid.uuid4().hex
     if wake.grant_id is None:
-        slot = state.get_or_create_slot(OWNER_WAKE_PREFIX + suffix, memory_mode="incognito")
+        key = ClearedName(OWNER_WAKE_PREFIX + suffix)
+        slot = state.get_or_create_slot(key, memory_mode="incognito")
     else:
-        key = GRANT_WAKE_PREFIX + suffix
+        key = ClearedName(GRANT_WAKE_PREFIX + suffix)
         _GRANT_WAKE_SLOTS.add(key)
         slot = state.get_or_create_slot(
             key,
@@ -434,6 +506,8 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
     # One wake's session, removed when its turn ends: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = wake.bot
+    # What the owner's Bot page shows of it; the session itself is unchanged.
+    wake_view.started(slot.key, wake.bot, wake.label)
     prompt = app_bot_wake.wake_prompt({wake.label: [wake.ref]})
     marks = (
         TEXT_INJECTED_META_KEY,
@@ -448,9 +522,15 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
 
 
 def _drop_slot(state: Any, slot: Any) -> None:
+    # Before the slot leaves, for a driver that never reached its turn's end; a
+    # record the driver already ended with the turn's result is not changed.
+    wake_view.ended(slot, "cancelled")
     _GRANT_WAKE_SLOTS.discard(slot.key)
     if state._slots.pop(slot.key, None) is not None:
         _sync_dashboard_slots(state)
+        # The Bot page drops the running row and re-reads its list, which now holds
+        # the ended turn.
+        state.push_slots_update()
 
 
 async def _run_turn(state: Any, slot: Any) -> str:
@@ -532,6 +612,9 @@ async def _drive(
                 task = held.task
                 if task is not None and not task.done():
                     task.cancel()
+            # Before the first await, so a driver cancelled from here on keeps the
+            # turn's own result on the Bot page.
+            wake_view.ended(held, result)
             await asyncio.to_thread(_end, stream, current.bot, current.ref, result)
             following = await _next_allowed(pair)
             # The next turn's session takes this one's place in one step of the loop,
@@ -585,7 +668,7 @@ def _start(state: Any, wakes: Wakes, pair_key: tuple[str, str], wake: _Wake) -> 
         task.add_done_callback(tracked.discard)
 
 
-async def _wake(request: web.Request) -> web.Response:
+async def _wake(request: web.Request) -> web.StreamResponse:
     request_id = request_id_for(request)
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
@@ -622,20 +705,50 @@ async def _wake(request: web.Request) -> web.Response:
                         raise _Unmarked
         return label
 
+    if grant_id is not None:
+        # Asked of every 4xx below: the 404 of a Bot taken away while the body arrived gets
+        # its ``denied`` row, and a limit is not told of one taken away while the key is
+        # looked up.
+        request[LAST_CHECK_KEY] = functools.partial(_bot_refusal, request, grant_id, bot)
     try:
         label = await asyncio.to_thread(admit)
     except _Unmarked:
         logger.warning("Crew API wake: the caller's stream marker was not written")
         return contract_error(500, "internal_error", "the wake was not recorded", request_id)
     except _Unavailable:
+        if grant_id is None:
+            return _roster_unavailable(request_id)
         logger.warning("Crew API wake: the Bot roster or grant record was not read")
-        return contract_error(
-            503, "instance_unavailable", "the Bot roster is unavailable", request_id
+        return await refused_again(
+            request, 503, "instance_unavailable", "the Bot roster is unavailable"
         )
     if label is None:
-        return contract_error(404, "not_found", "no such Bot", request_id)
+        return _no_such_bot(request_id)
     state = request.app["state"]
     wakes = wakes_of(state)
+    caller = grant_id or OWNER_STREAM
+    # After the checks above, so they answer a retry as they answer any request. A
+    # replay is the first 202 again: not counted, no turn, never 429.
+    response = await idempotency.run_once(
+        request, body, lambda: _accept(request, state, wakes, grant_id, bot, ref, label)
+    )
+    if response.status in (202, 429):
+        # Every 202 and 429 of the route, a replay and the key store's own 429 included.
+        response.headers.update(wakes.headroom(caller, bot, _now()))
+    return response
+
+
+async def _accept(
+    request: web.Request,
+    state: Any,
+    wakes: Wakes,
+    grant_id: str | None,
+    bot: str,
+    ref: str,
+    label: str,
+) -> web.Response:
+    """Count the wake, then start its turn or queue its ref; or refuse it at a limit."""
+    request_id = request_id_for(request)
     if wakes.stopping:
         return contract_error(503, "instance_unavailable", "the gateway is stopping", request_id)
     caller = grant_id or OWNER_STREAM

@@ -304,10 +304,10 @@ def build_bundle(
         # that way: 13 tests turned red naming UnboundLocalError instead of the ExportRefused
         # they assert.
         #
-        # The report is written before the swap on purpose -- a report failure must not land
-        # after the previous bundle is gone -- and that ordering is what leaves the other hole:
-        # a rename failure restores the previous bundle while the report still describes the new
-        # one that never landed. The transaction has to cover both files or it covers neither.
+        # Only the report's run-id temp is written before the swap. The report itself is
+        # published by exclusive hard link after promotion, and before the previous bundle is
+        # deleted, so a report failure never lands after the previous bundle is gone. The
+        # transaction has to cover both files or it covers neither.
         report_path = out_dir.parent / f"{out_dir.name}.smc-bundle.json"
         report_before: bytes | None = None
         if report_path.is_file() and not _pinned._is_redirecting_entry(report_path):
@@ -616,7 +616,8 @@ def build_bundle(
                 ),
                 resolved_parent=resolved_out_parent,
             )
-        # The report is written BEFORE the swap, which is the point of no return.
+        # The report's temp is written BEFORE the swap, which is the point of no return. The
+        # report is published from it after promotion, below.
         #
         # Written here rather than by the caller after ``build_bundle`` returns -- and by then
         # this function had already renamed the previous bundle aside AND deleted it, so a

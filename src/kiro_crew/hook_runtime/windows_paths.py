@@ -53,6 +53,46 @@ def is_unc_shape(raw: str) -> bool:
     return len(raw) >= 2 and raw[0] in "\\/" and raw[1] in "\\/"
 
 
+def unc_root_refused(raw: str) -> bool:
+    """Whether a project root names a network share this host must not resolve.
+
+    Windows only: there any two leading separators (``\\\\h\\s``, ``//h/s``,
+    ``/\\h\\s``) name a host, and resolving the text opens a connection to it.
+    On POSIX a doubled leading slash is an ordinary local path. Three roots stay
+    allowed: a WSL distro (``\\\\wsl.localhost\\<distro>``, ``\\\\wsl$\\<distro>``),
+    which Windows serves from the local machine; a share under a root this
+    gateway writes to (:func:`unc_probe_allowed`); and a share a drive letter of
+    this logon session is mapped to, as a folder's project directory admits it
+    (``chat_folders_paths._validate_project_dir``): a mapped drive's folder
+    resolves to that spelling. The text itself is never resolved; it is judged as
+    ``realpath`` normalizes it before opening it, so ``/??/UNC/h/s`` and
+    ``/./??/UNC/h/s`` count as the ``\\??\\UNC\\h\\s`` they become. The first call
+    resolves and caches the gateway's own trusted roots, so an async caller runs
+    it off the loop.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        raw = ntpath.normpath(raw)
+    except ValueError:  # a NUL byte: realpath cannot open the text either
+        return False
+    if not is_unc_shape(raw):
+        return False
+    # "\\host\distro\..." splits to ["", "", host, distro, ...].
+    parts = raw.split("\\")
+    if (
+        len(parts) >= 4
+        and parts[2].casefold() in ("wsl.localhost", "wsl$")
+        and parts[3] not in ("", ".", "..")
+    ):
+        return False
+    if unc_probe_allowed(raw):
+        return False
+    # A spelling with no "\\server\share" of its own ("\??\UNC\...") matches no mapping.
+    share = _share_of(raw)
+    return not share or share not in _mapped_shares()
+
+
 def _fold_extended_length_local(raw: str) -> str:
     r"""Fold a ``\\?\<drive>:\...`` extended-length LOCAL path to plain ``<drive>:\...``.
 

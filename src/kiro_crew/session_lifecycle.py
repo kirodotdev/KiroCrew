@@ -772,6 +772,7 @@ class SessionLifecycleService:
     drain_active_turns = _fleet.drain_active_turns
     close_all = _fleet.close_all
     drain_all_providers = _fleet.drain_all_providers
+    reset_after_turns = _fleet.reset_after_turns
 
 
 __all__ = [

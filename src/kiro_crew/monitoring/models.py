@@ -109,6 +109,25 @@ MONITOR_STOP_VERDICT_STALL = "verdict_stall"
 MONITOR_STOP_COMPLETION_UNAVAILABLE = "completion_evidence_unavailable"
 MONITOR_STOP_UNSUPPORTED_VERSION = "unsupported_monitor_version"
 MONITOR_STOP_USER = "user_stop"
+#: A live watch the session's own agent ended through ``monitor_stop`` or
+#: ``autonudge_stop``. Its outcome is still ``USER_STOP``, so everything that reads
+#: the outcome treats it as a stop; only :func:`agent_stop_admits_rearm` reads the
+#: difference. A stop from the dashboard keeps :data:`MONITOR_STOP_USER`.
+MONITOR_STOP_AGENT = "agent_stop"
+#: Refusals of a replace or retarget while the watch's wake turn is still running.
+#: The wake ends with the turn, so each names that next step.
+MONITOR_REPLACE_IN_FLIGHT = (
+    "existing monitor cannot be replaced while a wake is in flight; end this turn "
+    "and arm the new watch in a later turn"
+)
+MONITOR_REARM_RECORD_UNSAVED = (
+    "the stopped monitor's record could not be saved, so it is kept and nothing was "
+    "armed; try again later"
+)
+MONITOR_RETARGET_IN_FLIGHT = (
+    "target or objective cannot change while a wake is in flight; end this turn and "
+    "retarget in a later turn (a merged or closed pull request ends its watch by itself)"
+)
 MONITOR_STOP_SESSION_UNAVAILABLE = "session_unavailable"
 MONITOR_STOP_SESSION_CLOSE = "session_close"
 PULL_REQUEST_OBSERVATION_FIELDS = (
@@ -297,6 +316,21 @@ def retained_outcome_blocks_rearm(outcome: object, stopped_reason: object = "") 
         # human, not a stop the system chose; the arm path refuses it too.
         return True
     return resolved not in REARMABLE_MONITOR_OUTCOMES
+
+
+def agent_stop_admits_rearm(outcome: object, stopped_reason: object) -> bool:
+    """Whether a retained stop is one its session's own agent made (``agent_stop``).
+
+    Such a stop does not hold the session: its own ``monitor_watch`` or
+    ``monitor_start`` may arm again, for any target. Accepts the enum or its
+    serialized value, like :func:`retained_outcome_blocks_rearm`. Every other
+    record answers False, so a stop a person made keeps refusing. Deliberately
+    not part of :func:`retained_outcome_blocks_rearm`, which the work-ledger
+    patrol reads too and which keeps refusing over this record.
+    """
+    if outcome != MonitorOutcome.USER_STOP and outcome != MonitorOutcome.USER_STOP.value:
+        return False
+    return stopped_reason == MONITOR_STOP_AGENT
 
 
 class MonitorActionDisposition(str, Enum):
@@ -1126,6 +1160,9 @@ class MonitorState:
             or self.cadence_secs <= 0
         ):
             raise ValueError("cadence_secs must be a positive integer")
+        if self.cadence_secs > MAX_MONITOR_CADENCE_SECS:
+            # Every writer clamps; a larger stored value would overflow ``now + cadence``.
+            raise ValueError(f"cadence_secs must be at most {MAX_MONITOR_CADENCE_SECS}")
         if not isinstance(self.last_observation, dict):
             raise ValueError("last_observation must be an object")
         _validate_strict_json_object("last_observation", self.last_observation)

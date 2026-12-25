@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import pathlib
+from unittest.mock import Mock
 
 import pytest
 
@@ -581,7 +582,7 @@ def test_the_retired_conductor_skill_flag_is_purged(cfg_home):
     `select_crew` MCP tool, so the flag has nothing behind it. A config that still
     carries it must load undegraded, not grow an attribute for it, and drop it on
     save rather than keep advertising a dead setting."""
-    _write(cfg_home, {"agent": {"conductor_skill": True, "subagent_max_turns": 42}})
+    _write(cfg_home, {"agent": {"conductor_skill": True, "subagent_stall_idle_secs": 300}})
     cfg = KiroCrewConfig.load()
     assert "agent" not in cfg._extra_keys
     assert cfg.degraded_sections == frozenset()
@@ -589,14 +590,18 @@ def test_the_retired_conductor_skill_flag_is_purged(cfg_home):
 
     written = cfg.to_dict()["agent"]
     assert "conductor_skill" not in written
-    assert written["subagent_max_turns"] == 42
+    assert written["subagent_stall_idle_secs"] == 300
 
 
 def _seed_retired_cpu_cost_and_layout_switch(cfgp) -> None:
     _write(
         cfgp,
         {
-            "agent": {"subagent_cpu_cost_cores": 0.8, "subagent_max_turns": 42},
+            "agent": {
+                "subagent_cpu_cost_cores": 0.8,
+                "subagent_max_turns": 1000,
+                "subagent_stall_idle_secs": 300,
+            },
             "dashboard": {"feature_previews": {"layout_harness": True, "explore": True}},
         },
     )
@@ -605,8 +610,12 @@ def _seed_retired_cpu_cost_and_layout_switch(cfgp) -> None:
 def _assert_retired_cpu_cost_and_layout_switch_dropped(cfgp) -> dict:
     written = json.loads(cfgp.read_text(encoding="utf-8"))
     assert "subagent_cpu_cost_cores" not in written["agent"]
-    assert written["agent"]["subagent_max_turns"] == 42
-    assert written["dashboard"]["feature_previews"] == {"explore": True}
+    assert "subagent_max_turns" not in written["agent"]
+    assert written["agent"]["subagent_stall_idle_secs"] == 300
+    # A full save also writes the default-on preview; a settings patch does not.
+    previews = dict(written["dashboard"]["feature_previews"])
+    previews.pop("installed_app_crew_api", None)
+    assert previews == {"explore": True}
     return written
 
 
@@ -620,11 +629,31 @@ def test_the_retired_cpu_cost_and_layout_switch_load_and_drop_on_save(cfg_home, 
     assert cfg.degraded_sections == frozenset()
     assert "agent" not in cfg._extra_keys
     assert not hasattr(cfg.agent, "subagent_cpu_cost_cores")
-    assert cfg.dashboard.feature_previews == {"explore": True}
+    assert not hasattr(cfg.agent, "subagent_max_turns")
+    assert cfg.dashboard.feature_previews == {"explore": True, "installed_app_crew_api": True}
     assert not [r for r in caplog.records if "subagent_cpu_cost_cores" in r.getMessage()]
 
     cfg.save()
     _assert_retired_cpu_cost_and_layout_switch_dropped(cfg_home)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_the_graduated_background_jobs_switch_loads_and_is_ignored(cfg_home, caplog, stored):
+    """KAS background jobs left Feature previews. A config that still stores the
+    ``kas_background_jobs`` switch, on or off, loads with no warning and no degraded
+    section, reads nothing from it, and the next save drops it."""
+    _write(
+        cfg_home,
+        {"dashboard": {"feature_previews": {"kas_background_jobs": stored, "explore": True}}},
+    )
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config"):
+        cfg = KiroCrewConfig.load()
+    assert cfg.degraded_sections == frozenset()
+    assert "kas_background_jobs" not in cfg.dashboard.feature_previews
+    assert not [r for r in caplog.records if "kas_background_jobs" in r.getMessage()]
+    cfg.save()
+    written = json.loads(cfg_home.read_text(encoding="utf-8"))
+    assert "kas_background_jobs" not in written["dashboard"]["feature_previews"]
 
 
 @pytest.mark.asyncio
@@ -646,6 +675,103 @@ async def test_a_settings_patch_drops_the_retired_cpu_cost_and_layout_switch(cfg
         )
         assert resp.status == 200, await resp.text()
     _assert_retired_cpu_cost_and_layout_switch_dropped(cfg_home)
+
+
+def _retired_notices(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if "no longer exist and are ignored" in r.getMessage()
+    ]
+
+
+def test_the_retired_turn_limit_is_ignored_at_load_and_dropped_on_save(cfg_home, caplog):
+    """``agent.subagent_max_turns`` is not a setting: a spawn's own ``max_turns`` is the
+    only turn limit. A config that still stores one loads undegraded, grows no
+    attribute for it, keeps no captured copy, and the next save writes it out."""
+    _write(cfg_home, {"agent": {"subagent_max_turns": 200, "subagent_stall_idle_secs": 300}})
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+        cfg = KiroCrewConfig.load()
+
+    assert cfg.degraded_sections == frozenset()
+    assert "agent" not in cfg._extra_keys
+    assert not hasattr(cfg.agent, "subagent_max_turns")
+    assert "subagent_max_turns" not in cfg.to_dict()["agent"]
+
+    cfg.save()
+    written = json.loads(cfg_home.read_text(encoding="utf-8"))["agent"]
+    assert "subagent_max_turns" not in written
+    assert written["subagent_stall_idle_secs"] == 300
+
+
+@pytest.mark.parametrize(
+    "stored, warned",
+    [(0, False), (100, False), (1000, False), (200, True), (1, True)],
+)
+def test_the_retired_turn_limit_is_named_once_only_when_it_is_not_a_written_default(
+    cfg_home, caplog, stored, warned
+):
+    """Without an acknowledgment, only a value outside the written defaults warns."""
+    _write(cfg_home, {"agent": {"subagent_max_turns": stored}})
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+        KiroCrewConfig.load()
+
+    notices = _retired_notices(caplog)
+    assert len(notices) == int(warned)
+    if warned:
+        assert "agent.subagent_max_turns" in notices[0]
+
+
+@pytest.mark.parametrize(
+    "stored, kept, warned",
+    [(1000, 1000, True), (100, 100, True), (0, 0, True), (1000, 100, False), (0, False, False)],
+)
+def test_retired_turn_limit_warns_for_an_exactly_acknowledged_default(
+    cfg_home, caplog, stored, kept, warned
+):
+    from kiro_crew.config.superseded_defaults import write_acked_superseded
+
+    key = "agent.subagent_max_turns"
+    _write(cfg_home, {"agent": {"subagent_max_turns": stored}})
+    write_acked_superseded({key: kept})
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+        KiroCrewConfig.load()
+
+    notices = _retired_notices(caplog)
+    assert len(notices) == int(warned)
+    if warned:
+        assert key in notices[0]
+
+
+@pytest.mark.parametrize(
+    "key, stored, warned",
+    [
+        ("use_builtin_browser", True, False),
+        ("use_builtin_browser", False, True),
+        ("browser_view_port", 0, False),
+        ("browser_view_port", 7912, True),
+    ],
+)
+def test_each_retired_browser_key_warns_only_for_a_nondefault_value(caplog, key, stored, warned):
+    _resolution.warn_retired_section_keys({"dashboard": {key: stored}})
+
+    notices = _retired_notices(caplog)
+    assert len(notices) == int(warned)
+    if warned:
+        assert f"dashboard.{key}" in notices[0]
+
+
+def test_retired_key_warning_reads_acknowledgments_only_for_written_defaults():
+    read_acks = Mock(return_value={})
+    _resolution.warn_retired_section_keys(
+        {"agent": {"subagent_max_turns": 200}}, read_acks=read_acks
+    )
+    read_acks.assert_not_called()
+
+    _resolution.warn_retired_section_keys(
+        {"dashboard": {"use_builtin_browser": True, "browser_view_port": 0}}, read_acks=read_acks
+    )
+    read_acks.assert_called_once_with()
 
 
 def test_the_retired_browser_keys_are_dropped_with_one_warning(cfg_home, caplog):

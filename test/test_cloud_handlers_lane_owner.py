@@ -81,6 +81,15 @@ async def test_a_real_teammate_is_refused_on_the_lane_and_unchanged_on_ec2(tmp_p
     )
     assert (resp.status, _body(resp)["code"]) == (403, "owner_only")
 
+    from kiro_crew.dashboard.handlers_cloud_launch_close import api_cloud_launch_forget
+
+    path = f"/api/cloud/launch/{job.id}/forget"
+    resp = await api_cloud_launch_forget(
+        _as("ssm", "POST", path, state=state, match_info={"id": job.id})
+    )
+    assert (resp.status, _body(resp)["code"]) == (403, "owner_only")
+    assert state.cloud_launch_store.get(job.id) is not None
+
     # The machine owner passes the same lane check and reaches the lane's own answer.
     resp = await hc.api_cloud_destroy(
         _as("owner", "DELETE", "/api/cloud/kc-0a1b2c", state=state, match_info=tag)

@@ -32,8 +32,11 @@ from kiro_crew.validation_parts.input_bounds import (
     MAX_BROADCAST_TARGETS,
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
+    MAX_OPEN_IN_APP_TARGET,
+    MAX_SESSIONS_FIND_QUERY,
     MAX_TRIGGER_SKILL_KEY_LEN,
     MAX_TRIGGER_SKILLS,
+    MODEL_NAME_HINT,
     SLACK_THREAD_TS_RE,
     USER_ID_RE,
     USER_MAX_LEN,
@@ -312,6 +315,13 @@ KNOWLEDGE_DEDUP_SCHEMA = ToolSchema(
     ],
 )
 
+KNOWLEDGE_REMOVE_SOURCE_SCHEMA = ToolSchema(
+    tool_name="knowledge_remove_source",
+    fields=[
+        FieldSpec("source_id", str, required=True, max_len=200),
+    ],
+)
+
 KNOWLEDGE_ADD_DOCUMENT_SCHEMA = ToolSchema(
     tool_name="knowledge_add_document",
     fields=[
@@ -387,6 +397,19 @@ LIST_SESSIONS_SCHEMA = ToolSchema(
     ],
 )
 
+# The desktop agent's session tools. Their routes check the caller and the values again.
+SESSIONS_OVERVIEW_SCHEMA = ToolSchema(tool_name="sessions_overview", fields=[])
+
+SESSIONS_FIND_SCHEMA = ToolSchema(
+    tool_name="sessions_find",
+    fields=[FieldSpec("query", str, required=True, max_len=MAX_SESSIONS_FIND_QUERY)],
+)
+
+OPEN_IN_APP_SCHEMA = ToolSchema(
+    tool_name="open_in_app",
+    fields=[FieldSpec("target", str, required=True, max_len=MAX_OPEN_IN_APP_TARGET)],
+)
+
 #: ``skills`` on ``session_create`` and ``work_dispatch``: a worker's trigger list.
 _TRIGGER_SKILLS_FIELD = FieldSpec(
     "skills",
@@ -428,6 +451,7 @@ SESSION_CREATE_SCHEMA = ToolSchema(
             default="",
             max_len=MAX_SHORT_STRING,
             pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
         ),
         # Reasoning effort the new session starts at, the same five levels
         # ``session_set_model`` takes; the verb refuses anything else. No
@@ -676,14 +700,14 @@ WORK_DISPATCH_SCHEMA = ToolSchema(
             default="",
             max_len=MAX_SHORT_STRING,
             pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
         ),
         FieldSpec("reasoning_effort", str, required=False, max_len=32),
         FieldSpec("backend", str, required=False, max_len=MAX_SHORT_STRING),
         _TRIGGER_SKILLS_FIELD,
         # A worker guidance file's name (``kiro_crew.worker_guidance``). Accepted here
-        # whatever the ``conductor_worker_guidance`` preview says, so the tool answers
-        # a call carrying it with the typed ``guidance_preview_off`` rather than this
-        # schema's unknown-field error.
+        # in every edition, so an LTS build answers a call carrying it with the typed
+        # ``guidance_off_in_lts`` rather than this schema's unknown-field error.
         FieldSpec("guidance", str, required=False, max_len=64),
     ],
 )

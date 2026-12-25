@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { useLayoutEffect } from 'react'
 import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -12,6 +13,7 @@ import { i18next } from '../i18n/all'
 import zh from '../i18n/locales/zh-CN.json'
 import enManual from '../i18n/locales/en.manual.json'
 import { localizedTip } from '../utils/curatedTips'
+import { claimTipSurface } from '../pages/chat/tipSurfaceArbitration'
 
 const mockTip = {
   id: 'test-tip',
@@ -22,6 +24,7 @@ const mockTip = {
   doc: 'cron-and-scheduling.md',
   cta_prompt: 'Schedule a daily pipeline check',
 }
+const TURN_ID = 'g:1'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -64,6 +67,9 @@ function renderWithQuery(ui: React.ReactElement) {
 function renderOpen(ui: React.ReactElement) {
   const result = renderWithQuery(ui)
   for (const pill of screen.queryAllByRole('button', { expanded: false })) fireEvent.click(pill)
+  // Opening counts one 'expanded' reaction; the tests that use this helper are
+  // about what the opened card's own controls send.
+  vi.mocked(api.tipsFeedback).mockClear()
   return result
 }
 
@@ -145,7 +151,7 @@ describe('TipCard (pill that opens into a card)', () => {
     expect(screen.getByTestId('tip-card').parentElement).toBe(paneParent)
   })
 
-  it('a new tip does not take focus', () => {
+  it('a new tip does not take focus', async () => {
     const outside = document.createElement('button')
     document.body.appendChild(outside)
     try {
@@ -153,17 +159,22 @@ describe('TipCard (pill that opens into a card)', () => {
       const { rerender } = renderOpen(<TipCard tip={mockTip} onDismiss={onDismiss} />)
       // renderOpen clicked the pill, which moves focus to the card; put it back
       // outside to model the user typing in the composer when the tip changes.
-      outside.focus()
       const qc = new QueryClient()
-      rerender(
-        <MemoryRouter>
-          <QueryClientProvider client={qc}>
-            <TipCard tip={{ ...mockTip, id: 'next-tip', title: 'Another tip' }} onDismiss={onDismiss} />
-          </QueryClientProvider>
-        </MemoryRouter>,
-      )
-      expect(screen.getByRole('button', { name: /Another tip/i })).toBeInTheDocument()
-      expect(document.activeElement).toBe(outside)
+      await act(async () => {
+        outside.focus()
+        rerender(
+          <MemoryRouter>
+            <QueryClientProvider client={qc}>
+              <TipCard tip={{ ...mockTip, id: 'next-tip', title: 'Another tip' }} onDismiss={onDismiss} />
+            </QueryClientProvider>
+          </MemoryRouter>,
+        )
+        await Promise.resolve()
+      })
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Another tip/i })).toBeInTheDocument()
+        expect(document.activeElement).toBe(outside)
+      })
     } finally {
       outside.remove()
     }
@@ -359,12 +370,12 @@ describe('useTipTrigger', () => {
   })
 
   function Harness({ isRunning, suppressed }: { isRunning: boolean; suppressed: boolean }) {
-    const { tip } = useTipTrigger(isRunning, suppressed)
+    const { tip } = useTipTrigger(isRunning, suppressed, 'slot-a', false, TURN_ID)
     return <div data-testid="tip-out">{tip ? tip.title : 'none'}</div>
   }
 
   function BlockedHarness({ blocked }: { blocked: boolean }) {
-    const { tip } = useTipTrigger(true, false, 'slot-a', blocked)
+    const { tip } = useTipTrigger(true, false, 'slot-a', blocked, TURN_ID)
     return <div data-testid="tip-out">{tip ? tip.title : 'none'}</div>
   }
 
@@ -427,7 +438,7 @@ describe('useTipTrigger', () => {
   })
 
   function ErrorHarness() {
-    const { tip, error } = useTipTrigger(true, false, 'slot-a')
+    const { tip, error } = useTipTrigger(true, false, 'slot-a', false, TURN_ID)
     return <div data-testid="tip-out">{tip ? tip.title : 'none'}|{error ?? 'no-error'}</div>
   }
 
@@ -621,11 +632,11 @@ describe('useTipTrigger', () => {
     expect(qc.getQueryData(['tips-next'])).toBeUndefined()
   })
 
-  it('switching slots resets tip state and re-arms the 10s gate (Codex round-8)', async () => {
+  it('switching slots with the same raw id cannot reuse the old scope before the new 10s gate', async () => {
     const { api: mockApi } = await import('../api/client')
     ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue({ tip: mockTip, glow: true })
     function SlotHarness({ slotKey }: { slotKey: string }) {
-      const { tip } = useTipTrigger(true, false, slotKey)
+      const { tip } = useTipTrigger(true, false, slotKey, false, TURN_ID)
       return <div data-testid="tip-out">{tip ? tip.title : 'none'}</div>
     }
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -644,18 +655,170 @@ describe('useTipTrigger', () => {
     expect(screen.getByTestId('tip-out').textContent).toBe('Schedule recurring tasks')
 
     // Switch to slot B (still running): tip must disappear immediately …
-    localStorage.clear() // isolate from the 20-min cap set by slot A's display
+    localStorage.clear() // expose an erroneous early B display instead of cadence suppressing it
+    vi.mocked(api.tipsFeedback).mockClear()
     rerender(
       <QueryClientProvider client={qc}>
         <SlotHarness slotKey="slot-b" />
       </QueryClientProvider>,
     )
     expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    expect(localStorage.getItem('kirocrew.tips.lastShownAt')).toBeNull()
+    expect(mockApi.tipsFeedback).not.toHaveBeenCalled()
     // … and must NOT reappear before slot B's own 10s gate elapses
     await act(async () => {
       vi.advanceTimersByTime(5000)
     })
     expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    expect(localStorage.getItem('kirocrew.tips.lastShownAt')).toBeNull()
+    expect(mockApi.tipsFeedback).not.toHaveBeenCalled()
+  })
+
+  it('a provisional null scope cannot flash a cached tip after suppression', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue({ tip: mockTip, glow: true })
+    const committedTips: Array<string | null> = []
+    function SlotHarness({
+      slotKey,
+      turnId,
+      suppressed,
+    }: {
+      slotKey: string
+      turnId: string | null
+      suppressed: boolean
+    }) {
+      const { tip } = useTipTrigger(true, suppressed, slotKey, false, turnId)
+      useLayoutEffect(() => {
+        committedTips.push(tip?.title ?? null)
+      }, [tip, slotKey, turnId])
+      return <div data-testid="tip-out">{tip ? tip.title : 'none'}</div>
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <SlotHarness slotKey="slot-a" turnId={TURN_ID} suppressed={false} />
+      </QueryClientProvider>,
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+    await act(async () => { await vi.runOnlyPendingTimersAsync() })
+    expect(screen.getByTestId('tip-out').textContent).toBe(mockTip.title)
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <SlotHarness slotKey="slot-a" turnId={TURN_ID} suppressed />
+      </QueryClientProvider>,
+    )
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    expect(qc.getQueryData(['tips-next'])).toBeTruthy()
+
+    committedTips.length = 0
+    rerender(
+      <QueryClientProvider client={qc}>
+        <SlotHarness slotKey="slot-b" turnId={null} suppressed={false} />
+      </QueryClientProvider>,
+    )
+    expect(committedTips).not.toContain(mockTip.title)
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
+  })
+
+  it('a losing response writes neither local cadence nor shown feedback', async () => {
+    const { api: mockApi } = await import('../api/client')
+    let resolveNext: (value: { tip: typeof mockTip; glow: boolean }) => void = () => {}
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(resolve => { resolveNext = resolve }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <Harness isRunning suppressed={false} />
+      </QueryClientProvider>,
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(mockApi.tipsNext).toHaveBeenCalledTimes(1)
+    expect(claimTipSurface(TURN_ID)).toBe(true)
+    await act(async () => { resolveNext({ tip: mockTip, glow: true }); await Promise.resolve() })
+    await act(async () => { await vi.runOnlyPendingTimersAsync() })
+
+    expect(screen.getByTestId('tip-out').textContent).toBe('none')
+    expect(localStorage.getItem('kirocrew.tips.lastShownAt')).toBeNull()
+    expect(mockApi.tipsFeedback).not.toHaveBeenCalled()
+  })
+
+  it('does not let an old 10s timer cross into a changed raw turn', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue(null)
+    function TurnHarness({ turnId }: { turnId: string }) {
+      useTipTrigger(true, false, 'slot-a', false, turnId)
+      return null
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { rerender } = render(
+      <QueryClientProvider client={qc}><TurnHarness turnId="g:1" /></QueryClientProvider>,
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000) })
+    rerender(<QueryClientProvider client={qc}><TurnHarness turnId="g:2" /></QueryClientProvider>)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(mockApi.tipsNext).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000) })
+    expect(mockApi.tipsNext).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-arms on a new raw turn even while running stays true', async () => {
+    const { api: mockApi } = await import('../api/client')
+    ;(mockApi.tipsNext as ReturnType<typeof vi.fn>).mockResolvedValue({ tip: mockTip, glow: true })
+    function TurnHarness({ turnId }: { turnId: string }) {
+      const { tip } = useTipTrigger(true, false, 'slot-a', false, turnId)
+      return <div data-testid="turn-tip">{tip?.title ?? 'none'}</div>
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { rerender } = render(
+      <QueryClientProvider client={qc}><TurnHarness turnId="g:1" /></QueryClientProvider>,
+    )
+    await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+    await act(async () => { await vi.runOnlyPendingTimersAsync() })
+    expect(screen.getByTestId('turn-tip').textContent).toBe(mockTip.title)
+    localStorage.clear()
+    rerender(<QueryClientProvider client={qc}><TurnHarness turnId="g:2" /></QueryClientProvider>)
+    expect(screen.getByTestId('turn-tip').textContent).toBe('none')
+    await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+    await act(async () => { await vi.runOnlyPendingTimersAsync() })
+    expect(screen.getByTestId('turn-tip').textContent).toBe(mockTip.title)
+    expect(mockApi.tipsNext).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('TipCard expanded reaction', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.mocked(api.tipsFeedback).mockResolvedValue({ ok: true })
+  })
+
+  it('counts one expanded when the pill opens, and not again on collapse and reopen', () => {
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={vi.fn()} />)
+    expect(api.tipsFeedback).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(1)
+    expect(api.tipsFeedback).toHaveBeenCalledWith('test-tip', 'expanded')
+    fireEvent.click(screen.getByRole('button', { name: /collapse/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts the next expand when the first request failed', async () => {
+    vi.mocked(api.tipsFeedback).mockRejectedValueOnce(new Error('offline'))
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    await new Promise((r) => setTimeout(r, 0))
+    fireEvent.click(screen.getByRole('button', { name: /collapse/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(2)
+    expect(api.tipsFeedback).toHaveBeenLastCalledWith('test-tip', 'expanded')
+  })
+
+  it('opens the card even when the request fails', async () => {
+    vi.mocked(api.tipsFeedback).mockRejectedValue(new Error('network'))
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(screen.getByTestId('tip-body')).toBeInTheDocument()
+    await new Promise((r) => setTimeout(r, 0))
   })
 })
 
@@ -719,10 +882,9 @@ describe('TipCard action button', () => {
   })
 
   it('retries the ack on the next click when the first request failed', async () => {
-    ;(api.tipsFeedback as ReturnType<typeof vi.fn>)
-      .mockResolvedValue({ ok: true })
-      .mockRejectedValueOnce(new Error('network'))
+    ;(api.tipsFeedback as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true })
     renderOpen(<TipCard tip={{ ...mockTip, doc: '', doc_link: 'skills.md' }} onDismiss={onDismiss} />)
+    ;(api.tipsFeedback as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('network'))
     const link = screen.getByRole('link', { name: /learn more/i })
     fireEvent.click(link)
     await waitFor(() => expect(api.tipsFeedback).toHaveBeenCalledTimes(1))
@@ -829,7 +991,7 @@ describe('curated tips in the dashboard language', () => {
     tipsNext.mockClear()
     tipsNext.mockResolvedValue({ tip: browser, glow: true })
     function ShownTip() {
-      const { tip, dismiss } = useTipTrigger(true, false)
+      const { tip, dismiss } = useTipTrigger(true, false, 'slot-a', false, TURN_ID)
       return tip ? <TipCard tip={tip} onDismiss={dismiss} /> : null
     }
     renderWithQuery(<ShownTip />)

@@ -88,9 +88,10 @@ def _clean_cron_env() -> dict[str, str]:
         # servers ``ctx.call_tool`` starts cannot find ``node`` or a tool in
         # ``~/.local/bin``. An absent PATH stays absent. Imported here,
         # as ``_publish_script_session_token`` does, so the facade serves no new name.
-        from kiro_crew.env import append_mcp_path_dirs, augmented_path
+        from kiro_crew.env import append_mcp_path_dirs, augmented_path, fit_child_path
 
-        env["PATH"] = append_mcp_path_dirs(augmented_path(env["PATH"]))
+        inherited = env["PATH"]
+        env["PATH"] = fit_child_path(append_mcp_path_dirs(augmented_path(inherited)), inherited)
     present = [k for k in CANONICAL_TEMP_KEYS if k in env]
     if present:
         temp_dir = _default_temp_dir()
@@ -266,6 +267,38 @@ def _child_internal_secret(
         if live:
             return live
     return _resolve_internal_secret(port)
+
+
+def _secret_file_dir() -> str | None:
+    """The folder a script run's secret file is created in; ``None`` (the temp dir) off Windows.
+
+    On Windows the owner-only access list does not stop a Low-integrity process of the
+    same account, such as a masked harness, which keeps the user's SID. So the file goes
+    in a private temp folder carrying the harness mask's hide label, which the file
+    inherits as it is created: a handle opened before a label is written keeps its
+    access. Script crons run at Medium or above and read it as before. A folder that
+    cannot be labelled is used unlabelled, as the file was before, with a warning.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return None
+    # Here, not at the top: the cron_script facade serves this module's globals as its own.
+    from kiro_crew import sandbox_windows_launcher as launcher
+
+    folder = tempfile.mkdtemp(prefix="kirocrew_secret_")
+    try:
+        advapi32, kernel32 = launcher._win()
+        handle, is_dir = launcher.open_entry(kernel32, folder)
+        try:
+            launcher.write_label(advapi32, handle, launcher.HIDE, is_dir)
+        finally:
+            launcher.close_entry(kernel32, handle)
+    except Exception:  # noqa: BLE001 -- an unlabelled folder keeps the run going
+        logger.warning(
+            "could not label the script cron's secret folder; the secret file is "
+            "readable below Medium integrity for this run",
+            exc_info=True,
+        )
+    return folder
 
 
 def _resolve_dial_port() -> int:

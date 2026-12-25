@@ -191,7 +191,7 @@ export function createFeatureDiscoveryEndpoints({ get, post, j, jfetch: fetch, j
     tipsNext: (explore = false) => get(explore ? '/api/tips/next?explore=1' : '/api/tips/next').then(jNullable) as Promise<{ tip: { id: string; feature: string; title: string; body: string; why: string; doc: string; doc_link?: string; cta_prompt: string; action?: { kind: 'route'; label: string; route: string } | null } | null; glow: boolean } | null>,
     tipsStatus: () => get('/api/tips/status').then(j) as Promise<{ enabled_config: boolean; opted_out: boolean; cadence_hours: number }>,
     // `pick` is how the Thinking row chose its tip; sent only when contextual tips are on.
-    tipsFeedback: (id: string, action: 'shown' | 'ack' | 'dismiss' | 'snooze' | 'helpful' | 'optout' | 'optin', pick?: 'context' | 'rotation') => post('/api/tips/feedback', pick ? { id, action, pick } : { id, action }).then(j),
+    tipsFeedback: (id: string, action: 'shown' | 'ack' | 'dismiss' | 'snooze' | 'helpful' | 'expanded' | 'optout' | 'optin', pick?: 'context' | 'rotation') => post('/api/tips/feedback', pick ? { id, action, pick } : { id, action }).then(j),
     /** Every curated tip, dismissed ones included, for the Settings list. Read-only. */
     tipsAll: () => get('/api/tips/all').then(j) as Promise<{ tips: { id: string; title: string; body: string; action?: { kind: 'route'; label: string; route: string } | null }[] }>,
     /** The exploratory tips the thinking row may show: the shipped bank minus

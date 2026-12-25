@@ -336,10 +336,11 @@ def test_shared_base_rules_tell_every_crew_agent_to_ask_only_when_needed(
 ):
     """Conductor, worker, Bot and conductor mode all start from the critical-rules block."""
     from kiro_crew import context as ctx_mod
+    from kiro_crew.context_assembly.output_contract import _ASK_AT_AGENT_RANK
 
     rule = "**Reroute first; ask only when you must.**"
     for variant in ctx_mod._CRITICAL_RULES_VARIANTS:
-        assert rule in variant
+        assert (rule in variant) != (_ASK_AT_AGENT_RANK in variant)
     monkeypatch.setattr(ctx_mod, "_INCLUDE_CREW_CONTEXT_CACHE", {})
     builder = ContextBuilder(
         memory=MemoryStore(workspace=tmp_path / "ws"),

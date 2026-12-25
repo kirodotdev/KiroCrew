@@ -7,9 +7,10 @@ import json
 import logging
 import secrets
 import threading
-import time
 from dataclasses import dataclass, replace
 from typing import Any
+
+from kiro_crew import platform_compat
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ _overflow_refusals = 0
 #: folded into the next emitted line. This matches the "a bound bounds every
 #: field it retains" invariant — the signal is as bounded as the state it reports.
 _OVERFLOW_LOG_WINDOW_SECONDS = 60.0
-#: monotonic time the last overflow warning was emitted; -inf so the first fires.
+#: deadline-clock time the last overflow warning was emitted; -inf so the first fires.
 _overflow_last_logged_at = float("-inf")
 #: Overflow refusals coalesced since the last emitted warning, reported in the next.
 _overflow_suppressed = 0
@@ -197,7 +198,7 @@ def mint_for_approved_call(
         digest = request_digest(_request_arguments(tool_args))
     except (TypeError, ValueError, OverflowError):
         return ""
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     grant = _Grant(
         session_key=session_key,
         tool_call_id=tool_call_id,
@@ -473,8 +474,8 @@ def claim(session_key: str, tool_call_id: str, tool_args: dict[str, Any]) -> str
         digest = request_digest(tool_args)
     except (TypeError, ValueError, OverflowError):
         return ""
-    now = time.monotonic()
     with _lock:
+        now = platform_compat.deadline_now()
         stale = _pending.get((session_key, tool_call_id))
         if stale is not None and stale.expires_at <= now:
             # Named apart from a no-match so an operator can tell an approval that
@@ -503,8 +504,8 @@ def consume(session_key: str, token: str, tool_args: dict[str, Any]) -> bool:
         digest = request_digest(tool_args)
     except (TypeError, ValueError, OverflowError):
         return False
-    now = time.monotonic()
     with _lock:
+        now = platform_compat.deadline_now()
         _prune(now)
         grant = _active.pop(token, None)
         return bool(

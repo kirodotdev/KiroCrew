@@ -620,6 +620,28 @@ describe('ActivityViewer — subagent card controls', () => {
     )
   })
 
+  it('unfolds a card whose agent works again, and folds it at the next end', () => {
+    vi.useFakeTimers()
+    try {
+      const panel = (status: SubagentActivity['status'], streaming = '') => (
+        <ActivityViewer {...baseProps} view="subagents" subagents={{ s1: mkAgent('s1', { status, streaming }) }} />
+      )
+      const { container, rerender } = renderPanel(panel('done'))
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false')
+
+      // A running card has no control to unfold it.
+      rerender(panel('running', 'second run'))
+      expect(screen.getByTestId('subagent-output-body')).toHaveTextContent('second run')
+
+      rerender(panel('done'))
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'true')
+      act(() => { vi.advanceTimersByTime(2000) })
+      expect(cardHeader(container)).toHaveAttribute('aria-expanded', 'false')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('cancels a running agent without selecting the card', () => {
     renderPanel(
       <ActivityViewer
@@ -1419,7 +1441,7 @@ describe('ActivityViewer — subagent tool-call timeline', () => {
     const items = within(list).getAllByRole('listitem')
     expect(items).toHaveLength(2)
     expect(items[0]).toHaveTextContent('Reading src/a.ts')
-    expect(items[1].textContent?.trim()).toBe('npm test')
+    expect(items[1].textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
     expect(items[1]).toHaveAttribute('aria-current', 'step')
   })
 
@@ -1435,9 +1457,9 @@ describe('ActivityViewer — subagent tool-call timeline', () => {
       />,
     )
     const items = within(screen.getByTestId('subagent-tool-calls')).getAllByRole('listitem')
-    expect(items[0].textContent?.trim()).toBe('git status')
+    expect(items[0].textContent?.trim()).toBe(i18nT('utils.toolCallTitle.git', { sub: 'status' }))
     expect(items[0]).toHaveAttribute('title', 'git status')
-    expect(items[1].textContent?.trim()).toBe('npm test')
+    expect(items[1].textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
     expect(items[1]).toHaveAttribute('aria-current', 'step')
   })
 
@@ -1455,7 +1477,7 @@ describe('ActivityViewer — subagent tool-call timeline', () => {
     // A finished card starts collapsed; open it.
     fireEvent.click(screen.getByRole('button', { expanded: false }))
     const items = within(screen.getByTestId('subagent-tool-calls')).getAllByRole('listitem')
-    expect(items[0].textContent?.trim()).toBe('npm test')
+    expect(items[0].textContent?.trim()).toBe(i18nT('utils.toolCallTitle.run_tests'))
     expect(items[0]).not.toHaveAttribute('aria-current')
   })
 

@@ -1,4 +1,4 @@
-"""Per-test resets of process-global ``kiro_crew.decisions`` state.
+"""Per-test resets of process-global ``kiro_crew.decisions`` and decision metrics state.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -68,3 +68,39 @@ def _fresh_spawn_guard_locks(_floor_monkeypatch):
     from kiro_crew import subagent_backend_guards
 
     _floor_monkeypatch.setattr(subagent_backend_guards, "_say_locks", weakref.WeakKeyDictionary())
+
+
+@per_test_guard
+def _reset_built_metrics_recorder():
+    """End each test with no metrics recorder built.
+
+    ``metrics.provider._recorder`` and its ``_built_consent`` stamp outlive the test
+    that built them, and the decision metrics read both without building: a later
+    test that turns recording on would otherwise get this test's no-op recorder,
+    and its decision points would be dropped. Reset at teardown, and only when a
+    recorder was built, so a test that never reached telemetry pays one lookup.
+    """
+    yield
+    provider = sys.modules.get("kiro_crew.metrics.provider")
+    if provider is not None and getattr(provider, "_recorder", None) is not None:
+        provider.reset_for_testing()
+
+
+@per_test_guard
+def _reset_decision_burst_windows():
+    """Start each test with no one-second decision burst window carried over.
+
+    ``decision_calls._burst_windows`` holds the current second and its call count
+    per provider kind, so a test that decides within the same second as the last
+    one would otherwise start from that test's count. Looked up, not imported, so a
+    test that never decides does not load the decision modules.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.metrics.decision_calls")
+        if module is not None:
+            module.reset_burst_windows()
+
+    clear()
+    yield
+    clear()

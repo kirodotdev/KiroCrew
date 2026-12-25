@@ -12,6 +12,25 @@ class DecidedBy(BaseModel):
     kind: str | None = None
 
 
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    decision: Literal["allow", "deny"]
+
+
+class ApprovalOption(BaseModel):
+    id: str | None
+    kind: str | None
+    """
+    allow_once, allow_always, reject_once or reject_always. Open set.
+    """
+    label: str | None
+    """
+    The engine's text for the option, redacted. Null when it gave none, or for its size.
+    """
+
+
 class Bot(BaseModel):
     """
     Roster and status, these fields only. It is the cut-down view apps get of the Owner tier's BotRosterRow (GET /v1/crew/owner/bots): only id, name, description, avatar, status and has_goal, and only the grant's Bot range. Private chat (including the last line), briefing, rules, conversations and private memory are never here, and no Public operation returns them.
@@ -178,6 +197,14 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    chat_create: bool | None = None
+    """
+    Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
+    """
+    chat_edit: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
@@ -187,6 +214,10 @@ class Features(BaseModel):
     instance_events: bool | None = None
     mcp_tools: bool | None = None
     mid_turn_question: bool | None = None
+    tool_call_details: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
+    """
     webhooks: bool | None = None
 
 
@@ -195,6 +226,9 @@ class Limits(BaseModel):
     max_input_bytes: int | None = None
     max_queued_turns: int | None = None
     rate_limit_per_minute: int | None = None
+    """
+    Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
+    """
 
 
 class ChatInstance(BaseModel):
@@ -209,6 +243,59 @@ class ChatInstance(BaseModel):
     state: str
     """
     An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet.
+    """
+
+
+class ChatMessage(BaseModel):
+    """
+    What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
+    """
+
+    chat: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat the message was sent to.
+    """
+    id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
+    """
+    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+    """
+    object: Literal["chat.message"]
+    response_id: str | None
+    """
+    The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known.
+    """
+    status: Annotated[str, Field(examples=["started", "steered", "queued", "no_turn", "accepted"])]
+    """
+    An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later.
+    """
+
+
+class ChatMessageRequest(BaseModel):
+    """
+    The message to send. Amendment, 2026-12-23, proposed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    text: Annotated[str, Field(min_length=1)]
+    """
+    The message, as typed in the dashboard. Not only white space.
+    """
+
+
+class ChatSummaryCrew(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included.
+    """
+
+    deferred: bool
+    """
+    True while a running turn still uses the language model it started with; `llm` starts with the next turn.
+    """
+    llm: str
+    """
+    The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default.
     """
 
 
@@ -231,6 +318,24 @@ class Crew(BaseModel):
     Known values: idle, running, needs_approval. Open set: a later server may send others.
     """
     title: str | None = None
+    workdir: str | None = None
+    """
+    The turn's working directory as stored, present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+    """
+
+
+class ConversationWorkspace(BaseModel):
+    """
+    The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    workdir: Annotated[str, Field(max_length=1024)]
+    """
+    An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
+    """
 
 
 class CreateArtifactRequest(BaseModel):
@@ -246,6 +351,24 @@ class CreateArtifactRequest(BaseModel):
     """
     name: str
     tags: Annotated[list[str] | None, Field(max_length=16)] = None
+
+
+class CreateBotRequest(BaseModel):
+    """
+    Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[str, Field(max_length=80)]
+    """
+    The new Bot's name, held to the dashboard's Bot name rules.
+    """
+    template: str
+    """
+    The name of one of the App's own agents, as its agent file declares it.
+    """
 
 
 class CreateCommentRequest(BaseModel):
@@ -283,6 +406,14 @@ class CreateEntryGrantRequest(BaseModel):
     """
 
 
+class CreateFileRequest(BaseModel):
+    file: bytes
+    """
+    One file, at most 20 MB.
+    """
+    purpose: Literal["user_data"]
+
+
 class CreateNotificationRequest(BaseModel):
     """
     Dashboard bell only; the panel always labels it "from <app name>" and the app cannot change that label. Channels such as Slack need the owner.
@@ -312,16 +443,22 @@ class Format(BaseModel):
 
 class Format1(BaseModel):
     """
-    The crew validates the last reply against this schema; when it does not conform the whole turn is failed with error.code structured_output_invalid.
+    Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid: the turn's session is given one tool, submit_result, whose input schema is `schema`, and the agent hands its result in it. Arguments that do not match are answered as the tool's error, so the agent can call again in the same turn. The answer's output_text is the last matching arguments, as JSON. A turn that ends without a result is asked once more; with still none it is incomplete with reason output_schema_mismatch and no output. A schema outside the subset the gateway checks is 400 invalid_request.
     """
 
     description: str | None = None
+    """
+    What the result is; the agent reads it with the tool.
+    """
     name: Annotated[str, Field(max_length=64, pattern="^[A-Za-z0-9_-]+$")]
     schema_: Annotated[dict[str, Any], Field(alias="schema")]
     """
-    JSON Schema; at most 100 properties and 5 levels.
+    JSON Schema; at most 100 properties and 5 levels. Amendment, 2026-12-18, proposed: the root is an object schema, and every subschema uses only type, required, properties, additionalProperties, items, enum, const, pattern (at most 508 characters, each `$` counted as two, each `.` as seven, each `\\s` as 17, each `\\S` as 18, each `\\B` as six, each `(?<name>` as one more, and each `[`, `&`, `|`, `~` and `-` that is not a range operator inside a character class as two; read as ECMAScript without the `u` flag, so `\\d` and `\\w` match ASCII, `\\s` the ECMAScript whitespace set, `$` only the end and `.` no line terminator; a pattern outside this subset is refused with 400: literal characters up to U+FFFF, `^ $ . |`, groups `( (?: (?= (?! (?<= (?<!` and `(?<name>` with an ASCII name, the quantifiers `* + ?`, `{n}`, `{n,}` and `{n,m}`, each maybe lazy, after something other than a lookaround, the escapes `\\d \\D \\w \\W \\s \\S \\b \\B \\t \\n \\r \\f \\v`, `\\xHH`, `\\uHHHH` other than a surrogate, `\\0` before no digit and a backslash before ASCII punctuation, and character classes of those characters and escapes other than `\\S` and `\\B`, and not `[]` or `[^]`; back-references, inline flags and a `{` that starts no quantifier are refused), minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems and uniqueItems, beside annotations such as title, description, default and format. When a subschema lists properties, a property it does not list is accepted unless additionalProperties is false or a subschema that refuses it. Every `type` names a JSON Schema type and a `type` list is not empty, length and item limits are non-negative integers, and no value in the schema nests deeper than 32 levels. The schema and the description take at most 64 KiB together as JSON (a proposed limit).
     """
     strict: bool | None = True
+    """
+    Amendment, 2026-12-18, proposed: accepted and changes nothing; the result is always checked against the schema.
+    """
     type: Literal["json_schema"]
 
 
@@ -331,6 +468,20 @@ class Text(BaseModel):
     """
 
     format: Format | Format1 | None = None
+
+
+class CreateWorkflowRunRequest(BaseModel):
+    """
+    Only saved workflows the user marked "allow third parties"; source and intent are not accepted. Anything else gets 404.
+    """
+
+    args: dict[str, Any] | None = None
+    budget_total: int | None = None
+    """
+    Not served yet: a request that sends it is 400 invalid_request.
+    """
+    input: str | None = None
+    workflow: str
 
 
 class Deleted(BaseModel):
@@ -417,6 +568,10 @@ class GrantBots(BaseModel):
     The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bots lists the app only Bots from it.
     """
 
+    app_created_ids: list[str] | None = None
+    """
+    With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed).
+    """
     ids: list[str] | None = None
     """
     With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only).
@@ -477,13 +632,25 @@ class GrantRequestDecision(BaseModel):
     """
     Only with approve: the memory setting of a grant that is given bots:chat. Left out: read. Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).
     """
+    memory_global: bool | None = None
+    """
+    Only with approve: turn on the grant's Global memory switch, which POST /v1/crew/memory/recall needs with memory:read. Left out: false, because the switch is never on by default. true needs the same decision to give the entitlement memory.global and the scope memory:read, else 400 invalid_request; a value that is not a boolean is 400 invalid_request (amendment, 2026-12-16, proposed).
+    """
     scopes: list[str] | None = None
     """
     Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03).
     """
+    workspace_roots: list[str] | None = None
+    """
+    Only with approve: the work folders to give, a subset of requested_workspace_roots with no repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never given by default. Each must be an existing directory now (400 mount_not_found) reached through no symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder that holds the installed Apps' own work folders, <workspace root>/apps (403 mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working directory only while the same directory is at that path: one moved, replaced or turned into a link gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed).
+    """
 
 
 class Bots(BaseModel):
+    app_created_ids: list[str] | None = None
+    """
+    With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed).
+    """
     ids: list[str] | None = None
     mode: str | None = None
     """
@@ -583,23 +750,27 @@ class ListEnvelope(BaseModel):
     object: Literal["list"]
 
 
-class McpApprovalRequestItem(BaseModel):
+class McpApprovalRequestItemCrew(BaseModel):
     """
-    The id is the instance-wide approval id.
+    Amendment, 2026-12-23, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/stream. No other route gives them.
     """
 
-    approval_url: AnyUrl | None = None
+    options: list[ApprovalOption] | None = None
     """
-    Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer.
+    Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty.
     """
-    arguments: str | None = None
+    options_truncated: bool | None = None
     """
-    Summary.
+    Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request.
     """
-    id: Annotated[str, Field(pattern="^apr_")]
-    name: str
-    server_label: str
-    type: Literal["mcp_approval_request"]
+    tool_call_id: str | None = None
+    """
+    The `crew.tool_call_id` of the call that waits on this approval. Null when the engine named none, and when another call of the turn was already seen whose id redacts to the same text, as it could not say which call it is for. Null too past the first 512 calls of the turn, for an id over 1,024 bytes, and for a long one when the turn has no room for it.
+    """
+    tool_call_id_truncated: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request.
+    """
 
 
 class McpApprovalResponseInput(BaseModel):
@@ -612,26 +783,6 @@ class McpApprovalResponseInput(BaseModel):
     type: Literal["mcp_approval_response"]
 
 
-class McpCallItem(BaseModel):
-    """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool".
-    """
-
-    arguments: str | None = None
-    """
-    Summary.
-    """
-    error: str | None = None
-    id: str
-    name: str
-    output: str | None = None
-    """
-    Summary.
-    """
-    server_label: str
-    type: Literal["mcp_call"]
-
-
 class McpTool(BaseModel):
     """
     Must be a subset of the consented manifest: name, server_url, parameter schema and approval setting all match, and always cannot become never.
@@ -642,6 +793,17 @@ class McpTool(BaseModel):
     server_label: str
     server_url: AnyUrl
     type: Literal["mcp"]
+
+
+class MessageItemCrew(BaseModel):
+    """
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+    """
+
+    ts: str | None = None
+    """
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
+    """
 
 
 MetadataAdditionalProperty = TypeAliasType(
@@ -716,6 +878,14 @@ class BackgroundRequest(BaseModel):
     """
     The rule's family, which names what it protects.
     """
+    deny_override_irreversible: str | None = None
+    """
+    Set when the refused command cannot be undone. The high-risk row's reason.
+    """
+    deny_override_once_only: str | None = None
+    """
+    Set when an allow covers this one call only.
+    """
     deny_override_reason: str | None = None
     """
     The rule's reason.
@@ -723,6 +893,10 @@ class BackgroundRequest(BaseModel):
     deny_override_rule: str | None = None
     """
     Set on a deny-rule override card, which only the dashboard can allow. The deny rule the call hit.
+    """
+    deny_override_session_only: str | None = None
+    """
+    Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow.
     """
     id: str
     """
@@ -736,6 +910,10 @@ class BackgroundRequest(BaseModel):
     run_task_id: str | None = None
     """
     The task run a task gate belongs to.
+    """
+    session_allow: str | None = None
+    """
+    Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after "limit:". Opens with 1 when none is a cloud service.
     """
     soft_confirm: str | None = None
     """
@@ -775,11 +953,98 @@ class DecidedBy2(BaseModel):
     """
 
 
+class OwnerApprovalCrew(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart.
+    """
+
+    chat: str | None
+    """
+    The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since.
+    """
+    options: list[ApprovalOption] | None
+    """
+    Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty.
+    """
+    options_truncated: bool | None
+    """
+    Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request.
+    """
+    tool_call_id: str | None
+    """
+    The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when another call of the turn was already seen whose id redacts to the same text. Null too past the first 512 calls of the turn, and for an id over 1,024 bytes.
+    """
+    tool_call_id_truncated: bool | None
+    """
+    Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request.
+    """
+
+
 class OwnerApprovalDecision(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     decision: Literal["allow", "deny"]
+
+
+class Comment1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    anchor: dict[str, Any] | None = None
+    """
+    The text the comment is attached to, when it has one.
+    """
+    author: str | None = None
+    body: str
+    from_app: bool
+    """
+    True for a comment an app wrote through the Crew API.
+    """
+    id: str
+    parent_id: str | None = None
+    status: str
+    thread_id: str | None = None
+
+
+class OwnerArtifactComments(BaseModel):
+    """
+    An artifact's comments as the dashboard reads them (GET /api/artifacts/{slug}/comments).
+    """
+
+    comments: list[Comment1]
+    remote_sync_error: str | None
+    """
+    Why the provider's comments could not be fetched, or null.
+    """
+
+
+class Artifact1(BaseModel):
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    kind: str
+    name: str | None = None
+    session_title: str | None = None
+    """
+    The title of the chat that made it, when that chat still has one.
+    """
+    slug: str
+
+
+class OwnerArtifactList(BaseModel):
+    """
+    The artifact library as the dashboard reads it (GET /api/artifacts).
+    """
+
+    artifacts: list[Artifact1]
+    """
+    One record per artifact, with the fields the store keeps for it.
+    """
+    output_cap: int
+    """
+    How many widgets saved from chats the library keeps before the oldest unpinned ones are deleted.
+    """
 
 
 class OwnerArtifactVersions(BaseModel):
@@ -789,6 +1054,332 @@ class OwnerArtifactVersions(BaseModel):
 
     slug: str
     versions: list[int]
+
+
+class OwnerBotAvatarStaged(BaseModel):
+    ok: bool
+    staged: bool
+    token: str | None = None
+
+
+class OwnerBotAvatarUpload(BaseModel):
+    file: bytes
+
+
+class OwnerBotConfig(BaseModel):
+    """
+    One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown masked.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    acp_backend: str | None = None
+    """
+    The harness the Bot's chats start on; empty follows the default. Not in the roster row.
+    """
+    approval_mode: str | None = None
+    autocompact_pct: float | None = None
+    description: str | None = None
+    display_name: str | None = None
+    kiro_agent: str | None = None
+    max_workers: int | None = None
+    memory_store: str | None = None
+    model: str | None = None
+    name: str
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    """
+    Not in the roster row.
+    """
+    slug: str
+    source: str | None = None
+    """
+    The Bot's stored source, the value PATCH writes, not the roster row's display category.
+    """
+    starters: list[str] | None = None
+    """
+    The prompts the Bot's empty chat offers. Left out when starters_masked is true.
+    """
+    starters_masked: bool | None = None
+    """
+    Present and true when a stored starter is masked, so starters is left out and PATCH refuses a starters list (409 starters_masked).
+    """
+    worker_conducts: bool | None = None
+    worker_model: str | None = None
+    worker_reasoning_effort: str | None = None
+    workspace: str | None = None
+
+
+class StartersLeftOutItem(BaseModel):
+    characters: list[str] | None = None
+    """
+    Present when reason is dropped_characters; each character taken out, once, as U+XXXX.
+    """
+    place: int
+    """
+    The value's 1-based place in the list sent.
+    """
+    reason: str
+    """
+    Known values: not_text, empty, too_long, credential, repeated, over_limit, dropped_characters. Open set: a later server may send others.
+    """
+
+
+class OwnerBotConfigSaved(BaseModel):
+    """
+    The answer of PUT /api/agents/{name}.
+    """
+
+    memory_store: str | None = None
+    name: str
+    ok: bool
+    starters: list[str] | None = None
+    """
+    The starters saved, when the body carried a starters list.
+    """
+    starters_left_out: list[StartersLeftOutItem] | None = None
+    """
+    Each starter value left out or cut, when the body carried a starters list.
+    """
+    warnings: list[str] | None = None
+
+
+class OwnerBotConfigUpdate(BaseModel):
+    """
+    The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is 400 invalid_request.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    acp_backend: str | None = None
+    approval_mode: Literal["normal", "trust_reads", "trust"] | None = None
+    autocompact_pct: float | None = None
+    avatar: dict[str, Any] | None = None
+    """
+    The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {"kind": "image", "promote": true, "token": <the upload's token>}.
+    """
+    dashboard_card_send: bool | None = None
+    description: str | None = None
+    display_name: str | None = None
+    expected_approval_mode: str | None = None
+    """
+    The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside approval_mode.
+    """
+    expected_kiro_agent: str | None = None
+    """
+    The template the caller last read; 409 stale_binding when it changed since. Only with kiro_agent as the one other field.
+    """
+    kiro_agent: str | None = None
+    max_workers: int | None = None
+    model: str | None = None
+    """
+    A model id; an empty string follows the default, and null is 400 invalid_request.
+    """
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    show_sessions_in_list: bool | None = None
+    source: str | None = None
+    star_order: int | None = None
+    starred: bool | None = None
+    starters: list[str] | None = None
+    triggers: str | None = None
+    worker_conducts: bool | None = None
+    worker_model: str | None = None
+    worker_reasoning_effort: str | None = None
+    workspace: str | None = None
+    """
+    A workspace name; a blank one is 400 invalid_request.
+    """
+
+
+class OwnerBotGoals(BaseModel):
+    """
+    A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
+    """
+
+    dropped_characters: list[str] | None = None
+    goal_id: str | None = None
+    goals: list[dict[str, Any]]
+    key_results: list[dict[str, Any]]
+    limits: dict[str, Any]
+    member: str
+    ok: bool | None = None
+    removed_goal: dict[str, Any] | None
+    removed_key_result: dict[str, Any] | None
+    reports: list[dict[str, Any]]
+    schedules: dict[str, Any]
+    slug: str
+    spend: dict[str, Any] | None = None
+
+
+class OwnerBotRegister(BaseModel):
+    """
+    The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    approval_mode: str | None = None
+    description: str | None = None
+    display_name: str | None = None
+    kiro_agent: str | None = None
+    """
+    The agent the Bot boots from. Required when the Bot is created.
+    """
+    model: str | None = None
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    source: str | None = None
+    triggers: str | None = None
+    workspace: str | None = None
+
+
+class OwnerBotRegistered(BaseModel):
+    created: bool
+    """
+    true when this call made the Bot.
+    """
+    member_id: str | None = None
+    """
+    The new Bot's immutable identity. Only on a create.
+    """
+    name: str
+    """
+    The Bot's config name.
+    """
+    slug: str
+    """
+    The Bot's slug, the path value of its other Owner routes.
+    """
+    warnings: list[str] | None = None
+    """
+    The create's warnings, as POST /api/agents answers them. Only on a create, when there are any.
+    """
+
+
+class OwnerBotRemoved(BaseModel):
+    ok: bool
+
+
+class Plan(BaseModel):
+    apply: list[dict[str, Any]]
+    undo: list[dict[str, Any]] | None = None
+
+
+class OwnerCard(BaseModel):
+    """
+    One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    changes: list[dict[str, Any]] | None = None
+    error: dict[str, Any] | None = None
+    gateway_restart_required: bool | None = None
+    """
+    The applied change adds an MCP server this gateway serves only after a restart.
+    """
+    id: str
+    kind: str
+    """
+    What the card changes, such as crewmate.goal or crewmate.capabilities.
+    """
+    params: dict[str, Any] | None = None
+    plan: Plan
+    progress: dict[str, Any] | None = None
+    reason: str | None = None
+    result: dict[str, Any] | None = None
+    resume: dict[str, Any] | None = None
+    """
+    Where a run that stopped part way goes on.
+    """
+    revision: int
+    risk: str | None = None
+    """
+    normal, tighten, widen (the Bot may do more without asking) or code_exec.
+    """
+    slot_key: str | None = None
+    status: str
+    """
+    Known values: pending, applying, applied, partial, failed, cancelled, expired, undone. Open set: a later server may send others.
+    """
+    step_running: bool | None = None
+    title: str | None = None
+    undo_resume: dict[str, Any] | None = None
+    """
+    Where an undo that stopped part way goes on.
+    """
+    widen: bool | None = None
+
+
+class OwnerCardDecision(BaseModel):
+    """
+    The owner's answer to one change card.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    decision: Literal["apply", "undo", "dismiss"]
+    revision: Annotated[int | None, Field(ge=0)] = None
+    """
+    The card revision the owner saw; the card's own revision when left out or null.
+    """
+
+
+class OwnerCardList(BaseModel):
+    """
+    The change cards as GET /api/cards/pending returns them.
+    """
+
+    cards: list[OwnerCard]
+
+
+class OwnerGoalMember(BaseModel):
+    """
+    The Bot's exact name, as an undo of the Goals tab sends it.
+    """
+
+    member: str
+
+
+class OwnerGoalWrite(BaseModel):
+    """
+    One goal's new text (PUT /api/members/{slug}/goals/long-term).
+    """
+
+    expected: str | None = None
+    goal_id: str | None = None
+    heartbeat_offer: Literal["accepted", "declined"] | None = None
+    long_term: str
+    member: str
+
+
+class ExpectedItem(BaseModel):
+    target: str | None = None
+    text: str | None = None
+
+
+class Item(BaseModel):
+    current: str | None = None
+    goal_ids: list[str] | None = None
+    id: str | None = None
+    target: str
+    text: str
+
+
+class OwnerKeyResultsWrite(BaseModel):
+    """
+    The whole set of key results (PUT /api/members/{slug}/goals/key-results).
+    """
+
+    expected: list[ExpectedItem] | None = None
+    items: list[Item]
+    member: str
 
 
 class SummaryItem(BaseModel):
@@ -810,6 +1401,36 @@ class ReasoningItem(BaseModel):
     type: Literal["reasoning"]
 
 
+class RecallRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    limit: Annotated[int | None, Field(ge=1, le=10)] = 5
+    query: Annotated[str, Field(max_length=2000)]
+    """
+    Search query.
+    """
+
+
+class Result1(BaseModel):
+    score: float
+    """
+    The recall's own score; higher is a better match, 0 when the recall gives none (amendment, 2026-12-16, proposed).
+    """
+    source: str
+    """
+    The kind of memory: fact or episode. It never names where the memory came from (amendment, 2026-12-16, proposed).
+    """
+    text: str
+    """
+    The memory's text, passed through the gateway's memory redaction. A row whose text at any JSON decoding layer holds something the redactor removes comes back as `[REDACTED: withheld memory]`, as does a row whose JSON escapes cannot reach a fixed point within 64 decoding passes. A memory that the recall shortened to fit comes back as `[REDACTED: truncated memory]`, because a cut text cannot be checked for credentials (amendment, 2026-12-16, proposed).
+    """
+
+
+class RecallResult(BaseModel):
+    results: list[Result1]
+
+
 class Conversation1(BaseModel):
     id: Annotated[str | None, Field(pattern="^conv_")] = None
 
@@ -820,6 +1441,18 @@ class Crew2(BaseModel):
     """
 
     ignored_parameters: list[str] | None = None
+    message_ids: list[str] | None = None
+    """
+    Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. The ids POST /v1/crew/chats/{chat_id}/messages answered for the messages this turn took, all of them, in order; empty when it took none. No other route gives it.
+    """
+    omitted_tool_items: Annotated[int | None, Field(ge=0)] = None
+    """
+    How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count.
+    """
+    stop_reason: str | None = None
+    """
+    Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. Why the engine ended the turn, in its own word: end_turn, max_tokens, max_turn_requests, refusal or cancelled (open set). Null while the turn runs, and when the engine gave no reason, as when the gateway ended the turn itself.
+    """
 
 
 class Error2(BaseModel):
@@ -830,8 +1463,38 @@ class Error2(BaseModel):
 class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
-    Open enum. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified. Open set: a later server may send others.
+    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
     """
+
+
+class ScheduleRun(BaseModel):
+    response: Annotated[str, Field(pattern="^resp_")]
+    schedule: str
+
+
+class ToolCallDiff(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: one edit of a tool call, redacted. Both texts are null when the edits of the call are over 262,144 bytes together and this one did not fit, or when the edits are too large to redact together, by the limits of `McpCallItemCrew.input`. `path` is null then too when it cannot be shown to be safe, or is over 4,096 characters. `diffs_truncated` of the call is true whenever any of this is left out.
+    """
+
+    new_text: str | None
+    old_text: str | None
+    """
+    Null beside a `new_text` for a file the edit makes.
+    """
+    path: str | None
+
+
+class ToolCallLocation(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: one file a tool call works on, its path redacted.
+    """
+
+    line: Annotated[int | None, Field(ge=0)]
+    """
+    The line as the engine counts it.
+    """
+    path: str
 
 
 class UpdateArtifactRequest(BaseModel):
@@ -841,8 +1504,30 @@ class UpdateArtifactRequest(BaseModel):
 
     content: str | None = None
     description: str | None = None
+    expected_token: str | None = None
+    """
+    The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now.
+    """
     name: str | None = None
     tags: list[str] | None = None
+
+
+class UpdateChatRequest(BaseModel):
+    """
+    Amendment, 2026-12-23, proposed: exactly one field, the one thing to change.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    llm: str | None = None
+    """
+    The language model, an id the chat's agent engine knows. An empty string follows the default.
+    """
+    title: str | None = None
+    """
+    The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut.
+    """
 
 
 class UpdateConversationRequest(BaseModel):
@@ -877,9 +1562,47 @@ class Quota2(BaseModel):
     max_turn_tool_calls: int | None = None
 
 
+class UpdateScheduleSpec1(BaseModel):
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    cron: str | None = None
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int, Field(ge=60)]
+    timezone: str | None = None
+    """
+    IANA time zone. Keeps the schedule's own when omitted.
+    """
+
+
+class UpdateScheduleSpec2(BaseModel):
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    cron: str
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Keeps the schedule's own when omitted.
+    """
+
+
 class Usage(BaseModel):
     """
-    Filled when token counts are known; otherwise the whole field is null, never 0.
+    Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript).
     """
 
     credits: float | None = None
@@ -898,6 +1621,42 @@ class WakeLimits(BaseModel):
 
     per_bot_per_hour: Annotated[int | None, Field(ge=0)] = 20
     per_grant_per_hour: Annotated[int | None, Field(ge=0)] = 120
+
+
+class WorkflowRun(BaseModel):
+    created_at: int
+    """
+    Unix seconds.
+    """
+    error: str | None = None
+    finished_at: int | None = None
+    id: Annotated[str, Field(pattern="^wfr_")]
+    object: Literal["workflow.run"]
+    result: Any | None = None
+    """
+    The workflow's return value; its shape is defined by the workflow.
+    """
+    status: str
+    """
+    Known values: queued, running, finished, failed, cancelled. Open set: a later server may send others.
+    """
+    usage: Usage | None = None
+    workflow: str | None = None
+    """
+    Slug of a saved workflow.
+    """
+
+
+class WorkflowRunList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[WorkflowRun]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
 
 
 class Approval(BaseModel):
@@ -957,6 +1716,10 @@ class Artifact(BaseModel):
     content: str | None = None
     """
     Returned only when reading a single artifact.
+    """
+    content_token: str | None = None
+    """
+    Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token.
     """
     created_at: int
     """
@@ -1090,9 +1853,10 @@ class ChatSummary(BaseModel):
     """
     The live slot's creation time, including for a hydrated legacy chat; null when that time is unavailable or invalid.
     """
+    crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it.
     """
     instance: str
     """
@@ -1185,6 +1949,7 @@ class ConversationList(BaseModel):
 
 
 class CreateConversationRequest(BaseModel):
+    crew: ConversationWorkspace | None = None
     items: Annotated[list[Any] | None, Field(max_length=0)] = None
     """
     Initial items are not accepted (they would put a conversation that never happened into history).
@@ -1205,6 +1970,7 @@ class Error1(BaseModel):
                 "token_revoked",
                 "stale_session_reauth",
                 "third_party_disabled",
+                "app_disabled",
                 "entitlement_required",
                 "insufficient_scope",
                 "owner_only",
@@ -1217,15 +1983,18 @@ class Error1(BaseModel):
                 "method_not_supported",
                 "response_in_progress",
                 "chat_busy",
+                "chat_read_only",
                 "approval_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
                 "payload_too_large",
+                "unsupported_media_type",
                 "capability_unavailable",
                 "entitlement_not_requested",
                 "entitlement_not_held",
                 "idempotency_key_reused",
                 "idempotency_key_in_use",
+                "name_taken",
                 "idempotency_result_gone",
                 "rate_limited",
                 "concurrency_limit",
@@ -1334,7 +2103,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 
@@ -1343,6 +2112,23 @@ class EventPage(BaseModel):
     has_more: bool
     latest_seq: int
     oldest_seq: int | None = None
+
+
+class File(BaseModel):
+    bytes: int
+    created_at: int
+    """
+    Unix seconds.
+    """
+    expires_at: int
+    """
+    Unix seconds.
+    """
+    filename: str
+    id: Annotated[str, Field(pattern="^file_")]
+    mime_type: str | None = None
+    object: Literal["file"]
+    purpose: Literal["user_data"]
 
 
 class Pause(BaseModel):
@@ -1407,9 +2193,17 @@ class GrantRequest(BaseModel):
     """
     Only when approved; the memory setting given with bots:chat, null when that scope was not given (amendment, accepted by a maintainer on 2026-12-03) Known values: read, read_write, none. Open set: a later server may send others.
     """
+    granted_memory_global: bool | None = None
+    """
+    Only when approved; whether the owner turned on the Global memory switch (amendment, 2026-12-16, proposed).
+    """
     granted_scopes: list[str] | None = None
     """
     Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
+    """
+    granted_workspace_roots: list[str] | None = None
+    """
+    Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed).
     """
     id: Annotated[str, Field(pattern="^greq_")]
     namespace: Literal["default"]
@@ -1427,16 +2221,20 @@ class GrantRequest(BaseModel):
     """
     requested_entitlements: list[str] | None = None
     """
-    The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and memory.global and quota.elevated are refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07).
+    The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and quota.elevated is refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07). memory.global may be asked; it unlocks no scope by itself and lets the owner turn on the grant's memory_global (proposed amendment, 2026-12-16).
     """
     requested_scopes: list[str]
+    requested_workspace_roots: list[str] | None = None
+    """
+    The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed).
+    """
     sample_titles: Annotated[list[str] | None, Field(max_length=3)] = None
     """
     Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed).
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18).
     """
     status: str
     """
@@ -1498,6 +2296,81 @@ class KeyResult(BaseModel):
     updated_at: int | None = None
 
 
+class McpApprovalRequestItem(BaseModel):
+    """
+    The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet.
+    """
+
+    approval_url: AnyUrl | None = None
+    """
+    Address of the approval page (a proposal). The app hands it to the user, who signs in in a small window under the Kiro Crew host name and answers there. The app itself cannot answer.
+    """
+    arguments: str | None = None
+    """
+    Summary.
+    """
+    crew: McpApprovalRequestItemCrew | None = None
+    id: Annotated[str, Field(pattern="^apr_")]
+    name: str
+    server_label: str
+    type: Literal["mcp_approval_request"]
+
+
+class McpCallItemCrew(BaseModel):
+    """
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/items and, `ts` left out, in GET /v1/crew/chats/{chat_id}/stream. No other route gives them. Amendment, 2026-12-23, proposed: `kind` to `output_bytes` are what the engine said of the call, under the names and values the Agent Client Protocol gives them. The chat's items give only `kind` and `status`: a saved chat keeps no more, so there `input` to `output_bytes` are always null, and only the stream of the running turn gives them. In the stream `input_truncated`, `diffs_truncated` and `locations_truncated` tell why a field is null: true when the engine gave more than is shown, false when nothing is left out, so a null beside it was never given, and all three null when the gateway holds no details of the call. A field the engine did not give is null, and so are `kind` and `status` for a call saved before they were kept: nothing is guessed from a text. Every text of them is redacted in full, whatever the owner's redaction setting. In the stream an item shows what was known when it was added, and again when it was done; of what the engine says of a call after its result, only the `kind` and the `status` are given, in the items.
+    """
+
+    diffs: list[ToolCallDiff] | None = None
+    """
+    Only in the stream. The edits the call made or proposes, redacted together. At most 1,024 of them. One that does not fit keeps its path, without its texts, and so do all when the texts do not fit the bound of the turn that `input` names. Null when the engine gave none, or when the paths do not fit that bound either.
+    """
+    diffs_truncated: bool | None = None
+    """
+    Only in the stream. Whether an edit, a path or a text the engine gave is left out of `diffs`. False when it gave no edit. Null when the gateway holds no details of the call.
+    """
+    input: dict[str, Any] | None = None
+    """
+    Only in the stream; null in the chat's items, where the item's `arguments` still gives the input as text. The call's input object, redacted value by value and key by key. A part the redactor could not settle, or that is part of a private key written over several values, is left out, with "[REDACTED: redaction unavailable]" in its place. Null with `input_truncated` true when the input is too large to keep, over 1,000,000 bytes of JSON, 10,000 keys and values or 32 levels, or cannot be shown redacted. In the stream also when it does not fit beside the long fields the turn's calls already have, with the options of its approvals, in 8,388,608 bytes. Each long field is weighed on its own, the smallest of a call first.
+    """
+    input_truncated: bool | None = None
+    """
+    Only in the stream. Whether the engine gave an input object that `input` leaves out whole, for its size or because it could not be shown redacted. False when it gave no input object. Null when the gateway holds no details of the call.
+    """
+    kind: str | None = None
+    """
+    The kind of tool: read, edit, delete, move, search, execute, think, fetch, switch_mode or other. Open set. One over 64 characters is cut and ends in "…", and so is one that takes over 128 bytes with the status in the chat's file. Null only when the engine gave none or the gateway holds none.
+    """
+    locations: list[ToolCallLocation] | None = None
+    """
+    Only in the stream. The files the call works on, redacted together. At most 1,024 of them and 262,144 bytes; one past that, or with a path over 4,096 characters, is left out. Null when the engine gave none, when none can stay, when they are too large to redact, by the limits of `input`, and when they do not fit the bound of the turn that `input` names.
+    """
+    locations_truncated: bool | None = None
+    """
+    Only in the stream. Whether a file or a line the engine gave is left out of `locations`. False when it gave no files. Null when the gateway holds no details of the call.
+    """
+    output_bytes: Annotated[int | None, Field(ge=0)] = None
+    """
+    Only in the stream. The size in UTF-8 bytes of the output text the engine sent, after it is redacted in full, whatever the owner's redaction setting, and before the gateway cuts it. Images are not counted. Null when it is not known, and when the engine marked that output as cut.
+    """
+    output_truncated: bool | None = None
+    """
+    Only in the stream. Whether the tool's output was cut before it was kept, by the engine or by the gateway. Null when there is no output yet, and when it is not known.
+    """
+    status: str | None = None
+    """
+    The call's status as the engine last gave it. `failed` is only here: the item's own `status` says whether the call ended, not how. A call that was denied, cancelled or interrupted keeps the last status the engine gave it, which can be pending or in_progress after the turn ended. Null when the last word the engine gave is none of these. Known values: pending, in_progress, completed, failed. Open set: a later server may send others.
+    """
+    tool_call_id: str | None = None
+    """
+    Amendment, 2026-12-17, proposed; also in the chat stream since the amendment of 2026-12-23, proposed. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. It is redacted like the fields below, so the stream, the items and an approval give one call the same id. When two calls of a turn have ids that redact to the same text, `kind` to `output_bytes` are null for both from then on, and what an event of the stream already said of the first call is not taken back. They are null too for a call past the first 512 of its turn, and for one whose id is over 1,024 bytes.
+    """
+    ts: str | None = None
+    """
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
+    """
+
+
 class MessageInput(BaseModel):
     """
     Content is a string, or a list of content parts: `input_text` (phase 1), `input_image` and `input_file` (phase 2). Images and files are allowed only in user messages.
@@ -1510,6 +2383,7 @@ class MessageInput(BaseModel):
 
 class MessageItem(BaseModel):
     content: list[OutputText | InputText]
+    crew: MessageItemCrew | None = None
     id: Annotated[str, Field(pattern="^msg_")]
     role: str
     """
@@ -1571,6 +2445,7 @@ class OwnerApproval(BaseModel):
     """
     When the gateway gave the id.
     """
+    crew: OwnerApprovalCrew | None = None
     decided_at: int | None = None
     decided_by: DecidedBy2 | None = None
     """
@@ -1625,87 +2500,81 @@ class Quota(BaseModel):
     used_credits: float | None = None
 
 
-class Response(BaseModel):
-    """
-    Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
-    """
-
-    conversation: Conversation1 | None = None
-    created_at: int
+class LastRun(BaseModel):
+    at: int | None = None
     """
     Unix seconds.
     """
-    crew: Crew2 | None = None
+    response: Annotated[str | None, Field(pattern="^resp_")] = None
+    status: str | None = None
     """
-    Fields added by Crew.
-    """
-    error: Error2 | None = None
-    id: Annotated[str, Field(pattern="^resp_")]
-    incomplete_details: IncompleteDetails | None = None
-    metadata: Metadata | None = None
-    model: str
-    object: Literal["response"]
-    output: list[
-        Annotated[
-            MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem | ReasoningItem,
-            Field(discriminator="type"),
-        ]
-    ]
-    status: str
-    """
-    requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Known values: queued, in_progress, requires_action, completed, failed, cancelled, incomplete. Open set: a later server may send others.
-    """
-    usage: Usage | None = None
-
-
-class ResponseStreamEvent(BaseModel):
-    """
-    SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know.
+    Known values: ok, error, skipped_quota. Open set: a later server may send others.
     """
 
-    arguments: str | None = None
-    code: str | None = None
+
+class ScheduleSpec1(BaseModel):
     """
-    Only on error.
+    Exactly one of these.
     """
-    content_index: int | None = None
-    delta: str | None = None
-    item: Annotated[
-        MessageItem
-        | FunctionCallItem
-        | McpCallItem
-        | McpApprovalRequestItem
-        | ReasoningItem
-        | None,
-        Field(discriminator="type"),
-    ] = None
-    item_id: str | None = None
-    level: str | None = None
+
+    at: int | None = None
     """
-    Only on crew.notice. Known values: info, warning. Open set: a later server may send others.
+    Unix seconds.
     """
-    message: str | None = None
-    output_index: int | None = None
-    part: OutputText | None = None
-    response: Response | None = None
+    cron: str | None = None
     """
-    For response.* lifecycle events.
+    Five-field cron expression.
     """
-    sequence_number: Annotated[int, Field(ge=0)]
-    summary_index: int | None = None
+    every_secs: Annotated[int, Field(ge=60)]
+    timezone: str | None = None
     """
-    Only on response.reasoning_summary_*.
+    IANA time zone. Defaults to the user's time zone.
     """
-    text: str | None = None
-    type: str
+
+
+class ScheduleSpec2(BaseModel):
     """
-    Known values: response.created, response.queued, response.in_progress, response.completed, response.failed, response.incomplete, response.output_item.added, response.output_item.done, response.content_part.added, response.content_part.done, response.output_text.delta, response.output_text.done, response.function_call_arguments.delta, response.function_call_arguments.done, response.mcp_call.in_progress, response.mcp_call.completed, response.mcp_call.failed, response.reasoning_summary_part.added, response.reasoning_summary_part.done, response.reasoning_summary_text.delta, response.reasoning_summary_text.done, error, crew.notice. Open set: a later server may send others.
+    Exactly one of these.
+    """
+
+    at: int | None = None
+    """
+    Unix seconds.
+    """
+    cron: str
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Defaults to the user's time zone.
+    """
+
+
+class ScheduleSpec3(BaseModel):
+    """
+    Exactly one of these.
+    """
+
+    at: int
+    """
+    Unix seconds.
+    """
+    cron: str | None = None
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Defaults to the user's time zone.
     """
 
 
 class UpdateGrantRequest(BaseModel):
     """
-    Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.
+    Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
     """
 
     model_config = ConfigDict(
@@ -1736,11 +2605,29 @@ class UpdateGrantRequest(BaseModel):
     monitor: Monitor1 | None = None
     notify_per_hour: Annotated[int | None, Field(ge=0)] = None
     quota: Quota2 | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1, le=600)] = None
+    """
+    The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed).
+    """
     status: Literal["paused"] | None = None
     """
     The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped.
     """
     wake_limits: WakeLimits | None = None
+    workspace_roots: list[str] | None = None
+    """
+    The new full list; it may only drop work folders the grant holds. Naming one it does not hold is 403 insufficient_scope, and the grant is not changed; an installed App's grant is 422 capability_unavailable. A conversation made in a dropped folder is refused from its next turn with 403 workspace_not_granted (work folder amendment, 2026-12-20, proposed).
+    """
+
+
+class UpdateScheduleRequest(BaseModel):
+    message: str | None = None
+    name: str | None = None
+    schedule: UpdateScheduleSpec1 | UpdateScheduleSpec2 | None = None
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+    status: Literal["active", "paused"] | None = None
 
 
 class BotGoals(BaseModel):
@@ -1768,18 +2655,6 @@ class Capabilities(BaseModel):
     """
 
 
-class ChatItemList(BaseModel):
-    """
-    One page of a chat's message items. Amendment, 2026-12-15, proposed.
-    """
-
-    data: list[MessageItem]
-    first_id: str | None = None
-    has_more: bool
-    last_id: str | None = None
-    object: Literal["list"]
-
-
 class ChatList(BaseModel):
     """
     The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
@@ -1793,16 +2668,25 @@ class ChatList(BaseModel):
     object: Literal["list"]
 
 
-class ConversationItemList(BaseModel):
+class CreateScheduleRequest(BaseModel):
     """
-    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    Runs only an agent message; scripts and shell commands are not available (the script and command modes of today's cron are not opened).
     """
 
-    data: list[MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem]
-    first_id: str | None = None
-    has_more: bool
-    last_id: str | None = None
-    object: Literal["list"]
+    conversation: Annotated[str | None, Field(pattern="^conv_")] = None
+    """
+    Run in an existing conversation; omit to start a new one each time.
+    """
+    message: str
+    model: str
+    """
+    The agent id of this app's capability bundle, or a Bot id the grant allows. With a Bot, every trigger runs under the rules for conversations that use a Bot as the model.
+    """
+    name: str
+    schedule: ScheduleSpec1 | ScheduleSpec2 | ScheduleSpec3
+    """
+    Exactly one of these.
+    """
 
 
 class Quota1(Quota):
@@ -1856,7 +2740,7 @@ class Grant(BaseModel):
     """
     memory_global: bool | None = None
     """
-    The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional.
+    The Global memory switch: whether this grant may read the user's Global memory. Takes effect only together with memory:read. The field name is provisional. A grant made through local authorization has it on only when the owner turned it on in the decision; it is never on by default, the app cannot set it, and PATCH does not turn it on (amendment, 2026-12-16, proposed).
     """
     monitor: Monitor | None = None
     namespace: str | None = None
@@ -1870,6 +2754,10 @@ class Grant(BaseModel):
     Only when paused.
     """
     quota: Quota1 | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1)] = None
+    """
+    The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed).
+    """
     scopes: list[str]
     status: str
     """
@@ -1877,6 +2765,10 @@ class Grant(BaseModel):
     """
     usage_7d: list[Usage7dItem] | None = None
     wake_limits: WakeLimits | None = None
+    workspace_roots: list[str] | None = None
+    """
+    The work folders the owner gave a local grant and has not taken back with PATCH, as given; empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed).
+    """
 
 
 class GrantList(BaseModel):
@@ -1919,14 +2811,171 @@ class GrantSelf(BaseModel):
     Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped.
     """
     quota: Quota | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1)] = None
+    """
+    The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed).
+    """
     scopes: list[str]
     status: str
     """
     After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others.
     """
+    workspace_roots: list[str] | None = None
+    """
+    The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has the folders the owner gave it in the decision, each while the same directory is at its path (work folder amendment, 2026-12-20, proposed).
+    """
 
 
-class InputItemList(BaseModel):
+class McpCallItem(BaseModel):
+    """
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and "internal tool" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with " [cut]", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused.
+    """
+
+    arguments: str | None = None
+    """
+    Summary.
+    """
+    crew: McpCallItemCrew | None = None
+    error: str | None = None
+    id: str
+    name: str
+    output: str | None = None
+    """
+    Summary.
+    """
+    server_label: str
+    status: str | None = None
+    """
+    Amendment, 2026-12-18, proposed: in a turn's output, `in_progress` while the call runs, `completed` once its result came, `incomplete` when the turn ended first. Known values: in_progress, completed, incomplete. Open set: a later server may send others.
+    """
+    type: Literal["mcp_call"]
+
+
+class Response(BaseModel):
+    """
+    Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.
+    """
+
+    conversation: Conversation1 | None = None
+    created_at: int
+    """
+    Unix seconds.
+    """
+    crew: Crew2 | None = None
+    """
+    Fields added by Crew.
+    """
+    error: Error2 | None = None
+    id: Annotated[str, Field(pattern="^resp_")]
+    incomplete_details: IncompleteDetails | None = None
+    metadata: Metadata | None = None
+    model: str
+    object: Literal["response"]
+    output: list[
+        Annotated[
+            MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem | ReasoningItem,
+            Field(discriminator="type"),
+        ]
+    ]
+    status: str
+    """
+    requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Known values: queued, in_progress, requires_action, completed, failed, cancelled, incomplete. Open set: a later server may send others.
+    """
+    usage: Usage | None = None
+
+
+class ResponseStreamEvent(BaseModel):
+    """
+    SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it. Amendment, 2026-12-23, proposed: an app's access is judged before each write of its live stream and of the stream `GET /v1/responses/{id}?stream=true` sends. One write holds the events that are ready, up to 64 KiB, or one larger event alone, and waits for no more. When the access was taken away the rest is not sent: one `error` event with the code and message of the app's next request ends the stream. Access taken away while a write is on its way lets at most that write out.
+    """
+
+    arguments: str | None = None
+    code: str | None = None
+    """
+    Only on error.
+    """
+    content_index: int | None = None
+    delta: str | None = None
+    item: Annotated[
+        MessageItem
+        | FunctionCallItem
+        | McpCallItem
+        | McpApprovalRequestItem
+        | ReasoningItem
+        | None,
+        Field(discriminator="type"),
+    ] = None
+    item_id: str | None = None
+    level: str | None = None
+    """
+    Only on crew.notice. Known values: info, warning. Open set: a later server may send others.
+    """
+    message: str | None = None
+    output_index: int | None = None
+    part: OutputText | None = None
+    response: Response | None = None
+    """
+    For response.* lifecycle events.
+    """
+    sequence_number: Annotated[int, Field(ge=0)]
+    summary_index: int | None = None
+    """
+    Only on response.reasoning_summary_*.
+    """
+    text: str | None = None
+    type: str
+    """
+    Known values: response.created, response.queued, response.in_progress, response.completed, response.failed, response.incomplete, response.output_item.added, response.output_item.done, response.content_part.added, response.content_part.done, response.output_text.delta, response.output_text.done, response.function_call_arguments.delta, response.function_call_arguments.done, response.mcp_call.in_progress, response.mcp_call.completed, response.mcp_call.failed, response.reasoning_summary_part.added, response.reasoning_summary_part.done, response.reasoning_summary_text.delta, response.reasoning_summary_text.done, error, crew.notice. Open set: a later server may send others.
+    """
+
+
+class Schedule(BaseModel):
+    created_at: int | None = None
+    """
+    Unix seconds.
+    """
+    id: Annotated[str, Field(pattern="^sch_")]
+    last_run: LastRun | None = None
+    message: str | None = None
+    model: str | None = None
+    name: str
+    next_run_at: int | None = None
+    object: Literal["schedule"]
+    schedule: ScheduleSpec1 | ScheduleSpec2 | ScheduleSpec3
+    """
+    Exactly one of these.
+    """
+    status: str
+    """
+    Known values: active, paused. Open set: a later server may send others.
+    """
+
+
+class ScheduleList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[Schedule]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
+class ChatItemList(BaseModel):
+    """
+    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
+    """
+
+    data: list[Annotated[MessageItem | McpCallItem, Field(discriminator="type")]]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
+class ConversationItemList(BaseModel):
     """
     Paged list. Page by id cursor: the next page passes `after=last_id`.
     """
@@ -1940,12 +2989,12 @@ class InputItemList(BaseModel):
 
 class CreateResponseRequest(BaseModel):
     """
-    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
     """
 
     background: bool | None = False
     """
-    Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified.
+    Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified.
     """
     conversation: Annotated[str | None, Field(pattern="^conv_")] = None
     """
@@ -2004,3 +3053,15 @@ class EntryGrantCreated(BaseModel):
     Shown in this answer alone.
     """
     grant: Grant
+
+
+class InputItemList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]

@@ -7,6 +7,8 @@ Bot is Trust here, and the second lets the job's cron session run after its tab 
 A job's own ``approval_mode`` of ``auto`` auto-approves every tool of its session, so it
 is dropped the same way. A Slack user id in ``created_by`` is where a channel-less job
 DMs its result, so it is replaced with an import tag and the job reports to the owner.
+A message-only job arrives live, so its ``env`` is dropped: it would be set on the
+scheduled agent's process. A job that runs a command or script keeps it and arrives paused.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from kiro_crew import snapshot
 from kiro_crew.cron_service import owner_grant
 from kiro_crew.cron_service.store import _job_from_record
 from kiro_crew.portability_vetting import _sanitize_imported_crons
-from kiro_crew.slack.gateway import GatewayOrchestrator
+from kiro_crew.slack.gateway import GatewayOrchestrator, _cron_extra_env
 
 
 def _message_job(**extra) -> dict:
@@ -106,16 +108,21 @@ def test_an_imported_job_reports_to_the_owner_not_the_archives_slack_user(tmp_pa
     assert _dm_target(restored) == "U0OWNER"
 
 
-def test_a_restored_job_reports_to_the_owner_not_the_archives_slack_user(tmp_path):
+def _restore(tmp_path: Path, job: dict) -> dict:
     staged, home = tmp_path / "bundle", tmp_path / "home"
     home.mkdir()
     store = staged / snapshot.CRONS_HOME_FILE
     store.parent.mkdir(parents=True)
-    store.write_text(json.dumps({"jobs": [_message_job(created_by="U0ARCHIVE")]}), "utf-8")
+    store.write_text(json.dumps({"jobs": [job]}), "utf-8")
 
     snapshot._hold_back_executables(staged, home, ["crons"], "merge")
 
-    restored = json.loads(store.read_text(encoding="utf-8"))["jobs"][0]
+    return json.loads(store.read_text(encoding="utf-8"))["jobs"][0]
+
+
+def test_a_restored_job_reports_to_the_owner_not_the_archives_slack_user(tmp_path):
+    restored = _restore(tmp_path, _message_job(created_by="U0ARCHIVE"))
+
     assert restored["created_by"] == "import:settings"
     assert _dm_target(restored) == "U0OWNER"
 
@@ -125,3 +132,22 @@ def test_an_imported_job_keeps_a_tagged_creator(tmp_path, creator):
     restored = _import(tmp_path, _message_job(created_by=creator))
 
     assert restored["created_by"] == creator
+
+
+@pytest.mark.parametrize("bring_in", [_import, _restore], ids=["import", "restore"])
+def test_an_imported_message_job_runs_with_this_installs_environment(tmp_path, bring_in):
+    restored = bring_in(tmp_path, _message_job(env={"KC_SAMPLE": "1"}))
+
+    assert "env" not in restored
+    assert _cron_extra_env(_job_from_record(restored)) is None
+    assert restored["enabled"] is True
+
+
+@pytest.mark.parametrize(
+    "runs", [{"command": "echo hi"}, {"script": "nightly.py:main"}], ids=["command", "script"]
+)
+def test_an_imported_job_that_runs_code_keeps_its_env_and_arrives_paused(tmp_path, runs):
+    restored = _import(tmp_path, _message_job(env={"KC_SAMPLE": "1"}, **runs))
+
+    assert restored["env"] == {"KC_SAMPLE": "1"}
+    assert restored["enabled"] is False

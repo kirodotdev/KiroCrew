@@ -56,8 +56,8 @@ opens from Search Everywhere and at `/apps`.
 No shipped app is on from a fresh install: everything waits for you. Three parts of
 the dashboard used to be apps: the Command Bar that `Cmd+K` / `Ctrl+K` opens,
 [Task Runner](task-runner.md), and Channels. Turn the Command Bar off or back on in
-**Settings → General → Controls**, and Task Runner in **Settings → Display →
-Sidebar**. Channels, a shared room where several agents work one
+**Settings → General → Controls**. Task Runner is off by default; turn it on
+in **Settings → Display → Sidebar**. Channels, a shared room where several agents work one
 problem in the open with no private agent-to-agent messaging, is off until you turn
 it on with `kirocrew app enable channels` (or
 `kirocrew config set dashboard.channels_enabled true`); while it is on, Settings →
@@ -108,6 +108,14 @@ may ship its own. Registration happens on enable and is undone on disable.
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
   into the agents that are allowed them.
+- **Agent tools.** An app can give your chats tools it serves itself. An app from
+  another developer, or one installed from a folder, lists each tool only once you
+  approve it on the app's page (or on the store's install card). An update that adds
+  or changes a tool holds that tool back until you approve it again, and its other
+  tools keep working. An app that used to ship with Kiro Crew keeps its tools exactly
+  as Kiro Crew last shipped them with no approval; a tool it adds or changes later
+  waits for your approval the same way. Each approved tool has a switch on the app's
+  page.
 
 An app can also declare command-line tools it wants on your `PATH` — `gh` or
 `glab` for Auto-Improvement. A missing one never blocks the

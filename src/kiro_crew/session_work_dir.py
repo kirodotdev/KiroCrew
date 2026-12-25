@@ -196,8 +196,8 @@ def _derived_shape(separator: str, only: str | None = None) -> str:
 _DISPOSABLE_SESSION_KEY_RE = re.compile(rf"^(?:{_derived_shape(':')})$")
 #: Used as the sweep's candidate filter and to COUNT unmarked leftovers for the
 #: doctor; it authorizes no deletion on its own.
-DERIVED_NAME_RE = re.compile(rf"^(?:{_derived_shape('_')})$")
-_SUBAGENT_NAME_RE = re.compile(rf"^(?:{_derived_shape('_', only='subagent')})$")
+DERIVED_NAME_RE = re.compile(rf"^(?:{_derived_shape('_')})\Z")
+_SUBAGENT_NAME_RE = re.compile(rf"^(?:{_derived_shape('_', only='subagent')})\Z")
 
 
 #: Mirrors agent_scratch's bounded owner-marker discipline. The marker is inside

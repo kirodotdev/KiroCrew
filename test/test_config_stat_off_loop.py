@@ -4,9 +4,9 @@
 call. On a disk whose scanner holds a just-written file one such stat can take tens
 of seconds, and a load on the loop thread then freezes every task until the loop
 watchdog ends the gateway. The heartbeat's beat, the instances routes, the crew reads
-gate and the pane-relay checks each load the config. These tests hold the first config
-stat until a coroutine on the loop releases it, which it can do only while the loop is
-free.
+gate, the pane-relay checks and the consolidation pass a turn end or a session end runs
+each load the config. These tests hold the first config stat until a coroutine on the
+loop releases it, which it can do only while the loop is free.
 """
 
 from __future__ import annotations
@@ -18,9 +18,11 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from history_consolidation_retry_helpers import KEY, _make_consolidator, _seed_log
 from instances_helpers import _FakeReq, _State
 
 import kiro_crew.heartbeat as hb_mod
+from kiro_crew import history_consolidation
 from kiro_crew.config.loader_locations import config_local_path, config_path
 from kiro_crew.dashboard import (
     handlers_instances,
@@ -150,3 +152,53 @@ async def test_a_held_config_stat_leaves_the_loop_free_through_the_pane_relay_ch
     held.assert_off_loop()
     assert (relay.status, doc.status) == (404, 404)
     assert capability == doc_capability == (None, "relay disabled")
+
+
+def _pass_consolidator(base: Path) -> tuple[HistoryConsolidator, list[str], MagicMock]:
+    """A consolidator over a threshold of rows a person sent, its prompts and its store."""
+    log = _seed_log(base, count=history_consolidation._CONSOLIDATION_THRESHOLD, human=True)
+    store = MagicMock()
+    store.algorithm_version = "v1"
+    store.get_all_semantic.return_value = []
+    store.consolidation_rotation_cursor.return_value = None
+    store.consolidation_receipt.return_value = None
+    consolidator = _make_consolidator(log, vector_store=store, history_idle_secs=60)
+    prompts: list[str] = []
+
+    async def call_llm(prompt: str, **_kw) -> dict:
+        prompts.append(prompt)
+        return {"history_entry": "Tabs.", "lessons": [{"rule": "Always indent with tabs."}]}
+
+    consolidator._call_llm = call_llm  # type: ignore[method-assign]
+    return consolidator, prompts, store
+
+
+async def _end(consolidator: HistoryConsolidator, entry: str) -> None:
+    """Run *entry* (a turn end or a session end) and wait for the pass it starts."""
+    if entry == "turn end":
+        consolidator.maybe_consolidate(KEY)
+    else:
+        consolidator.consolidate_session(KEY)
+    await asyncio.gather(*consolidator._tasks)
+
+
+@pytest.mark.parametrize("entry", ["turn end", "session end"])
+async def test_a_held_config_stat_leaves_the_loop_free_through_a_consolidation_pass(
+    tmp_path, monkeypatch, entry
+):
+    """The pass reads its switches and modes through config loads; the answer is unchanged."""
+    monkeypatch.setattr(
+        history_consolidation,
+        "_fmt_message",
+        lambda m, prestripped=False: f"{m['role']}: {m['content']}",
+    )
+    unheld, expected, expected_store = _pass_consolidator(tmp_path / "unheld")
+    consolidator, prompts, store = _pass_consolidator(tmp_path / "held")
+    await _end(unheld, entry)
+    held = _HeldConfigStat(monkeypatch)
+
+    await asyncio.gather(_end(consolidator, entry), held.release_once_held())
+
+    held.assert_off_loop()
+    assert len(expected) == 1 and prompts == expected
+    assert [c[0] for c in store.method_calls] == [c[0] for c in expected_store.method_calls]

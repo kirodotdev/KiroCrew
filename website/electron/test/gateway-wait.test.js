@@ -8,6 +8,8 @@ const {
   LOCAL_GATEWAY_WAIT_MS,
   gatewayWaitTimeoutMs,
   waitForGateway,
+  FIRST_LOAD_READY_WAIT_MS,
+  waitWhileGatewayStarts,
   describeGatewayFailure,
   describeSpawnedGatewayTimeout,
   isLiveSpawnedTimeout,
@@ -793,4 +795,49 @@ test("only a timeout on our own still-running child gets the not-answering dialo
   assert.strictEqual(isLiveSpawnedTimeout({ ...base, child: { exitCode: null, signalCode: "SIGKILL" } }), false);
   const supervisor = readSource(path.join(__dirname, "..", "gateway-supervisor.js"), "utf8");
   assert.match(supervisor, /isLiveSpawnedTimeout\(\{\s*error,\s*ownTarget: targetBackendUrl === BACKEND_URL,\s*ownership: gatewayOwnership,\s*child: gatewayProcess,\s*\}\)\) \{[\s\S]{0,400}message = describeSpawnedGatewayTimeout\(error\.waitedMs\)/);
+});
+
+// Readiness readings in order (the last one repeats), on the same fake clock as
+// harness(): the timer advances the clock by the requested delay.
+function startsHarness(readings) {
+  let t = 0;
+  const seen = [];
+  const p = waitWhileGatewayStarts({
+    readiness: async () => {
+      const reading = readings.length > 1 ? readings.shift() : readings[0];
+      seen.push(reading);
+      return reading;
+    },
+    now: () => t,
+    setTimeoutFn: (fn, ms) => { t += ms; queueMicrotask(fn); },
+  });
+  return { p, seen };
+}
+
+test("waitWhileGatewayStarts returns at once unless the gateway says it is starting", async () => {
+  for (const reading of ["ready", "shutting-down", "unknown"]) {
+    const { p, seen } = startsHarness([reading]);
+    assert.deepStrictEqual(await p, { readiness: reading, waitedMs: 0 }, reading);
+    assert.deepStrictEqual(seen, [reading]);
+  }
+});
+
+test("waitWhileGatewayStarts polls a starting gateway until it is ready", async () => {
+  const { p, seen } = startsHarness(["starting", "starting", "ready"]);
+  assert.deepStrictEqual(await p, { readiness: "ready", waitedMs: 500 });
+  assert.deepStrictEqual(seen, ["starting", "starting", "ready"]);
+});
+
+test("waitWhileGatewayStarts stops at its deadline when the gateway stays starting", async () => {
+  const { p, seen } = startsHarness(["starting"]);
+  assert.deepStrictEqual(await p, { readiness: "starting", waitedMs: FIRST_LOAD_READY_WAIT_MS });
+  assert.strictEqual(seen.length, FIRST_LOAD_READY_WAIT_MS / 250 + 1);
+});
+
+test("the launch waits for readiness only after an upgrade cache clear", () => {
+  const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
+  assert.match(
+    main,
+    /const cleared = await clearCacheOnUpgrade\(\{[\s\S]*?\n      \}\);\n      if \(!cleared\) return;\n      const \{ readiness, waitedMs \} = await waitWhileGatewayStarts\(\{\n        readiness: \(\) => fetch\(BACKEND_URL \+ "\/api\/ready"/,
+  );
 });

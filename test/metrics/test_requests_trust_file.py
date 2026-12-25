@@ -156,7 +156,7 @@ def _export_kiro(monkeypatch) -> None:
 
 
 @pytest.mark.skipif(
-    not _otlp_available(), reason='needs the optional extra: pip install "kirocrew[otlp]"'
+    not _otlp_available(), reason='needs the optional extra: pip install -e ".[otlp]"'
 )
 @pytest.mark.parametrize("site", ["metrics", "traces", "kiro"])
 @pytest.mark.parametrize(

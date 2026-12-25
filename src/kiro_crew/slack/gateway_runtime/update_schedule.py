@@ -3,8 +3,8 @@
 The scheduled update checks (provider-driven and the legacy layout-aware one) only
 stage a managed-venv build or announce an update. The one unattended restart is
 the overnight update (:mod:`kiro_crew.update_overnight`), which the coordinator loop
-runs after its midnight check; it restarts even while work runs, after a short
-grace, and the chats it cuts resume after the restart.
+runs after its midnight check; it restarts even while work runs, without
+waiting, and the chats it cuts resume after the restart.
 Also here: the effect an update would have, the in-flight-work census, and the
 callback drain and pause release the user-clicked restart takes
 (:mod:`kiro_crew.restart_admission`).
@@ -12,7 +12,7 @@ callback drain and pause release the user-clicked restart takes
 Orchestrator fields read: ``_UPDATE_BUSY_RETRY_SECS``, ``_UPDATE_DRAIN_TIMEOUT_SECS``,
 ``_running_script_ids``, ``_session_tasks``, ``cron_svc``, ``dashboard_state``,
 ``sessions``, ``subagent_mgr``, ``task_runner``.
-Orchestrator fields written: ``_update_apply_deferred``.
+Orchestrator fields written: ``_update_apply_deferred``, ``_update_refusal_logged``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -502,8 +502,9 @@ async def _look_again_tonight(
 
     A version installed after the night's first look (an install manager's sweep
     at 01:46, say) still comes in that night rather than the next. No update check
-    runs here, so the looks add no network call: ``run_night`` reads what is
-    installed or staged. Returns the window end while it is still open, else None.
+    runs here: ``run_night`` reads what is installed or staged, and only a headless
+    Windows desktop install that finds a version stages its installer before the
+    restart. Returns the window end while it is still open, else None.
     """
     from kiro_crew import update_overnight
 
@@ -519,7 +520,7 @@ async def _look_again_tonight(
         # The one line a night stays one line: a look that found the same nothing
         # logs below the default level.
         log = logger.info if outcome == last else logger.warning
-        log("Overnight update (look again): %s", outcome)
+        log("Overnight update (look again): %s", update_overnight.said(outcome))
     return open_end
 
 
@@ -549,6 +550,8 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
         # Time a night spent looking again, taken off the next full check's wait so
         # the looks do not push the regular check later.
         looked = 0.0
+        # When this check began: the wait logs a night whose window ended during it.
+        checked_from = update_overnight._wall()
         try:
             await self._check_for_updates()
             # A staging build put off for now (busy, memory still preparing) keeps
@@ -563,7 +566,7 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
                 )
                 # One line a night, kept at the default log level: why a night
                 # did or did not bring an update in is what a person asks next.
-                logger.warning("Overnight update: %s", outcome)
+                logger.warning("Overnight update: %s", update_overnight.said(outcome))
                 if not self._update_apply_deferred:
                     started = update_overnight._wall()
                     window_end = await self._look_again_tonight(outcome, window_end)
@@ -582,7 +585,9 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
             # The short retry, inside the same night: the window stays this night's.
             window_end = await update_overnight.retry_in_window(delay, window_end)
             continue
-        window_end = await update_overnight.sleep_until_next(delay, handled=handled)
+        window_end = await update_overnight.sleep_until_next(
+            delay, handled=handled, since=checked_from
+        )
 
 
 async def _check_for_updates(self: GatewayOrchestrator) -> None:
@@ -685,8 +690,12 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
     the same quiescence confirmation as a restart.
     """
     from kiro_crew import __version__ as _running_version
+    from kiro_crew.platform.update_capability import (
+        EXTERNALLY_MANAGED_MESSAGES,
+        UNAVAILABLE_COMMANDS_UNSUPPORTED,
+    )
     from kiro_crew.platform.update_governance import min_version, update_required
-    from kiro_crew.platform.update_provider import UpdateProvider
+    from kiro_crew.platform.update_provider import ERR_REFUSED_ON_PLATFORM, UpdateProvider
 
     assert isinstance(provider, UpdateProvider)
 
@@ -703,8 +712,18 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
 
     # The mandatory floor is an enterprise ceiling and is evaluated FIRST,
     # before any check-error early return: a host below min_version must
-    # still be told, even when the provider's check could not complete.
+    # still be told, even when the provider's check could not complete. An
+    # incomplete check publishes no verdict: it cannot say whether a newer build exists.
     if update_required(_running_version):
+        if result.error:
+            logger.warning(
+                "Version compliance: running %s is below the policy minimum %s, "
+                "and the update check did not complete (%s)",
+                _running_version,
+                min_version(),
+                result.error,
+            )
+            return
         if not result.available:
             # A floor pinned above the highest installable build (a policy typo,
             # or a floor set ahead of the current release): nothing to apply.
@@ -729,16 +748,29 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
 
     # Below the mandatory floor: a check error is a non-answer, not a
     # verdict — report it and stop rather than treating it as "up to date".
+    # A platform that refuses every command answers the same on every cycle,
+    # so it is said once per run.
+    if result.error == ERR_REFUSED_ON_PLATFORM:
+        if not self._update_refusal_logged:
+            self._update_refusal_logged = True
+            logger.info(
+                "Update check deferred: %s",
+                EXTERNALLY_MANAGED_MESSAGES[UNAVAILABLE_COMMANDS_UNSUPPORTED],
+            )
+        return
     if result.error:
         logger.info("Update check did not complete (%s)", result.error)
         return
 
     if result.available:
+        from kiro_crew import update_overnight
         from kiro_crew.config import KiroCrewConfig
 
         cfg = await asyncio.to_thread(KiroCrewConfig.load)
-        if cfg.overnight_update:
-            logger.info("Auto-update is on, but %s; notifying instead", effect.reason)
+        # Where the night restarts onto an installed version (an edition's
+        # restart path), no person applies it: the night's own line says so.
+        if cfg.overnight_update and not await asyncio.to_thread(update_overnight.applies):
+            logger.info("Update overnight is on, but %s; notifying instead", effect.reason)
         self._publish_provider_update_state(result)
         if self.dashboard_state:
             self.dashboard_state.push_refresh("update_available")
@@ -1026,6 +1058,7 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
 
         if info.get("update_available"):
             logger.info("Updates available from remote")
+            from kiro_crew import update_overnight
             from kiro_crew.config import KiroCrewConfig
 
             cfg = await asyncio.to_thread(KiroCrewConfig.load)
@@ -1047,16 +1080,21 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
                     # be cancelled moments later, before its outcome is audited.
                     logger.info("Auto-update not started: the gateway is shutting down")
                     return
-                logger.info("Auto-update enabled for managed install — building beside it")
+                logger.info("Update overnight is on, building the update beside the install")
                 await self._auto_apply_wheel_update(
                     str(info.get("channel") or ""), str(info.get("latest_version") or "")
                 )
             else:
-                if cfg.overnight_update and effect.manual_only:
+                # Where the night brings it in (a headless Windows desktop
+                # install, an edition's restart path), no person applies it.
+                notify = cfg.overnight_update and not await asyncio.to_thread(
+                    update_overnight.applies
+                )
+                if notify and effect.manual_only:
                     # The operator's policy chose this, so it is not a fault: the
                     # provider path logs the same case at INFO.
-                    logger.info("Auto-update is on, but %s — notifying instead", effect.reason)
-                elif cfg.overnight_update and not installs:
+                    logger.info("Update overnight is on, but %s — notifying instead", effect.reason)
+                elif notify and not installs:
                     # `kirocrew update` knows a wheel install's shape: the in-place
                     # upgrade for a plain pip environment, the installer for pipx. The
                     # policy source pin refuses it too, so a pinned host gets no step.
@@ -1066,7 +1104,7 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
                         else ""
                     )
                     logger.warning(
-                        "Auto-update is on, but this install (%s) cannot apply it "
+                        "Update overnight is on, but this install (%s) cannot apply it "
                         "unattended (%s) — notifying instead%s",
                         info.get("managed_by") or "unknown",
                         effect.reason,

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         QuotedDirectiveFilter,
         SlackClientOps,
         StreamRedactor,
+        SwitchNotice,
         _append_pieces,
         _convert_tables,
         _end_fenced,
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
         split_message,
         stream_clock,
         stream_due_for_renewal,
-        strip_thinking_tags,
+        strip_thinking_after,
     )
 
 
@@ -83,8 +84,10 @@ def _tool_line(tool_name: str) -> str:
     return f"\n🫆 `{tool_name}`\n"
 
 
-async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) -> None:
-    """Update a Slack message, truncating if too long.
+async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) -> bool:
+    """Update a Slack message, truncating if too long; False when the edit raised.
+
+    A raised edit may still have landed: Slack can apply it and the answer be lost.
 
     Used for progressive streaming edits — truncation is fine here since
     the final message uses _final_update_landed which splits instead.
@@ -96,6 +99,8 @@ async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) 
         await slack.update_message(channel, ts, text)
     except Exception:
         logger.debug("Failed to update message %s", ts, exc_info=True)
+        return False
+    return True
 
 
 async def _safe_final_update(
@@ -309,6 +314,8 @@ class _AnswerStream:
         # it at the start of a turn after one that ended on a tool result. ``None``
         # once the answer's text has started.
         self.echo_held: str | None = ""
+        self.switched = SwitchNotice()  # the line for a turn another model answered
+        self.notices_only = True  # so far every chunk was the adapter's own notice
         self.carried = ""  # the held run carried across a ``wait`` (see ``take_carried``)
         # The message a run held at a ``wait`` ended, and that run. The first text
         # sent after the wait puts the run back on that message (see ``_give_back``).
@@ -325,9 +332,17 @@ class _AnswerStream:
         # next byte lands once the buffer is empty (see ``_filter_options_brackets``).
         self.line_start = True
         self.fence = FencePairing(_FenceWalk)  # the code fences of the text the hold has read
+        # The text of the answer's sends since the last ``wait``, before their
+        # ``<thinking>`` blocks went (see ``_drop_thinking``).
+        self.read_for_thinking = ""
         # Text held inside a fence whose fate is not known yet (see ``_filter_streamed``).
         self.fence_hold: tuple[list[str], list[str], str] | None = None
         self.last_edit = 0.0
+        # The text a reply posted without a stream shows ahead of its cursor: "" for the
+        # placeholder alone; None for no reply posted, one delivery gave the answer, or
+        # one with an edit out or whose last edit raised (what it shows is not known). A
+        # stopped wake turn leaves the reply at it, and leaves a reply at None untouched.
+        self.shown: str | None = None
         self.task_counter = 0  # incrementing task ID for task cards
         self.active_task_id = ""  # current in-progress task
         self.active_task_title = ""  # display title (purpose or tool name)
@@ -847,6 +862,24 @@ class _AnswerStream:
             except Exception:
                 logger.warning("Failed to post chat.update placeholder", exc_info=True)
                 self.stream_ts = None
+            if self.stream_ts:
+                self.shown = ""
+
+    async def _edit_posted(self, ts: str) -> None:
+        """Edit the reply posted without a stream to the answer so far and its cursor.
+
+        ``shown`` follows only an edit that reached Slack; one a native Stop dropped
+        leaves it at the text the thread still shows. While the edit is out, and after
+        one that raised or was cancelled (it may have landed all the same), ``shown`` is
+        None until an edit lands.
+        """
+        from kiro_crew.slack.agent_sessions.fence import turn_muted
+
+        text = redact(self.accumulated)
+        dropped = turn_muted(self.channel, ts=ts)  # the edit's own check, made before it
+        shown, self.shown = self.shown, None
+        if await _safe_update(self.slack, self.channel, ts, text + _CURSOR):
+            self.shown = shown if dropped else text
 
     def _settle_fence_hold(self) -> None:
         """Before a tool card or an approval prompt: what a code fence still holds goes
@@ -858,10 +891,18 @@ class _AnswerStream:
             )
             self.fence_hold = None
 
+    def _drop_thinking(self) -> None:
+        """Take the buffer's inline ``<thinking>`` blocks out, read in the answer's whole
+        text since the last ``wait``: a tag pair in a fence or inline code an earlier send
+        opened stays."""
+        sent = self.read_for_thinking
+        self.read_for_thinking += self.stream_buffer
+        self.stream_buffer = strip_thinking_after(sent, self.stream_buffer)
+
     async def flush(self) -> None:
         """Send the buffered text, minus inline ``<thinking>`` tags, and empty the buffer."""
         if self.stream_buffer:
-            self.stream_buffer, _ = strip_thinking_tags(self.stream_buffer, strip_whitespace=False)
+            self._drop_thinking()
             # In pieces Slack takes: what a hold releases at once can be long.
             for piece in _append_pieces(self.stream_buffer):
                 await self.append(piece)
@@ -872,6 +913,9 @@ class _AnswerStream:
     async def on_text(self, event: LLMEvent) -> None:
         """Project one answer chunk: redact it, hold back what may be a trailer, and edit
         the message at most once per ``_EDIT_INTERVAL``."""
+        # Compared against True, as the driver reads it.
+        if event.text and getattr(event, "control_notice", False) is not True:
+            self.notices_only = False
         text = self.quoted_filter.feed(
             "".join(
                 payload for kind, payload in self.steer_filter.feed(event.text) if kind == "text"
@@ -889,14 +933,13 @@ class _AnswerStream:
         held = (self.quoted_filter.feed(steered) if steered else "") + self.quoted_filter.flush()
         if held:
             await self._hold_opening(held)
-        opening = self.echo_held
-        if not opening:
-            return
-        if is_echo(opening):
+        if (opening := self.echo_held) and is_echo(opening):
             self.echo_held = ""
-            return
-        self.echo_held = None
-        await self._project_text(opening)
+        elif opening:
+            self.echo_held = None
+            await self._project_text(opening)
+        if unshown := self.switched.release():
+            await self._project_text(unshown, joined=True)
 
     async def _hold_opening(self, text: str) -> None:
         """Hold the turn's first text while it could still be the alternation placeholder;
@@ -912,7 +955,11 @@ class _AnswerStream:
             text = held[cut:].lstrip() if cut else held
         await self._project_text(text)
 
-    async def _project_text(self, text: str) -> None:
+    async def _project_text(self, text: str, *, joined: bool = False) -> None:
+        if text and not joined and not self.notices_only:
+            text = self.switched.join(text)
+            if not text:
+                return
         self.take_carried()
         if self.tool_gap and self.accumulated and self.accumulated[-1:] not in ("\n", " "):
             first = text[:1]
@@ -970,9 +1017,7 @@ class _AnswerStream:
                 # placeholder to edit. Skip the cursor edit — the final
                 # answer is posted at end of turn from ``accumulated``.
                 if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
-                    await _safe_update(
-                        self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
-                    )
+                    await self._edit_posted(self.stream_ts)
             self.last_edit = now
 
     async def on_thinking(self, event: LLMEvent) -> None:
@@ -1083,9 +1128,7 @@ class _AnswerStream:
             # Skip the cursor edit — the final answer is posted by the
             # end-of-turn ``else`` branch with a fresh ``post_message``.
             if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
-                await _safe_update(
-                    self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
-                )
+                await self._edit_posted(self.stream_ts)
         self.last_edit = time.monotonic()
 
         # wait tool blocks MCP for up to 30min — finalize the
@@ -1140,6 +1183,7 @@ class _AnswerStream:
             self.stream_ts = None
             self.line_start = True  # the text after the wait opens a new message
             self.fence = FencePairing(_FenceWalk)
+            self.read_for_thinking = ""
             # The text after the wait is a new answer, so it owns no earlier message.
             self.rotated_ts = []
             self.given_back = ""
@@ -1189,9 +1233,7 @@ class _AnswerStream:
             self.accumulated = self.accumulated[: -len(self.tool_line)] + line
             self.tool_line = line
             if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
-                await _safe_update(
-                    self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
-                )
+                await self._edit_posted(self.stream_ts)
                 self.last_edit = time.monotonic()
 
     def take_carried(self) -> None:
@@ -1287,6 +1329,8 @@ class _AnswerStream:
             if self.accumulated.strip():
                 self.last_refused = self.accumulated
             self.refused_drop = True
+            self.switched.taken_back(self.accumulated)
+            self.switched.release()
             # Discard every content-bearing buffer so the fallback's answer opens
             # a fresh segment. The live-channel state (``stream_ts``,
             # ``use_slack_stream``, ``delivered``) is untouched: the seal's
@@ -1305,6 +1349,7 @@ class _AnswerStream:
             self.debt = False
             self.line_start = True
             self.fence = FencePairing(_FenceWalk)
+            self.read_for_thinking = ""
             self.fence_hold = None
             self.tool_gap = False
             self.redactor.reset()
@@ -1339,7 +1384,7 @@ class _AnswerStream:
         self.bracket_hold, _released = _resolve_options_hold(self.bracket_hold)
         self.stream_buffer += _released
         if self.stream_buffer:
-            self.stream_buffer, _ = strip_thinking_tags(self.stream_buffer, strip_whitespace=False)
+            self._drop_thinking()
             for piece in _append_pieces(self.stream_buffer):
                 await self.append(piece)
 

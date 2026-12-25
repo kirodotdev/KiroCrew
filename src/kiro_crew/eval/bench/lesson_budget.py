@@ -23,6 +23,11 @@ one topic would hold them all. The production functions it drives:
 
 A rule counts as present in a text when its unique tag word is. Findings are the ``on_topic`` tier;
 a user-taught rule has ``source`` ``user_explicit`` and an inferred one ``consolidation``.
+
+Each path's count is also given for the user-taught and for the inferred rules among the sampled
+ones. The rule block lists user-taught rules first (``memory.rule_authority_order``), so once they
+fill its budget the block built for a first message holds a user-taught rule that message names and
+no inferred one, and one count for both kinds reads as a share of the sample's mix.
 """
 
 from __future__ import annotations
@@ -121,6 +126,10 @@ class LessonBudgetReport:
     startup_chars: int = 0
     questions: int = 0
     reached: dict[str, int] = field(default_factory=lambda: dict.fromkeys(PATHS, 0))
+    #: The sampled questions that name a user-taught rule, and how many of those each path
+    #: brought back; the rest of ``questions`` and of ``reached`` name inferred rules.
+    questions_user: int = 0
+    reached_user: dict[str, int] = field(default_factory=lambda: dict.fromkeys(PATHS, 0))
 
 
 def _present(lesson: _Lesson, text: str) -> bool:
@@ -192,6 +201,7 @@ def run_lesson_budget(size: int, *, seed: int = 0) -> LessonBudgetReport:
             left_out = [les for les in lessons if les.standing and not _present(les, base)]
             sample = random.Random(seed).sample(left_out, min(DEFAULT_QUESTIONS, len(left_out)))
             report.questions = len(sample)
+            report.questions_user = sum(les.user_taught for les in sample)
             for les in sample:
                 turn = store.turn_lessons(
                     les.question,
@@ -208,6 +218,7 @@ def run_lesson_budget(size: int, *, seed: int = 0) -> LessonBudgetReport:
                 }
                 for path, hit in hits.items():
                     report.reached[path] += int(hit)
+                    report.reached_user[path] += int(hit and les.user_taught)
         finally:
             store.close()
     return report
@@ -225,7 +236,13 @@ def format_lesson_budget_report(reports: list[LessonBudgetReport]) -> str:
         lines.extend(f"  {label:<28} {shown} of {total}" for label, (shown, total) in counts)
         lines.append(f"  session-start chars          {r.startup_chars}")
         lines.append(f"  questions on left-out rules  {r.questions}")
+        inferred = r.questions - r.questions_user
         for path in PATHS:
-            lines.append(f"    brought back by {path:<14} {r.reached[path]} of {r.questions}")
+            user = r.reached_user[path]
+            lines.append(
+                f"    brought back by {path:<14} {r.reached[path]} of {r.questions}"
+                f" (user-taught {user} of {r.questions_user},"
+                f" inferred {r.reached[path] - user} of {inferred})"
+            )
         lines.append("")
     return "\n".join(lines).rstrip("\n")

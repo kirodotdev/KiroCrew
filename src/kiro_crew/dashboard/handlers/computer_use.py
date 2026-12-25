@@ -22,7 +22,7 @@ here, so the authoritative fail-CLOSED gate, all native work and all SEL auditin
 happen in the gateway. It is registered in ``server._STRICT_INTERNAL_API_PATHS``
 (loopback + secret, no cookie fall-through) because no browser ever calls it.
 
-``POST /api/computer-use/frame`` is the live-view (PiP) frame ingress. It carries
+``POST /api/computer-use/frame`` is the live-view frame ingress. It carries
 NO new capture: the capture layer relays the JPEG it already encoded for the
 model, and this handler only rebroadcasts it over the existing websocket. The
 three suppressions that make a pixel egress path acceptable (an unattributable
@@ -52,7 +52,7 @@ import asyncio
 import functools
 import json
 import logging
-from contextlib import nullcontext
+import time
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +62,7 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import overlay as cursor_overlay
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
+from kiro_crew.computer_use.live_source import driving
 from kiro_crew.computer_use.responsible import KEY_RESPONSIBLE, ResponsibleApp, from_wire
 from kiro_crew.computer_use.screencast import (
     COMPUTER_USE_FRAME_EVENT,
@@ -92,10 +93,13 @@ from kiro_crew.config import loosening_provenance
 from kiro_crew.config.loader import (
     PendingEditBlocksSave,
     computer_use_state_path,
+    overlay_pins,
     read_endorsed_config_text,
 )
 from kiro_crew.config.sections import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
+from kiro_crew.dashboard import computer_use_live_runs
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
+from kiro_crew.subagent_persistence import SUBAGENT_CONVERSATION_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -781,9 +785,11 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     the ``capabilities.keep_screen_awake`` row keeps it off
     (``enable_state.keep_screen_awake_locked_by_policy``); nothing finer is governed — see
     ``docs/system-specs/modules/governance.md``. Other outcomes: ``400`` for a malformed body or an
-    out-of-range value, ``403`` for an app token (above), and ``500`` for a corrupt
-    keystone or ``config.json``, which is left byte-identical rather than clobbered
-    (``StateCorruptError``, the ``ConfigCorruptError`` precedent).
+    out-of-range value, ``403`` for an app token (above), ``409 config_overlay_owned``
+    for a limit config.local.json sets (nothing written, the keystone half of the same
+    body included), and ``500`` for a corrupt keystone or ``config.json``, which is left
+    byte-identical rather than clobbered (``StateCorruptError``, the
+    ``ConfigCorruptError`` precedent).
     """
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
 
@@ -890,6 +896,32 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
 
     # The only governance steps are the ``locked_by_policy`` 409s in the validation
     # above. The write boundary that also holds is the app-token gate at the top.
+
+    # 409, nothing written, when config.local.json sets a limit this save names: it
+    # merges over config.json, so the write would change nothing in force. The
+    # Settings save's answer (``core_config_patch``); ``live`` merges key by key.
+    def _overlay_owned() -> str | None:
+        paths = [[key] for key in limits_patch if key != _LIVE_KEY]
+        paths += [[_LIVE_KEY, sub] for sub in limits_patch.get(_LIVE_KEY, {})]
+        for path in paths:
+            if overlay_pins("computer_use", *path):
+                return ".".join(["computer_use", *path])
+        return None
+
+    owned = await _off_loop(_overlay_owned)
+    if owned is not None:
+        _audit(
+            request, operation=OP_CONFIG_SAVE, outcome="denied", resources=f"{owned}=overlay_owned"
+        )
+        return web.json_response(
+            {
+                "error": f"{owned} is set in config.local.json, which overrides this "
+                "setting. Change or remove it there.",
+                "code": "config_overlay_owned",
+                "overlay_override": True,
+            },
+            status=409,
+        )
 
     # ── Write ──
     # Read the CURRENT enable before mutating, so the session reset below fires only
@@ -1213,6 +1245,13 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # operator enabled ``computer_use.cursor_motion`` on macOS or Windows.
     cursor_overlay.bind_gateway_loop()
 
+    # Read here, on the loop: a stop and a new prompt may pass a call that waits for a worker.
+    turn = driving().turn_of(resolved_session)
+    # A chat's own call belongs to no run, and needs nothing of the app to dispatch.
+    run = ""
+    if resolved_session.startswith(SUBAGENT_CONVERSATION_PREFIX):
+        run = computer_use_live_runs.active_run(request.app.get("state"), resolved_session)
+
     def _run() -> str:
         # ``frame_scope`` publishes the calling surface for the duration of this
         # one dispatch so the capture layer's live-view relay can be GOVERNED for
@@ -1221,17 +1260,20 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
         # next call — and a capture that happens with no scope (a CLI probe, or a
         # future caller that bypassed this handler) emits no frame at all.
         #
-        # A desktop agent caller with its screenshot switch off gets no scope, so no
+        # A desktop agent caller with its screenshot switch off gets none, so no
         # capture of the call reaches a live view either. The check runs here, on the
         # pool, because it can read the keystone.
         from kiro_crew.computer_use import desktop_agent
 
-        scope = (
-            nullcontext()
-            if desktop_agent.screenshots_withheld(resolved_session, attested=attested)
-            else frame_scope(session_key=resolved_session, agent=resolved_agent, app=resolved_app)
-        )
-        with scope:
+        with frame_scope(
+            session_key=resolved_session,
+            agent=resolved_agent,
+            app=resolved_app,
+            attested=attested,
+            withheld=desktop_agent.screenshots_withheld(resolved_session, attested=attested),
+            turn=turn,
+            run=run,
+        ):
             return dispatch_tool(
                 tool,
                 args,
@@ -1262,6 +1304,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     refuse = functools.partial(
         refuse_while_stopping, tool, session_key=resolved_session, agent=resolved_agent
     )
+    began = time.time()
     try:
         text = await _dispatch_off_loop(_run, refuse)
     except Exception as exc:
@@ -1277,10 +1320,12 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
             error=type(exc).__name__,
         )
         return web.json_response({"text": ERR_DISPATCH_FAILED})
+    if run:
+        computer_use_live_runs.note_driven(request.app["state"], resolved_session, run, began)
     return web.json_response({"text": text})
 
 
-# ── POST /api/computer-use/frame — the live-view (PiP) frame ingress ──
+# ── POST /api/computer-use/frame — the live-view frame ingress ──
 
 
 async def api_computer_use_frame(request: web.Request) -> web.Response:
@@ -1361,6 +1406,16 @@ async def api_computer_use_frame(request: web.Request) -> web.Response:
         _audit(request, operation=OP_FRAME, outcome="invalid_input", resources="no-frame-data")
         return web.json_response({"error": "no frame data", "code": "no_frame_data"}, status=400)
 
+    # A turn that is over by now shows no picture on the next one's card, which would take
+    # it for its own by the time below. An older sender names no turn.
+    turn = body.get("turn")
+    if type(turn) is int and not driving().in_turn(payload.get("session_key", ""), turn):
+        _audit(request, operation=OP_FRAME, outcome="ok", resources="delivered=0")
+        return web.json_response({"ok": True, "subscribers": 0})
+
+    # The clock that stamps the transcript rows, so the card can tell a screenshot of
+    # its own turn from an earlier one without asking the browser's clock.
+    payload["ts"] = time.time()
     state = request.app["state"]
     delivered = await state.deliver_ws_owners(COMPUTER_USE_FRAME_EVENT, payload)
     # Audit the RELAY, never the pixels or the mirrored app: one line per frame

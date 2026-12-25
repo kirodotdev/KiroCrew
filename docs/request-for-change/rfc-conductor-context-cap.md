@@ -297,6 +297,7 @@ checks again.
 | a `reset_conversation` is already queued on the slot | it lands at this turn's end and drops more |
 | a question card or tool approval is pending in the slot (`_slot_has_pending_interaction`) | the answer would reach a chat that no longer holds the question |
 | sub-agents are attached: running, queued or delivering a result (`subagents_attached_async`) | the teardown releases the runtime they run on |
+| a Bot's live session runs a background job, holds a job's unread wake, or awaits one (a job ended under `WAKE_GRACE_SECS`, 30 s, ago and no wake started since) (`jobs_held`) | the job ends with its session, and its wake would be read by nobody |
 | another turn holds the session, such as a channel turn on a linked session | `discard_conversation(..., skip_if_busy=True)` refuses under the same lock that pops the session, so a probe and a teardown cannot be split by a turn that starts in between |
 | neither rule holds, or the damping guard holds | nothing to trim |
 

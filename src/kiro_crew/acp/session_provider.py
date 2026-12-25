@@ -512,12 +512,15 @@ class AcpSessionProvider(LLMProvider):
     # Each reads the handle's field of the same name, ``""`` when it is not a str.
     kas_agent_prompt_notice = _handle_str("kas_agent_prompt_notice")
     kas_bundle_engine_version = _handle_str("kas_bundle_engine_version")
-    kas_relay_engine_version = _handle_str("kas_relay_engine_version")
     kas_untested_version_notice = _handle_str("kas_untested_version_notice")
     kas_client_origin_notice = _handle_str("kas_client_origin_notice")
-    kas_engine_fallback_notice = _handle_str("kas_engine_fallback_notice")
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
+    shell_refused_notice = _handle_str("shell_refused_notice")
+    model_pin_scoped_out = _handle_str("model_pin_scoped_out")
+    kas_notice_names_refusal = property(
+        lambda self: getattr(self._handle, "kas_notice_names_refusal", False) is True
+    )
 
     @property
     def zero_tool_ban_notice(self) -> str:
@@ -754,7 +757,7 @@ class AcpSessionProvider(LLMProvider):
                 try:
                     if self._handle.is_turn_active:
                         try:
-                            await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
+                            await asyncio.wait_for(self._handle.cancel(recovery=True), timeout=5.0)
                         except Exception:
                             logger.debug(
                                 "AcpSessionProvider.shutdown: session cancel failed", exc_info=True
@@ -1020,6 +1023,7 @@ class AcpSessionProvider(LLMProvider):
     stream_observe = _sp_observe.stream_observe
     discard_unanswered_prompt = _sp_observe.discard_unanswered_prompt
     kas_command_call = _sp_observe.kas_command_call
+    kas_job_call = _sp_observe.kas_job_call
 
     async def steer(self, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
         """Forward a mid-turn steer, and who wrote it, to the session handle (kiro _session/steer).
@@ -1031,6 +1035,10 @@ class AcpSessionProvider(LLMProvider):
         reached the backend.
         """
         return await self._guarded(self._handle.steer(message, origin=origin), own_write_only=True)
+
+    def forget_refused_steer(self, *texts: str) -> None:
+        """Tell the handle that a message queued for a refused steer is gone."""
+        self._handle.forget_refused_steer(*texts)
 
     @property
     def last_steer_monotonic(self) -> float:

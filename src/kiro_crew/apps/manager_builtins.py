@@ -523,9 +523,10 @@ def builtin_approved_grants(
     that copy is gone is carried from the same set of the copy its pin row froze
     (``builtin_adoption_baseline``), so both paths end with the same grants.
 
-    ``permissions.unattended`` lets the app's own agents run tasks no one watches, and
+    ``permissions.unattended`` lets the app's own agents run tasks no one watches,
     ``permissions.pods`` lets the app read a running pod's API and mint the owner's
-    sign-in to it, so a copy declaring either approves nothing of it: the family keeps
+    sign-in to it, and ``permissions.hosts`` lets it launch machines that bill the owner's
+    AWS account, so a copy declaring any of them approves nothing of it: the family keeps
     only the entries *owner_approved* (the record's stored set, which the owner's
     approval on the app's page adds to) holds and the copy still declares. ``None``, or
     a set without the entry, approves none, so a first record, an unreadable set and a

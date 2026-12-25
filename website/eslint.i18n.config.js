@@ -70,6 +70,11 @@ export default [
       // copy-free -- no imports, no render path; its consumer `graphColors.ts`
       // stays fully covered.
       'src/utils/graphLabelGlowPaint.ts',
+      // The MCP loading ring's paint: a conic-gradient of theme variables and
+      // degrees, and its radial-gradient mask, never read as words. Same
+      // named-boundary idiom as `folderColorPaint.ts` above; copy added here
+      // would not be reported. Its consumer `McpLoadingBar.tsx` stays covered.
+      'src/pages/chat/mcpRingPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives
@@ -500,6 +505,13 @@ export default [
               // Exact capability-retention wire sentinel, never input copy.
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,
+
+              // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
+              // and the like), matched with `startsWith`/`includes` to tell a masked text from
+              // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
+              // a translated prefix would stop matching the gateway's marks and let an unmasked
+              // text replace a masked one.
+              String.raw`^\[REDACTED$`,
 
               // The same sentinel standing in for a URL QUERY, e.g. `?token=<redacted>`
               // and `?<query>` — the two values `safePaneUrl` substitutes for a query it
@@ -1023,7 +1035,7 @@ export default [
               // The local editor brands the "Open in {{editor}}" row names
               // (utils/remoteEditorUrl.ts `REMOTE_EDITORS`): a product name, the same in
               // every language. Whole-value-anchored like the entries above.
-              '^(VS Code|Kiro)$',
+              '^(VS Code|Kiro IDE)$',
               // Physical modifier key caps, chosen by platform (`isMac ? '⌘' : 'Ctrl'`).
               // The glyph half is already exempt for having no letters; this exempts the
               // spelled half on the same do-not-translate grounds `en.context.json`
@@ -1046,6 +1058,13 @@ export default [
               // string is compared, never shown. Anchored with the colon so it cannot
               // swallow the word "queued" used as prose.
               '^QUEUED:$',
+              // What a backend writes before a tool's name in a call's title: kiro-cli's
+              // `Running: @<server>/`, and `mcp__<server>__` from Claude and others (pi
+              // folds the server's name). `pages/desktop-agent/desktopAgentSteps.ts`
+              // compares them and slices them off, so none is shown. Enumerated, so
+              // "Running" as prose stays reported.
+              '^Running: @$',
+              '^mcp__(?:kirocrew_computer__)?$',
               // Persisted IDENTITY, not copy: this prefix builds the chat-folder NAME that
               // is also the lookup key (`folders.find(f => f.name === name)`, because there
               // is no upsert endpoint). Translating it would make a language switch fail to
@@ -1570,6 +1589,18 @@ export default [
   // gate. See the module's own header.
   {
     files: ['src/pages/hookEventWireValues.ts'],
+    rules: {
+      'i18next/no-literal-string': 'off',
+    },
+  },
+
+  // SLACK APP MANIFEST ONLY: the scopes, events and settings Slack reads from the
+  // Bots page's "Create the Slack app" link, matched by value on Slack's side, so a
+  // translated one makes Slack refuse the manifest. Its lists are pinned against
+  // the Slack server by test/channel_slack/test_app_manifest_scopes.py. See the
+  // module's own header.
+  {
+    files: ['src/pages/members/slackChannelManifest.ts'],
     rules: {
       'i18next/no-literal-string': 'off',
     },

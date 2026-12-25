@@ -51,6 +51,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
+from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.dashboard.ws import broadcast_thread_reply
@@ -1241,26 +1242,27 @@ async def _thread_turn_body(
             file_reads_available=not goose_thread,
             searches_available=not strands_thread,
         )
+        turn_t0 = time.monotonic()
         try:
+            streamed = await stream_and_collect(
+                provider,
+                message,
+                approval_policy=approval_policy,
+                hooks=hooks,
+                session_key=session_key,
+                agent=slot_agent or "kirocrew",
+                app=slot._app or "",
+                on_chunk=_on_chunk,
+                # The spec PreToolUse hooks, asked first as on a Side Chat turn.
+                spec_hooks=SessionSpecGate(provider, session_key),
+            )
+            # Billed before the answer is stored, so a cancel during the write is an interruption.
+            await persist_side_turn_usage(provider, session_key, slot, kiro_agent, turn_t0)
             # The main chat's credential pass: the text is ``redact(raw)`` byte for
             # byte (both splice one plan), with the record each placeholder needs.
             # A line that only quotes a directive tool's marker is protocol, not the answer.
             response_text, redactions, reveals = _redact_answer(
-                slot,
-                strip_quoted_markers(
-                    await stream_and_collect(
-                        provider,
-                        message,
-                        approval_policy=approval_policy,
-                        hooks=hooks,
-                        session_key=session_key,
-                        agent=slot_agent or "kirocrew",
-                        app=slot._app or "",
-                        on_chunk=_on_chunk,
-                        # The spec PreToolUse hooks, asked first as on a Side Chat turn.
-                        spec_hooks=SessionSpecGate(provider, session_key),
-                    )
-                ),
+                slot, strip_quoted_markers(streamed)
             )
         except PromptBusyExhaustedError:
             logger.warning("Thread turn aborted (prompt busy): slot=%s mid=%s", slot.key, mid)

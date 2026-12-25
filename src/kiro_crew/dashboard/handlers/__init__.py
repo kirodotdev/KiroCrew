@@ -341,6 +341,11 @@ from kiro_crew.dashboard.handlers.memory_graph_layout_api import (  # noqa: E402
     api_memory_graph_search,
     api_memory_graph_select,
 )
+from kiro_crew.dashboard.handlers.memory_kiro import (  # noqa: E402, F401
+    api_memory_kiro_item,
+    api_memory_kiro_list,
+    api_memory_kiro_sync,
+)
 from kiro_crew.dashboard.handlers.memory_member import (  # noqa: E402, F401
     api_memory_recall,
     api_memory_seed,
@@ -1066,7 +1071,7 @@ from kiro_crew.dashboard.handlers.browser_recordings import (  # noqa: E402, F40
 
 # Computer use — the Settings config pair (browser, cookie-authed) plus the two
 # loopback legs: ``invoke`` (the ``kirocrew-computer`` MCP shim's forward) and
-# ``frame`` (the live-view PiP mirror of an already-captured screenshot).
+# ``frame`` (the live-view mirror of an already-captured screenshot).
 from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_config_get,
     api_computer_use_config_save,
@@ -1074,9 +1079,10 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_invoke,
 )
 
-# The owner's desktop agent panel on macOS: its state, summon, ask, the run controls
-# and the panel's own input marks.
+# The owner's desktop agent panel on macOS: its state, summon, ask, the run controls,
+# the panel's own input marks and the voice session's addressee check.
 from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (  # noqa: E402, F401
+    api_desktop_agent_addressed,
     api_desktop_agent_ask,
     api_desktop_agent_panel_input,
     api_desktop_agent_pause,
@@ -1092,6 +1098,11 @@ from kiro_crew.dashboard.handlers.computer_use_live import (  # noqa: E402, F401
     api_computer_use_live_ack,
     api_computer_use_live_visibility,
     bind_computer_use_live_hub,
+)
+
+# System Settings' window frame for the macOS app's permission guide.
+from kiro_crew.dashboard.handlers.computer_use_settings_window import (  # noqa: E402, F401
+    api_desktop_agent_settings_window,
 )
 
 # Computer use setup (the first-use dialog and the Settings status card).

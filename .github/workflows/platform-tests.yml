@@ -127,13 +127,22 @@ jobs:
     # So 8 shards: the 9,902 s spread eight ways is about 21 minutes of pytest a
     # shard, about 26 for the heaviest mix and about 31 on a slow-runner day,
     # still inside the cap.
-    # The 8 shards run 4 at a time (test_workflow_matrix_max_parallel.py holds
-    # every matrix job to that shared-pool rule), so they run in two waves, 4
-    # then 4. Any count from 5 to 8 is two waves, so the extra shards join the
-    # second wave rather than opening a third: each JOB drops to about 21-26
-    # minutes inside the cap, which is the invariant, for about the same total
-    # lane wall time. Eight is also the last count that stays two waves; past
-    # it the next lever is the slow tests themselves, not a ninth shard.
+    # MEASURED at 8 shards, once the suite had grown into them: over 36 runs
+    # from 12-11 to 12-17 the median shard spent 40.9 minutes in the pytest
+    # step, a run's slowest shard was up to 1.41x its mean, and two jobs with
+    # no failing test were cancelled at 60:00 (runs 49817904252 and
+    # 50049801199). Outside the pytest step a job costs about 1.9 minutes.
+    # So 16 shards: the about 338 minutes of pytest a run spread sixteen ways
+    # is about 21 minutes a shard, about 23 a job and about 32 on a slow-runner
+    # day, inside the cap with room to spare.
+    # The shards run 4 at a time (test_workflow_matrix_max_parallel.py holds
+    # every matrix job to that shared-pool rule), so 16 shards run in four
+    # waves of 4. Any count from 13 to 16 is four waves, so 16 fills the fourth
+    # wave rather than opening a fifth: each JOB sits at about 21-26 minutes
+    # inside the cap, which is the invariant, for about the same total lane
+    # wall time, since the lane's wall is its summed job time over 4 whatever
+    # the count. A lone extra wave is what costs wall time, so the next count
+    # is 20 (five full waves), or a measured third xdist worker.
     # The cap is 60: on a slow or capacity-limited macOS arm64 runner a shard
     # with no failing test can stall for minutes and still be running at 40.
     timeout-minutes: 60
@@ -142,9 +151,9 @@ jobs:
       # Full failure picture across shards, same as backend-test.
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4, 5, 6, 7, 8]
+        group: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     env:
-      SHARD_COUNT: 8
+      SHARD_COUNT: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -304,15 +313,20 @@ jobs:
         # Never a fixed faulthandler_timeout: a dump of a thread still running
         # Python can segfault the worker, so it must not fire inside a budget.
         #
-        # --file-shard-pins reads the LINUX pin file. Path-hash alone left shard 2
-        # the slowest on 10 of 10 nightlies from 12-03 to 12-09 (41-53 minutes
-        # against 18-45 for the rest) and cancelled at the 60-minute cap on run
-        # 48257135015. The Linux weights replayed on the hash split predict this
-        # lane's shard shape (shard 2 1.39x the mean, measured 1.40x; shard 3
-        # 0.80x, measured 0.79x), while the Windows pins replayed on them leave
-        # 1.23x, so Linux is the measured proxy until this lane uploads its own
-        # per-file timings. The pins move which shard owns a file, never whether
-        # it is collected, so test/macos-collect-ignore.txt still applies.
+        # --file-shard-weights reads the LINUX weights file, with no targets list,
+        # so the plugin places every measured file across this lane's own 16
+        # shards, heaviest first onto the lightest; an unmeasured file keeps its
+        # path-hash shard. Path-hash alone left shard 2 the slowest on 10 of 10
+        # nightlies from 12-03 to 12-09 (41-53 minutes against 18-45 for the
+        # rest) and cancelled at the 60-minute cap on run 48257135015. The Linux
+        # weights replayed on the hash split predict this lane's shard shape
+        # (shard 2 1.39x the mean, measured 1.40x; shard 3 0.80x, measured
+        # 0.79x), while the Windows pins replayed on them leave 1.23x, so Linux
+        # is the measured proxy until this lane uploads its own per-file timings.
+        # The Linux pin file is planned for the Linux lane's 8 shards, and a pin
+        # file only applies at its own count. The placement moves which shard
+        # owns a file, never whether it is collected, so
+        # test/macos-collect-ignore.txt still applies.
         env:
           PYTHONUNBUFFERED: "1"
         run: |
@@ -333,7 +347,7 @@ jobs:
             --no-cov --max-worker-restart=0 \
             -p scripts.ci_faulthandler_budget --faulthandler-grace=30 \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
-            --file-shard-pins scripts/ci_file_shard_pins.txt \
+            --file-shard-weights scripts/ci_file_shard_weights.txt \
             2>&1 | tee "shard-macos-${{ matrix.group }}.log"
 
       # The log carries pytest's own `FAILED <nodeid> - <msg>` summary lines, so a

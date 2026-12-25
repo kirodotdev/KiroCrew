@@ -10,7 +10,7 @@ import { restoreToComposer } from '../../../utils/composerRestore'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { memberThreadTitle } from '../../../lib/memberThreadTitle'
 import type { OpenMateSessionsState } from '../../../lib/crewMode'
-import { answerFailureKey, answerRejectionReason, answerRestoredCommandCenterNotice, answersAsText, questionName } from '../../../utils/questionAnswers'
+import { answerFailureKey, answerRejectionReason, answerRestoredCommandCenterNotice, answersAsText, questionName, type DraftAnswers } from '../../../utils/questionAnswers'
 import { sendTurn } from '../../../chat-core/transport/sendTurn'
 import { announceSentIn } from '../../../hooks/useTranscriptAnnouncement'
 import { slotBusySteer } from '../../../components/chat-input/busySend'
@@ -18,6 +18,7 @@ import { useJevAutoSend } from '../useJevAutoSend'
 import { Btn } from '../../../components/ui'
 import QuestionCard from '../../../components/QuestionCard'
 import { ApprovalInputText } from '../../../components/ApprovalInputText'
+import { showInvisible } from '../../../utils/invisibleText'
 import ErrorNotice from '../../../components/ErrorNotice'
 import StatusNotice from '../../../components/StatusNotice'
 import { APPROVAL_MODE_KEYS, approvalTitle, questionText, type AttentionItem } from './model'
@@ -27,6 +28,8 @@ import { ApiError, apiErrorCode, isTerminalApprovalRefusal, noPendingApprovalErr
 import { useCrewRoot } from '../../../components/crew/useCrewRoot'
 import { reopenCrewSession } from './CrewWorkerList'
 import { spawnHoldReason } from '../../../utils/spawnApprovalText'
+import { asNamed, coversIrreversible, sessionAllowLabel } from '../../../components/chat-input/sessionAllow'
+import { SessionRiskLine } from '../../../components/HighRiskLine'
 
 export function RestoredQuestionNotice({ slot, question, title, onDismiss }: {
   slot: string
@@ -138,7 +141,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
   item: AttentionItem
   title: string
   context?: string
-  onDraftChange?: (answers: Record<string, string>) => void
+  onDraftChange?: (answers: DraftAnswers) => void
   /** How to leave for this item's session, when the HOST must be asked first.
    *  Open session sits in this card's own header, one line above the composer
    *  holding the unsent answer, so it is the likeliest way to lose one -- and a
@@ -177,7 +180,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
           ? nativeTarget(item.approval.id, item.slot, item.approval.request_mid)
           : coordinatorTarget(item.approval.id, item.approval.slot || '', item.approval.instance)
         if (!target) throw noPendingApprovalError()
-        await api.decideApproval(target, toApiDecision(action.approval === 'approve' ? 'approved' : 'rejected_once'))
+        await api.decideApproval(asNamed(target, item.approval.session_allow), toApiDecision(action.approval === 'approve' ? 'approved' : 'rejected_once'))
       } else if ('answers' in action && item.question) {
         const q = item.question
         if (q.ask_id) {
@@ -310,7 +313,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
       : item.question ? <QuestionCard questions={followUpQuestions || item.question.questions} askId={item.question.ask_id} submitLabel={t('commandCenter.send_answer')} busy={mutation.isPending} onDraftChange={onDraftChange} onSubmit={answers => submit({ answers })} />
       : item.approval ? <>
         {/* A spawn held with a reason says it below: "no reason given" would contradict it. */}
-        {(item.approval.tool_purpose?.trim() || !spawnReason) && <p className="text-sm break-words">{item.approval.tool_purpose?.trim() || t('commandCenter.purpose_missing')}</p>}
+        {(item.approval.tool_purpose?.trim() || !spawnReason) && <p className="text-sm break-words">{showInvisible(item.approval.tool_purpose?.trim() || '') || t('commandCenter.purpose_missing')}</p>}
         {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command without splitting its tokens. */}
         <pre tabIndex={0} role="region" aria-label={t('commandCenter.approval_needed')} className="max-w-full max-h-[40vh] overflow-auto whitespace-pre break-normal bg-bg-hover rounded-md px-3 py-2 text-[13px] font-mono"><ApprovalInputText text={typeof item.approval.tool_input === 'string' ? item.approval.tool_input : JSON.stringify(item.approval.tool_input, null, 2) || ''} /></pre>
         {/* A gone approval has nothing left to answer: no buttons, no help on them. */}
@@ -319,8 +322,9 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
           {spawnReason && <p data-testid="attention-approval-reason" className="text-sm text-warn break-words">{spawnReason}</p>}
           <p className="text-[12px] text-muted">{t('commandCenter.reject_help')}</p>
           <p className="text-[12px] text-muted">{t('commandCenter.shared_request_help')}</p>
+          <SessionRiskLine sessionAllow={item.approval.session_allow} />
           <div className="flex gap-2">
-            <Btn primary className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{t('commandCenter.approve')}</Btn>
+            <Btn primary={!coversIrreversible(item.approval.session_allow)} className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'approve' })}>{sessionAllowLabel(item.approval.session_allow) || t('commandCenter.approve')}</Btn>
             <Btn className="min-h-11" disabled={mutation.isPending} onClick={() => submit({ approval: 'reject_once' })}>{t('commandCenter.reject')}</Btn>
           </div>
         </>}

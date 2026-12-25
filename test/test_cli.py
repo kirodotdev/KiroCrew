@@ -22,6 +22,10 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
     _pin_default_config,
 )
 
+# data_home_owner binds platform_compat.IS_WINDOWS by name when first imported. The
+# Windows doctor tests here patch that flag and then run _doctor, which imports it,
+# so it is imported here, before any patch, to keep the worker's real flag.
+from kiro_crew import data_home_owner  # noqa: F401
 from kiro_crew.cli_doctor import _doctor
 from kiro_crew.cli_server import (
     _update,

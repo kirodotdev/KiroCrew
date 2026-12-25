@@ -655,6 +655,16 @@ def test_apply_is_ordered_revisioned_and_happens_once():
     assert store.begin_step(rec, revision="1", op="apply", index="0")["replay"] is True
 
 
+@pytest.mark.parametrize("field", ["revision", "index"])
+def test_a_non_ascii_digit_step_header_is_a_card_error_not_a_crash(field):
+    store = CardStore(None, clock=Clock())
+    rec = _propose(store)
+    args = {"revision": 1, "index": 0, field: "\u00b2"}
+    with pytest.raises(CardError) as exc:
+        store.begin_step(rec, op="apply", **args)
+    assert exc.value.code in ("stale_revision", "invalid_step")
+
+
 def test_a_failed_first_step_is_retryable_and_a_failed_later_step_is_partial():
     store = CardStore(None, clock=Clock())
     rec = _propose(store)
@@ -1020,6 +1030,36 @@ def test_a_connect_card_names_a_server_that_asked_no_sign_in(tmp_path, poll, cod
     assert rec["error"]["message"] == "not completed"
 
 
+def _poll_a_connect_card(tmp_path, poll: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """A ``connection.connect`` card whose mint poll answered *poll*, and the step verdict."""
+    store = CardStore(tmp_path / "c.json", clock=Clock())
+    params = catalog.validate_params("connection.connect", {"slug": "notion"})
+    rec = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(rec, revision=1, op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={})
+    store.begin_step(rec, revision=1, op="apply", index=1)
+    body = {"slug": "notion", "token": "t", **poll}
+    evidence = catalog.extract_evidence("connection.connect", "apply", 1, body)
+    return rec, store.record_success(rec, op="apply", index=1, evidence=evidence)
+
+
+def test_a_connect_card_whose_sign_in_was_not_saved_does_not_connect(tmp_path):
+    rec, verdict = _poll_a_connect_card(tmp_path, {"state": "granted", "not_saved": True})
+    assert verdict == "done"
+    assert rec["status"] == "failed"
+    assert rec["error"]["code"] == "mint_sign_in_not_saved"
+    assert rec["error"]["message"] == "signed in, but the sign-in was not saved"
+    assert rec["evidence"] == []
+
+
+@pytest.mark.parametrize("mark", [{}, {"not_saved": False}, {"not_saved": "true"}])
+def test_a_connect_card_whose_sign_in_was_saved_completes(tmp_path, mark):
+    rec, verdict = _poll_a_connect_card(tmp_path, {"state": "granted", **mark})
+    assert verdict == "done"
+    assert rec["status"] == "applying" and rec["error"] is None
+    assert rec["evidence"][1] == {"state": "granted"}
+
+
 def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     store = CardStore(tmp_path / "c.json", clock=Clock())
     _propose(store)
@@ -1032,6 +1072,59 @@ def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     with pytest.raises(CardError) as exc:
         asyncio.run(store.flush(strict=True))
     assert (exc.value.status, exc.value.code) == (503, cards.CODE_CHECKPOINT_FAILED)
+
+
+def test_a_change_saved_by_a_save_already_running_is_not_saved_again(tmp_path, monkeypatch):
+    """A cancel made while another save reads its key is written by that save.
+
+    Its own strict save must find it saved: writing again could fail, and the route
+    would then put the card back while the file holds the cancel.
+    """
+    import threading
+
+    from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
+
+    path = tmp_path / "c.json"
+    key = b"k" * 32
+    reading, release = threading.Event(), threading.Event()
+
+    def held_key() -> bytes:
+        reading.set()
+        release.wait(default_timeout())
+        return key
+
+    store = CardStore(path, clock=Clock(), key=held_key)
+    rec = _propose(store)
+    real_write = cards._write_locked
+    writes: list[str] = []
+
+    def only_the_first_write_lands(target, payload):
+        if writes:
+            raise OSError("disk full")
+        writes.append(payload)
+        real_write(target, payload)
+
+    monkeypatch.setattr(cards, "_write_locked", only_the_first_write_lands)
+
+    async def go():
+        running = asyncio.ensure_future(store.flush())
+        try:
+            await async_wait_until(reading.is_set)
+            store.cancel(rec, rec["revision"])
+            own = asyncio.ensure_future(store.flush(strict=True))
+        finally:
+            release.set()
+        await finished(running, "the running save")
+        try:
+            await finished(own, "the cancel's own save")
+        except CardError as exc:
+            return exc.code
+        return None
+
+    assert asyncio.run(go()) is None
+    again = CardStore(path, clock=Clock(), key=lambda: key)
+    asyncio.run(again.warm())
+    assert again.get(rec["id"])["status"] == store.get(rec["id"])["status"] == "cancelled"
 
 
 # ── agent free text is refused when an output redactor would change it ──

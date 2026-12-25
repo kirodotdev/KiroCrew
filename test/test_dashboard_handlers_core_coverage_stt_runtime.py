@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
+from aiohttp.http_exceptions import InvalidHeader
 from dashboard_handlers_core_coverage_helpers import fake_sel_fixture  # noqa: F401
 from dashboard_handlers_core_coverage_helpers import seeded_config_fixture  # noqa: F401
 from dashboard_handlers_core_coverage_helpers import _json_req, _req, _seed_stt
@@ -877,6 +878,15 @@ class TestSttTranscribe:
         resp = await core_mod.api_stt_transcribe(req)
         assert resp.status == 400
         assert json.loads(resp.body)["code"] == "not_multipart"
+
+    @pytest.mark.asyncio
+    async def test_a_part_header_the_reader_cannot_parse_is_400(self) -> None:
+        req = _req()
+        reader = SimpleNamespace(next=AsyncMock(side_effect=InvalidHeader(b"a\x00b")))
+        req.multipart = AsyncMock(return_value=reader)
+        with pytest.raises(web.HTTPBadRequest) as refused:
+            await core_mod.api_stt_transcribe(req)
+        assert json.loads(refused.value.text or "")["code"] == "invalid_multipart"
 
     @pytest.mark.asyncio
     async def test_missing_audio_field_is_400(self) -> None:

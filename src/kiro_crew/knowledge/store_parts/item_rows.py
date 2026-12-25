@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_TABLES
 
 if TYPE_CHECKING:
@@ -124,7 +125,7 @@ def add_item(
         self._fts_index(rowid, title, content, tags_json)
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     return item_id
 
@@ -197,7 +198,7 @@ def update_item(self: KnowledgeStore, item_id, **fields):
             self._fts_index(old_row["rowid"], new_row["title"], new_row["content"], new_row["tags"])
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 
@@ -221,7 +222,7 @@ def delete_item(self: KnowledgeStore, item_id):
         self._prune_orphan_entities()
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self.mark_graph_stale()
 
@@ -246,7 +247,7 @@ def delete_items_batch(
         self.delete_items_batch_in_txn(item_ids, owner_source_id)
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self.mark_graph_stale()
 
@@ -386,7 +387,7 @@ def delete_group_unless_edited(
             in_txn(group)
         self.db.execute("COMMIT")
     except BaseException:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self.reload_graph()
     return group, kept
@@ -539,7 +540,7 @@ def delete_source_cascade(
             _prune_entities_if_orphaned(self.db, sorted(touched))
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self.mark_graph_stale()
     return True

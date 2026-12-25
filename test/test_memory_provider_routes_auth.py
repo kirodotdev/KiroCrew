@@ -269,6 +269,30 @@ def test_the_app_proxy_refuses_a_declared_provider_route(monkeypatch) -> None:
     assert not routes_proxy._is_memory_provider_route("fixture", "settings")
 
 
+def test_the_app_proxy_refuses_a_provider_route_in_any_letter_case(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.apps import routes, routes_proxy
+
+    decls = [SimpleNamespace(route="memory-provider"), SimpleNamespace(route="/plugins/kit")]
+    manifest = SimpleNamespace(
+        contributes=SimpleNamespace(memoryProviders=SimpleNamespace(usable=lambda: decls))
+    )
+    monkeypatch.setattr(routes, "get_app_manifest", lambda name: manifest)
+    refused = routes_proxy._is_memory_provider_route
+    assert refused("fixture", "MEMORY-PROVIDER/v1/search")
+    assert refused("fixture", "Memory-Provider")
+    assert refused("fixture", "plugins/KIT/v1/put")
+    assert refused("fixture", "Plugins/kit/v1/put")
+    # U+212A KELVIN SIGN: a router that ignores case by Unicode rules reads it as ``k``.
+    assert refused("fixture", "plugins/\u212ait/v1/put")
+    # Only the route's own segments fold: a longer name and a later segment stay apart.
+    assert not refused("fixture", "MEMORY-PROVIDER-UI/state")
+    assert not refused("fixture", "plugins/KITS")
+    assert not refused("fixture", "notes/Memory-Provider/v1/put")
+    assert not refused("fixture", "PLUGINS")
+
+
 @pytest.mark.asyncio
 async def test_every_provider_string_in_a_response_is_redacted(served) -> None:
     from kiro_crew.memory_provider.contract import NewItem, ProviderScope

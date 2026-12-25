@@ -435,6 +435,9 @@ class TerminalCoordinator(ManagerComponent):
             # strand the wave-close fallback forever; releasing here keeps the
             # wave's degraded a-sibling-can-close liveness instead.
             self._manager.consume_report_hold(info.batch_id, info.id)
+            from kiro_crew import subagent_backend_guards
+
+            subagent_backend_guards.note_unreached(info)
 
     async def _report_terminal_guarded_impl(
         self,
@@ -537,6 +540,12 @@ class TerminalCoordinator(ManagerComponent):
             # the tombstone write below is not mistaken for a lost delivery by
             # `cancel_all()` (which would re-deliver it on the next start).
             info._reported_to_parent = True
+            if not (info._digest_held or info._delivery_queued or info._report_undelivered):
+                # Its guard note is in the parent's context now (any other ending:
+                # ``note_unreached`` below).
+                from kiro_crew import subagent_backend_guards
+
+                subagent_backend_guards.note_reached(info)
             if settle_digest:
                 # _on_done returned without raising, so the wave digest (if this
                 # was the final member) has been handed off. Only NOW settle the
@@ -630,8 +639,11 @@ class TerminalCoordinator(ManagerComponent):
                     # Lazy: the dashboard layer must not be imported by a core
                     # module at import time.
                     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+                    from kiro_crew.session_surface import dashboard_tab_name
 
-                    slot_key = dashboard_slot_key(info.parent_session_key)
+                    slot_key = dashboard_tab_name(info.parent_session_key) or dashboard_slot_key(
+                        info.parent_session_key
+                    )
                     if slot_key:
                         _ws_result_path(slot_key, info.id).unlink(missing_ok=True)
                 except Exception:
@@ -1686,12 +1698,17 @@ class TerminalCoordinator(ManagerComponent):
             # runs on the subagent module's globals.
             from kiro_crew.dashboard.chat_utils import dashboard_slot_key
             from kiro_crew.preview_text import clip_preview
+            from kiro_crew.session_surface import dashboard_tab_name
 
             # The failure is queued into a SLOT, so the gate is whether the
             # parent has a tab — true for a channel-born parent whose session
             # key is the channel's own. Without one there is nothing to append
-            # to and nothing to drain on the next turn.
-            slot_name = dashboard_slot_key(info.parent_session_key)
+            # to and nothing to drain on the next turn. The published tab name
+            # finds a Task Runner result chat and a workflow result tab, which
+            # the key's fold does not name.
+            slot_name = dashboard_tab_name(info.parent_session_key) or dashboard_slot_key(
+                info.parent_session_key
+            )
             if not slot_name:
                 return
 

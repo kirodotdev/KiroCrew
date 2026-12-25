@@ -84,7 +84,7 @@ def _looks_like_git_url(url: str) -> bool:
     ``user@host:path`` scp-style remotes.  A bare token (no scheme, no
     ``@host:``) is treated as a local/name reference, not cloneable.
     """
-    if not url:
+    if not url or _git_target_is_option_shaped(url):
         return False
     if url.startswith(("https://", "http://", "ssh://", "git://", "git+")):
         return True
@@ -143,6 +143,41 @@ def _git_target_has_ambiguous_ssh_userinfo(url: str) -> bool:
     return bool(at and ":" in userinfo)
 
 
+def _git_target_is_option_shaped(url: str) -> bool:
+    """Whether git would read *url*, or ssh its user/host, as an option.
+
+    A remote never starts with ``-``: in the URL slot git reads such text as a
+    clone option (``--upload-pack=...`` names a program to run). An SSH URI
+    whose authority starts with ``-`` is the same shape one hop later, and git
+    itself refuses it. Only these exact shapes are refused.
+    """
+    target = (url or "").strip()
+    if target.startswith("-"):
+        return True
+    scheme, sep, rest = target.partition("://")
+    return bool(sep) and scheme.lower() in {"ssh", "git+ssh"} and rest.startswith("-")
+
+
+def _git_target_has_encoded_authority(url: str) -> bool:
+    """Whether a non-http URI has a percent escape in its authority.
+
+    Git percent-decodes such a URL before it splits out the user and host, so
+    ``ssh://git%40evil%2f@github.com/r`` dials ``evil`` while this file would
+    read ``github.com``. curl (http, https, ftp, ftps) does not decode the
+    authority, so those keep an escaped username.
+    """
+    target = (url or "").strip()
+    scheme, sep, rest = target.partition("://")
+    if not sep or scheme.lower() in {"http", "https", "ftp", "ftps"}:
+        return False
+    authority_end = len(rest)
+    for delimiter in "/?#":
+        found = rest.find(delimiter)
+        if found >= 0:
+            authority_end = min(authority_end, found)
+    return "%" in rest[:authority_end]
+
+
 def _normalized_ipv6_literal(value: str) -> str:
     """Canonical bracket contents, or ``""`` for malformed/non-IPv6 text."""
     if not value or "%" in value:
@@ -173,6 +208,8 @@ def _git_url_host(url: str) -> str:
         or "#" in target
         or _git_target_has_ambiguous_scp_prefix(target)
         or _git_target_has_ambiguous_ssh_userinfo(target)
+        or _git_target_has_encoded_authority(target)
+        or _git_target_is_option_shaped(target)
     ):
         return ""
 
@@ -366,6 +403,8 @@ def _git_target_is_unsupported(url: str) -> bool:
         _git_target_has_query_or_fragment(url)
         or _git_target_has_ambiguous_scp_prefix(url)
         or _git_target_has_ambiguous_ssh_userinfo(url)
+        or _git_target_has_encoded_authority(url)
+        or _git_target_is_option_shaped(url)
     )
 
 
@@ -879,6 +918,18 @@ _GIT_DNS_FAILURE_MARKERS: tuple[str, ...] = (
 _GIT_NO_ACCESS_FAILURE_MARKERS: tuple[str, ...] = ("do not have sufficient permissions",)
 
 
+def _git_output_is_no_read_access(text: str) -> bool:
+    """Whether *text* holds a :data:`_GIT_NO_ACCESS_FAILURE_MARKERS` refusal on a client line.
+
+    A ``remote:`` line is text the server chose to send, so it does not count.
+    Never echoes *text*.
+    """
+    low = "\n".join(
+        line for line in text.lower().splitlines() if not line.lstrip().startswith("remote:")
+    )
+    return any(marker in low for marker in _GIT_NO_ACCESS_FAILURE_MARKERS)
+
+
 def _classify_registry_fetch_failure(text: str) -> str:
     """The fixed cause, one of ``_REGISTRY_FETCH_CAUSES``, for failed clone output *text*.
 
@@ -900,6 +951,6 @@ def _classify_registry_fetch_failure(text: str) -> str:
         return _FETCH_CAUSE_DNS
     if "no route to host" in low or any(m in low for m in _GIT_NETWORK_FAILURE_MARKERS):
         return _FETCH_CAUSE_NETWORK
-    if any(marker in low for marker in _GIT_NO_ACCESS_FAILURE_MARKERS):
+    if _git_output_is_no_read_access(text):
         return _FETCH_CAUSE_NO_ACCESS
     return _FETCH_CAUSE_OTHER

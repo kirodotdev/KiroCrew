@@ -118,29 +118,41 @@ def _chat_id(session_key: str) -> str:
 
 
 async def wants_workflows(session_key: str) -> bool:
-    """Whether a KAS session owned by *session_key* starts with workflows on.
+    """Whether a KAS session owned by *session_key* asks to start with workflows on.
 
-    Also records the answer for :func:`has_kas_workflows`, so Crew's own
-    workflow tool knows which chats' models hold KAS's instead. Async because
-    the config fallback reads disk: the caller is on the event loop, inside a
-    session start. A session that starts while the gateway installs the router's
-    turn starter waits for that install first (:func:`note_dashboard_wiring`).
+    Records nothing: the session start decides whether its runtime can route the
+    runs and records what the session got (:func:`record_session_workflows`).
+    Async because the config fallback reads disk: the caller is on the event loop,
+    inside a session start. A session that starts while the gateway installs the
+    router's turn starter waits for that install first (:func:`note_dashboard_wiring`).
     """
     if not is_chat_session_key(session_key):
         return False
     wiring = _DASHBOARD_WIRING
     if wiring is not None and not wiring.done():
         await asyncio.wait({wiring})
-    enabled = await asyncio.to_thread(chat_workflows_enabled)
+    return await asyncio.to_thread(chat_workflows_enabled)
+
+
+def record_session_workflows(session_key: str, enabled: bool) -> None:
+    """Record whether the KAS session starting for *session_key* was sent the workflow tools.
+
+    Called by a session start or load with what it sent (``kas_workflows_on``, after
+    the sink check), so a session the router could not be built for is recorded
+    without them, and :func:`has_kas_workflows` answers as each session start or load
+    sent it. A warm pool claim keeps the chat's earlier record, and an MCP re-inject
+    that keeps the running session still rewrites it, so on those two paths the record
+    can differ from what the chat's model holds. A key that names no dashboard chat
+    records nothing.
+    """
+    if not is_chat_session_key(session_key):
+        return
     chat_id = _chat_id(session_key)
+    _ENABLED_CHATS.pop(chat_id, None)
     if enabled:
-        _ENABLED_CHATS.pop(chat_id, None)
         _ENABLED_CHATS[chat_id] = None
         while len(_ENABLED_CHATS) > _MAX_ENABLED_CHATS:
             _ENABLED_CHATS.pop(next(iter(_ENABLED_CHATS)))
-    else:
-        _ENABLED_CHATS.pop(chat_id, None)
-    return enabled
 
 
 def has_kas_workflows(session_key: str) -> bool:
@@ -342,6 +354,7 @@ __all__ = [
     "has_kas_workflows",
     "note_dashboard_wiring",
     "is_chat_session_key",
+    "record_session_workflows",
     "runs_since",
     "wants_workflows",
     "with_workflow_tools",

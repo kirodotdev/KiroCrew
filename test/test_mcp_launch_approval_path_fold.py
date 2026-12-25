@@ -378,7 +378,7 @@ class _SpawnCaptured(RuntimeError):
     pass
 
 
-def test_the_manager_hands_gatewayd_the_gateway_path(tmp_path, monkeypatch):
+def test_the_manager_hands_gatewayd_the_gateway_path(tmp_path, short_sock_dir, monkeypatch):
     from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
 
     _gateway_path(monkeypatch, tmp_path, "bin")
@@ -390,7 +390,7 @@ def test_the_manager_hands_gatewayd_the_gateway_path(tmp_path, monkeypatch):
         raise _SpawnCaptured
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_spawn)
-    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    manager = GatewayManager(GatewaySpec(socket_path=short_sock_dir / "gateway.sock"))
     monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "gatewayd.stdout")
     monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
     with pytest.raises(_SpawnCaptured):

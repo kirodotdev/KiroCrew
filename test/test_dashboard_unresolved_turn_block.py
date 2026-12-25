@@ -29,6 +29,9 @@ def _home(tmp_path, _floor_monkeypatch):
         instance, "default_template_id", lambda _slug, _ids: "project-report"
     )
     _floor_monkeypatch.setattr(dashboard_agentic, "_crew_panel_on", lambda: True)
+    # The out-of-date line rides the same block in every build but LTS; it is
+    # test_dashboard_stale_fields.py's, so these cases read the block without it.
+    _floor_monkeypatch.setattr(dashboard_agentic, "stale_fields_enabled", lambda: False)
     dashboard_feed.forget_resolved()
     yield
     dashboard_feed.forget_resolved()

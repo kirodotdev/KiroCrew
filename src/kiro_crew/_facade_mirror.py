@@ -179,6 +179,9 @@ _ABSENT = object()
 #: Dotted names of the facades installed in this process. A second install of one is a
 #: re-execution (a reload, or a purge and re-import), and re-syncs what changed outside it.
 _INSTALLED: set[str] = set()
+#: Each distinct holder tuple, kept once: most names across all facades share one of a
+#: few hundred tuples (usually a single owner), so equal ones are one object.
+_HOLDER_TUPLES: dict[tuple[str, ...], tuple[str, ...]] = {}  # process-cache-ok: interns by value
 
 
 def _initializing(module: ModuleType) -> bool:
@@ -447,7 +450,8 @@ def install(
                 continue
             fresh = facade_namespace.get(name, objects[0])
             resyncs.append((name, tuple(holder_names), fresh))
-        holders[name] = tuple(holder_names)
+        held = tuple(holder_names)
+        holders[name] = _HOLDER_TUPLES.setdefault(held, held)
         if name not in facade_namespace:
             exports[name] = holder_names[0]
 

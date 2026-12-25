@@ -172,7 +172,6 @@ _BASE_NAMES: dict[str, str] = {
     "_read_gateway_pid": "func:kiro_crew.cli_perf",
     "_read_linux_proc_self": "own-func",
     "_report_kas_backend": "own-func",
-    "_report_kas_spec_permissions": "own-func",
     "_report_node": "own-func",
     "_resolve_model_url": "func:kiro_crew.embeddings_download",
     "_runtime_tmpfs_roots": "own-func",

@@ -2,8 +2,10 @@ import type { ChatMessage } from '../../types'
 import type { DisplayItem, TurnItem } from './types'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isNoteRow } from '../../lib/noteContract'
+import { isStopEvent, stopCardStoppedTurn } from '../../lib/stopEvent'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { injectOpensTurn } from './RecoveryCard'
+import { liveWakeStart, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './backgroundTasks/wakeRows'
 
 /** Roles that fold into a collapsible group in the turn view. Thinking is NOT
  *  here: it carries real content and renders as its own standalone block (a
@@ -198,6 +200,16 @@ export const isTurnEnd = (msg: ChatMessage): boolean =>
   msg.role === 'assistant' &&
   !!(msg.meta as Record<string, unknown> | undefined)?.turn_stats
 
+/** How a row ends a run turn. `final`: the row the gateway marked as the turn's last,
+ *  whatever its kind (`meta.turn_end`, `_mark_turn_end`), or a Stop that ended it; nothing
+ *  takes that turn up again. `resumable`: a reply with its footer and no mark, which a
+ *  `recovery` below it still resumes. Null for any other row. An error row alone says
+ *  nothing: one is also written while a turn goes on (a call the host declined), before
+ *  the turn is taken up again (a lost connection), and by the page itself (a message that
+ *  was not sent). */
+export const endsRunTurn = (msg: ChatMessage): 'final' | 'resumable' | null =>
+  msg.meta?.turn_end === true || (isStopEvent(msg) && stopCardStoppedTurn(msg.meta)) ? 'final' : isTurnEnd(msg) ? 'resumable' : null
+
 /** A `recovery` inject: the runner resuming the SAME turn after it ended
  *  abnormally (`build_recovery_requeue`), not a prompt of its own. */
 export const isRecoveryInjection = (msg: ChatMessage): boolean =>
@@ -277,7 +289,7 @@ function answerEndIndex(items: readonly TurnItem[]): number {
  * `recovery` is deliberately NOT here: a tool-stall recovery inside a fan-out is
  * a continuation of the very work being folded.
  */
-const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource'])
+const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health', 'terminal_run'])
 const isForeignInjection = (msg: ChatMessage): boolean => {
   if (msg.role !== 'inject') return false
   if (isNoteRow(msg)) return true
@@ -344,7 +356,37 @@ function foldInterimRegion(turns: DisplayItem[], start: number): void {
  * The trailing turn is always flushed as `complete: true`; the caller applies
  * the running state in O(1) via `trailingTurnIdx`.
  */
-export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
+/** What the grouping may do beyond main's. */
+export interface GroupOptions {
+  /** The background-tasks preview is on: split a turn the agent started on its
+   *  own from the turn above (see `agentTurnStarts`). Off, main's grouping. */
+  backgroundTasks?: boolean
+  /** The wake turn running now, as `background_wake_turn` announced it: its
+   *  rows split off, divider included, before its first reply segment. */
+  liveWake?: LiveWake | null
+}
+
+/**
+ * The rows where a turn the agent started for a background task begins: the
+ * first row of a turn whose reply names a background-task origin
+ * (`wakeTurnStartingAt`). Only that positive sign splits: a reply carrying
+ * `turn_stats` is no sign, since a stopped turn's stats land on its last reply
+ * while its later tool rows still belong to it. Before the agent turn's first
+ * reply arrives, *live* (`background_wake_turn`) is that sign for the rows
+ * after the last reply.
+ */
+function agentTurnStarts(messages: ChatMessage[], liveWake: LiveWake | null): { at: number; origin: WakeOrigin | null }[] {
+  const out: { at: number; origin: WakeOrigin | null }[] = []
+  const live = liveWake ? { origin: liveWake.origin, start: liveWakeStart(messages, liveWake, opensRunTurn) } : null
+  // From 0: a loaded history window can open inside an agent-started turn.
+  for (let i = 0; i < messages.length; i++) {
+    const origin = wakeTurnStartingAt(messages, i, live)
+    if (origin) out.push({ at: i, origin })
+  }
+  return out
+}
+
+export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = {}): GroupedTurns {
   // Phase 1: build raw items (singles + groups)
   const raw: TurnItem[] = []
   let group: ChatMessage[] = [], groupStart = 0
@@ -383,6 +425,15 @@ export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
   // ANSWER, which `settlePendingSynthesisAnswer` below splits off before any
   // later fold can reach it.
   let pendingSynthesisAnswer = false
+  // The first row of each turn the agent started for a background task, and
+  // the batch such a turn opens. That turn writes no prompt row, so without the
+  // split its rows would join the turn above and fold with it.
+  const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages, opts.liveWake ?? null) : []
+  let nextWake = 0
+  let lastEnd = -1
+  let wakeBatch: { first: TurnItem; origin: WakeOrigin | null } | null = null
+  const firstIdx = (it: TurnItem) => (it.kind === 'single' ? it.idx : it.startIdx)
+  const lastIdx = (it: TurnItem) => (it.kind === 'single' ? it.idx : it.startIdx + it.msgs.length - 1)
   const hasWorkingSteps = (items: TurnItem[]) =>
     items.some(t =>
       (t.kind === 'single' && (t.msg.role === 'tool' || t.msg.role === 'assistant' || t.msg.role === 'streaming')) ||
@@ -413,6 +464,16 @@ export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
   // "1 tool call" fold a two-tool turn gets. Assistant-only batches keep the
   // length rule: a lone answer has no step to fold and must stay loose.
   const flushTurn = (items: TurnItem[], complete: boolean) => {
+    // A turn the agent started for a background task is always its own turn
+    // object, however short, so its divider has one place to be drawn.
+    if (wakeBatch && items[0] === wakeBatch.first) {
+      const origin = wakeBatch.origin
+      wakeBatch = null
+      if (origin) {
+        turns.push({ kind: 'turn', items, complete, wake: origin })
+        return
+      }
+    }
     if (hasToolStep(items) || (hasWorkingSteps(items) && items.length > 2) || contentThinkingCount(items) >= 2) {
       turns.push({ kind: 'turn', items, complete })
     } else {
@@ -460,6 +521,22 @@ export function groupDisplayItems(messages: ChatMessage[]): GroupedTurns {
     pendingSynthesisAnswer = false
   }
   for (const item of raw) {
+    // A wake turn starts at or before this row (a row phase 1 skipped, such as
+    // its approval, can be its first): close the open batch and open its own.
+    let split = false
+    let wakeHere: WakeOrigin | null = null
+    while (nextWake < wakeStarts.length && wakeStarts[nextWake].at <= firstIdx(item)) {
+      if (wakeStarts[nextWake].at > lastEnd) { split = true; wakeHere = wakeStarts[nextWake].origin ?? wakeHere }
+      nextWake++
+    }
+    lastEnd = lastIdx(item)
+    if (split && !(item.kind === 'single' && opensDisplayTurn(item.msg))) {
+      settlePendingSynthesisAnswer()
+      if (turnItems.length > 0) { flushTurn(turnItems, true); turnItems = [] }
+      wakeBatch = { first: item, origin: wakeHere }
+      // Not the fan-out's own work: a later synthesis must not fold it away.
+      regionHasForeign = true
+    }
     // The synthesis injection closes a fan-out: flush what is open, then fold
     // everything since the user's prompt into ONE interim turn. Checked BEFORE
     // the opener test because an `inject` row is not an opener — without this it
@@ -566,6 +643,8 @@ const sameDisplayItem = (a: DisplayItem, b: DisplayItem): boolean => {
     // list (the presence of a synthesis row), so it must be compared or the
     // substitution below would freeze a turn at a stale fold state.
     if (!!a.interim !== !!b.interim) return false
+    // Derived from the message list too: a later reply segment's origin.
+    if (a.wake?.reason !== b.wake?.reason || a.wake?.taskId !== b.wake?.taskId || a.wake?.credits !== b.wake?.credits) return false
     for (let i = 0; i < a.items.length; i++) if (!sameTurnItem(a.items[i], b.items[i])) return false
     return true
   }
@@ -597,13 +676,13 @@ const sameDisplayItem = (a: DisplayItem, b: DisplayItem): boolean => {
  * and untouched: it already applies the running flag in O(1) on top of
  * whatever this returns.
  */
-export function createTurnGrouper(): (messages: ChatMessage[]) => GroupedTurns {
+export function createTurnGrouper(opts: GroupOptions = {}): (messages: ChatMessage[]) => GroupedTurns {
   const reconcile = createDisplayItemReconciler()
   let prevMessages: ChatMessage[] | null = null
   let prevResult: GroupedTurns | null = null
   return (messages: ChatMessage[]): GroupedTurns => {
     if (prevMessages === messages && prevResult) return prevResult
-    const next = groupDisplayItems(messages)
+    const next = groupDisplayItems(messages, opts)
     reconcile(next.turns)
     if (prevResult) {
       const prevTurns = prevResult.turns

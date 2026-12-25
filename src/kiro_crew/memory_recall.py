@@ -43,19 +43,33 @@ def context_line_head(row: dict, *, episodic: bool) -> str:
 
     A fact is dated by ``updated_at`` (when its current value was set), an episode by
     ``created_at``, so two facts stating one rule with different values read apart.
+    A row the recall route tagged carries its memory's short ``version`` after the id
+    (``[memory:<id>@ab12]``), which ``memory_rate`` checks.
     """
+    ref = f"{row['id']}{version_suffix(row)}"
     written = row.get("created_at" if episodic else "updated_at")
     if isinstance(written, str) and _ISO_DATE.match(written):
-        return f"[memory:{row['id']}] (recorded {written[:10]}) "
-    return f"[memory:{row['id']}] "
+        return f"[memory:{ref}] (recorded {written[:10]}) "
+    return f"[memory:{ref}] "
 
 
-def recall_terms(text: str) -> frozenset[str]:
-    """Reuse memory's CJK/identifier tokenizer without question filler."""
-    return memory_v2.terms(_without_filler(text))
+def version_suffix(row: dict) -> str:
+    """``@<version>`` for a row tagged with its memory's short version, else ``""``."""
+    from kiro_crew.memory_verdicts import VERSION_CHARS
+
+    tag = row.get("version")
+    if isinstance(tag, str) and len(tag) == VERSION_CHARS and tag.isalnum():
+        return f"@{tag}"
+    return ""
 
 
-def recall_spellings(text: str) -> dict[str, set[str]]:
+def recall_terms(text: str, *, marked_words: bool = True) -> frozenset[str]:
+    """Reuse memory's CJK/identifier tokenizer without question filler; *marked_words*
+    is :func:`memory_v2.terms`'s."""
+    return memory_v2.terms(_without_filler(text), marked_words=marked_words)
+
+
+def recall_spellings(text: str, *, marked_words: bool = True) -> dict[str, set[str]]:
     """Each recall term of *text* that ``str.lower()`` spells apart from a word of
     *text*, with the words that spell it (:func:`memory_v2.spellings`): "Straße" for
     ``strasse``, "λόγος" for ``λόγοσ``, "ＡＰＩ" for ``api``, "ｶﾀ" for ``カタ``.
@@ -64,9 +78,9 @@ def recall_spellings(text: str) -> dict[str, set[str]]:
     (``str.lower()``, SQLite ``LIKE`` and ``lower()``, FTS5's unicode61) never meets
     such a word's term, only the word as typed. The question loses the same filler
     first, so a word next to it ("ｱ什么") spells the term it is left as. An
-    ASCII word's ``lower()`` is its term.
+    ASCII word's ``lower()`` is its term. *marked_words* is :func:`memory_v2.spellings`'s.
     """
-    return memory_v2.spellings(_without_filler(text))
+    return memory_v2.spellings(_without_filler(text), marked_words=marked_words)
 
 
 def _without_filler(text: str) -> str:
@@ -225,8 +239,9 @@ def _model_recall_payload(payload: dict) -> dict:
     result = {key: value for key, value in payload.items() if not key.endswith("_preview")}
     retrieval = dict(result.get("retrieval") or {})
     for kind in ("facts", "episodes"):
+        # The version is in the row's context line already.
         retrieval[kind] = [
-            {key: value for key, value in row.items() if key not in {"snippet", "text"}}
+            {key: value for key, value in row.items() if key not in {"snippet", "text", "version"}}
             for row in retrieval.get(kind, [])
         ]
     result["retrieval"] = retrieval

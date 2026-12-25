@@ -48,7 +48,9 @@ logger = logging.getLogger(__name__)
 CANCEL_ACK_SECONDS = 1.0
 CANCEL_CALL_SECONDS = 1.5
 # A steer the running turn has not consumed by then earns the exact-owner cancel.
-# Most tool calls finish well inside it, so their result is not thrown away.
+# Most tool calls finish well inside it, so their result is not thrown away. A
+# client whose steer reaches the model at its next step (``steer_reaches_next_step``)
+# is never cancelled for it.
 STEER_GRACE_SECONDS = 3.0
 # The grace timer's clock; tests replace it with a gate they release.
 _grace_sleep = asyncio.sleep
@@ -66,10 +68,14 @@ QUEUED_ROW_META_KEY = "queuedEntryId"
 RESPONSE_GUIDANCE = (
     "For this turn, the person is waiting in your Bot conversation. "
     "They see nothing until you write, so write your first sentence to them within your "
-    "first few lines of thought: give the useful answer when it is already known, or "
-    "acknowledge their message in one line when it needs work. Do not plan tool calls, "
+    "first few lines of thought. If a tool will check or find the answer this turn, the "
+    "first sentence says only what you will check, not the answer; give the answer once, "
+    "after the tools. A tool whose own instructions ask for no text before it keeps that rule. "
+    "Otherwise, give the useful answer. Do not plan tool calls, "
     "notes, lessons or the full answer before that sentence; plan them after it. "
-    "Tool checks and other substantial work follow that first reply. "
+    "Tool checks and other substantial work follow that first reply. After tools, do not "
+    "restate an answer you already gave; add only what is new, or one short line saying "
+    "the check changed nothing. "
     "Keep this conversation available by delegating substantial remaining work through "
     "the existing background tools when available, within the current approvals and scope. "
     "Messages sent close together read as one conversation, so one reply can cover all of "
@@ -946,6 +952,11 @@ async def _grace(
     turn.grace = None
     turn.grace_steers.clear()
     if not waiting or turn.protected or turn.attempted:
+        return
+    if getattr(slot._acp_client, "steer_reaches_next_step", False) is True:
+        # The model reads the steer at its next step without the running tool
+        # being cut (a claude steer queued as a prompt), so a cancel would only
+        # throw the turn's work away.
         return
     # The unconsumed steer stays registered: the cancelled turn's teardown
     # requeues it once, as protected priority, onto its existing row.

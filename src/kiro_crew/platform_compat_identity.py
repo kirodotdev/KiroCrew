@@ -34,6 +34,7 @@ from kiro_crew.platform_compat_native import (
     _close_process_handle,
     _open_process_query_handle,
     _ProcessEntry32,
+    _windows_last_error,
 )
 from kiro_crew.platform_compat_proctable import (
     ProcessStartIdentity,
@@ -168,9 +169,82 @@ def process_executable_path(pid: int) -> str | None:
     return None
 
 
+#: ``QueryFullProcessImageNameW`` buffer sizes in characters: the first read, and the one
+#: retry after ``ERROR_INSUFFICIENT_BUFFER`` at the longest path Windows allows.
+_WINDOWS_IMAGE_PATH_CHARS = (1024, 32768)
+_ERROR_INSUFFICIENT_BUFFER = 122
+
+
+def windows_process_image_path(pid: int, start_id: str) -> str | None:
+    """The program file Windows process *pid* runs, while it is the process *start_id* names.
+
+    The path is the kernel's record of the image the process was created from
+    (``QueryFullProcessImageNameW``), which the process cannot change afterwards.
+    It is read through one query-only handle, and the creation time read through
+    that same handle must equal *start_id* (:func:`get_process_start_id`). An
+    open handle keeps the pid from being reused, so the path belongs to that
+    process and no other. None off Windows, on any failure, on a cut-off path,
+    and when *pid* now names another process.
+    """
+    if not IS_WINDOWS or type(pid) is not int or pid <= 0 or not start_id:
+        return None
+    handle = _open_process_query_handle(pid)
+    if handle is None:
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        path = ""
+        for chars in _WINDOWS_IMAGE_PATH_CHARS:
+            buf = ctypes.create_unicode_buffer(chars)
+            size = wintypes.DWORD(chars)
+            if kernel32.QueryFullProcessImageNameW(
+                wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)
+            ):
+                path = buf.value if 0 < size.value < chars else ""
+                break
+            if _windows_last_error() != _ERROR_INSUFFICIENT_BUFFER:
+                return None
+        identity = _windows_process_handle_identity(handle, await_exit_time=False)
+    except Exception:
+        return None
+    finally:
+        _close_process_handle(handle)
+    if not path or identity is None or identity[0] != pid or str(identity[1]) != start_id:
+        return None
+    return path
+
+
 def _is_python_interpreter_path(path: str) -> bool:
     name = path.replace("\\", "/").rsplit("/", 1)[-1]
     return _PYTHON_INTERPRETER_NAME.fullmatch(name) is not None
+
+
+# The file a musl loader name resolves to: ``libc.so``, ``libc.musl-x86_64.so.1``.
+_MUSL_LIBC_NAME = re.compile(r"libc(?:\.musl-[\w-]+)?\.so(?:\.\d+)*")
+
+
+def _is_dynamic_loader_path(path: str) -> bool:
+    """Whether *path* is a Linux dynamic loader's file.
+
+    A program run through the loader (``ld-linux-x86-64.so.2 /path/python3 ...``)
+    reports the loader as its image, so the image says nothing about what the
+    process runs.
+    """
+    # Imported here, as session_pid_harness does: platform_compat loads at
+    # startup and does not pull in the process-spawn module.
+    from kiro_crew.supervised_tree import is_dynamic_loader_name
+
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    # musl's loader IS its libc, so the image can read as the libc file the
+    # loader name links to (Debian: ld-musl-x86_64.so.1 -> .../libc.so).
+    return is_dynamic_loader_name(name) or _MUSL_LIBC_NAME.fullmatch(name) is not None
 
 
 def is_exec_supervisor_of_this_process(pid: int) -> bool:
@@ -188,8 +262,10 @@ def is_exec_supervisor_of_this_process(pid: int) -> bool:
     still running one is treated as a gateway. The same holds for every process
     BETWEEN this one and *pid*: a live Python process there may be the gateway
     *pid* supervises, which started this one, so the walk refuses as soon as it
-    passes one -- or one whose image it cannot read. False also for pid <= 1
-    (init is every process's ancestor), for an executable the host will not
+    passes one -- or one whose image it cannot read, or whose image is the
+    dynamic loader a program was run through, which may be running Python.
+    False also for pid <= 1 (init is every process's ancestor), for an
+    executable the host will not
     report (Windows, an unreadable process), and when the parent walk fails --
     each keeps the caller's pre-existing verdict.
     """
@@ -220,9 +296,11 @@ def _exec_supervisor_walk(pid: int, current: int) -> bool:
         if current <= 1 or current in seen:
             return False
         exe = process_executable_path(current)
-        if exe is None or _is_python_interpreter_path(exe):
+        if exe is None or _is_python_interpreter_path(exe) or _is_dynamic_loader_path(exe):
             # *pid* itself must be a non-Python image, and so must everything
-            # between: a Python process in between may be a live gateway.
+            # between: a Python process in between may be a live gateway. A
+            # process run through the dynamic loader may be running Python, so
+            # its image cannot tell, and an image that cannot tell refuses.
             return False
         if current == pid:
             return True
@@ -1254,6 +1332,21 @@ def effective_uid() -> int | None:
     return os.geteuid()
 
 
+#: Where systemd keeps this host's id.
+MACHINE_ID_PATH = "/etc/machine-id"
+
+
+def machine_id() -> str:
+    """This host's systemd machine id, or ``""`` where there is none or it cannot be read."""
+    if sys.platform != "linux":
+        return ""
+    try:
+        with open(MACHINE_ID_PATH, encoding="ascii") as fh:
+            return fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 #: Linux ``struct ucred``, as ``SO_PEERCRED`` returns it: pid_t pid, uid_t uid, gid_t gid.
 _UCRED_FORMAT = "=iII"
 
@@ -1312,6 +1405,26 @@ def unix_socket_peer_pidfd(sock: socket.socket) -> int | None:
         return None
     (fd,) = struct.unpack("=i", raw)
     return int(fd) if fd >= 0 else None
+
+
+def pidfd_is_running(pidfd: int, pid: int) -> bool:
+    """Whether the process *pidfd* names still runs, numbered *pid* here. Linux only.
+
+    ``False`` once it has exited, reaped or not, and when it cannot be read. *pidfd*
+    stays the caller's to close.
+    """
+    # Imported here: a module-level binding would become a name the facade serves.
+    import select
+
+    try:
+        with open(f"/proc/self/fdinfo/{pidfd}", encoding="ascii") as handle:
+            numbers = [line.split()[1] for line in handle if line.startswith("Pid:")]
+        poller = select.poll()
+        poller.register(pidfd, select.POLLIN)
+        # A pidfd turns readable when its process exits.
+        return numbers == [str(pid)] and not poller.poll(0)
+    except (OSError, ValueError, IndexError):
+        return False
 
 
 def unix_socket_peer_uid(sock: socket.socket) -> int | None:

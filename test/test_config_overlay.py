@@ -11,6 +11,7 @@ import pytest
 
 from kiro_crew import atomic_write as aw
 from kiro_crew import platform_compat
+from kiro_crew.config import loader_pipeline
 from kiro_crew.config.loader import (
     DEGRADED_WHOLE_CONFIG,
     KiroCrewConfig,
@@ -460,6 +461,8 @@ class TestConfigOverlayLoad:
         assert cfg.agent.dangerously_skip_permissions is False
 
     def test_world_writable_warning_fires(self, tmp_path: Path, caplog) -> None:
+        """The overlay still loads everywhere; the warning fires on POSIX only, since
+        Windows reports 0o666 for every file that is not read-only."""
         import logging
         import os
 
@@ -478,7 +481,28 @@ class TestConfigOverlayLoad:
             cfg = KiroCrewConfig.load()
 
         assert cfg.agent.dangerously_skip_permissions is True
-        assert "world-writable" in caplog.text
+        assert ("world-writable" in caplog.text) is platform_compat.IS_POSIX
+
+    @pytest.mark.parametrize(("posix", "warns"), [(True, True), (False, False)])
+    def test_world_writable_warning_is_posix_only(
+        self, tmp_path: Path, caplog, monkeypatch, posix: bool, warns: bool
+    ) -> None:
+        """Windows reports 0o666 for every file that is not read-only, so the warning
+        would fire on every Windows overlay read and suggest a chmod that does not exist."""
+        import logging
+        import os
+
+        local_file = tmp_path / "config.local.json"
+        local_file.write_text("{}", encoding="utf-8")
+        # World-writable on purpose: this is the input the overlay check must flag
+        # on POSIX and stay silent about on Windows. A tmp_path file, never published.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        os.chmod(local_file, 0o666)
+        monkeypatch.setattr(platform_compat, "IS_POSIX", posix)
+        reader = loader_pipeline._recording_config_reader([], overlay=True)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            reader(local_file)
+        assert ("world-writable" in caplog.text) is warns
 
 
 class TestSubtractOverlay:
@@ -535,6 +559,32 @@ class TestConfigLocalPath:
     def test_returns_path_in_config_dir(self, tmp_path: Path) -> None:
         with patch("kiro_crew.config.loader.config_dir", return_value=tmp_path):
             assert config_local_path() == tmp_path / "config.local.json"
+
+
+class TestOverlayPins:
+    """``overlay_pins`` reads ``config.local.json`` as the load reads it."""
+
+    def test_a_short_windows_hold_still_pins_the_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A read that loses one Windows sharing-violation window is retried, as the load's is.
+
+        Otherwise a Settings save skips its refusal for a key the overlay sets, and
+        the overlay's value snaps the setting back after a save that reported success.
+        """
+        from windows_sim import read_text_sharing_violation
+
+        from kiro_crew.config.loader import overlay_pins
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        overlay = tmp_path / "config.local.json"
+        overlay.write_text(json.dumps({"dashboard": {"theme_mode": "dark"}}))
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+
+        with read_text_sharing_violation(match=overlay.name) as reads:
+            assert overlay_pins("dashboard", "theme_mode") is True
+        assert reads["n"] >= 2, "the injected sharing violation never fired"
 
 
 class TestDictSetCreate:

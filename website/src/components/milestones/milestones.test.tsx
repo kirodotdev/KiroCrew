@@ -6,7 +6,7 @@
  * entry; direct send only for `widgets` and `parallel-chats`; each notice shows
  * once; no streak-loss or game wording.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, act, waitFor, cleanup, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -58,7 +58,7 @@ vi.mock('../../hooks/useTheme', async (importOriginal) => ({
 
 import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
-import { refreshOnce, __resetRefreshOnceForTests } from '../../api/refreshOnce'
+import { refreshOnce, RENEWAL_WAIT_MS, __resetRefreshOnceForTests } from '../../api/refreshOnce'
 import { store } from '../../store'
 import { setActiveSlot, setPendingInput } from '../../store/chatSlice'
 import { PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
@@ -1096,6 +1096,27 @@ describe('a first read refused because the sign-in ran out', () => {
     await act(async () => {})
     // Held: a second read sent now would carry the same lapsed sign-in.
     expect(read).toHaveBeenCalledTimes(1)
+
+    await act(async () => { renewed(200) })
+    expect(await screen.findByTestId('milestones-ring-dot')).toBeTruthy()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads once more when the renewal it stopped waiting on answers after the wait, and the dot shows', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    let renewed: (status: number) => void = () => {}
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { renewed = status => resolve(new Response('{}', { status })) })))
+    const read = vi.spyOn(api, 'milestones')
+      .mockImplementationOnce(() => { void refreshOnce(); return Promise.reject(new ApiError(403, 'Token required', '', true)) })
+      .mockResolvedValue(payload())
+    renderWith(<MilestonesIndicator />)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    await act(async () => { await vi.advanceTimersByTimeAsync(RENEWAL_WAIT_MS) })
+    // The read has stopped waiting and failed; it has no retry of its own.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('milestones-ring-dot')).toBeNull()
 
     await act(async () => { renewed(200) })
     expect(await screen.findByTestId('milestones-ring-dot')).toBeTruthy()

@@ -412,6 +412,12 @@ def _note_rate_limit(
     when both are present. A GLOBAL 429 is the app's entire allowance, not
     this route's, so it holds EVERY non-exempt route: letting the other
     routes keep firing is how one rate limit becomes an IP block.
+
+    A route-scoped 429 is served for at most ``_MAX_RETRY_AFTER_SECS`` inside
+    this call, but the route is HELD for what Discord asked, up to
+    ``_MAX_PREEMPT_SECS``. Recording only the clamped back-off would send the
+    caller that re-drives a give-up straight into another 429 on a route
+    Discord had said was still spent.
     """
     body = data if isinstance(data, dict) else {}
     retry_after = _coerce_float(body.get("retry_after"))
@@ -424,9 +430,9 @@ def _note_rate_limit(
         self._global_ready_at = max(self._global_ready_at, time.monotonic() + hold)
         logger.warning("Discord REST: GLOBAL rate limit, holding every route for %.2fs", hold)
         return hold
-    delay = min(max(retry_after, _MIN_HOLD_SECS), _MAX_RETRY_AFTER_SECS)
-    self._set_hold(self._hold_key(route), delay)
-    return delay
+    wanted = max(retry_after, _MIN_HOLD_SECS)
+    self._set_hold(self._hold_key(route), min(wanted, _MAX_PREEMPT_SECS))
+    return min(wanted, _MAX_RETRY_AFTER_SECS)
 
 
 def _breaker_allows(self: DiscordClient) -> bool:

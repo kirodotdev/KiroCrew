@@ -19,7 +19,7 @@ import asyncio
 import math
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.dashboard.chat_utils import _broadcast_expired_oauth_banners
 
@@ -237,11 +237,23 @@ async def _context_cap_trim(
     if await subagents_attached_async(state, slot, session_key, "context_cap"):
         # The teardown releases the runtime the children run on.
         return "subagents_attached"
+    if _jobs_held(slot, provider):
+        # A running job ends with its session, and a queued job wake is read by nobody.
+        return "jobs_held"
     if not await _context_cap_discard(state, slot, session_key):
         # Another turn holds the session, or a start is loading it; nothing changed.
         return "busy"
     _remember_context_cap_trim(session_key)
     return "trimmed"
+
+
+def _jobs_held(slot: Any, provider: Any) -> bool:
+    """Whether a Bot *slot*'s live session runs a background job or holds or awaits its
+    wake (``background_tasks.jobs_held``). Only a Bot's: every other chat keeps main's cap.
+    """
+    from kiro_crew.dashboard.background_tasks import is_bot_slot, jobs_held
+
+    return is_bot_slot(slot) and jobs_held(provider)
 
 
 def _context_cap_rule(
@@ -339,21 +351,31 @@ def _context_cap_damping_floor(state: DashboardState, session_key: str, tokens: 
     return trim.first_tokens + CONTEXT_CAP_DAMPING_TOKENS
 
 
-async def _context_cap_discard(state: DashboardState, slot: _ChatSlot, session_key: str) -> bool:
+async def _context_cap_discard(
+    state: DashboardState,
+    slot: _ChatSlot,
+    session_key: str,
+    *,
+    hold: Callable[[], bool] | None = None,
+) -> bool:
     """End the slot's KAS conversation with replay kept on; False when a turn holds it.
 
     ``skip_if_busy`` refuses under the same session lock that pops the session, so a
     turn that starts between the checks above and the teardown is never cut. With no
     live session, ``refuse_if`` also refuses while a start is loading the saved
     conversation (a resume prefetch): the discard would clear only the pointer, and
-    that start would then register the old conversation again.
+    that start would then register the old conversation again. *hold*, when given,
+    refuses there too while it answers True.
     """
     try:
         discarded = await state.sessions.discard_conversation(
             session_key,
             replay=True,
             skip_if_busy=True,
-            refuse_if=lambda: state.sessions.restoring_start_in_flight(session_key),
+            # Read again under the lock: a wake can queue while the discard waits.
+            refuse_if=lambda: state.sessions.restoring_start_in_flight(session_key)
+            or _jobs_held(slot, state.sessions.get_provider(session_key))
+            or (hold is not None and hold()),
         )
     except Exception:
         # A teardown that raised leaves a session this slot cannot vouch for.
@@ -460,8 +482,12 @@ def _drop_context_cap_seed(session_key: str) -> None:
     _CONTEXT_CAP_TRIMS.pop(session_key, None)
 
 
-async def _context_cap_seed_head(session_key: str, conversation_log: Any = None) -> str:
+async def _context_cap_seed_head(
+    session_key: str, conversation_log: Any = None, *, note: str = CONTEXT_CAP_TRIM_NOTE
+) -> str:
     """The trim note, the session-ledger snapshot and the tool pointers of a trimmed replay.
+
+    *note* opens it; a background compaction's switch passes its own.
 
     The snapshot is the block a patrol wake already carries (``compose_nudge_body``),
     read off the loop; a failed read costs the snapshot, never the seed. So does a
@@ -474,7 +500,10 @@ async def _context_cap_seed_head(session_key: str, conversation_log: Any = None)
     except Exception:
         logger.debug("Context cap: ledger snapshot failed for %s", session_key, exc_info=True)
         snapshot = ""
-    from kiro_crew.context import build_tool_pointers  # circular: context -> chat
+    from kiro_crew.context import (  # circular: context -> chat
+        build_tool_pointers,
+        seed_prompt_text,
+    )
 
     pointers = ""
     if conversation_log is not None:
@@ -482,9 +511,9 @@ async def _context_cap_seed_head(session_key: str, conversation_log: Any = None)
             pointers = await asyncio.to_thread(build_tool_pointers, conversation_log, session_key)
         except Exception:
             logger.debug("Context cap: tool pointers failed for %s", session_key, exc_info=True)
-    head = CONTEXT_CAP_TRIM_NOTE + "\n\n"
+    head = note + "\n\n"
     if snapshot:
-        head += snapshot + "\n\n"
+        head += seed_prompt_text(snapshot) + "\n\n"
     if pointers:
         head += pointers + "\n\n"
     return head

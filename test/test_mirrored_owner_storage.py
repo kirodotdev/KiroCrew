@@ -68,6 +68,14 @@ from mirrored_owner_probe import SENTINEL, one_reexported_pair
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
+#: One worker for the whole file, so the probe child below starts once per run. The
+#: fixture that starts it is module-scoped, which means one child per WORKER, and
+#: ``--dist loadgroup`` spreads an unmarked file's cases over every worker. Each child
+#: imports every mirroring module and its owners (~300 MiB resident), so on an
+#: eight-worker Windows shard near its 16 GiB, eight children starting in the same
+#: seconds end in ``MemoryError``.
+pytestmark = pytest.mark.xdist_group(name="mirrored_owner_probe_child")
+
 #: Text that must appear for a file to be worth parsing, which is what keeps this
 #: scan off the two thirds of the tree that mirror nothing.
 _SHAPE_NEEDLES = ("__getattr__", "__class__")

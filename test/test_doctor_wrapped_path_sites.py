@@ -108,6 +108,9 @@ _NO_PATH = {
     ("doctor_checks/confinement.py", "_doctor_masked_credential_aliases", "' '.join(reasons)"): (
         "fixed sentences"
     ),
+    ("doctor_checks/install.py", "_doctor_data_home_open", "FOREIGN_OWNER_REMEDY"): (
+        "fixed text, the move-your-data remedy"
+    ),
     ("doctor_checks/mcp.py", "_doctor_fork_edition_refs", "json.dumps(plain[0])"): (
         "an MCP tool ref"
     ),

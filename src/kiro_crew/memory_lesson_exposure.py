@@ -19,6 +19,7 @@ from typing import Any, Final
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.injection_receipts import FINDINGS, LESSONS, TURN_LESSONS
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.memory_item_identity import TIER_FINDINGS
 from kiro_crew.memory_lesson_dedup import lesson_item
 from kiro_crew.memory_shadow_report import _instant
@@ -103,16 +104,18 @@ def read_lessons(db_path: Path) -> list[dict[str, Any]]:
         conn.close()
     out: list[dict[str, Any]] = []
     for key, value_json, source, created_at in rows:
-        try:
-            value = json.loads(value_json)
-        except (TypeError, ValueError):
+        value = decode_lesson_value(value_json)
+        if value is UNREADABLE:
             continue
         item = lesson_item(str(key), value, source=str(source or ""))
         if item is None:
             continue
-        group = (
-            FINDING if item.tier == TIER_FINDINGS else (TAUGHT if item.user_taught else INFERRED)
-        )
+        if item.tier == TIER_FINDINGS:
+            group = FINDING
+        elif item.user_taught:
+            group = TAUGHT
+        else:
+            group = INFERRED
         out.append({"key": item.key, "group": group, "rule": item.text, "created_at": created_at})
     return out
 

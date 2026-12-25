@@ -26,6 +26,13 @@ The App Kit client, for apps installed in the dashboard, calls the gateway's own
 
     async with KiroCrewClient(app_name="my-app") as mc:
         ok = await mc.ping()
+
+``host_local`` holds the host-local helpers an app's own process runs without a gateway
+call (platform flags, link-safe opens, tree kills, pid liveness, fixed-folder tool
+lookup, an enqueue-only thread pool, git config-hook and temp-pack upkeep), standard
+library only::
+
+    from kirocrew_client.host_local import kill_and_reap, trusted_git_bin
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 __version__ = "1.0.0a1"
 
 if TYPE_CHECKING:
+    from . import host_local
     from ._crew import AsyncCrew, Crew
     from ._errors import CrewApiError, CrewError, CrewResponseError, StreamClosedError
     from ._generated import async_operations as aio
@@ -84,6 +92,8 @@ _LAZY: dict[str, tuple[str, str | None]] = {
     "aio": ("_generated.async_operations", None),
     "api": ("_generated.operations", None),
     "models": ("_generated.models", None),
+    # Host-local helpers (host_local/): standard library only, no gateway call.
+    "host_local": ("host_local", None),
     "aresume_response": ("streaming", "aresume_response"),
     "astream_chat": ("streaming", "astream_chat"),
     "astream_events": ("streaming", "astream_events"),
@@ -126,6 +136,7 @@ __all__ = [
     "astream_chat",
     "astream_events",
     "astream_response",
+    "host_local",
     "models",
     "resume_response",
     "stream_chat",

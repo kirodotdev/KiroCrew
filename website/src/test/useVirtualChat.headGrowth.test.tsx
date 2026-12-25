@@ -127,6 +127,75 @@ describe('useVirtualChat: an older page that grows the top row at its head holds
     expect(state.scrollTop).toBe(252)
   })
 
+  it('keeps the half pixel whole-pixel scrollTop drops, so two landings do not drift', () => {
+    // The engine keeps scrollTop in whole pixels and rounds a half up, while
+    // rows are laid out in fractions. Each 100.5px landing then missed by half
+    // a pixel the same way, and the reader's text crept up a pixel per two.
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 1000, clientHeight: 600 })
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => state.scrollTop,
+      set: (v: number) => { state.scrollTop = Math.round(v) },
+    })
+    ;(el as unknown as { scrollTo: (o: { top: number }) => void }).scrollTo = (o) => { state.scrollTop = Math.round(o.top) }
+    const ref: RefObject<HTMLDivElement | null> = { current: el }
+    const props = (rows: Row[]) => ({ items: rows, sessionId: 'head-growth-round', getKey, getStableId, getAltId, externalScrollerRef: ref, followOutput: true })
+    let rows: Row[] = [
+      { key: 'hlt-r3', lead: 'r2', tail: 'r3' },
+      { key: 'row-u4', lead: 'u4', tail: 'a5' },
+    ]
+    const view = renderHook((p: UseVirtualChatOptions<Row>) => useVirtualChat<Row>(p), { initialProps: props(rows) })
+    // The reader climbed to the top: follow is released.
+    act(() => { state.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    // Rows move with scrollTop, as on screen.
+    const box = { h: 300, get top() { return 40 - state.scrollTop } }
+    const topRow = makeRow(box)
+    act(() => { view.result.current.measureRef(0)(topRow) })
+    for (const lead of ['r1', 'r0']) {
+      rows = [{ ...rows[0], lead }, rows[1]]
+      view.rerender(props(rows))
+      box.h += 100.5
+      state.scrollHeight += 100.5
+      act(() => { fire?.([{ target: topRow }]) })
+      // The write raises a scroll event, which re-reads where the rows are.
+      act(() => { el.dispatchEvent(new Event('scroll')) })
+    }
+    // 201px landed above the reader's text: scrollTop holds it exactly.
+    expect(state.scrollTop).toBe(201)
+  })
+
+  it('carries no part of a write the scroller clamped at its bound', () => {
+    // At scrollTop 0 a correction of -100px is clamped to 0. That 100px is no
+    // reachable place, so the next landing must not be short by it.
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 1000, clientHeight: 600 })
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => state.scrollTop,
+      set: (v: number) => { state.scrollTop = Math.max(0, Math.round(v)) },
+    })
+    ;(el as unknown as { scrollTo: (o: { top: number }) => void }).scrollTo = (o) => { state.scrollTop = Math.max(0, Math.round(o.top)) }
+    const ref: RefObject<HTMLDivElement | null> = { current: el }
+    const props = (rows: Row[]) => ({ items: rows, sessionId: 'head-growth-clamp', getKey, getStableId, getAltId, externalScrollerRef: ref, followOutput: true })
+    let rows: Row[] = [
+      { key: 'hlt-r3', lead: 'r2', tail: 'r3' },
+      { key: 'row-u4', lead: 'u4', tail: 'a5' },
+    ]
+    const view = renderHook((p: UseVirtualChatOptions<Row>) => useVirtualChat<Row>(p), { initialProps: props(rows) })
+    act(() => { state.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    const box = { h: 300, get top() { return 40 - state.scrollTop } }
+    const topRow = makeRow(box)
+    act(() => { view.result.current.measureRef(0)(topRow) })
+    for (const [lead, dh] of [['r1', -100], ['r0', 252]] as const) {
+      rows = [{ ...rows[0], lead }, rows[1]]
+      view.rerender(props(rows))
+      box.h += dh
+      state.scrollHeight += dh
+      act(() => { fire?.([{ target: topRow }]) })
+      act(() => { el.dispatchEvent(new Event('scroll')) })
+    }
+    expect(state.scrollTop).toBe(252)
+  })
+
   it('DISCRIMINATOR: the same row growing with its lead unchanged (at its bottom) moves nothing', () => {
     const { state, rerender, items, top, topRow } = setup()
     rerender([{ ...items[0] }, items[1]])

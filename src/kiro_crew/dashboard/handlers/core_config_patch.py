@@ -452,8 +452,11 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 "config PATCH %s: %r is not a whole number; read as %d", path_key, raw, value
             )
         lo, hi = spec.get("min", 0), spec.get("max", 999999)
-        if value < lo or value > hi:
-            return _deny(f"must be between {lo} and {hi}", f"{path_key}={value}")
+        if "off_value" in spec and value == spec["off_value"]:
+            pass  # the one value its loader keeps outside the range: the off switch
+        elif value < lo or value > hi:
+            off = f", or {spec['off_value']}" if "off_value" in spec else ""
+            return _deny(f"must be between {lo} and {hi}{off}", f"{path_key}={value}")
     elif spec["type"] == "bool":
         if not isinstance(value, bool):
             return _deny("must be a boolean", f"{path_key}={value}")
@@ -485,6 +488,10 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                     "max": float(hi),
                 }
             value = stored
+        elif "exclusive_min" in spec and not spec["exclusive_min"] < value <= hi:
+            return _deny(
+                f"must be more than {spec['exclusive_min']} and at most {hi}", f"{path_key}={value}"
+            )
         elif value < lo or value > hi:
             return _deny(f"must be between {lo} and {hi}", f"{path_key}={value}")
     elif spec["type"] == "str":

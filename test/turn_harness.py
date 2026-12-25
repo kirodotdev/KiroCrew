@@ -180,6 +180,10 @@ class _VirtualTimeLoop(asyncio.SelectorEventLoop):
     def __init__(self, clock: VirtualClock) -> None:
         self._clock = clock
         super().__init__(selector=_VirtualSelector(clock))
+        # asyncio runs every timer due within this of the loop's time. The base
+        # class copies the real clock's (15.6 ms on Windows); virtual time is
+        # exact. Not 0: asyncio would then never see a timer as due.
+        self._clock_resolution = 1e-9
         _OffloadCount.acquire()
         self._counting = True
 
@@ -660,6 +664,7 @@ _SESSION_ANSWERS: dict[str, Any] = {
     "reset": True,
     "resumable_hint": False,
     "resumable_sid": None,
+    "rotation_replay_owed": 0,
     "set_active_dashboard_slots": None,
     "set_approval_policy": None,
     "set_compacting_callback": None,
@@ -1153,6 +1158,7 @@ async def run_turn(
     """
     from kiro_crew import autonudge
     from kiro_crew.dashboard import chat_runner
+    from kiro_crew.safety_override import SafetyOverride
     from kiro_crew.sel import SecurityEventLog
 
     spec = slot or SlotSpec()
@@ -1173,6 +1179,10 @@ async def run_turn(
             )
             nudges = _autonudge_service(lambda: sink.current.nudges, clock)
             mp.setattr(autonudge, "_INSTANCE", nudges if spec.autonudge else None)
+            if spec.yolo:
+                # ``yolo`` is the gateway grant: ``yolo_reaches`` reads the gateway
+                # half from the grant itself, so it must exist too.
+                mp.setattr(SafetyOverride, "has_grant", lambda _self: True)
             _record_crew_log(mp, lambda: sink.current.crew_log, clock)
             await asyncio.to_thread(_run_on_virtual_loop, script, spec, clock, Path(home), sink)
     finally:

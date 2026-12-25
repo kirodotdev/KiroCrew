@@ -894,7 +894,7 @@ class TestBuildLauncherScript:
             assert repr(machine) in message
             # The refusal must name the explicit opt-out, or an operator on such
             # a host is left with no way forward.
-            assert "agent.sandbox_allow_unsandboxed_exec" in message
+            assert "agent.sandbox='off'" in message
             assert all(p[0] != 22 for p in libc.prctls), "a filter was installed"
             assert run.execs == []
 

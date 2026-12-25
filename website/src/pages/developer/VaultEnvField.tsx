@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
+import { saveFailureText } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SecretField } from '../../components/SecretField'
 import { Btn } from '../../components/ui'
@@ -20,10 +21,11 @@ export const FIELD_WRITE_KEY = ['vaultEnvFieldWrite']
 /**
  * A failed write's notice: the card's own lead, then the gateway's reason when
  * it sent one (a key `config.local.json` pins, a refused value), so the user
- * learns why the next Save would fail too. With no reason, the lead alone.
+ * learns why the next Save would fail too. With no reason, the lead alone. The
+ * reason reads through saveFailureText, so an unreadable config.json says so.
  */
 export function failureNotice(error: Error | null, lead: string): { title?: string; message: string } {
-  return error?.message ? { title: lead, message: error.message } : { message: lead }
+  return error?.message ? { title: lead, message: saveFailureText(error, error.message) } : { message: lead }
 }
 
 /** Where one field writes, and the words it shows. */

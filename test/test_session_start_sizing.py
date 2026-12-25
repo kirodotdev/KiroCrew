@@ -265,7 +265,7 @@ def test_doctor_shows_resolved_auto_value_and_inputs(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "session_start_concurrency=16 (auto: cpus=64" in out
     assert "available=200.0GB" in out
-    assert "[probed now; running gateway: boot log]" in out
+    assert "[probed now; running gateway: gateway log]" in out
 
 
 def test_doctor_explicit_value_is_not_labelled_as_a_probe(capsys):

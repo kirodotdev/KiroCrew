@@ -66,6 +66,7 @@ vi.mock('../pages/developer/DeepSeekKeyCard', () => ({
 
 import { AgentBackendTab } from '../pages/developer/AgentBackendTab'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
+import { AGENT_SANDBOX_PATH } from '../pages/overview/agentSandboxLink'
 import {
   schemaWith,
   card,
@@ -601,6 +602,29 @@ describe('AgentBackendTab detail card', () => {
     )
     expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull()
   })
+
+  it.each([
+    ['setting', true],
+    ['host', false],
+    ['platform', false],
+  ] as const)('a %s sandbox refusal links to the Sandbox control: %s', async (cause, linked) => {
+    // Only the setting has a control to open; the host and Windows causes have none.
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro'), { ...probeRow('claude'), sandbox_refusal: cause }],
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/settings/agent']}><AgentBackendTab /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
+    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    const link = panel().queryByRole('link', { name: 'Change Process Sandbox' })
+    if (linked) expect(link).toHaveAttribute('href', AGENT_SANDBOX_PATH)
+    else expect(link).toBeNull()
+  })
 })
 
 describe('AgentBackendTab MCP ability card', () => {
@@ -864,10 +888,10 @@ describe('AgentBackendTab standing caveats', () => {
     expect(screen.queryByText(/\.claude\/settings\.json/)).toBeNull()
   })
 
-  it("renders the server's sign-in remedy verbatim when the harness signs in separately", async () => {
-    // Untranslated on purpose: a per-harness sentence through i18n is a per-harness
-    // edit to thirteen locale files, so the harness that needs it most -- one this
-    // frontend has never heard of -- is the one that would get no sentence at all.
+  it("renders a sign-in remedy the catalog does not hold as sent when the harness signs in separately", async () => {
+    // As sent on purpose: a per-harness sentence through i18n is a per-harness edit
+    // to thirteen locale files, so the harness that needs it most -- one this
+    // frontend has never heard of -- would otherwise get no sentence at all.
     acpBackendsMock.mockResolvedValue({
       backends: [
         probeRow('kiro', card()),

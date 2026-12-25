@@ -11,9 +11,11 @@ it speaks about, and:
 
 - on KAS, an ``ask`` rule for that capability is carried in its place, so KAS
   sends every such call to Crew instead of answering it from ``allowedTools``;
-- Crew's own approval gates never approve such a call without a person
-  (:func:`held_for`): an ``auto`` cron, Trust, YOLO, a trusted pattern or a hook
-  grant sends it to the approval card instead, and a surface with no card refuses it;
+- Crew's own approval gates never approve such a call on their own
+  (:func:`held_for`): an ``auto`` cron, Trust, a trusted pattern or a hook grant sends
+  it to the approval card instead, and a surface with no card refuses it. A live YOLO
+  answers it like a denied command, and under Trust one yes to a limit in a chat covers
+  that limit for the session (``dashboard.session_approvals``);
 - under a held ``subagent`` limit, Crew's own spawn admission starts none of the
   Bot's sub-agents on its own either (:func:`held_spawn_limits`).
 
@@ -233,7 +235,12 @@ def _without_allows(doc: dict[str, Any], caps: set[str]) -> dict[str, Any]:
 
 
 def split_policy(
-    applies: bool, base: dict[str, Any], policy: dict[str, Any], mate_file: dict[str, Any]
+    applies: bool,
+    base: dict[str, Any],
+    policy: dict[str, Any],
+    mate_file: dict[str, Any],
+    *,
+    hook_names: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     """*mate_file* with every restriction of *policy* it can carry exactly, and the rest.
 
@@ -241,7 +248,8 @@ def split_policy(
     without it nothing is written, since such a file would stop the worker, and
     every restriction is held. Each held one is ``{"text", "capability"}``. On KAS
     an ``ask`` rule is carried for each held capability that has one. The result
-    always merges: the worker starts. *mate_file* is not changed.
+    always merges: the worker starts. *mate_file* is not changed. *hook_names* are
+    the names *policy*'s hook documents keep (``mate_spec_policy.hook_names``).
     """
     from kiro_crew.mate_spec_policy import SpecPolicyUncarried, layer_policy
 
@@ -270,7 +278,7 @@ def split_policy(
         for capability, piece, paths in pieces:
             trial = copy_json_document(out)
             try:
-                layer_policy(trial, piece)
+                layer_policy(trial, piece, hook_names=hook_names)
             except SpecPolicyUncarried:
                 trial = None
             if applies and trial is not None and _lands(base, trial, piece):
@@ -1103,20 +1111,35 @@ def owe_held_notice(name: str, held: list[dict[str, str]], *, kiro_cli: bool = F
 _NOTICE_TEXT_CAP = 300
 
 
+def past_yolo(held: list[str]) -> list[str]:
+    """The held limits *held* a live YOLO that reaches the call leaves to a person: only a
+    sub-agent start's backend guard, which is no limit of the Bot."""
+    from kiro_crew.subagent_backend_guards import BackendGuardHold
+
+    return [limit for limit in held if isinstance(limit, BackendGuardHold)]
+
+
 def card_notice(held: list[str]) -> str:
     """The line an approval card shows when held limits *held* (their texts) made it ask.
 
-    It names the limits, so a person under Trust can tell why this call asks. It
-    points to no list: no dashboard surface shows held limits yet. The stored text
-    came from the old agent's file and may name a secret: the surface that shows it
-    redacts it first.
+    It names the limits, so a person under Trust can tell why this call asks, and
+    the list that holds them: the "Asks you first" section of the Bot's Profile
+    tab, where a person ends them (:func:`release_held`), left out while the record
+    cannot be read. The stored text came from the old agent's file and may name a
+    secret: the surface that shows it redacts it first.
     """
     quoted = "; ".join(dict.fromkeys(t for t in held if t)) or UNREADABLE
     if len(quoted) > _NOTICE_TEXT_CAP:
         quoted = quoted[: _NOTICE_TEXT_CAP - 1] + "…"
-    return (
+    notice = (
         "Auto-approve not applied: this bot kept a limit from its old settings that "
-        f"asks you each time ({quoted})."
+        f"asks you first ({quoted})."
+    )
+    if quoted == UNREADABLE:
+        return notice
+    return (
+        f"{notice} Its Profile tab lists it under "
+        '"Asks you first", where you can stop these asks.'
     )
 
 

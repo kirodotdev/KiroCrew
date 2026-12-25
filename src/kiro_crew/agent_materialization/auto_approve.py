@@ -9,8 +9,8 @@ decision, so each filter leaves the same ``mcp_auto_approve_withheld`` SEL recor
 
 KAS reads auto-approval as a ``permissions`` block derived from the filtered
 ``allowedTools``; :func:`_write_derived_permissions` is its one version-gated writer,
-and :func:`_spec_permissions_accepted` the gate: the installed kiro-cli's version on
-the relay route, the installed engine bundle's with ``agent.kas_bundle`` on.
+and :func:`_spec_permissions_accepted` the gate: the installed engine bundle's
+version, and the installed kiro-cli's whenever one is installed.
 
 :func:`govern_spec` is the tail every generated spec writer runs: it pins the global
 ``mcp.json`` merge off, applies the ceiling, strips ungoverned ``autoApprove`` and sets
@@ -82,61 +82,39 @@ def _strip_ungoverned_auto_approve(
 
 
 def _bundled_engine_accepts_permissions() -> bool:
-    """Whether the installed engine bundle accepts a spec ``permissions`` block.
+    """Whether the engine that will read the specs accepts a spec ``permissions`` block.
 
     The engine's version comes from its install record (``installed_bundle``),
     never from a spawn, and goes through the pin's gate
-    (``engine_spec_permissions_supported``). No installed engine is an unknown
-    version, which the gate reads as "do not write the field", the answer
-    kiro-cli's gate gives for a binary it cannot probe.
+    (``engine_spec_permissions_supported``). With no engine installed yet, the
+    reader is the release's pinned engine, which the first KAS spawn installs
+    (``acp/kas_engine_install.py``), so its version answers: a spec written before
+    that first install keeps the operator's deny and ask rules.
     """
     from kiro_crew.agent_sdk import kas_bundle  # noqa: PLC0415 - boot path
 
     installed = kas_bundle.installed_bundle()
     return kas_bundle.engine_spec_permissions_supported(
-        installed.version if installed is not None else None
+        installed.version if installed is not None else kas_bundle.pinned_version()
     )
-
-
-def _kiro_cli_accepts_permissions() -> bool:
-    """kiro-cli's own gate: the pinned binary's version against its floor."""
-    from kiro_crew.kiro_cli import (  # noqa: PLC0415 - boot path
-        installed_kiro_cli_version,
-        spec_permissions_supported,
-    )
-
-    return spec_permissions_supported(installed_kiro_cli_version())
 
 
 def _spec_permissions_accepted() -> bool:
     """The one version gate every generated spec writer shares.
 
-    The block is written only when EVERY program that may read the specs accepts
-    it. kiro-cli validates specs with serde ``deny_unknown_fields``, so a release
-    whose schema predates ``permissions`` refuses the WHOLE spec and drops every
-    Crew MCP server. With ``agent.kas_bundle`` off, KAS is kiro-cli's relay and
-    kiro-cli is the one reader. With the switch on, the bundled ``@kiro/agent``
-    reads the specs too, so the installed engine must pass its floor -- and
-    kiro-cli still must pass its own whenever it is installed, because the switch
-    changes only the kas backend and kiro-cli reads the same files for everything
-    else. A host with no kiro-cli at all gets the block from the engine alone,
-    which is what the route is for. ``kirocrew doctor`` reports the same verdict
-    from the same predicates.
+    The block is written when the program that reads the specs accepts it. KAS
+    runs Crew's own ``@kiro/agent`` engine, so the engine's version alone decides
+    (:func:`_bundled_engine_accepts_permissions`). No harness runs kiro-cli (the
+    Kiro CLI harness is removed), so a kiro-cli still installed on the host is
+    not a reader and its version does not withhold the block, which would drop
+    the operator's own deny and ask rules from a spec KAS reads.
+    ``kirocrew doctor`` reports the same verdict from the same predicate.
 
     Function-local imports on a boot path, and routed through the agent-sdk
     boundary: ``drivers.acp`` is the one layer permitted to import
     ``kiro_crew.acp``.
     """
-    from kiro_crew.agent_sdk.backend_install import (  # noqa: PLC0415 - boot path
-        _kas_bundle_route,
-    )
-    from kiro_crew.kiro_cli import kiro_cli_installed  # noqa: PLC0415 - boot path
-
-    if not _kas_bundle_route():
-        return _kiro_cli_accepts_permissions()
-    if not _bundled_engine_accepts_permissions():
-        return False
-    return not kiro_cli_installed() or _kiro_cli_accepts_permissions()
+    return _bundled_engine_accepts_permissions()
 
 
 def _write_derived_permissions(

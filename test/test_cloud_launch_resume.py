@@ -182,6 +182,7 @@ async def test_a_lane_that_cannot_be_resolved_is_still_reaped(tmp_path, monkeypa
     job = state.cloud_launch_store.create(profile="dev", region="us-east-1", size_key="light")
     job.status = lj.RUNNING
     job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+    job.tag_unchecked = False  # past its tag check, so its create may have run
     state.cloud_launch_store.save(job)
     state.cloud_launch_store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
 
@@ -226,3 +227,116 @@ def test_resume_raises_when_no_stack_holds_an_instance(monkeypatch):
 
     with pytest.raises(AWSError, match=r"kirocrew-kc-abc123 did not finish creating \(not found\)"):
         le.RealLaunchEngine().resume_provision(tag="kc-abc123", profile="dev", region="eu-west-1")
+
+
+class _CheckingEngine(ResumingEngine):
+    """An engine whose ``provision`` checks a fresh tag, as the built-in EC2 one does."""
+
+    def provision(self, *, tag, size_key, profile, region, on_tag_checked=None):
+        raise AssertionError("a resumed launch must not create a stack")
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_a_restart_before_the_tag_check_resumes_nothing_by_that_tag(tmp_path, checked):
+    store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
+    job = store.create(profile="dev", region="us-east-1", size_key="light")
+    assert job.tag_unchecked is True
+    job.tag, job.status = "kc-maybeth", lj.RUNNING
+    job.tag_unchecked = not checked
+    job.step(lj.STEP_PREFLIGHT).state = lj.STEP_DONE
+    job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+    store.save(job)
+    engine = _CheckingEngine()
+    out = lj.run_launch(store.get(job.id), store, engine)
+    if checked:
+        assert engine.resumed == ["kc-maybeth"]
+    else:
+        assert engine.resumed == []
+        assert out.status == lj.FAILED and out.created_nothing is True and out.tag == ""
+
+
+def test_the_ec2_engine_writes_the_check_before_its_create(tmp_path, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(le.ec2, "find_stack", lambda *a, **k: calls.append("lookup"))
+
+    def _deploy_after_lookup(**kw):
+        kw["on_tag_checked"]()
+        calls.append("create")
+        return le.ec2.DeployResult(tag=kw["tag"], stack_name="s", region="r", instance_id="i-1")
+
+    monkeypatch.setattr(le.ec2, "deploy", _deploy_after_lookup)
+    seen: list[bool] = []
+    le.RealLaunchEngine().provision(
+        tag="t1",
+        size_key="light",
+        profile="dev",
+        region="us-east-1",
+        on_tag_checked=lambda: seen.append(True),
+    )
+    assert seen == [True] and calls == ["create"]
+
+
+def _stopped_before_the_check(tmp_path, *, cancelled: bool = False):
+    store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
+    job = store.create(profile="dev", region="us-east-1", size_key="light")
+    job.tag, job.status = "kc-maybeth", lj.RUNNING
+    job.cancel_requested = cancelled
+    job.step(lj.STEP_PREFLIGHT).state = lj.STEP_DONE
+    job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+    store.save(job)
+    return lj.LaunchJobStore(root=store.root), job.id
+
+
+def test_a_cancel_recorded_before_the_check_rolls_back_nothing(tmp_path):
+    store, jid = _stopped_before_the_check(tmp_path, cancelled=True)
+
+    class _NoTeardown(_CheckingEngine):
+        def teardown(self, **_kw):
+            raise AssertionError("nothing may be deleted by an unchecked tag")
+
+    out = lj.run_launch(store.get(jid), store, _NoTeardown())
+    assert out.status == lj.CANCELLED and out.tag == "" and out.created_nothing is True
+
+
+def test_the_orphan_reap_ends_a_job_stopped_before_the_check(tmp_path):
+    store, jid = _stopped_before_the_check(tmp_path)
+    assert store.reap_orphans() == [jid]
+    out = store.get(jid)
+    assert out.status == lj.FAILED and out.tag == "" and out.created_nothing is True
+
+
+def test_a_failure_before_the_check_rolls_back_nothing_by_the_tag(tmp_path, monkeypatch):
+    store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
+    job = store.create(profile="dev", region="us-east-1", size_key="light")
+    real_save, saves = store.save, []
+
+    def _disk_fails_at_provision(j, **kw):
+        if j.step(lj.STEP_PROVISION).state == lj.STEP_ACTIVE and not saves:
+            saves.append(True)
+            raise OSError("no space left on device")
+        return real_save(j, **kw)
+
+    monkeypatch.setattr(store, "save", _disk_fails_at_provision)
+
+    class _NoTeardown(_CheckingEngine):
+        def preflight(self, profile, region):
+            pass
+
+        def teardown(self, **_kw):
+            raise AssertionError("nothing may be deleted by an unchecked tag")
+
+    out = lj.run_launch(job, store, _NoTeardown())
+    assert out.status == lj.FAILED and out.tag == "" and out.created_nothing is True
+
+
+def test_the_tag_check_is_written_durably(tmp_path, monkeypatch):
+    store = lj.LaunchJobStore(root=tmp_path / "launch-jobs")
+    job = store.create(profile="dev", region="us-east-1", size_key="light")
+    seen: list = []
+    real = lj.atomic_write
+    monkeypatch.setattr(lj, "atomic_write", lambda *a, **k: seen.append(k) or real(*a, **k))
+    synced: list = []
+    monkeypatch.setattr(lj, "fsync_dir", lambda path: synced.append(path))
+    lj._note_tag_checked(job, store)
+    assert seen[-1]["fsync"] is True and store.get(job.id).tag_unchecked is False
+    assert synced == [store.root]

@@ -31,7 +31,7 @@ Of those, the entries in the first two rows below render a card today:
 | Launch gate passed | **Connect** | A human has walked the whole flow on this provider and recorded its revoke surface. Seven entries: Notion, Linear, Atlassian, Stripe, Vercel, GitLab, TickTick |
 | Needs an operator-registered OAuth app | **Set up <provider>** (e.g. **Set up GitHub**) | The vendor refuses runtime client registration, so the card is an instruction rather than an offer. One Google OAuth client can serve all six Google cards; paste it into each. Slack needs both its Client ID and its Client Secret, and its card connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); otherwise the card links to that setting. Nine entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides and Slack |
 | Launch gate not yet walked | hidden | The entry exists so the nightly metadata check covers it; nothing about it is claimed to you yet |
-| Vendor admits clients by allowlist or waitlist | hidden | No per-install app can satisfy it, which is a dead end rather than an instruction. Four entries: Figma, Canva, Dropbox, Square |
+| Vendor admits clients by allowlist or waitlist | hidden | No per-install app can satisfy it, which is a dead end rather than an instruction. Three entries: Canva, Dropbox, Square |
 
 Every entry also carries a `category` — eight buckets, from `developer-tools` to
 `payments-finance` — and a `tier`. Both are catalogue metadata. **Tier is not
@@ -59,6 +59,19 @@ time: enter the Client ID and Client secret there and press **Save**, then
 **Connect** on the same card. One Google app serves all six Google products, and a
 Save on any Google card sets up the others. The agent never sees what you type
 into the form.
+
+When a sign-in Kiro Crew holds for a provider shown in the Connections catalogue stops working and a tool call is refused for it (the call needs a new
+sign-in, or the provider answers 401 to a fresh token), Kiro Crew puts the connect
+card in the chat itself: it offers **Reconnect** while the broken sign-in is
+still stored, and **Connect** when none is left. It does so only in a turn you
+sent in the dashboard, not in a sub-agent, a scheduled job, an app's session or
+a channel turn, and only once per chat and provider while that card waits.
+A refresh that fails because the provider did not answer raises no card: the
+call fails with an error asking you to try again. A sign-in that fails while
+the chat is still loading the provider's tools, before any tool call, raises no
+card either: sign it in again under **Settings → Connections**.
+A server you added by hand gets no such card: sign it in again on the **MCP
+Servers** page.
 
 ## Adding your own MCP server
 

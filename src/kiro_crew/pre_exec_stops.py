@@ -145,8 +145,8 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
     own deadline, so neither a wedged disk nor a saturated default pool can hold the
     exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
     caller runs, since a stop can still write, and before the SEL and ``gateway.log``
-    tails, which a caller ending in ``os._exit`` drains itself, the ``gateway.log`` tail
-    last. *occasion* is as in :func:`run_pre_exec_stops`.
+    tails, which each caller drains itself, the ``gateway.log`` tail last.
+    *occasion* is as in :func:`run_pre_exec_stops`.
     """
     # Imported here, not at module scope: the gateway's boot imports this module,
     # and AUTOSDE's no-new-work-on-gateway-boot-path rule asks for an optional
@@ -168,4 +168,34 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
         if not await _bounded_drain(eventlog_hooks.drain_for_shutdown):
             logger.warning("the member event log did not fully drain before %s", occasion)
     except Exception:  # noqa: BLE001 - the exec or exit must still run
+        logger.debug("the member event log drain failed during shutdown", exc_info=True)
+
+
+def drain_queued_writes_blocking() -> None:
+    """:func:`drain_queued_writes` for a thread that cannot await; never raises.
+
+    The second-signal force exit drains on a thread of its own, where the loop may be
+    stuck: the same three queues in the same order, each bounded inside its own
+    module, so a wedged disk delays the exit and never holds it. It reads none of the
+    registered stops, so running off the loop is safe.
+    """
+    try:
+        from kiro_crew.crew_log import emit as crew_log_emit
+
+        if not crew_log_emit.drain_for_shutdown():
+            logger.warning("the session's log did not fully drain before exiting")
+    except Exception:  # noqa: BLE001 - the exit must still run
+        logger.debug("the session's log drain failed during shutdown", exc_info=True)
+    try:
+        from kiro_crew.tracing import provider as tracing_provider
+
+        tracing_provider.flush_for_exit_blocking()
+    except Exception:  # noqa: BLE001 - the exit must still run
+        logger.debug("the trace span flush failed during shutdown", exc_info=True)
+    try:
+        from kiro_crew import eventlog_hooks
+
+        if not eventlog_hooks.drain_for_shutdown():
+            logger.warning("the member event log did not fully drain before exiting")
+    except Exception:  # noqa: BLE001 - the exit must still run
         logger.debug("the member event log drain failed during shutdown", exc_info=True)

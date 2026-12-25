@@ -98,6 +98,7 @@ def _fresh_computer_use_gateway_facts():
     says this process is a gateway, which lets the private desktop's owner start, and
     ``private_desktop._shared`` is the owner a read made, with its offer read from an
     earlier test's environment and home; each goes back to none, the owner stopped.
+    ``private_desktop._presence`` is the live view's last look for a desktop session.
     """
 
     def clear():
@@ -110,6 +111,28 @@ def _fresh_computer_use_gateway_facts():
         desktop = sys.modules.get("kiro_crew.computer_use.private_desktop")
         if desktop is not None:
             desktop.shutdown_shared(forget=True)
+            desktop._presence = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _fresh_accessibility_child_reading():
+    """Start and end every test with no child's Accessibility reading kept.
+
+    ``ax_trust_probe`` keeps the last child's answer process-wide, a ``granted`` one for
+    the life of the process, so an answer one test's fake child gave would otherwise
+    decide whether a later test's root element is made.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.ax_trust_probe")
+        if module is not None:
+            module.reset()
 
     clear()
     try:

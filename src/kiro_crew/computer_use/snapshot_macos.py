@@ -1344,6 +1344,16 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
             f"'{app.name}' (pid {app.pid}) exposed no accessible window "
             f"(AX error {err}): {session_macos.SCREEN_LOCKED_TEXT}."
         )
+    if err == macos_ffi.AX_ERR_API_DISABLED:
+        # macOS answers this only to a process without the grant, so waiting cannot help.
+        return ComputerUseError(
+            f"'{app.name}' (pid {app.pid}) exposed no accessible window "
+            f"(AX error {err}): the app macOS holds responsible for this process "
+            "has no Accessibility permission, so waiting will not help. Turn it on "
+            "for that app in System Settings > Privacy & Security > Accessibility. "
+            "When macOS holds Kiro Crew's own program responsible, no switch helps: "
+            "start Kiro Crew from the desktop app or a terminal you keep open."
+        )
     return ComputerUseError(
         f"'{app.name}' (pid {app.pid}) exposed no accessible window "
         f"(AX error {err}). Electron apps may need a moment after launch."

@@ -103,13 +103,17 @@ export async function canAskForGrant(): Promise<boolean> {
   return canRequestGrant() && (await startedTheGateway())
 }
 
-/** Ask the desktop app to have macOS ask for Accessibility.
+/** The two grants the desktop app can have macOS ask for. */
+export type AskableGrant = 'accessibility' | 'screen_recording'
+
+/** Ask the desktop app to have macOS ask for a grant. After an ask, now or
+ *  earlier in its run, the app opens the grant's pane and its permission guide.
  *
  *  Called ONLY from a click handler. The app refuses a call no real click in
  *  this window came just before, so a call from anywhere else asks nothing and
  *  answers `no_click`. A missing bridge, a refusal and an answer outside the set
  *  all read as `unsupported`. */
-export async function requestGrant(grant: 'accessibility'): Promise<GrantAnswer> {
+export async function requestGrant(grant: AskableGrant): Promise<GrantAnswer> {
   const api = window.computerUseGrantAPI
   if (!api) return 'unsupported'
   try {

@@ -52,10 +52,8 @@ async def test_cancelled_turn_shuts_down_provider(monkeypatch) -> None:
 async def test_a_stored_kiro_pick_runs_on_kas_in_cli_chat(monkeypatch, tmp_path) -> None:
     """End-to-end: ``kirocrew chat`` runs a stored Kiro CLI pick on KAS.
 
-    The CLI does not run the gateway's KAS floor, so ``ensure_kiro_cli_kas_verdict``
-    is what establishes the v3 evidence a stored ``"kiro"`` pick needs to resolve to
-    KAS. Drive ``_chat`` with the probe answering v3-present and assert the backend
-    the factory is handed is KAS.
+    The Kiro CLI harness is removed, so a stored ``"kiro"`` reads as KAS with no
+    kiro-cli probe: both probes fail the test if asked.
     """
     import json
 
@@ -63,17 +61,14 @@ async def test_a_stored_kiro_pick_runs_on_kas_in_cli_chat(monkeypatch, tmp_path)
     from kiro_crew.acp_backends import STORED_BACKEND_KIRO
     from kiro_crew.agent_sdk import backends
 
-    # A fresh process: no floor verdict, nothing probed yet.
     monkeypatch.setattr(backends, "_selectable", set(backends._selectable))
     monkeypatch.setattr(backends, "_host_unservable", {})
-    monkeypatch.setattr(backends, "_kiro_cli_offers_kas", False)
-    monkeypatch.setattr(backends, "_kiro_cli_kas_probed", False)
-    # The host's kiro-cli offers v3 (positive probe), and the stored pick is Kiro CLI.
-    monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", lambda: (True, None))
-    # ... and its v3 engine starts here without kiro-cli refusing it.
-    monkeypatch.setattr(
-        "kiro_crew.agent_sdk.kas_engine_start_verdict", lambda binary=None: (True, None)
-    )
+
+    def _no_probe(*_a, **_k):
+        raise AssertionError("no kiro-cli probe may run")
+
+    monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", _no_probe)
+    monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_start_verdict", _no_probe)
 
     cfg_file = tmp_path / "config.json"
     cfg_file.write_text(json.dumps({"agent": {"acp_backend": STORED_BACKEND_KIRO}}), "utf-8")
@@ -99,25 +94,23 @@ async def test_a_stored_kiro_pick_runs_on_kas_in_cli_chat(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_a_refusal_on_record_moves_cli_chat_off_kas(monkeypatch, tmp_path) -> None:
-    """End-to-end: ``kirocrew chat`` on a default KAS reads a refusal an earlier run kept.
+async def test_a_refusal_on_record_leaves_cli_chat_on_kas(monkeypatch, tmp_path) -> None:
+    """End-to-end: a kiro-cli refusal an earlier run kept does not move KAS.
 
     A first ``kirocrew chat -m`` met kiro-cli's "V3 is currently not supported on
-    this system." at its KAS start, and its runtime kept that verdict in the data
-    home. The next one must not spawn the refused relay again: the factory it builds
-    gets Kiro CLI, and nothing is started to learn that.
+    this system." and its runtime kept that verdict in the data home. KAS runs on
+    Kiro Crew's own engine, never kiro-cli's relay, so the next one still builds
+    its factory on KAS, and nothing is started to learn that.
     """
     from kiro_crew import kiro_cli
     from kiro_crew.acp import client as client_mod
     from kiro_crew.acp import kas_engine_refusal
-    from kiro_crew.acp.types import ACP_BACKEND_KIRO
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
     from kiro_crew.agent_sdk import backends
 
     # A fresh process on the default backend (no config document), KAS selectable.
     monkeypatch.setattr(backends, "_selectable", set(backends._selectable))
     monkeypatch.setattr(backends, "_host_unservable", {})
-    monkeypatch.setattr(backends, "_kiro_cli_offers_kas", False)
-    monkeypatch.setattr(backends, "_kiro_cli_kas_probed", False)
     binary = tmp_path / "kiro-cli"
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     # The binary a session spawn runs, and the pinned install it is.
@@ -146,7 +139,7 @@ async def test_a_refusal_on_record_moves_cli_chat_off_kas(monkeypatch, tmp_path)
 
     await cli_chat._chat("hello", None)
 
-    assert seen["backend"] == ACP_BACKEND_KIRO
+    assert seen["backend"] == ACP_BACKEND_KAS
 
 
 @pytest.mark.asyncio

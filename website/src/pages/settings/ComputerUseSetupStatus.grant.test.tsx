@@ -16,7 +16,7 @@ vi.mock('../../api/client', () => ({
 }))
 
 import { api } from '../../api/client'
-import { ComputerUseSetupStatus } from './ComputerUseSetupStatus'
+import { ComputerUseSetupStatus, GrantAnswerLine } from './ComputerUseSetupStatus'
 import { GRANT_ANSWERS, canRequestGrant, grantAnswerFailed, requestGrant, type GrantAnswer } from './computerUseSetup'
 
 const getSetup = api.getComputerUseSetup as ReturnType<typeof vi.fn>
@@ -174,8 +174,10 @@ describe('ComputerUseSetupStatus asks macOS for Accessibility only from its butt
   it.each([
     ['asked', 'macOS is asking now.', true, false],
     ['already_granted', 'Already allowed.', true, false],
-    ['already_asked', 'Already asked. Turn it on in System Settings.', false, false],
-    ['not_owner', 'Kiro Crew was started outside the desktop app. Click Open System Settings.', false, false],
+    // The app opens the pane after an earlier ask too, so the poll restarts.
+    ['already_asked', 'Already asked. Turn it on in System Settings.', true, false],
+    // The gateway's reading names the app macOS holds responsible.
+    ['not_owner', 'Click Open System Settings, then turn it on for Kiro Crew.', false, false],
     // The card's own button label, so the person knows which button to click.
     ['no_click', 'Click Ask macOS for Accessibility again.', false, true],
     ['unsupported', 'The desktop app cannot ask macOS. Click Open System Settings.', false, false],
@@ -199,7 +201,7 @@ describe('ComputerUseSetupStatus asks macOS for Accessibility only from its butt
     ['asked', 'macOS is asking now.', false],
     ['already_granted', 'Already allowed.', false],
     ['already_asked', 'Already asked. Turn it on in System Settings.', false],
-    ['not_owner', 'Kiro Crew was started outside the desktop app. Click Open System Settings.', true],
+    ['not_owner', 'Click Open System Settings, then turn it on for Kiro Crew.', true],
     ['no_click', 'Click Ask macOS for Accessibility again.', true],
     ['unsupported', 'The desktop app cannot ask macOS. Click Open System Settings.', true],
   ])('shows the answer %s through ErrorNotice only when the ask failed', async (answer, text, failed) => {
@@ -219,6 +221,23 @@ describe('ComputerUseSetupStatus asks macOS for Accessibility only from its butt
       expect(line).toHaveTextContent(text)
       expect(within(line).queryByRole('alert')).not.toBeInTheDocument()
     }
+  })
+
+  it.each([
+    ['no holder', undefined, 'not_owner', 'Click Open System Settings, then turn it on for the app that started Kiro Crew.'],
+    ['an empty holder', '', 'not_owner', 'Click Open System Settings, then turn it on for the app that started Kiro Crew.'],
+    ['a holder', 'iTerm', 'not_owner', 'Click Open System Settings, then turn it on for iTerm.'],
+    ['a holder, on another answer', 'iTerm', 'unsupported', 'The desktop app cannot ask macOS. Click Open System Settings.'],
+  ])('the answer line given %s reads its own line', (_case, holder, answer, text) => {
+    renderWithProviders(<GrantAnswerLine answer={answer as GrantAnswer} handoff={false} holder={holder} testId="line" />)
+    expect(screen.getByTestId('line').textContent).toBe(text)
+  })
+
+  it('a not_owner answer names the holder the reading names', async () => {
+    withBridge(async () => 'not_owner')
+    await renderCard(grants({ accessibility: 'missing', responsible: { kind: 'terminal', name: 'iTerm' } }))
+    fireEvent.click(await screen.findByTestId('cu-status-ask-accessibility'))
+    expect(await screen.findByTestId('cu-status-grant-answer')).toHaveTextContent(/^Click Open System Settings, then turn it on for iTerm\.$/)
   })
 
   it('holds the button while the app answers', async () => {

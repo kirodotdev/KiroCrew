@@ -403,7 +403,7 @@ class SlackClientOps(ABC):
         """Probe whether the bot token can read *channel*'s history.
 
         Returns the Slack API error code when the read fails with a definite
-        API error (e.g. ``missing_scope`` on an install that predates the
+        API error (e.g. ``missing_scope`` on an install without the
         ``groups:history`` scope, or ``channel_not_found`` when the token
         cannot see the channel), or None when the channel is readable or the
         outcome is undeterminable (transient network failure). Never raises.
@@ -516,13 +516,16 @@ class RealSlackClient(SlackClientOps):
     #: default so instances built without ``__init__`` read it as off.
     agent_sessions: AgentSessionStatus | None = None
 
-    def __init__(self, bot_token: str):
+    def __init__(self, bot_token: str, proxy: str | None = None):
         # In relay mode this client calls the relay's answer door on the host
         # token (slack.web_api); *bot_token* is then empty and unused.
+        # *proxy* is ``slack.web_api.system_proxy_off_loop``'s answer from a caller
+        # on the event loop; ``None`` reads the system proxy settings here.
         self._relay = relay_mode()
         self._web: AsyncWebClient = async_web_client(
             bot_token,
             retry_handlers=[_ConnectSetupRetryHandler(max_retry_count=_SLACK_CONNECT_RETRY_COUNT)],
+            proxy=proxy,
         )
         # Channel→workspace team_id cache. Populated ONLY from
         # conversations_info()'s home-workspace answer by

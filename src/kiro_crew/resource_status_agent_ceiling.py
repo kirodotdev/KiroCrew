@@ -42,7 +42,7 @@ def gb_text(value: float) -> str:
 class AgentCeiling:
     """The agent slice's ceiling, read when its headroom is the memory figure."""
 
-    ceiling_gb: float  # min(memory.high, memory.max) of kirocrew-agents.slice
+    ceiling_gb: float  # min(memory.high, memory.max) of the slice level that bound
     host_available_gb: float  # host MemAvailable, clamped by no cgroup
     shmem_gb: float  # shared memory charged to the slice; 0.0 when unreadable
 
@@ -67,9 +67,9 @@ def read_agent_ceiling() -> AgentCeiling | None:
     None when host ``MemAvailable`` or a measured container limit is the tighter
     reading, off Linux, and whenever an input of its own cannot be read: the
     advisories then keep their host wording. A container level whose usage cannot
-    be read is left out, as the memory figure leaves it out. The headroom comes
-    from the same reader the memory figure uses
-    (``subagent._agents_slice_available_gb``), so the two agree on what the slice
+    be read is left out, as the memory figure leaves it out. The headroom and the
+    level it was read at come from the reader behind the memory figure's slice term
+    (``subagent._agents_slice_binding``), so the two agree on what the slice
     has left. It is a second read, taken after the figure, so when host and slice
     headroom sit within what moved between the reads it can name either one; it
     only words the advisory. Never raises.
@@ -83,25 +83,25 @@ def read_agent_ceiling() -> AgentCeiling | None:
         # a tight posture does not load the sub-agent manager for them.
         from kiro_crew import sandbox
         from kiro_crew.subagent_standalone import (
-            _agents_slice_available_gb,
+            _agents_slice_binding,
             _container_cgroup_available_gb,
         )
 
         host_mib = platform_compat.host_available_mib()
-        slice_gb = _agents_slice_available_gb()
-        if host_mib <= 0 or slice_gb < 0:
+        # The level that bound (this instance's child slice, the shared slice or
+        # kirocrew.slice), so the ceiling and shared memory named are its own.
+        slice_dir, slice_gb = _agents_slice_binding()
+        if slice_dir is None or host_mib <= 0 or slice_gb < 0:
             return None
         host_gb = host_mib / 1024
         if slice_gb >= host_gb:
             return None
         # Measured levels only: a level whose usage cannot be read is left out of
         # the posture's figure (``resource_status._read_posture_available_gb``),
-        # so the 0.0 GB the plain reading charges it never bound that figure.
-        container_gb = _container_cgroup_available_gb(measured_only=True)
+        # so the 0.0 GB the plain reading charges it never bound that figure. The
+        # level that bound is left out too: a reader inside the slice walks it again.
+        container_gb = _container_cgroup_available_gb(measured_only=True, excluding=slice_dir)
         if 0 <= container_gb < slice_gb:
-            return None
-        slice_dir = sandbox._agents_slice_cgroup_dir()
-        if slice_dir is None:
             return None
         ceilings = [
             limit

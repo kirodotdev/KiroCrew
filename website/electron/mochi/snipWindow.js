@@ -87,7 +87,8 @@ function openSnipWindow(baseUrl, token = "") {
   // Above the pet (which is "screen-saver" too but created earlier); the crop
   // surface must be the topmost thing on screen while it is up.
   win.setAlwaysOnTop(true, "screen-saver");
-  win.setVisibleOnAllWorkspaces(true);
+  // No Dock change: see the panel's call in panelWindow.js.
+  win.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
 
   win.on("closed", () => {
     if (snipWin === win) snipWin = null;

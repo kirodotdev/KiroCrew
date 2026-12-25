@@ -1234,7 +1234,8 @@ class TestTheGate:
         keystone(True, endpoint=ACME)
         _install_policy(monkeypatch, {"enabled": True})
         assert await _decide(_config(ACME, "acme-decider-1")) is not None
-        items = [r.get("item") for r in sel_rows()]
+        # On the send path an all-permitted check writes one row naming its items.
+        items = [i for r in sel_rows() for i in str(r.get("item") or "").split("; ")]
         assert "providers:acme" in items
         assert f"endpoints:{ACME_HOST}" in items
         assert "models:acme-decider-1" in items

@@ -261,7 +261,8 @@ def test_a_list_withheld_whole_is_never_said_to_keep_its_other_entries() -> None
     )
     assert "toolsSettings.shell.allowedCommands" in lost
     notice = _spec_keys_notice("probe", lost)
-    assert "(?x)a (the x flag)" in notice and "no effect" in notice
+    assert "(?x)a (the x flag)" in notice
+    assert "toolsSettings.shell.allowedCommands go through this session's approvals" in notice
     assert "other entries still apply" not in notice
 
 
@@ -279,10 +280,9 @@ def test_an_allowlist_the_gate_enforces_is_never_said_to_have_no_effect() -> Non
         translates_tools_settings=True,
     )
     notice = _spec_keys_notice("probe", lost)
-    allowlists = "toolsSettings.shell.allowedCommands and toolsSettings.write.allowedPaths"
-    assert f"sets {allowlists}, which this backend does not receive. Kiro Crew" in notice
-    assert "refuses what they do not cover" in notice
-    assert notice.count("toolsSettings.shell.allowedCommands") == 1
+    # The person has nothing to do about a list the gate applies, so it is not named.
+    assert "toolsSettings.shell.allowedCommands" not in notice
+    assert "toolsSettings.write.allowedPaths" not in notice
     # A key nothing reads keeps its wording.
     assert "sets toolAliases, which this backend does not receive, so they have no effect" in notice
 
@@ -334,9 +334,8 @@ def test_an_allowed_tools_shell_grant_keeps_the_gate_enforced_wording() -> None:
         )
         for extra in ({"allowedTools": ["execute_bash"]}, {})
     ]
-    assert notices[0] == notices[1]
-    assert "toolsSettings.shell.allowedCommands" in notices[0]
-    assert "refuses what they do not cover" in notices[0] and "no effect" not in notices[0]
+    # The gate applies the list either way, so neither session prints a line.
+    assert notices[0] == notices[1] == ""
 
 
 def test_a_repeat_count_rust_cannot_compile_allows_nothing_even_repeated_zero_times() -> None:
@@ -1095,7 +1094,8 @@ def test_every_reader_gives_the_previews_answer(
         _spec(toolsSettings=_AWS_SETTINGS, permissions=ask, **extra),
         translates_tools_settings=True,
     )
-    assert ("refuses what they do not cover" in _spec_keys_notice("probe", lost)) is held
+    # A list the gate holds gets no line; a lifted one says it goes through approvals.
+    assert (_spec_keys_notice("probe", lost) == "") is held
     # The engine sub-agent target check and the remote-workspace check.
     assert _gate_only_limits(entry) is held
     assert runtime_remote_workspace._carries_spec_allowlist(entry) is held

@@ -1351,15 +1351,18 @@ describe('FileBrowserRail content results', () => {
     await searchContents('needle')
     const status = await waitFor(() => {
       const el = screen.getByTestId('file-grep-status')
-      // The same word the sentence below the row uses: a reader should not have
-      // to wonder whether "capped" and "partial" are two different problems.
-      expect(el.textContent).toContain('partial')
+      // The sentence below the row is the ONE warning for a partial list; a
+      // second word for the same state here read as a second problem.
+      expect(el.textContent).toMatch(/one row per file/i)
+      // The count and the per-file unit, and nothing else.
+      expect(el.textContent?.split(' · ')).toHaveLength(2)
       return el
     })
     // The remedy is visible and keyboard-readable. The slow path DOES explain
     // itself, but by consequence rather than by name: "python" told the user
     // nothing they could act on, where "no ripgrep, slower scan" does.
-    expect(await screen.findByText(/Narrow the query/i)).toBeVisible()
+    expect(await screen.findByText(/Some matches may be missing from this list/i)).toBeVisible()
+    expect(screen.getAllByText(/Some matches may be missing from this list/i)).toHaveLength(1)
     expect(status).toHaveAttribute('title', expect.stringMatching(/slower/i))
     expect(status.getAttribute('title')).not.toContain('python')
   })
@@ -1387,7 +1390,7 @@ describe('FileBrowserRail content results', () => {
     // correction is visible text above the list -- not a hover tooltip, which
     // has no affordance and no keyboard path.
     await screen.findByText('slide 7')
-    expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(/opens from the start/)
+    expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(/opens at the start/)
   })
 
   it('opens a document hit from the start, not at a line', async () => {
@@ -1405,7 +1408,7 @@ describe('FileBrowserRail content results', () => {
     expect(onFileOpen).toHaveBeenCalledWith('/repo/docs/spec.pptx', false, undefined)
     // The badge still needs the note, because it still reads as a jump target.
     expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(
-      /opens from the start/,
+      /opens at the start/,
     )
   })
 

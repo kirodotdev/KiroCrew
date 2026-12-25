@@ -39,6 +39,7 @@ from kiro_crew.config.loader import (
     refresh_materialized_agents,
     resolve_agent_bindings,
 )
+from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.side_queue_body import read_side_queue_body
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_context import build_side_message
@@ -50,6 +51,7 @@ from kiro_crew.dashboard.side_state import (
     STEER_REQUEUED,
     SideState,
 )
+from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.ws import (
@@ -832,6 +834,7 @@ async def _run_side_turn(
             searches_available=not strands_side,
             cfg=cfg,
         )
+        turn_t0 = time.monotonic()
         try:
             response_text = await stream_and_collect(
                 provider,
@@ -857,6 +860,8 @@ async def _run_side_turn(
                 # files too), asked before that gate where Kiro Crew fires them.
                 spec_hooks=SessionSpecGate(provider, side_key),
             )
+            # Billed before the answer is stored, so a stop during the write ends as a stop.
+            await persist_side_turn_usage(provider, side_key, slot, kiro_agent, turn_t0)
             # Redact the assembled text before it is stored/broadcast as the
             # terminal frame (which replaces the streamed deltas). Never trust
             # LLM output on an external surface. A line that only quotes a
@@ -1299,7 +1304,13 @@ async def api_side_turn(request: web.Request) -> web.Response:
             {"error": "question must not be empty"},
             status=400,
         )
-    if len(question.encode("utf-8")) > _MAX_QUESTION_BYTES:
+    encoded = _utf8_or_none(question)
+    if encoded is None:
+        return web.json_response(
+            {"error": "question is not valid UTF-8 text", "code": "content_not_encodable"},
+            status=400,
+        )
+    if len(encoded) > _MAX_QUESTION_BYTES:
         return web.json_response(
             {"error": f"question too long (max {_MAX_QUESTION_BYTES} bytes)"},
             status=400,

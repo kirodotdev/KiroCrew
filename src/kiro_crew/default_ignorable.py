@@ -7,6 +7,8 @@ so both read one table pinned to one Unicode version.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from collections.abc import Iterable, Iterator, Set
 
 #: ``Default_Ignorable_Code_Point`` (Unicode 15.0, ``DerivedCoreProperties.txt``):
 #: the code points that render as nothing. Most are format characters the
@@ -54,7 +56,55 @@ DEFAULT_IGNORABLE_RANGES: tuple[tuple[int, int], ...] = (
     (0xE0100, 0xE01EF),  # VARIATION SELECTOR-17..VARIATION SELECTOR-256
     (0xE01F0, 0xE0FFF),  # <reserved>
 )
-DEFAULT_IGNORABLE = frozenset(cp for lo, hi in DEFAULT_IGNORABLE_RANGES for cp in range(lo, hi + 1))
+
+
+class CodePointRanges(Set[int]):
+    """A read-only set of code points held as its sorted, disjoint ``(lo, hi)`` ranges.
+
+    It answers ``cp in table`` by bisecting the ranges, and iterates, counts and
+    compares as the set of every code point in them, so it equals the ``frozenset``
+    it stands in for. It holds the 27 pairs instead of 4,174 ints in a hash table,
+    which every helper server would otherwise build at import and keep.
+    """
+
+    __slots__ = ("_highs", "_lows", "_size")
+
+    def __init__(self, ranges: tuple[tuple[int, int], ...]) -> None:
+        self._lows = tuple(lo for lo, _hi in ranges)
+        self._highs = tuple(hi for _lo, hi in ranges)
+        self._size = sum(hi - lo + 1 for lo, hi in ranges)
+
+    @classmethod
+    def _from_iterable(cls, it: Iterable[int]) -> frozenset[int]:
+        """What ``|``, ``&``, ``-`` and ``^`` build: a plain frozenset, as the old table's."""
+        return frozenset(it)
+
+    def __contains__(self, cp: object) -> bool:
+        if isinstance(cp, int):
+            whole = cp
+        else:
+            # A number equal to a code point (``173.0``) is in it, as in a frozenset of ints.
+            try:
+                whole = int(cp)  # type: ignore[call-overload]
+            except (TypeError, ValueError, OverflowError):
+                return False
+            if whole != cp:
+                return False
+        i = bisect_right(self._lows, whole) - 1
+        return i >= 0 and whole <= self._highs[i]
+
+    def __iter__(self) -> Iterator[int]:
+        for lo, hi in zip(self._lows, self._highs):
+            yield from range(lo, hi + 1)
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __hash__(self) -> int:
+        return self._hash()
+
+
+DEFAULT_IGNORABLE = CodePointRanges(DEFAULT_IGNORABLE_RANGES)
 
 #: A run of :data:`DEFAULT_IGNORABLE` characters. A credential reader drops each run
 #: and reads the rest, since the text still reads as the credential without them.

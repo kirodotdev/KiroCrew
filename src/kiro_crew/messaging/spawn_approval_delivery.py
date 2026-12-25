@@ -69,6 +69,21 @@ SpawnApprovalDeliveryHook = Callable[[str, str, str], Awaitable["bool | HostSpaw
 #: In memory only: a hook is a live object on a running dispatcher.
 _HOOKS: dict[str, SpawnApprovalDeliveryHook] = {}
 
+#: The calls a workflow start's prompt begins with (``spawn_approval_reason``'s *tool*).
+_WORKFLOW_START_CALLS = ("workflow_run(", "workflow_rerun_subtree(")
+
+
+def prompt_heading(description: "str | None") -> str:
+    """The question a channel's prompt asks above *description*.
+
+    A workflow the model starts or reruns asks through this prompt too
+    (``dashboard/handlers/workflow_start_ask.py``), and its description begins with
+    its call, so its card asks for a workflow start rather than a sub-agent spawn.
+    """
+    if (description or "").startswith(_WORKFLOW_START_CALLS):
+        return "Approve workflow start?"
+    return "Approve sub-agent spawn?"
+
 
 def register_channel_delivery(channel: str, hook: SpawnApprovalDeliveryHook) -> None:
     """Register *hook* as the spawn-approval delivery surface for *channel*.

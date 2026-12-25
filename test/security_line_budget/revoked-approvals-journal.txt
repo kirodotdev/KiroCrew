@@ -1,0 +1,2 @@
++1
+The revoked-approvals recovery journal (.kiro/mates/revoked-approvals.next.json) joins the tool gate write tier beside its record, so agent file tools cannot edit it.

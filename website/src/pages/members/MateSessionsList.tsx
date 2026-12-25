@@ -1,6 +1,7 @@
 /**
  * A crewmate's Sessions tab: the sessions it dispatched, at any depth, in the Crew
- * panel's groups (approval, working, waiting on the mate, waiting, done).
+ * panel's groups (approval, working, waiting on the mate, turn interrupted, waiting,
+ * done).
  *
  * The rows come from the same two sources the Crew tab reads (`CrewWorkerList`):
  * the open slots the store carries (`liveMateWorkers`) and the mate's
@@ -30,6 +31,7 @@ import {
   crewRouteNotServed,
   groupCrewWorkers,
   liveMateWorkers,
+  liveWakeWorkers,
   mergeCrewWorkers,
   type CrewWorkerGroup,
 } from '../../lib/crewWorkers'
@@ -51,7 +53,7 @@ function listNotServed(error: unknown): boolean {
 
 /** The recap's session left this mate's tree (a 404 that is not the mate's own
  *  thread still restoring): stop asking. */
-function recapGone(error: unknown): boolean {
+export function recapGone(error: unknown): boolean {
   return isNotFoundError(error) && apiErrorCode(error) !== 'not_crew_mode_root'
 }
 
@@ -114,7 +116,7 @@ export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot
     enabled: !!root,
     refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersPollMs(root, q.state)),
   })
-  const live = useMemo(() => liveMateWorkers(liveSlots, root), [liveSlots, root])
+  const live = useMemo(() => [...liveMateWorkers(liveSlots, root), ...liveWakeWorkers(liveSlots, root)], [liveSlots, root])
   const workers = useMemo(() => mergeCrewWorkers(listed.data?.workers, live), [listed.data?.workers, live])
   return { listed, workers }
 }
@@ -127,6 +129,8 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
   const failed = listed.isError && !crewRouteNotServed(listed.error)
   // Closed sessions the answer left out: all done, so the Done count includes them.
   const closedOmitted = listed.data?.closed_omitted ?? 0
+  // Ended app wakes past the ones the server keeps: said under Done, never loadable.
+  const wakesOmitted = listed.data?.wakes_omitted ?? 0
 
   // No root (the thread slot is still resolving) reads nothing, so it is never pending.
   if (root && workers.length === 0 && (!slotsLoaded || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
@@ -165,7 +169,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
         const list = (
           <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
             {rows.map(w => (
-              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch ? () => onWatch(w) : undefined} />
+              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch && !w.woken_by ? () => onWatch(w) : undefined} />
             ))}
           </ul>
         )
@@ -179,6 +183,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
               </summary>
               <div className="mt-1">{list}</div>
               <CrewShowOlder root={root} omitted={closedOmitted} />
+              {wakesOmitted > 0 && <p className="m-0 mt-1 text-[11.5px] text-muted" data-testid="mate-sessions-wakes-omitted">{t('pages.membersPage.sessions_wakes_omitted', { count: wakesOmitted })}</p>}
             </details>
           )
         }
@@ -253,8 +258,8 @@ export function MateSessionRecap({ root, worker, rowTitle }: { root: string; wor
   return <>{recap.isError && notice}<RecapBody recap={recap.data} rowTitle={rowTitle} /></>
 }
 
-/** The recap's lines, exactly the RFC table's: title, status, last report, PR link,
- *  conductor's decision, last update, open approvals and questions. */
+/** The recap's lines: title, status, last report (else the task the Bot last gave),
+ *  PR link, conductor's decision, last update, open approvals and questions. */
 export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitle: string }) {
   const { t } = useTranslation()
   const status = [
@@ -264,9 +269,14 @@ export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitl
   ].filter(Boolean).join(' · ')
   const updated = recap.last_update ? Date.parse(recap.last_update) : 0
   const hasReport = !!(recap.summary || recap.status)
+  const taskAt = recap.task_at ? Date.parse(recap.task_at) : 0
   const lines: [string, ReactNode][] = []
   if (status) lines.push([t('pages.membersPage.recap_status'), status])
   if (recap.summary) lines.push([t('pages.membersPage.recap_last_report'), recap.summary])
+  if (!hasReport && recap.task) {
+    lines.push([t('pages.membersPage.recap_last_task'), recap.task])
+    if (taskAt > 0) lines.push([t('pages.membersPage.recap_task_sent'), timeAgo(taskAt)])
+  }
   if (recap.pr_url || recap.pr) {
     const label = recap.pr_url ? prLabel(recap.pr_url) : `#${recap.pr}`
     lines.push([t('pages.membersPage.recap_pr'), recap.pr_url
@@ -284,7 +294,7 @@ export function RecapBody({ recap, rowTitle }: { recap: CrewWorkerRecap; rowTitl
   return (
     <div className="border-l-2 border-border pl-3 text-[12.5px] leading-relaxed" data-testid="mate-recap">
       {recap.title && recap.title !== rowTitle && <p className="m-0 mb-1 font-semibold" data-testid="mate-recap-title">{recap.title}</p>}
-      {!hasReport && <p className="m-0 text-muted" data-testid="mate-recap-empty">{t('pages.membersPage.recap_no_report')}</p>}
+      {!hasReport && !recap.task && <p className="m-0 text-muted" data-testid="mate-recap-empty">{t('pages.membersPage.recap_no_report')}</p>}
       {lines.length > 0 && (
         <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
           {lines.map(([k, v]) => (

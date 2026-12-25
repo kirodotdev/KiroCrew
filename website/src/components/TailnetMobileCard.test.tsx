@@ -57,6 +57,7 @@ vi.mock('../api/client', () => ({
     tailnetMobilePublish: vi.fn(),
     tailnetMobileUnpublish: vi.fn(),
     tailnetMobileQr: vi.fn(),
+    mobileLinkStatus: vi.fn(),
   },
 }))
 
@@ -114,6 +115,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   window.localStorage.clear()
   mockCopy.mockResolvedValue(undefined)
+  mockApi.mobileLinkStatus.mockReset()
+  mockApi.mobileLinkStatus.mockResolvedValue({ redeemed: false })
   mockApi.tailnetMobileConfigure.mockResolvedValue({
     restart_required: false,
   })
@@ -475,6 +478,63 @@ describe('TailnetMobileCard — the QR', () => {
 
     expect(await screen.findByText('zzz mint refused: not owner')).toBeInTheDocument()
   })
+
+  it('hides the code and says the phone signed in once the gateway reports it', async () => {
+    mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
+    mockApi.mobileLinkStatus
+      .mockResolvedValueOnce({ redeemed: false })
+      .mockResolvedValue({ redeemed: true })
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+    await screen.findByAltText('QR code linking to this dashboard')
+    expect(screen.queryByText('Your phone is signed in.')).toBeNull()
+
+    // Real timers: the card asks every LINK_STATUS_POLL_MS.
+    expect(
+      await screen.findByText('Your phone is signed in.', undefined, { timeout: 6000 }),
+    ).toHaveAttribute('role', 'status')
+    // The used code, its link and its warning are gone, not merely covered.
+    expect(screen.queryByAltText('QR code linking to this dashboard')).toBeNull()
+    expect(screen.queryByText(/Scan within 5 min/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull()
+    expect(mockApi.mobileLinkStatus).toHaveBeenCalledWith('zzz-not-a-real-token')
+  }, 15000)
+
+  it('says so when it cannot find out whether the code was used, until a read succeeds', async () => {
+    mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
+    mockApi.mobileLinkStatus
+      .mockRejectedValueOnce(Object.assign(new Error('HTTP 500'), { status: 500 }))
+      .mockResolvedValue({ redeemed: false })
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+
+    const notice = await screen.findByTestId('tailnet-mobile-sign-in-check-error')
+    expect(notice).toHaveTextContent('Could not check whether your phone has signed in.')
+    // The code stays up to scan while the answer is unknown.
+    expect(screen.getByAltText('QR code linking to this dashboard')).toBeInTheDocument()
+
+    await waitFor(
+      () => expect(screen.queryByTestId('tailnet-mobile-sign-in-check-error')).toBeNull(),
+      { timeout: 6000 },
+    )
+  }, 15000)
+
+  it('a new code starts unused: the signed-in line goes and the code shows', async () => {
+    mockApi.tailnetMobileQr.mockResolvedValue(qrPayload())
+    mockApi.mobileLinkStatus.mockResolvedValue({ redeemed: true })
+    await mount()
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+    await screen.findByText('Your phone is signed in.', undefined, { timeout: 6000 })
+
+    mockApi.mobileLinkStatus.mockResolvedValue({ redeemed: false })
+    mockApi.tailnetMobileQr.mockResolvedValue(
+      qrPayload({ url: `${ORIGIN}/?token=zzz-second-code` }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Set up & show QR/ }))
+
+    await screen.findByAltText('QR code linking to this dashboard')
+    expect(screen.queryByText('Your phone is signed in.')).toBeNull()
+  }, 15000)
 })
 
 describe('TailnetMobileCard — copy', () => {

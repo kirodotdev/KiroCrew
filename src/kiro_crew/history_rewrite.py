@@ -97,8 +97,18 @@ def _streamable_head(path: Path) -> tuple[bytes, str] | None:
     return head_raw, head
 
 
-def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None:
+class KeepHead:
+    """The type of :data:`KEEP_HEAD`."""
+
+
+#: Returned by a ``replace_head`` callback for a line 0 that stays as it is.
+KEEP_HEAD = KeepHead()
+
+
+def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) -> None:
     """Write the rows after *head_raw* in *path* to *fd*, one chunk at a time.
+
+    *fd* ``None`` writes nothing and only runs the checks below.
 
     Raises :class:`_NotStreamable` when line 0 differs from *head_raw*, or a row
     holds a ``\\r`` not followed by ``\\n`` or bytes that are not UTF-8. A
@@ -128,6 +138,8 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None
                     raise _NotStreamable from None
             if digest is not None:
                 digest.update(chunk)
+            if fd is None:
+                continue
             view = memoryview(chunk)
             while view:
                 view = view[os.write(fd, view) :]
@@ -141,7 +153,7 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int, digest: Any = None) -> None
 
 def rewrite_head_streaming(
     path: Path,
-    replace_head: Callable[[str], bytes | None],
+    replace_head: Callable[[str], bytes | KeepHead | None],
     *,
     fsync: bool,
     replace_budget_s: float | None,
@@ -154,7 +166,10 @@ def rewrite_head_streaming(
     The one difference: ``\\r\\n`` row ends (the rows ``append_line`` writes on
     Windows) are kept as they are, where the whole-file read turns them into
     ``\\n``. *replace_head* gets line 0 as text and returns the new line 0 as
-    bytes, or ``None`` to write nothing (then this returns False). Returns None,
+    bytes, or ``None`` to write nothing (then this returns False). It returns
+    :data:`KEEP_HEAD` for a line 0 that would be written back unchanged: the
+    rows still get every check the copy makes, nothing is written, and this
+    returns False, or None when a check fails. Returns None,
     having written nothing, for a file the chunked copy cannot handle: one that
     is absent or has no row after line 0, a line 0 that is not UTF-8 or holds
     another ``splitlines`` boundary, and rows with a ``\\r`` not followed by
@@ -172,6 +187,12 @@ def rewrite_head_streaming(
     head_raw, head = read
     new_head = replace_head(head)
     if new_head is None:
+        return False
+    if isinstance(new_head, KeepHead):
+        try:
+            _copy_rows(path, head_raw, None)
+        except _NotStreamable:
+            return None
         return False
 
     def copy_rows(fd: int) -> None:

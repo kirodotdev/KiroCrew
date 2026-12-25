@@ -148,6 +148,30 @@ async def test_what_relay_mode_turns_off_fails_here_in_slacks_shape(door, call) 
 
 
 @pytest.mark.asyncio
+async def test_agent_session_calls_go_out_with_their_channel_id(door) -> None:
+    _relay(door.url)
+    client = async_web_client("")
+    status = {"channel_id": "C0CHAN", "thread_ts": "1.1", "status": "processing"}
+    await client.api_call("agents.sessions.setStatus", params=status)
+    rename = {"channel_id": "C0CHAN", "thread_ts": "1.1", "title": "t"}
+    await client.api_call("agents.sessions.rename", params=rename)
+    assert [(c["method"], c["args"]) for c in door.calls] == [
+        ("agents.sessions.setStatus", status),
+        ("agents.sessions.rename", rename),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["agents.sessions.setStatus", "agents.sessions.rename"])
+@pytest.mark.parametrize("channel", [{}, {"channel_id": ""}])
+async def test_an_agent_session_call_with_no_channel_id_is_not_sent(door, method, channel) -> None:
+    _relay(door.url)
+    with pytest.raises(SlackApiError) as caught:
+        await async_web_client("").api_call(method, params={**channel, "thread_ts": "1.1"})
+    assert caught.value.response["error"] == RELAY_MODE_OFF and door.calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_call_before_the_relay_connects_is_not_sent(door) -> None:
     _relay(door.url, token="")
     with pytest.raises(SlackApiError) as caught:

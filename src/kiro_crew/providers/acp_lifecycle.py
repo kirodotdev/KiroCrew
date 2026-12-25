@@ -12,7 +12,7 @@ Instance fields written: ``_disposable_work_dir``, ``_effort_per_model``,
 ``_start_effort_applied``, ``_work_dir_claim_probe``.
 
 Instance fields read: ``_client``, ``_configured_model``, ``essential_delivery``,
-``member_context``, ``memory_mode``.
+``member_context``, ``memory_mode``, ``owning_app``.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncContextManager
+from typing import TYPE_CHECKING, Any, AsyncContextManager, cast
 
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpClient
 from kiro_crew.acp.types import METHOD_SESSION_DELETE
@@ -128,6 +128,9 @@ async def start(self: AcpProvider) -> None:
 
             raise AcpRuntimeError(REMOTE_NEEDS_KAS)
         self._client.member_context = self.member_context
+        # The app the gate judges this session's calls under, for the profile a claude
+        # session's envelope asks (``acp.claude_spawn_asks``).
+        cast(Any, self._client)._governance_app = self.owning_app
         if self._client.backend in ACP_BACKENDS_EFFORT_AT_LAUNCH:
             # The launch reads it (``--effort``); a change relaunches.
             self._client._launch_effort = launch_effort_level(self)

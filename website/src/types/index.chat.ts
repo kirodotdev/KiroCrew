@@ -374,7 +374,7 @@ export interface ChatSlot extends TurnIdentityFields {
   code_channel_pending?: boolean
   /** The crew's work-ledger summary (see `WorkAggregate`); null with no workers. */
   work_aggregate?: WorkAggregate | null
-  key: string; title?: string; messages: number; running: boolean; stopping?: boolean; pending_approval?: boolean; created?: string; last_ts?: string; last_turn_ts?: string; last_message?: string; agent?: string; model?: string; reasoning_effort?: string; mode?: string; surface?: string; workspace?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean; folder_id?: string; pinned?: boolean; /** Place in the gateway's pinned order, or null when it has none. */ pin_rank?: number | null; /** Revision of the pinned order the rank belongs to. */ pin_rev?: number; /** Place in the gateway's manual order (sort "Manual"), or null when it has none. */ manual_rank?: number | null; /** Revision of the manual order the rank belongs to. */ manual_rev?: number; /** Newest read the gateway stores for this session (any device), or null when none is stored. */ last_read_ts?: string | null; /** The gateway read store's creation: no reply at or before it badges from a slot list, and it never clears a badge. Null until stored. */ read_epoch?: string | null; tags?: string[]; tags_revision?: string; links?: SessionLink[]; slack_linked?: boolean; slack_channel?: string; slack_thread_ts?: string; /** The Slack thread a Slack-born session lives in (not a mirror; slack_linked stays false). */ slack_origin_channel?: string; slack_origin_thread_ts?: string; color_index?: number | null; color_hex?: string | null; memory_mode?: 'persistent' | 'incognito' | 'temporary'; project?: string; forked_from?: string | null; /** Where in the parent the fork was cut: that row's `meta.mid` and `ts`, and the direction. Null on a non-fork and on forks made before they were recorded. */ fork_point_mid?: string | null; fork_point_ts?: string | null; fork_direction?: 'head' | 'tail' | null; source_links?: { provider: SourceProviderId; number: number; url: string; label?: string; repo?: string; /** A self-managed GitLab's relative URL root, as on PullRequestLink. */ urlRoot?: string; ci?: 'running' | 'passed' | 'failed' | null; ciPending?: string; state?: 'open' | 'draft' | 'merged' | 'closed'; mergeable?: string; mergeStateStatus?: string; kind?: 'change' | 'issue'; identity?: string }[]; source_links_total?: number
+  key: string; title?: string; messages: number; running: boolean; stopping?: boolean; pending_approval?: boolean; created?: string; last_ts?: string; last_turn_ts?: string; last_message?: string; agent?: string; model?: string; reasoning_effort?: string; mode?: string; surface?: string; workspace?: string; trust?: boolean; trust_scope?: string; trust_reads?: boolean; /** This chat's own YOLO: 0 off, -1 on until shutdown, else seconds left. */ chat_yolo_remaining_secs?: number; /** The chat's mode is its own pick, not the All chats default. */ mode_own_pick?: boolean; folder_id?: string; pinned?: boolean; /** Place in the gateway's pinned order, or null when it has none. */ pin_rank?: number | null; /** Revision of the pinned order the rank belongs to. */ pin_rev?: number; /** Place in the gateway's manual order (sort "Manual"), or null when it has none. */ manual_rank?: number | null; /** Revision of the manual order the rank belongs to. */ manual_rev?: number; /** Newest read the gateway stores for this session (any device), or null when none is stored. */ last_read_ts?: string | null; /** The gateway read store's creation: no reply at or before it badges from a slot list, and it never clears a badge. Null until stored. */ read_epoch?: string | null; tags?: string[]; tags_revision?: string; links?: SessionLink[]; slack_linked?: boolean; slack_channel?: string; slack_thread_ts?: string; /** The Slack thread a Slack-born session lives in (not a mirror; slack_linked stays false). */ slack_origin_channel?: string; slack_origin_thread_ts?: string; color_index?: number | null; color_hex?: string | null; memory_mode?: 'persistent' | 'incognito' | 'temporary'; project?: string; forked_from?: string | null; /** Where in the parent the fork was cut: that row's `meta.mid` and `ts`, and the direction. Null on a non-fork and on forks made before they were recorded. */ fork_point_mid?: string | null; fork_point_ts?: string | null; fork_direction?: 'head' | 'tail' | null; source_links?: { provider: SourceProviderId; number: number; url: string; label?: string; repo?: string; /** A self-managed GitLab's relative URL root, as on PullRequestLink. */ urlRoot?: string; ci?: 'running' | 'passed' | 'failed' | null; ciPending?: string; state?: 'open' | 'draft' | 'merged' | 'closed'; mergeable?: string; mergeStateStatus?: string; kind?: 'change' | 'issue'; identity?: string }[]; source_links_total?: number
   /** Provenance bucket from the backend `SlotOrigin` ("user" | "app" | "cron"
    * | "system"; absent/"" for untagged background slots). The session-pulse
    * survey shows only on a "user" slot, so an imported Slack thread, a
@@ -465,8 +465,9 @@ export interface ChatSlot extends TurnIdentityFields {
    * `ancestor` is present and true only when `key` names an open ANCESTOR instead of
    * the creator in `slot`, which the backend resolves when the creator itself has
    * closed: the row nests where the run is owned and keeps citing its closed
-   * creator. */
-  parent?: { slot: string; key: string | null; ancestor?: boolean; title?: string } | null
+   * creator. `via: 'nest'` marks a parent the host owner named, which nests the
+   * row but names no creator: ask `creatorParent` who opened the tab. */
+  parent?: { slot: string; key: string | null; ancestor?: boolean; title?: string; via?: 'nest' } | null
   /** Artifact companion binding: slug of the artifact this slot is a companion
    * chat for. Set at slot create and persisted in the history meta line, so the
    * binding survives a gateway restart and a History-page resume. */
@@ -518,14 +519,6 @@ export interface ChatSlot extends TurnIdentityFields {
    * accepts the turn). Only ever true while `running`; absent from an older
    * gateway. */
   wake_starting?: boolean
-  /** Epoch seconds (backend clock) the running run started. Null while no turn is
-   * in flight; absent from an older gateway. The chat's live clock reads it only on
-   * a row that has no `turn_started_ts`, an older gateway's. */
-  run_started_ts?: number | null
-  /** Epoch seconds (backend clock) the running turn started: the chat's live clock
-   * counts up from it, so a loop's wake turn counts from its own start, not its
-   * run's. Null while no turn task runs in the slot; absent from an older gateway. */
-  turn_started_ts?: number | null
   /** Shared Crew: the turn is accepted but still waits in fair admission, so it
    *  has not started. Only ever true while `running`; absent from an older gateway. */
   admission_queued?: boolean
@@ -693,15 +686,6 @@ export interface ChatMessage {
    *  cannot check. The gateway stamps it under `meta` on both doors, and this
    *  top-level spelling is accepted as well, the split `kind` above has too. */
   decisions_strip?: unknown
-  /** One risk annotation the gateway stamped on a TOOL row when the Decisions
-   *  (Jev) seam answered `tool.risk` for that call. Typed `unknown` because the
-   *  shape is validated at the read, by `pages/chat/toolRiskRecord.ts` — the
-   *  badge draws nothing for a record it cannot check, and nothing for the `safe`
-   *  tier. An ANNOTATION: the permission decision was taken without it, so a
-   *  record never means the call was stopped or altered. Stamped under `meta` on
-   *  both doors; this top-level spelling is accepted too, as `decisions_strip`
-   *  and the split `kind` above are. */
-  decisions_tool_risk?: unknown
 }
 
 /** GET /api/chat/slots/{slot}; identity is optional for older gateways. */
@@ -727,6 +711,20 @@ export interface ChatSlotDetailResponse extends TurnIdentityFields {
   /** The newest prompt above the page, on a paged read that asked
    *  (`prompt_above=1`); null when none. See api/promptAbove. */
   prompt_above?: { index: number; message: ChatMessage } | null
+}
+
+/** One finished call of a managed run, as its `subagent_tool_result` frame
+ *  carries it and `GET /api/spawn/{id}` returns it in `tool_calls` (the read
+ *  adds the call's title, `tool`). */
+export interface SubagentToolCallRecord {
+  tool_call_id?: string
+  tool?: string
+  /** The call's ACP kind (`read`, `execute`, ...), on a read row only. */
+  tool_kind?: string
+  input?: string
+  output?: string
+  status?: string
+  duration_ms?: number
 }
 
 export interface SubagentActivity {
@@ -755,6 +753,12 @@ export interface SubagentActivity {
    *  uses it to fetch this node's own context-trace so each node shows the
    *  composition of ITS window, not the parent's. Absent for native cards. */
   childSession?: string
+  /** Set once the run drove a window (`subagent_computer_use`, or the replay snapshot):
+   *  when its first such call began and when the run did, ms on the gateway's clock. The
+   *  chat that shows the run then draws that window's live view, below `row`: the row of
+   *  that chat the gateway stamped as the run started, for a nested run the one that `top`,
+   *  the run the chat started, has. */
+  computerUse?: { since: number; started: number; row?: { mid: string; ts: string }; top?: string }
   status: 'pending' | 'running' | 'tool' | 'done' | 'error' | 'stopped'
   /** Why a pending spawn approval waits on a person, as the gateway wrote it
    *  ahead of the prompt's `spawn_run(...)`; drawn above the card's Approve and
@@ -779,11 +783,16 @@ export interface SubagentActivity {
   startedAtAssumed?: boolean
   toolCount?: number      // observed tool calls (incl. auto-approved) — running-card progress
   /** Recent tool calls in arrival order, newest last, capped at
-   *  `SUBAGENT_TOOL_CALLS_CAP` (#13628). Live frames only: a card restored from
-   *  disk after its run has no timeline. `toolCount` may exceed its length when
-   *  the cap dropped old calls or the scale coalescer merged frames. */
-  /** `id` is the call's `tool_call_id` when the frame carried one. */
-  toolCalls?: { tool: string; id?: string }[]
+   *  `SUBAGENT_TOOL_CALLS_CAP`. Listed from live frames; a status read adds the
+   *  finished calls it returns that the card does not list, in their order
+   *  (`fillSubagentToolCalls`). `toolCount` may exceed its length when the cap
+   *  dropped old calls or the scale coalescer merged frames. */
+  /** `id` is the call's `tool_call_id` when the frame carried one. A managed run's
+   *  finished call also carries what its `subagent_tool_result` frame, or the
+   *  run's status read, said: its redacted, bounded input and result, its
+   *  terminal status and how long it ran. `kind` is the call's ACP kind, which
+   *  the collapsed row derives its label from (`SubagentToolCalls`). */
+  toolCalls?: { tool: string; id?: string; kind?: string; input?: string; output?: string; status?: string; durationMs?: number }[]
   stalled?: boolean       // reaper flagged this subagent as idle/stalled
   /** Seconds of no stream activity measured when the reaper raised `stalled`
    *  (the `idle_secs` the backend already sends with `subagent_stalled`).
@@ -936,6 +945,8 @@ export interface Notification {
   /** A sub-agent's deny-rule override card: only the session's own override
    *  choices answer it, so the note offers no Approve or Reject. Client-made. */
   deny_override?: boolean
+  /** What approving covers for the rest of the session (`sessionAllowLabel`). Client-made. */
+  session_allow?: string
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
@@ -981,12 +992,14 @@ export interface NotificationChannel {
  *  matched by types/approvalTarget. A coordinator target is bound by the
  *  server-issued `instance` and its owning `slot` ('' when slotless), a native
  *  target by the slot that holds the request and its permission row's `mid`.
- *  `id` is carried for the route and for display only. */
+ *  `id` is carried for the route and for display only. `scope` is on the target a
+ *  button decides when it named what a yes covers for the session (`asNamed`). */
 export interface CoordinatorApprovalTarget {
   readonly origin: 'coordinator'
   readonly id: string
   readonly slot: string
   readonly instance: string
+  readonly scope?: 'session'
 }
 
 export interface NativeApprovalTarget {
@@ -994,11 +1007,25 @@ export interface NativeApprovalTarget {
   readonly id: string
   readonly slot: string
   readonly mid: string
+  readonly scope?: 'session'
 }
 
 export type ApprovalTarget = CoordinatorApprovalTarget | NativeApprovalTarget
 
 export interface PendingApproval {
+  /** "1" on a deny-rule override, which a plain approve never answers: a form that
+   *  cannot send its two allows (`DenyOverrideAction`) offers Reject alone. The
+   *  fields below are what the override card draws (`DenyOverrideWarning`). */
+  deny_override?: string
+  deny_override_rule?: string
+  deny_override_family?: string
+  deny_override_detail?: string
+  deny_override_command?: string
+  deny_override_irreversible?: string
+  /** The one answer the server takes: every scope a yes covers for the session, or
+   *  "1" when a yes covers this one call. Neither set offers both. */
+  deny_override_session_only?: string
+  deny_override_once_only?: string
   origin?: 'native' | 'coordinator'
   request_mid?: string
   /** A coordinator request's server-issued instance (see types/approvalTarget). */
@@ -1017,6 +1044,9 @@ export interface PendingApproval {
   /** A held irreversible cloud command's catalog row and reason (soft confirm). */
   soft_confirm?: string
   soft_confirm_why?: string
+  /** Set when a yes covers more than this call: the CLI and service it covers for the
+   *  session (`aws ec2`), or "1" for a kind with no short name. */
+  session_allow?: string
 }
 
 export interface SubagentInfo {
@@ -1054,8 +1084,8 @@ export interface CrewWorker {
    *  `closed` once the tab is gone. */
   status: 'working' | 'idle' | 'needs_approval' | 'asking' | 'closed'
   /** The side panel's group: a tool approval only the person can give, moving,
-   *  waiting on its conductor, not started, finished. */
-  group: 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
+   *  waiting on its conductor, a last turn that got no reply, not started, finished. */
+  group: 'approval' | 'working' | 'with_conductor' | 'interrupted' | 'waiting' | 'done'
   /** ISO time of the worker's last turn or message; "" when it has none yet. */
   last_activity: string
   /** When the session was created, in epoch milliseconds from the session tree;
@@ -1075,6 +1105,11 @@ export interface CrewWorker {
    *  display name (else its instance id). Its `key` names no local session, so
    *  the row offers no open, steer or approval. Absent on a local worker. */
   remote_crew?: string
+  /** Set on a turn an app woke the Bot in: the app's name. The row opens a
+   *  read-only view: the session belongs to the app, and an ended one is gone. */
+  woken_by?: string
+  /** An ended wake's result: `completed`, `failed`, `cancelled` or `incomplete`. */
+  wake_result?: string
 }
 
 /** One session's recap from records only, no model call
@@ -1105,6 +1140,10 @@ export interface CrewWorkerRecap {
   open_approvals: number
   approvals: { tool: string; requested_at: string }[]
   open_questions: number
+  /** With no report: an excerpt of the latest message the Bot sent this session, else "". */
+  task: string
+  /** ISO time that message was sent, or "". */
+  task_at: string
   live: boolean
 }
 

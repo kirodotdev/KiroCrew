@@ -677,6 +677,11 @@ describe('isNonInteractiveQueued (composer QueueStack exclusion)', () => {
     expect(isNonInteractiveQueued({ ...prompt, meta: { ...prompt.meta, kind: 'heartbeat_prompt' } })).toBe(true)
   })
 
+  it("excludes a sub-agent health notice's queued prompt", () => {
+    const prompt = queued('[Subagent health notice]\nAgent `x` has had no output for 5m.', 'q1')
+    expect(isNonInteractiveQueued({ ...prompt, meta: { ...prompt.meta, kind: 'subagent_health_prompt' } })).toBe(true)
+  })
+
   it('keeps real user-typed messages interactive', () => {
     expect(isNonInteractiveQueued(queued('please also check the docs', 'q1'))).toBe(false)
     // A user quoting the prefix mid-sentence is still a user message.

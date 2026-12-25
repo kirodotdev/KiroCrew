@@ -140,6 +140,23 @@ test("the notice says the app keeps running, how to quit, and where the setting 
   assert.match(other.body, /the tray icon/);
 });
 
+test("with no tray icon on the desktop, the notice names the launcher and File → Quit", () => {
+  const noTray = closeHideNotice({ appName: "Kiro Crew", isMac: false, stopsGateway: false, trayHost: false });
+  assert.equal(
+    noTray.body,
+    "Open it again from your app launcher and choose File → Quit. To make the close button quit, "
+      + "click here or open Settings → General → Desktop app.",
+  );
+  assert.doesNotMatch(noTray.body, /tray/);
+  const withTray = closeHideNotice({ appName: "Kiro Crew", isMac: false, stopsGateway: false, trayHost: true });
+  assert.match(withTray.body, /the tray icon/);
+  // macOS names the Dock whatever the tray answer.
+  assert.equal(
+    closeHideNotice({ appName: "Kiro Crew", isMac: true, stopsGateway: false, trayHost: false }).body,
+    closeHideNotice({ appName: "Kiro Crew", isMac: true, stopsGateway: false }).body,
+  );
+});
+
 test("the quit label names the background sessions only when quitting stops them", () => {
   assert.equal(trayQuitLabel("Kiro Crew", false), "Quit Kiro Crew");
   assert.equal(trayQuitLabel("Kiro Crew", true), "Quit Kiro Crew and Stop Background Sessions");
@@ -235,7 +252,7 @@ test("the close button's hide path, and only it, shows the notice", () => {
   assert.match(wiring, /getMainWindow: \(\) => mainWindow,/, "the main window, which has the row");
 });
 
-test("the wiring's notice click opens the close-button row on the main window", () => {
+test("the wiring's notice click opens the close-button row on the main window", async () => {
   const { FakeNotification, made } = fakeNotificationClass();
   const shows = [];
   const sent = [];
@@ -253,7 +270,7 @@ test("the wiring's notice click opens the close-button row on the main window", 
     showMainWindow: (o) => { shows.push(o); return shown; },
     onShow() {}, onNewConnection() {}, onOpenConfig() {}, onQuit() {},
   });
-  assert.equal(wiring.noticeOnHide(), true);
+  assert.equal(await wiring.noticeOnHide(), true);
   assert.equal(made.length, 1);
   assert.equal(made[0].options.title, "Kiro Crew and its background sessions are still running");
 
@@ -290,6 +307,30 @@ test("the wiring's notice click opens the close-button row on the main window", 
   assert.equal(sent.length, 2, "held across the new document's load");
   wiring.navigation.navigateReady();
   assert.equal(sent.length, 3);
+});
+
+test("the wiring's notice follows the desktop's tray answer, asked once at the first close", async () => {
+  const { FakeNotification, made } = fakeNotificationClass();
+  let asked = 0;
+  const wiring = createCloseHideWiring({
+    app: { name: "Kiro Crew" },
+    Menu: { buildFromTemplate: (template) => ({ template }) },
+    Notification: FakeNotification,
+    store: fakeStore(),
+    platform: "linux",
+    stopsGatewayOnQuit: () => false,
+    getMainWindow: () => null,
+    getTray: () => null,
+    showMainWindow: () => false,
+    onShow() {}, onNewConnection() {}, onOpenConfig() {}, onQuit() {},
+    trayAvailable: async () => { asked += 1; return false; },
+  });
+  assert.equal(asked, 0, "building the wiring asks nothing");
+  assert.equal(await wiring.noticeOnHide(), true);
+  assert.equal(made.length, 1);
+  assert.match(made[0].options.body, /^Open it again from your app launcher and choose File → Quit\. /);
+  assert.equal(await wiring.noticeOnHide(), false, "shown once");
+  assert.equal(asked, 1, "the answer is kept");
 });
 
 test("the wiring builds the tray menu from its handlers and the gateway state", () => {

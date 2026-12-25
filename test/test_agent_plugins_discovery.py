@@ -6,11 +6,20 @@ import builtins
 import errno
 import json
 import os
+import re
 import threading
 from pathlib import Path
 
 import pytest
-from agent_plugins_helpers import PLUGIN_SCHEMA, install, mcp, skill, symlink
+from agent_plugins_helpers import (
+    MCP_SCHEMA_1_1,
+    PLUGIN_SCHEMA,
+    PLUGIN_SCHEMA_1_1,
+    install,
+    mcp,
+    skill,
+    symlink,
+)
 
 from kiro_crew.agent_plugins import discover_plugins, discovery
 from kiro_crew.agent_plugins import manifest as manifest_module
@@ -205,6 +214,96 @@ class TestManifest:
         root = install(tmp_path, "p", manifest="")
         symlink(root / "plugin.json", outside)
         assert _one(tmp_path).state == "invalid"
+
+
+class TestManifest11:
+    """Agent Plugins 1.1.0 manifest rules (§5.2, §5.4, §8.1)."""
+
+    def test_a_11_plugin_with_its_components_loads(self, tmp_path):
+        install(
+            tmp_path,
+            "p",
+            manifest={"$schema": PLUGIN_SCHEMA_1_1, "name": "p", "displayName": "My P"},
+            **{
+                "skills__s__SKILL.md": skill("s"),
+                "mcp.json": mcp({"v": {"type": "stdio", "command": "node"}}, MCP_SCHEMA_1_1),
+            },
+        )
+        rec = _one(tmp_path)
+        assert rec.state == "off" and rec.issues == ()
+        assert [s.name for s in rec.skills] == ["s"] and [s.name for s in rec.servers] == ["v"]
+        assert rec.manifest is not None and rec.manifest.display_name == "My P"
+
+    def test_the_11_metadata_fields_are_read(self):
+        manifest, issues = parse_manifest(
+            {
+                "$schema": PLUGIN_SCHEMA_1_1,
+                "name": "p",
+                "displayName": "P Tools",
+                "privacyPolicyUrl": "https://example.com/privacy",
+                "termsOfServiceUrl": "not a url",
+            }
+        )
+        assert issues == []
+        assert manifest.display_name == "P Tools"
+        assert manifest.privacy_policy_url == "https://example.com/privacy"
+        # §5.4: metadata URLs are validated only by their JSON type.
+        assert manifest.terms_of_service_url == "not a url"
+
+    def test_the_11_fields_are_unknown_in_a_10_manifest(self):
+        manifest, issues = parse_manifest(
+            {"$schema": PLUGIN_SCHEMA, "name": "p", "displayName": "P", "privacyPolicyUrl": 5}
+        )
+        assert manifest.display_name is None and manifest.privacy_policy_url is None
+        assert [i.message for i in issues] == [
+            "unknown field ignored: displayName",
+            "unknown field ignored: privacyPolicyUrl",
+        ]
+
+    def test_an_unknown_field_is_still_only_reported(self):
+        manifest, issues = parse_manifest({"$schema": PLUGIN_SCHEMA_1_1, "name": "p", "hooks": {}})
+        assert manifest.name == "p"
+        assert [i.message for i in issues] == ["unknown field ignored: hooks"]
+
+    @pytest.mark.parametrize(
+        "extra, message",
+        [
+            ({"extensions": False}, "extensions must be an object"),
+            ({"extensions": {"com.x": 5}}, "extensions['com.x'] must be an object"),
+            ({"displayName": 1}, "displayName must be a string"),
+            ({"privacyPolicyUrl": None}, "privacyPolicyUrl must be a string"),
+            ({"termsOfServiceUrl": ["x"]}, "termsOfServiceUrl must be a string"),
+            ({"version": 1}, "version must be a string"),
+        ],
+    )
+    def test_a_mistyped_known_field_rejects_the_plugin(self, extra, message):
+        with pytest.raises(ManifestError, match=f"^{re.escape(message)}$"):
+            parse_manifest({"$schema": PLUGIN_SCHEMA_1_1, "name": "p", **extra})
+
+    def test_namespace_contents_are_not_validated(self):
+        manifest, _ = parse_manifest(
+            {"$schema": PLUGIN_SCHEMA_1_1, "name": "p", "extensions": {"com.x": {"a": [1]}}}
+        )
+        assert manifest.extensions == {"com.x": {"a": [1]}}
+
+    @pytest.mark.parametrize("version", ["1.1.1", "1.2.0", "2.0.0"])
+    def test_an_unlisted_version_is_unsupported(self, version):
+        schema = f"https://agent-plugins.org/schemas/{version}/plugin.schema.json"
+        with pytest.raises(ManifestError, match=f"^unsupported Agent Plugins version: {schema}$"):
+            parse_manifest({"$schema": schema, "name": "p"})
+
+    def test_a_10_mcp_json_beside_a_11_manifest_turns_mcp_off(self, tmp_path):
+        install(
+            tmp_path,
+            "p",
+            manifest={"$schema": PLUGIN_SCHEMA_1_1, "name": "p"},
+            **{"mcp.json": mcp({"v": {"type": "stdio", "command": "node"}})},
+        )
+        rec = _one(tmp_path)
+        assert rec.state == "off" and rec.servers == ()
+        assert [i.message for i in rec.issues] == [
+            "mcp.json targets a different version than plugin.json; MCP is off"
+        ]
 
 
 class TestSkills:

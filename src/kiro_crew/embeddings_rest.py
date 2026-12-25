@@ -25,7 +25,6 @@ import time
 from ctypes import wintypes
 from typing import TYPE_CHECKING
 
-from kiro_crew.embeddings_rest_buffers import drop_context_buffers, locate_kv
 from kiro_crew.platform_compat_links import _win_final_path
 
 if TYPE_CHECKING:
@@ -199,6 +198,10 @@ def rest_if_idle(emb: "LlamaCppEmbedder", idle_secs: float) -> bool:
         return False
     if emb._inflight or time.monotonic() < emb._bulk_ready_at:
         return False
+    # Imported here: only a process that rests an in-process model needs the buffer
+    # reader (and its ``mmap``), and most that load this module never do.
+    from kiro_crew.embeddings_rest_buffers import drop_context_buffers, locate_kv
+
     child_rest = getattr(llm, "rest", None)  # ChildLlama
     if not callable(child_rest):
         locate_kv(llm)  # once per model, outside the lock: it reads memory for a while

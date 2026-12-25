@@ -34,7 +34,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
-    from kiro_crew.eval.runner import ScenarioResult
+    from kiro_crew.eval.runner import ScenarioResult, TurnResult
     from kiro_crew.eval.scenario import Scenario
 
 
@@ -50,13 +50,35 @@ def write_eval_artifacts(
     the US and western Europe, cp950, cp932 and friends elsewhere — encoding that
     raises ``UnicodeEncodeError``, and the raise lands AFTER the whole eval has
     run, taking the JSON summary with it.
+
+    *ts* changes once a second, so two runs that end in the same second in one
+    folder (two evals side by side, or two batches into one ``--out``) meet the
+    same name. The JSON summary is created exclusively: a taken name moves this
+    run to ``eval_<ts>_2``, ``_3`` and so on, and the report takes the same stem,
+    so each run keeps the pair it prints.
     """
 
     results_dir.mkdir(exist_ok=True)
-    report_path = results_dir / f"eval_{ts}.md"
+    body = json.dumps(json_data, indent=2) + "\n"
+    attempt = 1
+    while True:
+        stem = f"eval_{ts}" if attempt == 1 else f"eval_{ts}_{attempt}"
+        json_path = results_dir / f"{stem}.json"
+        try:
+            with json_path.open("x", encoding="utf-8") as handle:
+                handle.write(body)
+        except FileExistsError:
+            attempt += 1
+            continue
+        break
+    # The summary is on disk before the report, so a report write that raises still
+    # leaves the run's results; that summary keeps its name, and a later run in the
+    # same second takes the next one.
+    # shortcut: only the JSON name is claimed; the report is written at {stem}.md
+    # whatever is there, following a link. Claim it too if a stray report without
+    # its JSON ever turns up in a results folder.
+    report_path = results_dir / f"{stem}.md"
     report_path.write_text(report + "\n", encoding="utf-8")
-    json_path = results_dir / f"eval_{ts}.json"
-    json_path.write_text(json.dumps(json_data, indent=2) + "\n", encoding="utf-8")
     return report_path, json_path
 
 
@@ -250,12 +272,20 @@ async def _judge_results(
                             )
                             reason, _ = redact_exfiltration_urls(verdict.reason)
                             reason, _ = redact_credentials(reason)
-                            print(
-                                f"  🧑‍⚖️ Judge: {verdict.score}/5 — {safe_terminal_line(reason)}"
-                            )
+                            shown = f"{verdict.score}/5 — {safe_terminal_line(reason)}"
+                            print(f"  🧑‍⚖️ Judge: {shown}")
+                            _note_judge(tr, idx, f"judge {shown}")
                         except Exception as exc:
                             print(f"  ⚠️ Judge failed for turn: {safe_terminal_line(str(exc))}")
                             tr.assertion_results[idx] = (a, False)
+                            _note_judge(tr, idx, f"judge failed: {type(exc).__name__}")
+
+
+def _note_judge(tr: TurnResult, idx: int, note: str) -> None:
+    """Keep the judge's verdict as assertion *idx*'s note, which ``format_results``
+    prints beside its PASS or FAIL in the saved report."""
+    tr.assertion_notes.extend([""] * (idx + 1 - len(tr.assertion_notes)))
+    tr.assertion_notes[idx] = note
 
 
 async def _run_eval(args: argparse.Namespace) -> None:
@@ -292,12 +322,6 @@ async def _run_eval(args: argparse.Namespace) -> None:
 
     gate = await asyncio.to_thread(gate_from_args, args)
 
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence before the
-    # load reads the pick. Probes only for a Kiro CLI pick; off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     config = KiroCrewConfig.load()
     provider_factory = build_provider_factory(config)
 
