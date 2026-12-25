@@ -185,7 +185,10 @@ can reorder strictness or redefine matching):
   `\\MYHOST\C$\x`), opens `C:\x` too, and a deny meets it as that path:
   `_match_path` folds it before and again after anchoring the item
   (before, because Win32 `abspath` re-roots `\??\UNC\...` under the CWD's
-  drive; after, so a relative item under a loopback-share CWD counts). The
+  drive; after, so a relative item under a loopback-share CWD counts). This
+  machine's `ADMIN$` share, named the same ways (`\\localhost\ADMIN$\x`), opens
+  `%SystemRoot%\x` and is folded to that path while `%SystemRoot%` reads as a
+  folder on a drive, so a deny naming `C:\Windows\x` meets it. The
   pattern is matched as written. The anchored item is also
   matched as written, which is the comparison made without the loopback fold, so
   a rule naming the share (`\\localhost\C$\x\**`, `\\*\C$\x\**`,
