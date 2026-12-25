@@ -112,6 +112,39 @@ class TestTheStore:
         assert kept_grants.read_record("x.json", "chats") is None
         assert not path.exists()
 
+    def test_a_voided_record_is_emptied_without_a_truncating_open(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        assert kept_grants.write_record("x.json", "chats", {"a": 1})
+        path = _record_path(home, "x.json")
+        real_open, real_fsync = os.open, os.fsync
+        record_fds: set[int] = set()
+        synced: list[tuple[bool, int]] = []
+
+        def _open(target, flags, *args, **kwargs):
+            is_record = os.fsencode(target) == os.fsencode(path)
+            if is_record and flags & os.O_TRUNC:
+                raise PermissionError(errno.EACCES, "Access is denied")
+            fd = real_open(target, flags, *args, **kwargs)
+            if is_record:
+                record_fds.add(fd)
+            return fd
+
+        def _fsync(fd: int) -> None:
+            if fd in record_fds:
+                record_fds.discard(fd)
+                st = os.fstat(fd)
+                synced.append((stat.S_ISREG(st.st_mode), st.st_size))
+            real_fsync(fd)
+
+        monkeypatch.setattr(kept_grants.os, "open", _open)
+        monkeypatch.setattr(kept_grants.os, "fsync", _fsync)
+        with caplog.at_level("WARNING", logger=kept_grants.logger.name):
+            assert kept_grants.void_record("x.json")
+        assert synced == [(True, 0)]
+        assert "could not empty" not in caplog.text
+        assert not path.exists()
+
     def test_nothing_is_written_without_a_persisted_signing_key(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
