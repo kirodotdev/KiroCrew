@@ -181,7 +181,7 @@ def test_a_frame_level_bypass_mints_in_bash(tmp_path, template: str, quote: str)
         text=True,
         encoding="utf-8",
         env=env,
-        timeout=20,
+        timeout=20,  # flake-ok: real bash probe; the timeout is a ceiling, not a wait
         check=True,
     )
     assert f"CALL<{_V}>" in ran.stdout
@@ -244,7 +244,7 @@ def test_a_single_quoted_nested_shell_payload_is_twinned_per_frame(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=20,
+        timeout=20,  # flake-ok: real bash probe; the timeout is a ceiling, not a wait
         check=True,
     )
     assert "CALL<token>" in ran.stdout
@@ -290,7 +290,7 @@ def test_the_argument_only_carve_out_does_not_follow_a_function_or_pipeline(
         text=True,
         encoding="utf-8",
         env=env,
-        timeout=20,
+        timeout=20,  # flake-ok: real bash probe; the timeout is a ceiling, not a wait
         check=True,
     )
     assert "CALL<token>" in ran.stdout

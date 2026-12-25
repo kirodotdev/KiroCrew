@@ -1030,7 +1030,8 @@ def _binding_info(
     bound = set(bindings)
     direct: "dict[str, str]" = {}
     assigned_tokens = list(tokens)
-    for source in sources:
+    # sources[0] is the root, already tokenized as *tokens* through its twin.
+    for source in sources[1:]:
         assigned_tokens.extend(_self_tokens(source, resolve=False))
     for token in assigned_tokens:
         match = _SHELL_ASSIGN_RE.match(token)
@@ -1091,8 +1092,17 @@ def _mint_frame_view_uncached(text_lower: str) -> _MintFrameView:
     for source in sources:
         if source not in commands:
             commands[source] = list(read_commands(source, heredocs=True))
-    read_bindings = _read_bindings([command for source in sources for command in commands[source]])
-    bindings, bound, direct = _binding_info(text_lower, sources, read_bindings)
+    if len(sources) == 1:
+        # No nested frame reads an enclosing binding, so the binding pass would
+        # only re-tokenize the root text the payload walk already read.
+        bindings: "dict[str, str]" = {}
+        bound: "frozenset[str]" = frozenset()
+        direct: "dict[str, str]" = {}
+    else:
+        read_bindings = _read_bindings(
+            [command for source in sources for command in commands[source]]
+        )
+        bindings, bound, direct = _binding_info(text_lower, sources, read_bindings)
 
     danger = source_runs or shell_fed
     context_sources = [sources[0], *extra]
@@ -1194,14 +1204,28 @@ def _argument_only_variables(text_lower: str) -> "frozenset[str]":
         _self_module_flag_scan,
         _self_program_index,
     )
+    from .argv_floor_self_cli import _WORD_STOP
     from .shell_normalizer import (
         _REDIRECT_START_RE,
+        _is_self_program,
         _redirect_consumes_next,
         _self_tokens,
         _strip_redirect,
     )
 
     if "$" not in text_lower:
+        return frozenset()
+    if "\r" in text_lower:
+        # A CR reads differently in bash, cmd.exe and PowerShell; no exemption.
+        return frozenset()
+    if text_lower.startswith("running: running: "):
+        # Only one kiro-cli title prefix is read past.
+        return frozenset()
+    from kiro_crew import platform_compat
+
+    if platform_compat.IS_WINDOWS:
+        # cmd.exe and PowerShell read the line differently; the bash-only
+        # argument exemption cannot be trusted there.
         return frozenset()
     view = _mint_frame_view(text_lower)
     if not view.context_safe:
@@ -1229,19 +1253,34 @@ def _argument_only_variables(text_lower: str) -> "frozenset[str]":
 
     for i, _token in enumerate(tokens):
         prog_idx = _self_program_index(tokens, i, scan)
-        if prog_idx is None:
+        if prog_idx is None or not _is_self_program(tokens[prog_idx]):
+            # Only a CLI word written as such opens the argument exemption; the
+            # `python -m kiro_crew` form keeps the floor's whole reading.
+            continue
+        if any(char in "*?[" for char in tokens[prog_idx]):
+            # A glob program can expand to the CLI; it is not a written CLI word.
             continue
         position = 0
         skip_target = False
         selected = ""
+        selected_word = ""
         argument_safe = False
         unresolved = False
         pod_unresolved = False
+        chat_tail_bad = False
+        saved_argument = set(argument)
+        saved_argument_uses = {name: set(uses) for name, uses in argument_uses.items()}
         for offset, word in enumerate(tokens[prog_idx + 1 :], start=prog_idx + 1):
             bare = word.rstrip(";|&)")
             boundary = bare
             if "$(" in bare or "`" in bare:
                 unknown = True
+            if selected_word == "chat" and position >= 1 and name_of(word) is None:
+                # `chat` keeps its exemption only when every later word is a
+                # plain argument. A redirection, an operator, `!` or a CR ends
+                # it, as `_only_arguments_follow` decides for the written form.
+                if any(char in _WORD_STOP for char in word) or "!" in word or "\r" in word:
+                    chat_tail_bad = True
             if skip_target:
                 # A separate redirection target is a filename, not an argv word.
                 skip_target = False
@@ -1268,11 +1307,13 @@ def _argument_only_variables(text_lower: str) -> "frozenset[str]":
                                     program.add(name)
                                 position = 1
                                 selected = role
+                                selected_word = bare
                                 argument_safe = False
                             elif role == "safe":
                                 if name is not None:
                                     program.add(name)
                                 position = 1
+                                selected_word = bare
                                 argument_safe = True
                             else:
                                 unresolved = True
@@ -1320,6 +1361,9 @@ def _argument_only_variables(text_lower: str) -> "frozenset[str]":
                         position += 1
             if word != boundary or word.endswith("\n"):
                 break
+        if chat_tail_bad:
+            argument = saved_argument
+            argument_uses = saved_argument_uses
     if unknown:
         return frozenset()
     # A variable word that is the program itself is a mint position too.
@@ -1466,6 +1510,9 @@ def twinned(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
             return not argument_only_allows(twin, raw_twin, frame_only)
 
         if predicate(text_lower, *args, raw_text=raw_text, **kw):
+            # A safe subcommand's argument can be the only reason the reading
+            # sees a mint verb; the carve-out's own guards (direct CLI word,
+            # non-Windows, chat's plain-argument tail) keep every real mint.
             return not argument_only_allows(text_lower, raw_text, False)
 
         try:
