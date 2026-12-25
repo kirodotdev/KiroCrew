@@ -51,7 +51,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import launch as launch_mod
@@ -75,6 +75,7 @@ from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surfa
     _note_own_asks_past_budget,
     _own_ask_sets,
     _own_claude_file_asks,
+    _OwnAsks,
 )
 from kiro_crew.acp.client_claude_session_name import takes_crew_name
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -391,18 +392,23 @@ def _inline_settings_for_delivery(
     Judged as the envelope is built, on the delivery it names
     (:func:`_claude_settings_fit`): over stdin every ask goes; in the flag, past the
     budget, the write-protected asks go first, then the credential-path asks, the
-    repeats of each before the set (``_fit_inline_own_file_asks``). A Side Chat carries deny rules for the credential
+    repeats of each before the set (``_fit_inline_own_file_asks``), and the credential-path
+    asks only where they do not fit alone (:func:`_credential_asks_over_argv_budget`,
+    which otherwise refuses the session). A Side Chat carries deny rules for the credential
     paths instead, so both sets go. A project file's own asks always stay
     (``_claude_inline_project_asks``). Copied: the exclusion keeps *inline* whole.
     """
     settings = copy.deepcopy(inline)
+    project_asks = set(getattr(client, "_claude_inline_project_asks", ()))
+    # No cut touches a deny rule, so every one the settings carry counts as cover.
+    surviving = project_asks | set((settings.get("permissions") or {}).get("deny") or ())
     _fit_inline_own_file_asks(
-        _own_ask_sets(client),
+        _cut_ask_sets(client, surviving),
         settings,
-        set(getattr(client, "_claude_inline_project_asks", ())),
+        project_asks,
         side=getattr(client, "_side_read_only", False),
         fits=lambda candidate: _claude_settings_fit(client, candidate),
-        log_credential_over=_log_credential_asks_over_argv_budget,
+        log_credential_over=_credential_asks_over_argv_budget(client, surviving),
     )
     return settings
 
@@ -452,6 +458,94 @@ def _log_credential_asks_over_argv_budget() -> None:
         "the credential-path ask rules would make this claude session's options too "
         "long for the command line, so its options go without them"
     )
+
+
+#: The built-ins each credential-path rule tool applies to. A subagent tool mounts its
+#: own built-ins, so a session that mounts one mounts every family.
+_CLAUDE_CREDENTIAL_RULE_FAMILIES: dict[str, frozenset[str]] = {
+    "Read": frozenset({"Read", "Grep", "Glob"}),
+    "Edit": frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"}),
+}
+_CLAUDE_SUBAGENT_BUILTINS = frozenset({"Task", "Agent"})
+
+
+def _covered_credential_asks(client: object, surviving: Collection[str]) -> frozenset[str]:
+    """The credential-path asks that protect nothing more than *surviving* does.
+
+    *surviving* is the ask and deny rules the folder's files put in the settings, which
+    no cut removes (a project file's, a held file's). A rule ``T(path)`` is covered when
+    it is one of them, or when every built-in ``T`` applies to that the session mounts
+    is asked about or denied already: ``surviving`` holds that tool's bare name. A session mounts nothing with ``tools: []``, the whole preset
+    when its built-ins are not narrowed or it mounts a subagent tool, else the built-ins
+    it names. The command-line cut drops covered asks first, as it drops a repeat.
+    """
+    if getattr(client, "_spec_zero_tools", False):
+        mounted: set[str] = set()
+    else:
+        tools = getattr(client, "_claude_worker_builtin_tools", None)
+        if tools is None or _CLAUDE_SUBAGENT_BUILTINS & set(tools):
+            mounted = set().union(*_CLAUDE_CREDENTIAL_RULE_FAMILIES.values())
+        else:
+            mounted = set(tools)
+    kept = set(surviving)
+    asked = {
+        tool for tool, uses in _CLAUDE_CREDENTIAL_RULE_FAMILIES.items() if uses & mounted <= kept
+    }
+    return frozenset(
+        rule
+        for rule in getattr(client, "_claude_credential_asks", ())
+        if rule in kept or rule.partition("(")[0] in asked
+    )
+
+
+def _cut_ask_sets(client: object, surviving: Collection[str]) -> _OwnAsks:
+    """:func:`_own_ask_sets`, with the covered credential asks counted with the repeats."""
+    credential, write, respelled = _own_ask_sets(client)
+    return credential, write, frozenset(respelled) | _covered_credential_asks(client, surviving)
+
+
+def _credential_asks_over_argv_budget(
+    client: object, surviving: Collection[str]
+) -> Callable[[], None]:
+    """What a session does when its credential-path asks are about to be left out.
+
+    Reached only in the flag (over stdin every ask fits), once every cut short of the
+    whole credential set failed, the repeats and the covered asks
+    (:func:`_covered_credential_asks`, read against *surviving*) included. The session
+    refuses to start only when it still needs an ask and the asks it needs would fit
+    the budget alone: then something else in the settings, such as a project's own
+    rules, is what pushes them out. Otherwise (no ask needed, or Windows' 12,000 bytes,
+    below the set itself) it starts without them, with the warning, as before.
+    """
+
+    def over() -> None:
+        credential = set(getattr(client, "_claude_credential_asks", ()))
+        needed = credential - set(_cut_ask_sets(client, surviving)[2])
+        alone = {"permissions": {"ask": sorted(needed)}}
+        if not needed or not _fits_credential_ask_argv_budget(alone):
+            _log_credential_asks_over_argv_budget()
+            return
+        if (
+            not getattr(client, "_claude_restarts_on_stdin_refusal", False)
+            or getattr(client, "_claude_settings_in_flag", False)
+            or claude_mod.settings_go_over_stdin(_claude_adapter_version(client))
+        ):
+            # This session cannot send its settings over stdin whatever the adapter
+            # (the shared runtime, or a launcher that refused it), so an upgrade
+            # would not help.
+            fix = "shorten the project's .claude settings files"
+        else:
+            fix = (
+                "upgrade claude-agent-acp to 0.114.0 or later, which takes the settings "
+                "over stdin, or shorten the project's .claude settings files"
+            )
+        raise AcpError(
+            "this claude session's settings are too long for the command line with "
+            "Crew's credential-path ask rules, which make its file tools ask before they "
+            f"touch a credential; the session was not started. To start it, {fix}"
+        )
+
+    return over
 
 
 #: The project settings files whose ``permissions.deny`` the exclusion carries
@@ -1468,6 +1562,12 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     # scheduler rules ride it as well: those tools run unasked by default, so a
     # session whose seed Crew could not write or share would otherwise run them
     # with no request.
+    # The rules the folder's files put here (a held file's), before Crew adds its own.
+    folder_permissions = (options.get("settings") or {}).get("permissions") or {}
+    folder_rules = [
+        *(folder_permissions.get("ask") or ()),
+        *(folder_permissions.get("deny") or ()),
+    ]
     carried_asks = claude_ask_rules_for_allowlists(
         getattr(self, "_spec_shell_allowlist", None),
         getattr(self, "_spec_write_allowlist", None),
@@ -1501,11 +1601,18 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # refused, not shared) and that mounts more than the read built-ins: a seed
         # Crew governs, and the exclusion's inline settings, carry them already, and
         # every copy here lengthens the command line.
+        base_settings = dict(options.get("settings") or {})
+        # The folder's rules stay through every cut, and so does any path rule the
+        # settings already carry. Crew's own bare gate asks do not count as cover: the
+        # cuts of Crew's own asks are ordered on their own (_ask_cuts).
+        base_asks = (base_settings.get("permissions") or {}).get("ask") or ()
+        surviving = [*folder_rules, *(r for r in base_asks if "(" in r)]
         carried_settings = _carry_own_file_asks(
             self,
-            dict(options.get("settings") or {}),
+            base_settings,
             lambda settings: _claude_settings_fit(self, settings),
-            _log_credential_asks_over_argv_budget,
+            _credential_asks_over_argv_budget(self, surviving),
+            own=_cut_ask_sets(self, surviving),
         )
         if carried_settings:
             options["settings"] = carried_settings
