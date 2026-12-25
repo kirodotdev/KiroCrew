@@ -6,7 +6,7 @@
  */
 import { isMemberThreadSlot } from '../../hooks/unreadOnAttention'
 import { appNavTarget } from '../../appNav'
-import { isChatPageSurface } from '../../utils/channelOrigin'
+import { isChatPageSurface, slotChannelNamespace } from '../../utils/channelOrigin'
 import type { InstalledApp } from '../appstore/types'
 
 /** The Members page that shows a note's mate thread, or null for a note from any
@@ -39,4 +39,14 @@ export function hiddenChatAppPage(
   if (!mode || isChatPageSurface(mode)) return null
   const app = apps?.find(a => a.name === mode && a.manifest?.permissions?.hiddenSessions === true)
   return app ? appNavTarget(app)?.route ?? null : null
+}
+
+/** What reopens the closed chat a note names: its tab, its transcript, and no
+ *  title, since the note's own is not the chat's. A note stored without
+ *  `history_key` gets the key its tab's name implies: a channel tab is named
+ *  after its transcript, any other chat's transcript is `dashboard:<slot>`.
+ *  shortcut: a tab bound to another session (a scheduled job, a Task Runner
+ *  result) cannot be told by its name, so such an older note still opens empty. */
+export function noteResumeTarget(slot: string, note: { history_key?: string }): { key: string; slot: string; title: string } {
+  return { key: note.history_key || (slotChannelNamespace(slot) ? slot : `dashboard:${slot}`), slot, title: '' }
 }
