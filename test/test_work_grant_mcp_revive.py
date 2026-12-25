@@ -146,12 +146,11 @@ async def test_a_grant_ends_with_its_item_though_its_names_stay_on_the_record(
     tmp_path, monkeypatch, linked
 ):
     """The clear lost to another write each time: the closed item's grant gives nothing."""
-    from types import SimpleNamespace
-
     from work_ledger_helpers import CONDUCTOR, _new_item
 
     from kiro_crew import crewmate_harness_notice, work_ledger
     from kiro_crew import worker_mcp_selection as sel
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     state = _make_state(tmp_path)
@@ -160,7 +159,14 @@ async def test_a_grant_ends_with_its_item_though_its_names_stay_on_the_record(
         slot.linked_session_key = "slack:C1:1.2"
     key = slot_history_key(slot)
     monkeypatch.setattr(crewmate_harness_notice, "bound_state", lambda: state)
-    record = SimpleNamespace(mcp_selection=("docs",), mcp_granted=("slack",), mcp_bare=False)
+    record = ExecutionContext(
+        None,
+        MemoryStoreRef("default"),
+        "template",
+        "w",
+        mcp_selection=("docs",),
+        mcp_granted=("slack",),
+    )
     monkeypatch.setattr(sel, "_read_record", lambda _key: record)
     monkeypatch.setattr(grant, "_live_worker", lambda *_a: (slot, key))
     tries: list[str] = []

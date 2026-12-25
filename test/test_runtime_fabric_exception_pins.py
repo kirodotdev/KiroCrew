@@ -590,8 +590,8 @@ def test_s8_the_policy_cache_lock_is_one_plain_lock():
 
 # ── S14: execution-context MCP baggage ──
 
-#: The three record keys main's ``execution_from_record`` never reads.
-S14_KEYS = ("mcp_selection", "mcp_granted", "mcp_bare")
+#: The four record keys main's ``execution_from_record`` never reads.
+S14_KEYS = ("mcp_selection", "mcp_granted", "mcp_granted_for", "mcp_bare")
 
 #: MAIN_BASE's ``ExecutionContext`` fields, in order, and ``to_record()`` of
 #: :data:`S14_RECORD`: read by running main's execution_context.py on that record with
@@ -624,7 +624,7 @@ def _s14_read(payload):
     return execution_from_record({EXECUTION_CONTEXT_KEY: payload})
 
 
-def test_s14_a_record_without_the_three_keys_reads_and_writes_as_mains(monkeypatch):
+def test_s14_a_record_without_the_mcp_keys_reads_and_writes_as_mains(monkeypatch):
     from dataclasses import fields
 
     from kiro_crew.execution_context import ExecutionContext
@@ -636,19 +636,21 @@ def test_s14_a_record_without_the_three_keys_reads_and_writes_as_mains(monkeypat
 
 def test_s14_well_formed_values_load_off_and_are_baggage(monkeypatch):
     """Off they load, equality and hash ignore them, and a record round trip keeps
-    exactly these three keys and no other key main does not write."""
+    exactly these four keys and no other key main does not write."""
     monkeypatch.setenv(ENV, "0")
-    carried = {**S14_RECORD, "mcp_selection": ["a"], "mcp_granted": ["b"], "mcp_bare": True}
-    with_three, plain = _s14_read(dict(carried)), _s14_read(dict(S14_RECORD))
-    assert with_three == plain and hash(with_three) == hash(plain)
-    out = with_three.to_record()
+    on_wrote = {"mcp_selection": ["a"], "mcp_granted": ["b"], "mcp_granted_for": "c/1"}
+    carried = {**S14_RECORD, **on_wrote, "mcp_bare": True}
+    with_mcp, plain = _s14_read(dict(carried)), _s14_read(dict(S14_RECORD))
+    assert with_mcp == plain and hash(with_mcp) == hash(plain)
+    out = with_mcp.to_record()
     assert out == carried and set(out) - set(S14_RECORD) == set(S14_KEYS)
 
 
 @pytest.mark.parametrize(
-    "key,bad", [("mcp_selection", "x"), ("mcp_granted", [1]), ("mcp_bare", "yes")]
+    "key,bad",
+    [("mcp_selection", "x"), ("mcp_granted", [1]), ("mcp_granted_for", 1), ("mcp_bare", "yes")],
 )
-def test_s14_a_wrong_typed_value_of_the_three_raises_off(monkeypatch, key, bad):
+def test_s14_a_wrong_typed_mcp_value_raises_off(monkeypatch, key, bad):
     from kiro_crew.memory_stores import UnknownMemoryStore
 
     monkeypatch.setenv(ENV, "0")
@@ -656,7 +658,7 @@ def test_s14_a_wrong_typed_value_of_the_three_raises_off(monkeypatch, key, bad):
         _s14_read({**S14_RECORD, key: bad})
 
 
-def test_s14_only_the_three_keys_add_a_raise_beyond_mains_checks():
+def test_s14_only_the_mcp_keys_add_a_raise_beyond_mains_checks():
     """main at MAIN_BASE raises 4 times in ``__post_init__`` and 4 in
     ``execution_from_record``; ours adds exactly the two MCP-selection checks."""
     tree = ast.parse((REPO / "src/kiro_crew/execution_context.py").read_text(encoding="utf-8"))
@@ -671,7 +673,7 @@ def test_s14_only_the_three_keys_add_a_raise_beyond_mains_checks():
     raises = [sum(isinstance(x, ast.Raise) for x in ast.walk(n)) for n in (post, *reader)]
     assert raises == [6, 4]
     names = {ast.unparse(x) for x in ast.walk(post) if isinstance(x, ast.Attribute)}
-    assert {"self.mcp_selection", "self.mcp_granted", "self.mcp_bare"} <= names
+    assert {f"self.{key}" for key in S14_KEYS} <= names
 
 
 # ── Unseen: providers.acp_turns:watch_agent_turns (unread-rows-2.md row 69) ──

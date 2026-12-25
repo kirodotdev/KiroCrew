@@ -2143,7 +2143,7 @@ gateway start). With it off each is main's:
   (`worker_mcp_selection.takes_default`, `automated_mcp_scope.start_default`), a named
   `mcp_servers` reaching a route is ignored (spawn, session_create, the task runner) and
   a workflow step's `ctx.agent(mcp_servers=...)` raises main's `TypeError`, and the gate's
-  `mcp-not-given` row refuses nothing; `mcp_selection`, `mcp_granted` and `mcp_bare`
+  `mcp-not-given` row refuses nothing; `mcp_selection`, `mcp_granted`, `mcp_granted_for` and `mcp_bare`
   are baggage off: carried and stored exactly as found (a record an on run wrote keeps
   them, whatever process of this build rewrites it), never cleared, dropped or chosen,
   and no off write touches the generation mark beside them. Only the

@@ -1354,6 +1354,8 @@ without its grants (`starter_scope`, the list dispatch and `[WORKER MCP]` read),
 grant never passes on (`unknown_mcp_server`, the dispatch check). Only then do names
 already held answer `already_granted`, writing nothing. It then appends the names to
 the record's `mcp_granted` (`selection_of` reads selection plus grants), with the
+item they are for in `mcp_granted_for` (`item_ref`: the conductor's key and the item id;
+names recorded for another item are replaced, not kept) and the
 record read as the compare-and-set base. That write IS the grant: the record is the one
 place that says which servers a worker was granted, and nothing takes the write back
 because a later step failed. Grants on one item run one at a time under a per-item
@@ -1416,7 +1418,10 @@ The clear writes on a fresh read, and once more on another when that fails. When
 fail, the close or bind still answers 200 and the names stay on the record, but they give
 nothing: a worker's grant is honoured, by the tool gate and by a session start, only while
 the worker's binding names an open item (`worker_mcp_selection._grant_stands`; a binding
-or item that cannot be read gives nothing, and `spawn_continue`'s grant, on a
+or item that cannot be read gives nothing), and only when that item is the one in
+`mcp_granted_for`: a close or bind made with the Runtime Fabric off drops no grant, so
+the record can still name one of an earlier item. A record without `mcp_granted_for`,
+written before the field, is judged by the open item alone (`spawn_continue`'s grant, on a
 `subagent:` record, has no item and lasts for its conversation). A loaded session keeps
 the server mounted until its next start. The trace is a warning log line and an `error`
 audit row naming `grants_not_dropped` and the record's key. A grant or a clear that lands
@@ -1430,7 +1435,8 @@ clears the grant.
 An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
-published unless the revived chat's binding names an open item (`drop_closed_grant`).
+published unless the revived chat's binding names an open item, the grant's own when the
+record names it (`drop_closed_grant`).
 A check that cannot read the binding or the item, or raises, drops it too. A drop whose
 write fails is tried once more on a fresh read; one whose write fails twice is logged,
 the resume goes on, and the grant stays on the record until the next revive, which

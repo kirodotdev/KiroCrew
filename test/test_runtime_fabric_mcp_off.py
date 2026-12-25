@@ -425,7 +425,7 @@ def test_a_conductor_reads_mains_worker_block_with_the_fabric_off(fabric, tmp_pa
 # A selection an on run recorded reads as none with the fabric off, and no record stored
 # off carries it: ``ExecutionContext.to_record`` is the one place a record is serialised.
 
-_MCP_KEYS = ("mcp_selection", "mcp_granted", "mcp_bare")
+_MCP_KEYS = ("mcp_selection", "mcp_granted", "mcp_granted_for", "mcp_bare")
 
 
 def _on_written(selection=("slack",), granted=("github",), bare=False) -> dict[str, Any]:
@@ -1228,16 +1228,19 @@ def test_a_cron_write_from_a_process_the_gateway_did_not_start_keeps_the_keys(pr
 
 def test_no_off_branch_in_src_assigns_drops_or_replaces_the_fields() -> None:
     """Derived from the source: every keyword, store, delete, pop, setattr or filter of the
-    three names. Each allowed site is named with why it never writes them off."""
+    four names. Each allowed site is named with why it never writes them off."""
     import ast
     from pathlib import Path
 
-    names = {"mcp_selection", "mcp_granted", "mcp_bare"}
+    names = {"mcp_selection", "mcp_granted", "mcp_granted_for", "mcp_bare"}
     allowed = {
-        ("_durable_vouch.py", "_off_form", "filter"): "a compare of the raw file; stores nothing",
-        ("_durable_vouch.py", "_off_form", "names"): "the same compare",
-        ("execution_context.py", "_compared", "names"): "equality skips them off; stores nothing",
+        (
+            "execution_context.py",
+            "__post_init__",
+            "call",
+        ): "an item with no grant, which no writer stores",
         ("execution_context_fabric.py", "oversized_servers", "names"): "a size check, on only",
+        ("execution_context.py", "_oversized_retained_field", "names"): "a size check",
         ("execution_context.py", "execution_from_record", "keyword"): "decodes as stored",
         ("execution_context.py", "to_record", "subscript"): "omits only an empty field",
         ("execution_context.py", "derive_execution", "keyword"): "copies the parent as found",
@@ -1330,7 +1333,7 @@ def worker_spec(tmp_path, monkeypatch):
     monkeypatch.setattr(
         execution_context, "read_session_execution", lambda k, **kw: record["value"]
     )
-    monkeypatch.setattr(worker_mcp_selection, "_grant_stands", lambda _key: True)
+    monkeypatch.setattr(worker_mcp_selection, "_grant_stands", lambda *_a: True)
     return SimpleNamespace(write=write, record=record, file=spec_file)
 
 

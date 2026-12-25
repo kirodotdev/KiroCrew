@@ -108,9 +108,7 @@ def _off_form(record: dict[str, Any] | None) -> dict[str, Any] | None:
 
     if record is None or runtime_fabric_on():
         return record
-    return {
-        k: v for k, v in record.items() if k not in ("mcp_selection", "mcp_granted", "mcp_bare")
-    }
+    return {k: v for k, v in record.items() if not k.startswith("mcp_")}
 
 
 def forget_durable_vouch(session_key: str, *, only_if: dict[str, Any] | None = None) -> None:

@@ -441,7 +441,7 @@ def validate(
 def selection_of(execution: Any) -> tuple[str, ...] | None:
     """The servers an execution record keeps: its selection plus any grant since,
     ``None`` for no selection (every server), and with the Runtime Fabric off, where the
-    three fields are carried as found and ignored."""
+    MCP fields are carried as found and ignored."""
     value = getattr(execution, "mcp_selection", None)
     if not isinstance(value, tuple) or not runtime_fabric_on():
         return None
@@ -469,8 +469,9 @@ def session_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
         return None, False
     execution = _read_record(session_key)
     selection = selection_of(execution)
-    if selection != getattr(execution, "mcp_selection", None) and not _grant_stands(session_key):
-        selection = execution.mcp_selection
+    if selection != getattr(execution, "mcp_selection", None):
+        if not _grant_stands(session_key, execution.mcp_granted_for):
+            selection = execution.mcp_selection
     from kiro_crew import crewmate_harness_notice, members
     from kiro_crew.messaging.link import canonical_key as ck
 
@@ -484,12 +485,13 @@ def session_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     return selection, selection is not None and bare_of(execution)
 
 
-def _grant_stands(session_key: str) -> bool:
+def _grant_stands(session_key: str, granted_for: str = "") -> bool:
     """Whether the grant on *session_key*'s record still gives its servers. Blocking.
 
     A sub-agent's (``spawn_continue``) lasts for its conversation. A worker's is for the
     item it is bound to and ends with it, also when the names could not be taken off the
-    record then: an item that is closed, gone or cannot be read gives nothing.
+    record then: an item that is closed, gone or cannot be read gives nothing, and nor
+    does a grant recorded for another item (*granted_for*; ``""`` on an older record).
     """
     if session_key.startswith("subagent:"):
         return True
@@ -500,7 +502,7 @@ def _grant_stands(session_key: str) -> bool:
     slots = getattr(crewmate_harness_notice.bound_state(), "_slots", None)
     # A chat linked after its bind runs on another key than the one its item names.
     named = [s.key for s in list((slots or {}).values()) if slot_history_key(s) == session_key]
-    return any(holds_open_item(key) for key in named or [session_key])
+    return any(holds_open_item(key, granted_for) for key in named or [session_key])
 
 
 def _read_record(session_key: str) -> Any:

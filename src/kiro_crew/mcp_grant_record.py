@@ -47,10 +47,13 @@ def grant(
     granter: str,
     backend: str,
     spec_of: Callable[[Any], Any],
+    item: str = "",
 ) -> Grant:
     """Add *names* to *session_key*'s record, fenced by *granter*'s own selection.
 
-    *spec_of* reads the session's own spec from its record. The fence is
+    *spec_of* reads the session's own spec from its record. *item* is the work item the
+    grant is for (``mcp_granted_for``); names granted for another one are replaced, not
+    kept. The fence is
     *granter*'s selection without its own grants (``starter_scope``), the one dispatch,
     ``[WORKER MCP]`` and ``worker_capabilities`` read, since a grant never reaches a
     child by any route. Raises
@@ -74,12 +77,16 @@ def grant(
     bare = sel.bare_of(execution)
     valid = sel.offer(spec_of(execution), granted_by, granter_bare, bare=bare)
     chosen = sel.validate(tuple(names), valid, execution.template_id, bare)
-    current = sel.selection_of(execution)
+    kept = execution
+    if item and execution.mcp_granted_for not in ("", item):
+        kept = replace(execution, mcp_granted=())
+    current = sel.selection_of(kept)
     held = tuple(chosen) if current is None else tuple(n for n in chosen if n in current)
     added = () if current is None else tuple(n for n in chosen if n not in current)
     if not added:
         return Grant(execution, execution, (), held)
-    after = replace(execution, mcp_granted=tuple(sorted({*execution.mcp_granted, *added})))
+    names_now = tuple(sorted({*kept.mcp_granted, *added}))
+    after = replace(kept, mcp_granted=names_now, mcp_granted_for=item)
     bind_session_execution(
         session_key, after, replace_existing=True, expected=execution, vouch=False
     )

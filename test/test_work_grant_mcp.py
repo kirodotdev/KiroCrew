@@ -354,6 +354,7 @@ async def test_a_grant_writes_the_record_then_the_item_and_delivers(records, del
     assert body["servers_added"] == ["puppeteer"] and body["delivery"] == grant.NOW
     assert _granted(records) == ("puppeteer",)
     assert sel.selection_of(records.by_key[WORKER_KEY]) == ("puppeteer",)
+    assert records.by_key[WORKER_KEY].mcp_granted_for == f"{CONDUCTOR}/{item_id}"
     decision = wl.read_work_item(CONDUCTOR, item_id).decision
     assert decision.startswith(grant.granted_text(["puppeteer"]))
     assert "Earlier decision: build it" in decision and "page" not in decision
@@ -603,7 +604,7 @@ async def test_the_open_item_check_is_reached_and_patched_on_its_owner(records, 
     real = fabric_work_ledger_grant.holds_open_item
     _plant(records)
     with monkeypatch.context() as patched:
-        patched.setattr(fabric_work_ledger_grant, "holds_open_item", lambda slot_key: True)
+        patched.setattr(fabric_work_ledger_grant, "holds_open_item", lambda *_a: True)
         assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is False
         assert _granted(records) == ("slack",)
     assert fabric_work_ledger_grant.holds_open_item is real
@@ -1250,12 +1251,12 @@ def _first_waits_for_the_rest(monkeypatch, parties: int) -> None:
     real_grant = grant._grant_record
     first: list[bool] = []
 
-    def gated_grant(session_key, slot, names, granter):
+    def gated_grant(session_key, slot, names, granter, item):
         with watched.cond:
             leads = not first
             first.append(True)
         try:
-            out = real_grant(session_key, slot, names, granter)
+            out = real_grant(session_key, slot, names, granter, item)
         finally:
             if not leads:
                 watched.note(wrote=1)

@@ -82,7 +82,8 @@ def _oversized_retained_field(execution: ExecutionContext) -> str | None:
     here is, and one constant for the population is what keeps two stores from
     bounding the same ids differently.
     """
-    for name in ("member_id", "template_id", "app", "selection_name", "selection_revision"):
+    names = ("member_id", "template_id", "app", "selection_name", "selection_revision")
+    for name in (*names, "mcp_granted_for"):
         value = getattr(execution, name)
         if isinstance(value, str) and len(value) > MAX_SHORT_STRING:
             return name
@@ -332,6 +333,9 @@ class ExecutionContext:
     #: Servers a conductor granted the running worker since (``work_grant_mcp``),
     #: dropped when its item closes; ``()`` for none, which the record omits.
     mcp_granted: tuple[str, ...] = ()
+    #: The item ``mcp_granted`` is for (``fabric_work_ledger_grant.item_ref``); ``""`` for a
+    #: sub-agent's grant and one recorded before this field, which the record omits.
+    mcp_granted_for: str = ""
     #: A workflow or task step's record (``worker_mcp_selection.KIND_STEP``): the
     #: selection is all it keeps, Kiro Crew's own servers included. ``False``, the
     #: record omits it.
@@ -357,8 +361,10 @@ class ExecutionContext:
                 isinstance(names, tuple) and all(isinstance(n, str) for n in names)
             ):
                 raise _unavailable("invalid MCP selection")
-        if not isinstance(self.mcp_bare, bool):
+        if not isinstance(self.mcp_bare, bool) or not isinstance(self.mcp_granted_for, str):
             raise _unavailable("invalid MCP selection")
+        if not self.mcp_granted:  # cleared with its grant
+            object.__setattr__(self, "mcp_granted_for", "")
         stricter_memory_mode(self.memory_mode)
 
     def to_record(self) -> dict[str, Any]:
@@ -371,15 +377,17 @@ class ExecutionContext:
             record["mcp_granted"] = list(self.mcp_granted)
         else:
             del record["mcp_granted"]
+        if not self.mcp_granted_for:
+            del record["mcp_granted_for"]
         if not self.mcp_bare:
             del record["mcp_bare"]
         return record
 
     def _compared(self) -> tuple[Any, ...]:
-        """The fields equality reads: with the Runtime Fabric off the three MCP selection
+        """The fields equality reads: with the Runtime Fabric off the MCP selection
         fields are baggage, carried as found and read by nothing, so not compared."""
-        skip = () if runtime_fabric_on() else ("mcp_selection", "mcp_granted", "mcp_bare")
-        return tuple(getattr(self, f.name) for f in fields(self) if f.name not in skip)
+        on = runtime_fabric_on()
+        return tuple(getattr(self, f.name) for f in fields(self) if on or f.name[:4] != "mcp_")
 
     def __eq__(self, other: object) -> bool:
         if other.__class__ is not self.__class__:
@@ -462,6 +470,7 @@ def execution_from_record(
             selection_revision=payload.get("selection_revision", ""),
             mcp_selection=_selection_field(payload.get("mcp_selection")),
             mcp_granted=_selection_field(payload.get("mcp_granted")) or (),
+            mcp_granted_for=payload.get("mcp_granted_for", ""),
             mcp_bare=payload.get("mcp_bare", False),
         )
     except (KeyError, TypeError, ValueError) as exc:
@@ -786,6 +795,7 @@ def derive_execution(
         resolved,
         mcp_selection=parent.mcp_selection,
         mcp_granted=parent.mcp_granted,
+        mcp_granted_for=parent.mcp_granted_for,
         mcp_bare=parent.mcp_bare,
     )
 

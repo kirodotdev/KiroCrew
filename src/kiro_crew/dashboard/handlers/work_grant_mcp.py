@@ -166,7 +166,7 @@ def _slot_backend(slot: Any, execution: Any) -> tuple[str, str | None]:
 
 
 def _grant_record(
-    session_key: str, slot: Any, names: list[str], granter: str
+    session_key: str, slot: Any, names: list[str], granter: str, item: str
 ) -> tuple[Any, Any, list, list, str]:
     """``(before, after, added, held, backend)``: the record write. Blocking.
 
@@ -186,6 +186,7 @@ def _grant_record(
         granter=granter,
         backend=backend,
         spec_of=lambda record: _child_spec(record, backend, project, crew),
+        item=item,
     )
     return done.before, done.after, list(done.added), list(done.held), backend
 
@@ -343,7 +344,8 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
         return refusal
     # Grants on one item (so on its one worker) run one at a time, so the second of two
     # never loses the record's compare-and-set and each notice is told once.
-    async with _ITEM_LOCKS.setdefault(f"{key}/{item_id}", asyncio.Lock()):
+    ref = grant_routes.item_ref(key, item_id)
+    async with _ITEM_LOCKS.setdefault(ref, asyncio.Lock()):
         try:
             item = await asyncio.to_thread(grant_routes.read_own_item, key, item_id)
         except OSError:
@@ -379,7 +381,9 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                     return routes._refuse_409("item_asked", ASKED_TEXT.format(item_id=item_id))
 
                 async def write() -> Any:  # the ``ok`` row lands with the names it audits
-                    out = await asyncio.to_thread(_grant_record, session_key, slot, names, granter)
+                    out = await asyncio.to_thread(
+                        _grant_record, session_key, slot, names, granter, ref
+                    )
                     granted = f"{item_id} {','.join(out[2])} {reason}".strip()
                     if out[2]:
                         routes._audit(key, OPERATION, "ok", resources=granted)
@@ -587,7 +591,7 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
         execution = read_session_execution(record_key)
         if execution is None or not execution.mcp_granted:
             return False
-        if grant_routes.holds_open_item(slot_key):
+        if grant_routes.holds_open_item(slot_key, execution.mcp_granted_for):
             return False
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)

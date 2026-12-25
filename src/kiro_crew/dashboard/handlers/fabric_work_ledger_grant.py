@@ -31,10 +31,19 @@ def read_own_item(key: str, item_id: str) -> work_ledger.WorkItem | None:
         return None
 
 
-def holds_open_item(slot_key: str) -> bool:
-    """Whether *slot_key*'s binding names an item that is not terminal. An unreadable
-    binding or item reads as none. Blocking."""
+def item_ref(conductor_key: str, item_id: str) -> str:
+    """The item a grant is recorded for (``ExecutionContext.mcp_granted_for``). An item id
+    is unique on its conductor's ledger only."""
+    return f"{conductor_key}/{item_id}"
+
+
+def holds_open_item(slot_key: str, granted_for: str = "") -> bool:
+    """Whether *slot_key*'s binding names an item that is not terminal, and that is
+    *granted_for* (:func:`item_ref`) when given. An unreadable binding or item reads as
+    none. Blocking."""
     binding = work_ledger.read_binding(session_ledger.ledger_key(slot_key))
+    if binding and granted_for and item_ref(*binding) != granted_for:
+        return False
     item = work_ledger.read_work_item(*binding) if binding else None
     return item is not None and not item.is_terminal
 
