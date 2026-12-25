@@ -1,2 +1,0 @@
-+12
-The MCP message-body credential refusal runs its credential test inside redaction_switch.always_scan(), so it still refuses an over-limit body holding a hard credential inside the chat and acp_prompt seams when the owner has redaction off.
