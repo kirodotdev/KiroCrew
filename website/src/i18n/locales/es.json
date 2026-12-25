@@ -8821,7 +8821,9 @@
       "showing_loaded_draft_kept": "Mostrando lo que ya se cargó – tu borrador se conserva",
       "back_online": "De nuevo en línea",
       "tunnel_down": "Conexión perdida",
-      "reconnect": "Reconectar"
+      "reconnect": "Reconectar",
+      "hide_card": "Ocultar",
+      "show_card": "Mostrar estado de la conexión"
     }
   },
   "hooks": {

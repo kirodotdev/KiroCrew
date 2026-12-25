@@ -15,6 +15,7 @@ import { OfflineInert } from '../components/OfflineInert'
 import { MicButton, HoldToTalkBar } from '../components/chat-input/VoiceControls'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { readsOfflineNow } from '../lib/offlineReading'
+import { KeptPaneCard } from '../components/KeptOfflinePane'
 import type { ChatMessage } from '../types'
 
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
@@ -84,6 +85,38 @@ describe('surfaces open when the pane goes offline', () => {
     field.dispatchEvent(up); field.dispatchEvent(right)
     expect(up.defaultPrevented).toBe(true)
     expect(right.defaultPrevented).toBe(false)
+  })
+
+  it('disables a held elicitation choice offline, so its keys cannot change it', () => {
+    const card = {
+      role: 'assistant', content: '', ts: '2026-12-22T01:00:00Z',
+      meta: { kind: 'elicitation', mode: 'form', server: 'weather', message: 'Which unit?', request_id: 'e2', mid: 'm-e2',
+        fields: [{ name: 'unit', kind: 'enum', title: 'Unit', options: [{ value: 'c', label: 'Celsius' }, { value: 'f', label: 'Fahrenheit' }] }] },
+    } as unknown as ChatMessage
+    const { store } = renderWithProviders(<ElicitationCard message={card} slot="s1" />)
+    act(() => { store.dispatch(sseConnected()) })
+    const unit = () => screen.getByLabelText('Unit') as HTMLButtonElement | HTMLSelectElement
+    expect(unit().disabled).toBe(false)
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(unit().disabled).toBe(true)
+  })
+
+  it('marks a user message Pin offline and refuses the press', () => {
+    const onTogglePin = vi.fn()
+    const { store } = renderWithProviders(<><OfflineWatcher /><UserMessage content="note" renderContent={c => <span>{c}</span>} messageTs="2026-12-25T12:00:00Z" onTogglePin={onTogglePin} /></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const pin = screen.getByRole('button', { name: 'Pin message' })
+    expect(pin.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(pin)
+    expect(onTogglePin).not.toHaveBeenCalled()
+  })
+
+  it('folds the kept-pane card into one button and opens it again', () => {
+    render(<KeptPaneCard name="Peer" connecting={false} error="" report={null} onReconnect={() => {}} onHandoff={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }))
+    expect(screen.queryByTestId('instances-viewport-kept-pane-tunnel')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show connection status' }))
+    expect(screen.getByTestId('instances-viewport-kept-pane-tunnel')).toBeTruthy()
   })
 
   it('reads a dropped socket as offline for a shortcut, and the first connect as online', () => {

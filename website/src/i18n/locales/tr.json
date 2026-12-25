@@ -8637,7 +8637,9 @@
       "showing_loaded_draft_kept": "Yüklenmiş içerik gösteriliyor – taslağınız korunuyor",
       "back_online": "Yeniden çevrimiçi",
       "tunnel_down": "Bağlantı koptu",
-      "reconnect": "Yeniden bağlan"
+      "reconnect": "Yeniden bağlan",
+      "hide_card": "Gizle",
+      "show_card": "Bağlantı durumunu göster"
     }
   },
   "connectedComputers": {

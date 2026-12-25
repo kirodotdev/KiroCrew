@@ -8493,7 +8493,9 @@
       "showing_loaded_draft_kept": "読み込み済みの内容を表示中 – 下書きは保持されます",
       "back_online": "オンラインに戻りました",
       "tunnel_down": "接続が切れました",
-      "reconnect": "再接続"
+      "reconnect": "再接続",
+      "hide_card": "非表示",
+      "show_card": "接続の状態を表示"
     }
   },
   "hooks": {

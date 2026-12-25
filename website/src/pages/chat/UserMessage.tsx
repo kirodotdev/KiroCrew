@@ -790,6 +790,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   }
   const canCopyLink = !!(messageTs && slotKey)
   const canPin = !!(messageTs && onTogglePin)
+  // Pin writes to the gateway: offline its row and button dim, name why and
+  // refuse, as the reply's do.
+  const pinOffline = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_pin'))
   const canEditResend = !!(canEdit && onEditResend)
   // Row shape with Quote offered: seat + Copy + More. The seat is Reply in
   // thread on a surface that offers it, else Quote. Copy always follows the
@@ -825,7 +828,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     // the same on both rows (UX review).
     { id: 'copy', label: i18nT('pages.chat.assistantMessage.copy_text'), icon: <Copy size={14} />, onSelect: copyMessage, separatorBefore: quoteOffered },
     ...(canCopyLink ? [{ id: 'copy-link', label: i18nT('pages.chat.userMessage.copy_link_to_message'), icon: <Link2 size={14} />, onSelect: copyLink }] : []),
-    ...(canPin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin?.() }] : []),
+    ...(canPin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin?.(), offlineVerb: paneOnline ? undefined : i18nT('utils.offline.change_pin') }] : []),
     ...(canEditResend && !standIn ? [{ id: 'edit', label: i18nT('pages.chat.userMessage.edit_resend'), icon: <Pencil size={14} />, onSelect: startEdit }] : []),
   ] : []
 
@@ -1195,7 +1198,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                 </DropdownMenuItem>
               )}
               {canPin && (
-                <DropdownMenuItem data-testid="pin-menu-item" aria-pressed={!!pinned} onSelect={() => onTogglePin?.()}>
+                <DropdownMenuItem data-testid="pin-menu-item" aria-pressed={!!pinned} {...pinOffline} offline={!paneOnline || undefined} onSelect={(e) => { if (!paneOnline) { e.preventDefault(); return } onTogglePin?.() }}>
                   {/* Layout and the touch floor live on this span: the primitive owns its own classes (shadcn/no-restyle). */}
                   <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">
                     {pinned ? <PinOff className="lucide-inline shrink-0" /> : <Pin className="lucide-inline shrink-0" />}<span>{pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}</span>
@@ -1231,6 +1234,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             title={pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}
             aria-label={pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}
             aria-pressed={!!pinned}
+            {...pinOffline}
           >
             {pinned ? <PinOff size={14} /> : <Pin size={14} />}
           </button>

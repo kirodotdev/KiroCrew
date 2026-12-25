@@ -141,6 +141,8 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   // The turn indicator's start (one query), including the pre-stage gap.
   const start = useEnvironmentStartLabel(slot, !!disabled)
   const paneOnline = usePaneOnline()
+  // A menu left open as the pane went offline: its rows dim and name why.
+  const rowOffline = paneOnline ? {} : { offline: true, ...offlineProps(false, t('utils.offline.use_session_menus')) }
   const choose = useMutation({
     // Run (and fail) at once: the default 'online' mode holds a switch picked
     // while the browser reads offline and applies it on reconnect, unpressed.
@@ -303,14 +305,14 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
               if (next !== data.profile) choose.mutate(next)
             }}
           >
-            <DropdownMenuRadioItem value={LOCAL_VALUE} disabled={choose.isPending}>
+            <DropdownMenuRadioItem value={LOCAL_VALUE} disabled={choose.isPending} {...rowOffline}>
               <Laptop className="lucide-inline shrink-0" aria-hidden />
               <span className="truncate">{t('sessionEnvironments.picker.thisMachine')}</span>
               {mark(LOCAL_VALUE)}
             </DropdownMenuRadioItem>
             <DropdownMenuSeparator />
             {data.profiles.map((p) => (
-              <DropdownMenuRadioItem key={p.id} value={p.id} title={p.workdir} disabled={choose.isPending}>
+              <DropdownMenuRadioItem key={p.id} value={p.id} title={p.workdir} disabled={choose.isPending} {...rowOffline}>
                 <ProviderGlyph provider={p.provider} size={14} />
                 <span className="flex flex-col min-w-0 flex-1">
                   <span className="truncate">{p.name}</span>

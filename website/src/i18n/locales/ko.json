@@ -8493,7 +8493,9 @@
       "showing_loaded_draft_kept": "불러온 내용을 표시하는 중 – 초안은 유지됩니다",
       "back_online": "다시 온라인",
       "tunnel_down": "연결이 끊김",
-      "reconnect": "다시 연결"
+      "reconnect": "다시 연결",
+      "hide_card": "숨기기",
+      "show_card": "연결 상태 보기"
     }
   },
   "hooks": {

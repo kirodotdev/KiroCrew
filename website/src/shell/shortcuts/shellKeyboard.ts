@@ -194,15 +194,18 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       else window.dispatchEvent(new CustomEvent<TerminalTabCommand>(TERMINAL_TAB_COMMAND_EVENT, { detail: command }))
     }
     : undefined
+  // Offline the pickers and New Chat a shortcut stands for are refused, so the
+  // shortcuts that write to the gateway are too: a create started now would
+  // pause and run on reconnect, and a switch would fail. Local ones stay live.
+  const offlineNow = () => readsOfflineNow(appStore.getState().dashboard)
   useKeyboardShortcuts({ onToggleShortcutsModal: toggleShortcutsModal, onNewChat: () => {
+    if (offlineNow()) return
     const s = appStore.getState()
-    // Offline the New Chat button is refused, so the shortcut is too: a
-    // create started now would pause and run on reconnect.
-    if (readsOfflineNow(s.dashboard)) return
     newChatMutation.mutate(newChatShortcutArgs(s.dashboard.slots, s.chat.activeSlot, queryClient.getQueryData<ChatFolder[]>(['chat-folders'])))
   }, disabled: shortcutsOpen, off: chordsOff,
     onToggleFocusMode: toggleFocusMode,
     onCycleAgent: () => {
+      if (offlineNow()) return
       const slots = store.getState().dashboard.slots
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot || installedAgents.length === 0) return
@@ -217,6 +220,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       if (target) void switchActiveSlotAgent(activeSlot, target)
     },
     onCyclePrevAgent: () => {
+      if (offlineNow()) return
       const slots = store.getState().dashboard.slots
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot || installedAgents.length === 0) return
@@ -227,6 +231,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       if (target) void switchActiveSlotAgent(activeSlot, target)
     },
     onCycleReasoningEffort: async () => {
+      if (offlineNow()) return
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot) return
       const slots = store.getState().dashboard.slots
@@ -259,6 +264,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       }
     },
     onCyclePrevReasoningEffort: async () => {
+      if (offlineNow()) return
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot) return
       const slots = store.getState().dashboard.slots
@@ -288,6 +294,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       }
     },
     onCycleApprovalMode: () => {
+      if (offlineNow()) return
       const state = store.getState()
       const activeSlot = state.chat.activeSlot
       // While YOLO is on for the whole gateway the picker is locked; so is the cycle,
@@ -300,6 +307,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       void store.dispatch(changeApprovalMode({ mode: next, slot: activeSlot })).then(reportPickRefusal)
     },
     onCyclePrevApprovalMode: () => {
+      if (offlineNow()) return
       const state = store.getState()
       const activeSlot = state.chat.activeSlot
       if (!activeSlot || state.dashboard.status?.yolo_scope === 'gateway') return
@@ -310,6 +318,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       void store.dispatch(changeApprovalMode({ mode: prev, slot: activeSlot })).then(reportPickRefusal)
     },
     onCycleModel: async () => {
+      if (offlineNow()) return
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot) return
       // The active session's own list when its harness is not the configured one (see ChatPage).
@@ -348,6 +357,7 @@ export function useShellKeyboard({ toggleFocusMode, toggleNav, terminalEnabled, 
       }
     },
     onCyclePrevModel: async () => {
+      if (offlineNow()) return
       const activeSlot = store.getState().chat.activeSlot
       if (!activeSlot) return
       // The active session's own list when its harness is not the configured one (see ChatPage).

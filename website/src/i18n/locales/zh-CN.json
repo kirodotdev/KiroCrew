@@ -8493,7 +8493,9 @@
       "showing_loaded_draft_kept": "正在显示已加载的内容 – 草稿已保留",
       "back_online": "已恢复在线",
       "tunnel_down": "连接已断开",
-      "reconnect": "重新连接"
+      "reconnect": "重新连接",
+      "hide_card": "隐藏",
+      "show_card": "显示连接状态"
     }
   },
   "hooks": {

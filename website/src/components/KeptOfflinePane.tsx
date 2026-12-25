@@ -5,7 +5,7 @@
  * module holds what only a kept pane needs.
  */
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
-import { AlertTriangle, RefreshCw } from 'lucide-react'
+import { AlertTriangle, RefreshCw, X } from 'lucide-react'
 import type { InstanceView } from '../api/client'
 import { useAppSelector, type AppDispatch } from '../store'
 import { useQueryClient } from '@tanstack/react-query'
@@ -168,6 +168,25 @@ export function KeptPaneCard({ name, connecting, error, report, onReconnect, onH
   onReconnect: () => void
   onHandoff: () => void
 }) {
+  // The card sits over the pane's top-right controls (the side panel's tabs and
+  // hide button), so the person can fold it into one small button on the
+  // pane's right edge, halfway down, where no control sits, and reach them.
+  // A new outage mounts it unfolded again.
+  const [folded, setFolded] = useState(false)
+  if (folded) {
+    return (
+      <button
+        type="button"
+        data-testid="instances-viewport-kept-pane-tunnel-folded"
+        onClick={() => setFolded(false)}
+        title={i18nT('components.offlineReading.show_card')}
+        aria-label={i18nT('components.offlineReading.show_card')}
+        className="absolute right-1 top-1/2 -translate-y-1/2 z-10 inline-flex h-8 w-8 items-center justify-center rounded-full border border-border bg-bg-elevated text-warn shadow-lg"
+      >
+        <AlertTriangle size={14} aria-hidden="true" />
+      </button>
+    )
+  }
   return (
     // In a short pane the card rises from the bottom only as far as fits, so
     // Reconnect stays on screen.
@@ -186,6 +205,16 @@ export function KeptPaneCard({ name, connecting, error, report, onReconnect, onH
         <Btn primary type="button" disabled={connecting} onClick={onReconnect} className="shrink-0 px-2.5 py-1 text-xs">
           <RefreshCw size={12} className={connecting ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" /> {i18nT('components.offlineReading.reconnect')}
         </Btn>
+        <button
+          type="button"
+          data-testid="instances-viewport-kept-pane-tunnel-fold"
+          onClick={() => setFolded(true)}
+          title={i18nT('components.offlineReading.hide_card')}
+          aria-label={i18nT('components.offlineReading.hide_card')}
+          className="shrink-0 rounded p-1 text-muted hover:text-text"
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
       </div>
       {!connecting && error && (
         // Same hand-off as the panel. `onHandoff` shows Local, which hides the

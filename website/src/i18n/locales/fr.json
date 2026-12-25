@@ -8821,7 +8821,9 @@
       "showing_loaded_draft_kept": "Affichage de ce qui est chargé – ton brouillon est conservé",
       "back_online": "De nouveau en ligne",
       "tunnel_down": "Connexion perdue",
-      "reconnect": "Reconnecter"
+      "reconnect": "Reconnecter",
+      "hide_card": "Masquer",
+      "show_card": "Afficher l’état de la connexion"
     }
   },
   "hooks": {

@@ -92,12 +92,14 @@ function segmentLine(key: ApprovalModeKey): string {
 /** One mode row: icon, name, the check when picked, and one short line under
  *  the name, with the icon centred on both lines. The line is row text, so it
  *  is read with the row. A row the policy blocks says why in place of the line. */
-function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
+function ModeRow({ segment, selected, blocked, locked = false, offline = false, onSelect }: {
   segment: (typeof APPROVAL_SEGMENTS)[number]
   selected: boolean
   blocked: boolean
   /** Whole-gateway YOLO holds every chat: the row is shown, not picked. */
   locked?: boolean
+  /** The pane went offline with the menu open: the row dims and names why. */
+  offline?: boolean
   onSelect: (e: Event) => void
 }) {
   const t = segmentText(segment.key)
@@ -105,6 +107,8 @@ function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
   return (
     <DropdownMenuItem
       disabled={blocked || locked}
+      {...(offline ? offlineProps(false, i18nT('utils.offline.change_approval_modes')) : {})}
+      offline={offline || undefined}
       onSelect={onSelect}
       data-testid={`approval-mode-row-${segment.key}`}
     >
@@ -444,6 +448,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               selected={s.key === mode}
               blocked={blocked}
               locked={gatewayLocked}
+              offline={!paneOnline}
               onSelect={e => {
                 // Belt-and-braces with `disabled`: a denied mode must never reach
                 // `pick()`, whose PUT the gateway answers with 403.
@@ -460,6 +465,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               segment={APPROVAL_SEGMENTS[APPROVAL_SEGMENTS.length - 1]}
               selected={mode === 'yolo'}
               blocked={false}
+              offline={!paneOnline}
               onSelect={e => {
                 if (mode === 'yolo' || !paneOnline) { e.preventDefault(); return }
                 pick('yolo')

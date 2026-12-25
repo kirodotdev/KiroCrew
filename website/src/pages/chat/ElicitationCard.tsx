@@ -4,6 +4,7 @@ import { ReactReduxContext } from 'react-redux'
 import { Ban, Check, CheckCircle, Clock, ExternalLink, Loader2, MessageSquareMore, X } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
 import SimpleSelect from '../../components/SimpleSelect'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { approvalBtnClass } from '../../components/chat-input/approval'
 import { apiTransport } from '../../api/apiTransport'
 import { ApiError } from '../../api/apiError'
@@ -360,6 +361,7 @@ const ElicitationCardInner = memo(function ElicitationCard({ message, slot }: { 
   const [seed] = useState<ElicitationDraft>(() => initialDraft(fields))
   const draft = useElicitationDraft(draftKey) ?? seed
   const [busy, setBusy] = useState<ElicitationAction | null>(null)
+  const paneOnline = usePaneOnline()
   const inFlight = useRef(false)
   // Two different things a person reads under the form: a client-side hint
   // that a required field is still empty (plain text beside the field it
@@ -472,7 +474,9 @@ const ElicitationCardInner = memo(function ElicitationCard({ message, slot }: { 
                 key={f.name}
                 field={f}
                 value={draft[f.name]}
-                disabled={busy !== null}
+                // A native select steps on the arrow keys and type-ahead, which
+                // the offline key filter cannot tell from moving: disable it.
+                disabled={busy !== null || (f.kind === 'enum' && !paneOnline)}
                 onChange={v => setDraft(d => Object.assign(fieldDict<ElicitationValue>(), d, { [f.name]: v }))}
                 onEnter={() => void answer('accept')}
               />
