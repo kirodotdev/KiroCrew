@@ -1224,6 +1224,27 @@ async def test_the_spawned_copy_argv_for_each_kind_of_scope(
     assert per_chat_copy._LIVE_SCOPES == {}
 
 
+@pytest.mark.asyncio
+async def test_a_copy_carries_the_identity_of_the_launch_it_was_approved_as(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``mcp_call_meta`` compares it with the edition's own launch: the wrap is not in it."""
+    from kiro_crew.mcp_gateway import hashing
+
+    monkeypatch.setattr(
+        per_chat_copy, "wrap_argv_for_copy", lambda launch, cmd, args, **kw: ([cmd, *args, "w"], "")
+    )
+    launch = per_chat_copy.parse_launch(_wire())
+    assert launch is not None
+    command, args = sys.executable, ["-c", "pass"]
+    backend = await per_chat_copy.spawn_copy(
+        _copy_key(tmp_path), launch, command, args, dict(os.environ), str(tmp_path), 10.0, "g", "a"
+    )
+    await finished(backend.process.wait(), "the copy exits")
+    await finished(backend._stderr_task, "its stderr ends")
+    assert backend.launch_hash == hashing.hash_command(command, args)
+
+
 def _launch_recorded_as(profile: str, argv: list[str]) -> per_chat_copy.PerChatLaunch:
     """The copy launch the engine's own record gives, recorded by the spawn's writer."""
     from types import SimpleNamespace

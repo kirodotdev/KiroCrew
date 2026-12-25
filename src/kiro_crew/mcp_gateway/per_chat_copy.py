@@ -431,6 +431,7 @@ async def spawn_copy(
 
     from kiro_crew import platform_compat, sandbox
     from kiro_crew.mcp_gateway import backend as backend_mod
+    from kiro_crew.mcp_gateway import hashing
     from kiro_crew.sandbox import create_subprocess_limited, shielded_prepare_off_loop
 
     launch_command = command
@@ -510,6 +511,7 @@ async def spawn_copy(
         initialize_timeout_secs=initialize_timeout_secs,
         backend_generation_id=generation_id,
         attempt_id=attempt_id,
+        launch_hash=hashing.hash_command(command, args),  # the approved launch, unwrapped
     )
     backend._last_ping_response_mono = now
     backend._stderr_task = stderr_task

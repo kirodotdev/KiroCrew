@@ -38,7 +38,7 @@ kiro_crew.executors:_run_admitted	ab52b8f7a07ca68c	c0e3a653c34b		kiro_crew.execu
 kiro_crew.history_projection_reads:TranscriptReadProjection._rebuild_tab_id_index	c0b58e042af4bac8	61a91b5eb74a		kiro_crew.history_projection_reads_fabric:rebuild_tab_id_index
 kiro_crew.kas_env_shim:windows_child_resolution	b6d2e76278b6828e	c0e3a653c34b		kiro_crew.kas_mcp_lazy:windows_child_resolution
 kiro_crew.llm_helpers_parts.background_turns:background_turn	7341a56b4f92f3e3	642be6e7206e		kiro_crew.fabric_person_background_turns:person_background_turn,kiro_crew.fabric_person_background_turns:person_background_for_turn
-kiro_crew.mcp_gateway.backend:spawn_backend	0f9d5e1b93d0378d	c0e3a653c34b	[["launch_command = command", 2], ["start_id = platform_compat.get_process_start_id", 11]]	kiro_crew.mcp_gateway.per_chat_copy:spawn_copy
+kiro_crew.mcp_gateway.backend:spawn_backend	1a5074090890644a	ed4d27012078	[["launch_command = command", 2], ["start_id = platform_compat.get_process_start_id", 11]]	kiro_crew.mcp_gateway.per_chat_copy:spawn_copy
 kiro_crew.mcp_gateway.claim:_send_claim_frame	e1f5f8e1c51a5f5b	c0e3a653c34b		kiro_crew.mcp_gateway.http_session:_ask
 kiro_crew.mcp_shared_calls:_StepPool.__init__	00720b04882707f2	c0e3a653c34b		kiro_crew.mcp_shared_calls_fabric:RankedStepPool.__init__
 kiro_crew.messaging.driver:TurnDriver._drive	aa53b151233cc5d8	c0e3a653c34b	[["gated = {} if self.prompt_gate is None", 3]]	kiro_crew.messaging.driver_fabric:resend_events
