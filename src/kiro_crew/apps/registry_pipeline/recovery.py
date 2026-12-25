@@ -251,6 +251,7 @@ def _restore_moved_aside(
         except OSError as exc:
             # Cannot clear the destination, so the restore rename below would collide.
             # Leave both trees in place and say where the copy is.
+            logger.warning("Previous checkout retained at: %s (%s)", moved_aside, exc)
             log_lines.append(
                 f"WARNING: could not set aside the replacement at {pkg_dir}: {exc}; "
                 f"the previous checkout is retained at {moved_aside.name}"
@@ -260,6 +261,7 @@ def _restore_moved_aside(
         rename_with_retry(moved_aside, pkg_dir)
         log_lines.append(f"Restored the previous checkout after {reason}")
     except OSError as exc:
+        logger.warning("Previous checkout retained at: %s (%s)", moved_aside, exc)
         log_lines.append(
             f"WARNING: could not restore the previous checkout from "
             f"{moved_aside.name}: {exc}; it is retained there for manual recovery"
@@ -351,6 +353,27 @@ def _is_stale_candidate(p: Path) -> bool:
     window.
     """
     return bool(_STALE_CHECKOUT_PATTERN.match(p.name))
+
+
+def _retained_checkouts_note(dest: Path) -> str:
+    try:
+        kept = sorted(
+            str(p)
+            for p in dest.parent.iterdir()
+            if p.name.startswith(f"{dest.name}.stale-")
+            and _is_stale_candidate(p)
+            and not platform_compat.is_link_or_junction(p)
+            and p.is_dir()
+        )
+    except OSError:
+        return ""
+    if not kept:
+        return ""
+    return (
+        " Copies set aside from this app's checkout are kept beside it. A later app install or "
+        f"update can delete each one {_STALE_CHECKOUT_RETENTION_DAYS} days after it was put there, "
+        f"so copy any local edits out before then. The kept folders are: {', '.join(kept)}"
+    )
 
 
 def _sweep_stale_checkouts_sync(sources_dir: Path, now_ts: float) -> list[str]:
