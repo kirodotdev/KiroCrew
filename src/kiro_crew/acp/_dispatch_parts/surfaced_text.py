@@ -260,7 +260,7 @@ def fits_tool_result(text: str, limit: int) -> bool:
 
 
 #: Longest ``oldText`` / ``newText`` :func:`mask_diff_lines` redacts whole. The pass runs
-#: on the event loop; a longer side keeps the diff as its own redaction left it.
+#: on the event loop; a longer side is not read, and its own lines stay as they are.
 DIFF_SIDE_REDACT_CAP = 12288
 
 
@@ -273,19 +273,18 @@ def mask_diff_lines(safe_diff: str, block: dict[str, Any], redact: Any) -> str:
     context (an interior line of a PEM block), so each side is redacted whole too and a diff
     line that its redacted side does not hold reads ``[REDACTED]``.
     """
-    old, new = block.get("oldText") or "", block.get("newText") or ""
-    if max(len(old), len(new)) > DIFF_SIDE_REDACT_CAP:
-        return safe_diff
-    safe_old, safe_new = redact(old), redact(new)
-    if (safe_old, safe_new) == (old, new):
+    sides = block.get("oldText") or "", block.get("newText") or ""
+    safe = [redact(s) if len(s) <= DIFF_SIDE_REDACT_CAP else None for s in sides]
+    if all(s is None or s == side for s, side in zip(safe, sides)):
         return safe_diff
     # shortcut: matched by line text, not by span; a line also held outside a span stays.
-    was, now = ({ln.rstrip() for ln in s.splitlines()} for s in (safe_old, safe_new))
-    kept = {"-": was, "+": now, " ": was & now}
+    was, now = (None if s is None else {ln.rstrip() for ln in s.splitlines()} for s in safe)
+    kept = {"-": (was,), "+": (now,), " ": (was, now)}
     lines = safe_diff.splitlines(keepends=True)
     for i, line in enumerate(lines[2:], 2):
         body = "".join(line[1:].splitlines())
-        if line[0] in kept and body.rstrip() not in kept[line[0]]:
+        held = kept.get(line[0], ())
+        if any(side is not None and body.rstrip() not in side for side in held):
             lines[i] = line[0] + "[REDACTED]" + line[1 + len(body) :]
     return "".join(lines)
 

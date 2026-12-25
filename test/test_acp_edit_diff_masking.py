@@ -224,6 +224,31 @@ class TestDiffBlockMasking:
         assert over.tool_input == redact(raw) == raw
         assert over.tool_input_redacted is False and over.tool_input_scan == ""
 
+    @pytest.mark.parametrize("over", ["old", "new"])
+    def test_one_side_over_the_cap_still_masks_what_the_other_side_knows(self, make, update, over):
+        pad = _dispatch.DIFF_SIDE_REDACT_CAP + 1 - len(_key_file(_CHANGED))
+        old = _key_file(_BODY, pad if over == "old" else 0)
+        new = _key_file(_CHANGED, pad if over == "new" else 0)
+        assert (len(old) > _dispatch.DIFF_SIDE_REDACT_CAP) is (over == "old")
+        assert (len(new) > _dispatch.DIFF_SIDE_REDACT_CAP) is (over == "new")
+        site = make()
+
+        event = site.feed(_frame(update, old, new))
+        request = site.permission()
+
+        # the side that fits is read whole: no key line stands on its own lines or on a
+        # shared line; the side over the cap is not read, so its changed line stays
+        own = {"old": "-" + _BODY[15], "new": "+" + _CHANGED[15]}[over]
+        keys = {*_BODY, _CHANGED[15]}
+        for shown in (event.tool_input, request.tool_input):
+            lines = shown.splitlines()[2:]
+            assert own in lines
+            assert not [line for line in lines if line[:1] != own[0] and line[1:] in keys]
+            assert {"old": "+[REDACTED]", "new": "-[REDACTED]"}[over] in lines
+            assert " [REDACTED]" in lines
+        assert event.tool_input_scan == request.tool_input_scan
+        assert event.tool_input_scan == redact(_dispatch.make_unified_diff(old, new, _PATH))
+
 
 @pytest.mark.parametrize("make", [_Client, _Parser])
 def test_a_later_frame_without_a_diff_block_replaces_the_masked_entry(make):
@@ -245,6 +270,7 @@ def test_the_masked_cache_entry_is_the_text_before_the_masks():
 
     assert entry == "before" and entry.shown == "shown" and isinstance(entry, str)
     assert type(str(entry)) is str and str(entry) == "before"
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle -- the bytes are this test's own dumps of its own entry; the round trip is what is under test
     for twin in (copy.copy(entry), copy.deepcopy(entry), pickle.loads(pickle.dumps(entry))):
         assert twin == "before" and twin.shown == "shown"
     assert json.dumps(entry) == json.dumps("before")
