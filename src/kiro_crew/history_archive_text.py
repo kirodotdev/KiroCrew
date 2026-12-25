@@ -46,6 +46,7 @@ from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT, read_metada
 from kiro_crew.jsonl_util import RECORD_CAP, bounded_records
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.platform_compat import (
+    IS_WINDOWS,
     file_lock,
     is_link_or_junction,
     open_lock_file,
@@ -546,7 +547,8 @@ def _judge_segment(path: Path, recorded: int) -> _Verdict | None:
 
     A damaged or emptied segment, or one of fewer rows than the *recorded*, is not.
     ``None`` when a save marked it to outlive retention, or when it, or its header,
-    could not be read: it then stays. The caller holds the chat's lock.
+    could not be read: it then stays. A caller without the chat's lock checks the file's
+    stamp again under it.
     """
     from kiro_crew.history import _session_touched_sensitive
     from kiro_crew.history_archive_tail import segment_rows_newest_first
@@ -1188,8 +1190,8 @@ def remove_expired_segments(
 
     Before a segment goes, the chat's record notes whether it is clear
     (:func:`_note_verdicts`); one that could not be judged or noted stays for the next
-    sweep. Each is judged in a hold of its own, since that reads it whole; one that
-    changed by the last hold stays too, and so does one whose recorded row count did.
+    sweep. Each is judged before the last hold, since that reads it whole; one that
+    changed by then stays too, and so does one whose recorded row count did.
 
     The caller must hold no transcript lock: this takes one per chat in turn,
     and a caller holding another could deadlock against a writer that takes
@@ -1214,10 +1216,15 @@ def remove_expired_segments(
                 judged: dict[Path, tuple[list[int] | None, _Verdict]] = {}
                 recorded = recorded_rows(sessions_dir, stem)
                 for path in paths:
-                    with log._locked(stem):
-                        rows = recorded.get(path.name, 0)
-                        if _still_older([path], cutoff) and (verdict := _judge_segment(path, rows)):
-                            judged[path] = _stamp(path), verdict
+                    # Read with no lock, so a message to this chat does not wait for it;
+                    # the last hold drops a segment that changed. Windows refuses a
+                    # chat's delete while its segment is open, so it reads under the lock.
+                    with log._locked(stem) if IS_WINDOWS else contextlib.nullcontext():
+                        if not _still_older([path], cutoff):
+                            continue
+                        stamp = _stamp(path)
+                        if verdict := _judge_segment(path, recorded.get(path.name, 0)):
+                            judged[path] = stamp, verdict
                 with log._locked(stem):
                     due = [p for p in _still_older(paths, cutoff) if p in judged]
                     due = [p for p in due if judged[p][0] == _stamp(p)]
