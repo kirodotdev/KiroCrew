@@ -326,8 +326,13 @@ async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
         if len(fresh.app_pods) >= MAX_PODS_PER_HOST:
             raise hs._refuse(row, POD_LIMIT_REACHED, f"at most {MAX_PODS_PER_HOST} pods a host")
         fresh.app_pods = [*fresh.app_pods, name]
-        await asyncio.to_thread(store.save, fresh)
+        # Marked before the save: a call that reads the name on the job sees the mark too.
         pending.add((job_id, name))
+        try:
+            await asyncio.to_thread(store.save, fresh)
+        except BaseException:
+            pending.discard((job_id, name))
+            raise
         return True
 
 
@@ -586,6 +591,10 @@ async def pod(
                 "pod_log": hs._redacted(str(answer.get("pod_log") or "")),
                 "job_log": hs._redacted(str(answer.get("job_log") or "")),
             }
+        if (jid, pod_name) in _pending_names(state):
+            # The first up of this name may still start its job: a down now would release
+            # the name before that pod runs, and nothing would track it.
+            raise hs._refuse(row, POD_BUSY, "an up of this pod is still running")
         await close_forward(state, sdk.app_name, jid, pod_name)
         answer = await _verb(lane, "down", pod_name, row=row, wait=DOWN_WAIT_SECS)
         await _release(state, jid, pod_name)
