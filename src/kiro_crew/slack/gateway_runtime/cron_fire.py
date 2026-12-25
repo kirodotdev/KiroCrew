@@ -137,6 +137,35 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
     # Memory only: after a restart the wait stays quiet behind the row it last wrote.
     sign_in_wait_rows: dict[str, Any] = {}
 
+    async def _check_in_stops(job: CronJob) -> bool:
+        # A check-in or stale wake still starts an agent turn, so it passes the
+        # same fire-time governance gate as a message job: a `capabilities.cron`
+        # ceiling tightened after the switch was turned on must stop it.
+        gate_reason, gate_starved = await _await_cron_fire_time_gate(
+            job, tool_name="cron_goal_checkin", tool_kind="cron_message"
+        )
+        if gate_starved:
+            return True
+        if gate_reason:
+            # No record_failure(), as for the message-job deny below.
+            job.last_status = "error"
+            job.last_error = redact(gate_reason)
+            job.fire_time_denied = True
+            try:
+                sel().log_tool_invocation(
+                    session_key=f"cron:{job.id}",
+                    tool_name="cron_goal_checkin",
+                    tool_kind="cron_message",
+                    outcome="denied",
+                )
+            except Exception:
+                logger.debug(
+                    "SEL logging failed in goal check-in fire-time deny path",
+                    exc_info=True,
+                )
+            await self._alert_cron_failure(job, gate_reason, denied=True)
+        return bool(gate_reason)
+
     async def _cron_callback(job: CronJob) -> str | None:
         # A crewmate's Daily Goal Reminder is not an ordinary cron turn: it
         # runs as one hidden turn in the crewmate's own thread, built from
@@ -147,32 +176,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # starts hidden turns in Bots' own threads, so it passes the same gate.
         is_stale_wake = stale_wake.is_stale_wake_job(job)
         if is_stale_wake or goal_reminder.is_reminder_job(job):
-            # It still starts an agent turn, so it passes the same fire-time
-            # governance gate as a message job first: a `capabilities.cron`
-            # ceiling tightened after the switch was turned on must stop it.
-            gate_reason, gate_starved = await _await_cron_fire_time_gate(
-                job, tool_name="cron_goal_checkin", tool_kind="cron_message"
-            )
-            if gate_starved:
-                return None
-            if gate_reason:
-                # No record_failure(), as for the message-job deny below.
-                job.last_status = "error"
-                job.last_error = redact(gate_reason)
-                job.fire_time_denied = True
-                try:
-                    sel().log_tool_invocation(
-                        session_key=f"cron:{job.id}",
-                        tool_name="cron_goal_checkin",
-                        tool_kind="cron_message",
-                        outcome="denied",
-                    )
-                except Exception:
-                    logger.debug(
-                        "SEL logging failed in goal check-in fire-time deny path",
-                        exc_info=True,
-                    )
-                await self._alert_cron_failure(job, gate_reason, denied=True)
+            if await _check_in_stops(job):
                 return None
             if await _awaits_host_sign_in(job, quiet=True):
                 # A tick that woke no one writes no row, and a waiting tick woke
@@ -187,7 +191,9 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 # shared run history, so it writes no row.
                 job.quiet_run = stale_wake.quiet_outcome(outcome)
             else:
-                outcome = await goal_reminder.fire(self.dashboard_state, job)
+                outcome = await goal_reminder.fire(self.dashboard_state, job, stops=_check_in_stops)
+            if not outcome:
+                return None  # the gate stopped a check-in after its wait, and recorded it
             # The run's summary in the job's history: a check-in delivers
             # nothing itself, so without it a skip ("the mate is busy") would
             # read as a success that said nothing, silent job or not.
