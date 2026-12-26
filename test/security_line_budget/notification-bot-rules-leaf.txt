@@ -1,0 +1,2 @@
++3
+The notification_bot_rules.json leaf on the read-gate floor in paths_lists: the owner's learned rules for a Bot's notes, which a Bot must not be able to write.
