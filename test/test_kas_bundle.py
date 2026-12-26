@@ -656,6 +656,32 @@ class TestInstall:
         assert kas_bundle.installed_bundle(root=root, version="0.66.33") is None
 
     @pytest.mark.parametrize("field", ["node_bin", "acp_server"])
+    def test_an_empty_engine_file_reads_as_not_installed(self, source_dir, tmp_path, field):
+        root = tmp_path / "root"
+        installed = _install(source_dir, root)
+        getattr(installed, field).write_bytes(b"")
+        assert kas_bundle.installed_bundle(root=root, version="0.66.33") is None
+
+    @pytest.mark.parametrize("head", [b"this is not a PE file", b"MZ\x90\x00"])
+    def test_a_windows_node_exe_must_start_with_the_program_header(
+        self, source_dir, tmp_path, monkeypatch, head
+    ):
+        """A ``node.exe`` that is not a Windows program cannot start, so it reads as
+        not installed; one that starts with ``MZ`` is read as before."""
+        root = tmp_path / "root"
+        installed = _install(source_dir, root)
+        exe = installed.node_bin.with_name("node.exe")
+        exe.write_bytes(head)
+        exe.chmod(0o755)
+        record_path = installed.root / "install.json"
+        record = json.loads(record_path.read_text())
+        record["node_bin"] = exe.relative_to(installed.root).as_posix()
+        record_path.write_text(json.dumps(record))
+        monkeypatch.setattr(kas_bundle.platform_compat, "IS_WINDOWS", True)
+        found = kas_bundle.installed_bundle(root=root, version="0.66.33")
+        assert (found is not None) == head.startswith(b"MZ")
+
+    @pytest.mark.parametrize("field", ["node_bin", "acp_server"])
     @pytest.mark.parametrize(
         "entry", ["/usr/bin/env", "C:\\evil\\node.exe", "\\rooted\\node", "../outside", "a/../../b"]
     )
