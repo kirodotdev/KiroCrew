@@ -542,6 +542,7 @@ class CardStore:
                 status,
                 rec["title"],
                 failed_step=error.get("step") if error.get("op") == catalog.OP_APPLY else None,
+                result=kept,
             ),
         }
         self._dirty()
@@ -735,7 +736,7 @@ class CardStore:
             "editable": list(catalog.KINDS[kind].editable),
             "params": copy.deepcopy(params),
             "created_at": now,
-            "expires_at": now + CARD_TTL_SECONDS,
+            "expires_at": now + catalog.card_ttl_seconds(kind, CARD_TTL_SECONDS),
             "error": None,
             "result": None,
             "progress": None,
@@ -964,8 +965,19 @@ class CardStore:
             return plan, len(rec["undo_evidence"])
         raise CardError(400, "invalid_op", "X-Card-Op must be apply or undo")
 
-    def begin_step(self, rec: dict[str, Any], *, revision: object, op: str, index: object) -> dict:
+    def begin_step(
+        self,
+        rec: dict[str, Any],
+        *,
+        revision: object,
+        op: str,
+        index: object,
+        principal_id: str = "",
+    ) -> dict[str, Any]:
         """Admit one plan step. Returns ``{"step", "replay"}``; raises :class:`CardError`.
+
+        *principal_id* is the person asking. The one who starts an apply is kept as
+        ``applied_by``, which decides whether a teammate may undo the card.
 
         ``replay`` is True when the operation already finished: the hook answers
         with the recorded result instead of running the route again.
@@ -992,6 +1004,7 @@ class CardStore:
             rec["status"] = STATUS_APPLYING
             rec["error"] = None
             rec["evidence"] = []
+            rec["applied_by"] = principal_id
         rec["progress"] = {"op": op, "done": expected, "total": len(plan)}
         if repeat_ok:
             # Another poll of the same approval step: the checkpoint stays on
@@ -1084,7 +1097,11 @@ class CardStore:
             rec["finished_at"] = self._clock()
             rec["result"] = {
                 "summary": catalog.result_summary(
-                    rec["kind"], rec["params"], STATUS_FAILED, rec["title"]
+                    rec["kind"],
+                    rec["params"],
+                    STATUS_FAILED,
+                    rec["title"],
+                    result=rec.get("result") or {},
                 )
             }
             self._dirty()

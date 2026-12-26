@@ -1,4 +1,4 @@
-"""A Shared Crew teammate acts as the Crew owner everywhere except the Terminal.
+"""Who a Shared Crew teammate is, and whether an owner gate admits them.
 
 A teammate is a person a sharing path admitted by its own check:
 
@@ -9,46 +9,23 @@ A teammate is a person a sharing path admitted by its own check:
   listener's ``whois`` or the allowlisted ``tailscale serve`` path
   (``collaborators.is_collaborator_actor``).
 
-Every admitted person has the owner's rights while roles are off (the recorded
-decision that a Shared Crew gives each person one role), so a
-teammate passes every owner gate (``source_providers.is_owner_dashboard_request``):
-Bots and their Dashboards, approval modes including Trust and YOLO, apps, updates,
-settings and the rest of the owner's dashboard. Three things stay the machine
-owner's (:func:`is_owner_only_for_teammates`):
+While roles are off, every admitted person has the owner's rights, so a teammate passes
+every owner gate (``source_providers.is_owner_dashboard_request``) except on what
+:func:`is_owner_only_for_teammates` keeps for the owner:
 
-* the integrated Terminal and the external-terminal launcher
-  (:data:`TERMINAL_PATH_PREFIXES`), the managed-environment lane's routes
-  (:data:`MANAGED_ENV_PATH_PREFIXES`), the live-target cutover
-  (:data:`GATEWAY_CUTOVER_PATHS`), which chooses the code the gateway runs next,
-  the Computer Use live stream's routes (:data:`COMPUTER_USE_LIVE_PATH_PREFIXES`),
-  which show the host's desktop while no role can scope it, the desktop agent
-  panel's routes (:data:`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`), which start and
-  stop work on the host's desktop, and the owner's own Kiro memories
-  (:data:`KIRO_MEMORY_PATH_PREFIXES`);
+* the rows of :data:`kiro_crew.shared_crew.teammate_rules.OWNER_RULES`: a security
+  setting, or a change that destroys something of the owner's for good. What a
+  teammate may still remove is :func:`teammate_owns_target`;
 * every route the relay refuses a remote caller by its path alone
   (``kiro_relay.limits.remote_route_limit``): remote instances, whose routes mint a
   peer's owner token; Crew's local tokens and secrets, the vault, an app secret, a
-  webhook bearer; shutdown; and a path not in canonical form. Each is a credential
-  that would outlive the teammate's access, or the gateway process. Plus a channel
-  connection's writes (:data:`CHANNEL_CONNECTION_WRITES`), which hold the channel's
-  token, and a cron job's secret grants (:data:`CRON_SECRET_GRANTS`);
-* managing who may reach the Crew: invites, the access card and the preview switch,
-  which ``routes_invites._owner_refusal`` holds to the local operator or this
-  machine's own tailnet user; the mobile setup (``tailnet_mobile``); turning Remote
-  Control off (``PUT /api/remote-control``, :data:`REMOTE_ACCESS_WRITES`), which
-  only the host machine can turn back on; and the config keys that open a listener,
-  open tunnels from this machine or name who is let in
-  (:func:`is_admission_config_key`), which the config PATCH refuses a teammate.
-
-The Kiro sign-in, sign-out and profile change stay the machine owner's as well,
-refused in their own handlers (``kas_login._require_machine_owner`` for the
-sign-in and sign-out, ``kas_login._refuse_profile_change`` for the profile), since
-the account decides the credit pool every session on the Crew uses.
+  webhook bearer; shutdown; and a path not in canonical form.
 
 A teammate is not the owner for redaction either: what they read stays redacted
 while the owner's switch is off (the recorded credential-redaction decision: the
-owner's OFF covers only what the owner alone sees), so the redaction audience asks ``is_host_owner_dashboard_request`` and a
-teammate's owner socket carries :data:`TEAMMATE_WS_FLAG`.
+owner's OFF covers only what the owner alone sees), so the redaction audience asks
+``is_host_owner_dashboard_request`` and a teammate's owner socket carries
+:data:`TEAMMATE_WS_FLAG`.
 
 A teammate keeps their own identity: ``request["user"]`` stays their subject
 (``ssm:<invite>``, ``relay:<id>``, ``tailnet:uid:<id>``) and the published actor
@@ -62,19 +39,20 @@ plane, and is admitted as its other routes admit it.
 
 from __future__ import annotations
 
-import re
+import asyncio
+import logging
 from typing import Any
+from urllib.parse import parse_qsl
+
+from kiro_crew.shared_crew.teammate_rules import (
+    OwnerRule,
+    owner_rule_for,
+    owner_rule_for_config_key,
+)
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CHANNEL_CONNECTION_WRITES",
-    "COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES",
-    "COMPUTER_USE_LIVE_PATH_PREFIXES",
-    "CRON_SECRET_GRANTS",
-    "GATEWAY_CUTOVER_PATHS",
-    "HOSTS_ATTACHED_PATH_PREFIXES",
-    "KIRO_MEMORY_PATH_PREFIXES",
-    "MANAGED_ENV_PATH_PREFIXES",
-    "REMOTE_ACCESS_WRITES",
     "TEAMMATE_WS_FLAG",
     "TERMINAL_PATH_PREFIXES",
     "is_admission_config_key",
@@ -82,119 +60,49 @@ __all__ = [
     "is_shared_crew_teammate",
     "is_ssm_guest_request",
     "is_terminal_request",
+    "may_ask_bot_undo",
+    "owner_rule_of",
+    "principal_id_of",
+    "teammate_owns_target",
     "teammate_passes_owner_gate",
 ]
 
 #: Every route that opens, drives, lists or launches a host shell.
 TERMINAL_PATH_PREFIXES = ("/api/terminal", "/api/ws/terminal")
 
-#: The managed-environment lane's routes: a session is a root shell on the owner's
-#: environment, and stop or delete act on the owner's account.
-MANAGED_ENV_PATH_PREFIXES = ("/api/managed-environments",)
-
-#: The live-target cutover (``dashboard/handlers/gateway_cutover.py``): it repoints
-#: the gateway at another checkout and restarts it there, so it chooses the code the
-#: gateway runs for every person on it.
-GATEWAY_CUTOVER_PATHS = ("/api/gateway/live-target/cutover",)
-
-#: The routes that attach a machine the owner already has for an app, list and detach it
-#: (``dashboard/handlers_hosts_attach.py``): attaching lets code run on any machine the
-#: owner's ssh reaches, so a teammate does not get them as the owner does.
-HOSTS_ATTACHED_PATH_PREFIXES = ("/api/hosts/attached",)
-
-#: The Computer Use live stream's routes (``dashboard/handlers/computer_use_live.py``):
-#: they start a stream of the window the agent drives on the host's desktop, which no
-#: role can scope yet. A teammate keeps the relay frames every owner socket gets.
-COMPUTER_USE_LIVE_PATH_PREFIXES = ("/api/computer-use/live",)
-
-#: The desktop agent panel's routes (``dashboard/handlers/computer_use_desktop_agent.py``):
-#: they read the host's frontmost app and start, pause and stop work on the host's
-#: desktop, which only the person at the machine can watch.
-COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES = ("/api/computer-use/desktop-agent",)
-
-#: The Kiro Memory read routes (``dashboard/handlers/memory_kiro.py``): the
-#: machine owner's own Kiro account memories, which no teammate reads. The handler
-#: refuses a teammate as well; this keeps the boundary in the one table.
-KIRO_MEMORY_PATH_PREFIXES = ("/api/memory/kiro",)
-
-
-#: Writes that create, change, link or remove a channel connection. Each holds the
-#: channel's token and its allow-list of who may talk to the Crew; reading one, and
-#: sending through a connected channel, stay open.
-CHANNEL_CONNECTION_WRITES = (
-    re.compile(
-        r"\A/api/(?:slack|telegram|discord|feishu|imessage|teams|webex|wecom|weixin|whatsapp)"
-        r"/config/?\Z"
-    ),
-    re.compile(r"\A/api/channels/(?:weixin|whatsapp)/"),
-    re.compile(r"\A/api/messaging/teams/?\Z"),
-)
-
-#: A cron job's vault-secret grants: granting one hands the secret's value to a job
-#: the teammate can read the output of.
-CRON_SECRET_GRANTS = re.compile(r"\A/api/crons/[^/]+/secrets/?\Z")
-
-#: Writes that turn the Crew's remote access off: turning it back on takes the host
-#: machine, so a teammate could shut every person out and not undo it.
-REMOTE_ACCESS_WRITES = re.compile(r"\A/api/remote-control/?\Z")
-
 #: Set on an owner socket a teammate opened, so the WebSocket redaction treats it as
 #: a non-owner reader while every owner frame still reaches it.
 TEAMMATE_WS_FLAG = "_shared_crew_teammate"
 
-#: Config subtrees that open a listener, open tunnels from this machine to other
-#: machines, or name who may reach the Crew.
-_ADMISSION_CONFIG_ROOTS = (
-    "dashboard.shared_crew",
-    "dashboard.tailscale",
-    "dashboard.entry_port",
-    "instances",
-    "tunnel",
-)
-
 
 def is_admission_config_key(path: str) -> bool:
-    """Whether config key *path* opens a listener or a tunnel, or is an allow-list.
+    """Whether config key *path* opens a listener or a tunnel, or is an allow-list."""
+    rule = owner_rule_for_config_key(path)
+    return rule is not None and rule.action == "config.access"
 
-    The Shared Crew, Tailscale, remote-instance (``instances``) and tunnel subtrees,
-    the entry listener (``dashboard.entry_port``), and any allow-list or DM policy by
-    its name (a segment starting ``allow``, or ``dm_policy``), so a channel added later
-    is covered without a table.
-    """
-    if not isinstance(path, str) or not path:
-        return False
-    if any(path == root or path.startswith(root + ".") for root in _ADMISSION_CONFIG_ROOTS):
-        return True
-    return any(seg.startswith("allow") or seg == "dm_policy" for seg in path.split("."))
+
+def owner_rule_of(request: Any) -> OwnerRule | None:
+    """The owner rule *request* falls under, by its path and its matched route."""
+    method = str(getattr(request, "method", "GET") or "GET")
+    path = str(getattr(request, "path", "") or "")
+    route = getattr(getattr(request, "match_info", None), "route", None)
+    canonical = getattr(getattr(route, "resource", None), "canonical", "")
+    return owner_rule_for(
+        method,
+        path,
+        canonical if isinstance(canonical, str) else "",
+        query=getattr(request, "query", None),
+    )
 
 
 def is_owner_only_for_teammates(request: Any) -> bool:
     """Whether *request* addresses a route a teammate does not get as the owner does."""
     from kiro_crew.dashboard.kiro_relay.limits import remote_route_limit
 
-    path = str(getattr(request, "path", "") or "")
-    if is_terminal_request(request) or remote_route_limit(path) is not None:
+    if remote_route_limit(str(getattr(request, "path", "") or "")) is not None:
         return True
-    if any(
-        path == p or path.startswith(p + "/")
-        for p in (
-            *MANAGED_ENV_PATH_PREFIXES,
-            *GATEWAY_CUTOVER_PATHS,
-            *HOSTS_ATTACHED_PATH_PREFIXES,
-            *COMPUTER_USE_LIVE_PATH_PREFIXES,
-            *COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
-            *KIRO_MEMORY_PATH_PREFIXES,
-        )
-    ):
-        return True
-    if CRON_SECRET_GRANTS.match(path):
-        return True
-    method = str(getattr(request, "method", "GET") or "GET").upper()
-    if method in ("GET", "HEAD"):
-        return False
-    return bool(REMOTE_ACCESS_WRITES.match(path)) or any(
-        rule.match(path) for rule in CHANNEL_CONNECTION_WRITES
-    )
+    rule = owner_rule_of(request)
+    return rule is not None and not rule.held_in
 
 
 def is_terminal_request(request: Any) -> bool:
@@ -289,3 +197,117 @@ def is_shared_crew_teammate(request: Any) -> bool:
 def teammate_passes_owner_gate(request: Any) -> bool:
     """Whether the owner gate admits *request* as a teammate: any route but the owner-only ones."""
     return not is_owner_only_for_teammates(request) and is_shared_crew_teammate(request)
+
+
+def may_ask_bot_undo(request: Any) -> bool:
+    """Whether *request* is a teammate's delete of a Bot, which a card's Undo may be.
+
+    The card step checks the card, and that this teammate applied it, before it names
+    the Bot the card made; :func:`teammate_owns_target` then asks for that name, so a
+    delete that is no such Undo is still refused.
+    """
+    rule = owner_rule_of(request)
+    return rule is not None and rule.action == "bot.delete" and is_shared_crew_teammate(request)
+
+
+def teammate_may_run_plan(plan: Any, op: str, *, own_card: bool) -> bool:
+    """Whether a teammate may take every step of a change card's *plan*.
+
+    The steps are read against the owner-only table. One owner-only step is theirs: the
+    Undo of a card they applied deletes the Bot that card made.
+    """
+    for step in plan if isinstance(plan, list) else ():
+        path, _, query = str(step.get("path") or "").partition("?")
+        rule = owner_rule_for(str(step.get("method") or ""), path, query=dict(parse_qsl(query)))
+        if rule is not None and not (own_card and op == "undo" and rule.action == "bot.delete"):
+            return False
+    return True
+
+
+def principal_id_of(request: Any) -> str:
+    """The id of the person *request* was published as, or ``""``."""
+    from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, ActorContext
+
+    getter = getattr(request, "get", None)
+    actor = getter(ACTOR_REQUEST_KEY) if callable(getter) else None
+    if not isinstance(actor, ActorContext) or actor.principal.is_unknown:
+        return ""
+    return str(actor.principal.id or "")
+
+
+#: Request attribute: this delete may only take back a source that was never scanned.
+REQ_UNSCANNED_SOURCE_ONLY = "teammate_unscanned_source_only"
+
+
+def source_awaits_first_scan(store: Any, source_id: str) -> bool:
+    """Whether knowledge source *source_id* was added and never confirmed, and holds nothing.
+
+    The delete asks again under its own write lock (:data:`REQ_UNSCANNED_SOURCE_ONLY`),
+    so a source confirmed after the gate asked is kept.
+    """
+    row = store.db.execute(
+        "SELECT 1 FROM sources s WHERE s.id = ? AND s.sync_status = 'pending_confirmation' "
+        "AND NOT EXISTS (SELECT 1 FROM items i WHERE i.source_id = s.id) "
+        "AND NOT EXISTS (SELECT 1 FROM source_locations l WHERE l.source_id = s.id)",
+        (source_id,),
+    ).fetchone()
+    return row is not None
+
+
+async def teammate_owns_target(request: Any) -> bool:
+    """Whether *request* is a teammate changing for good only what is their own.
+
+    Three cases pass: a session whose recorded creator is this teammate; the Undo of a
+    card this teammate applied that made a Bot, which removes only that Bot (the card
+    step checks who applied it, the delete checks the Bot's id); and a knowledge source
+    still waiting for its first confirmation, which is how the add dialog's Cancel takes
+    it back and which holds nothing yet. Anything unknown, a session with no recorded
+    creator included, is the owner's.
+    """
+    from kiro_crew.dashboard.kiro_relay.limits import remote_route_limit
+
+    rule = owner_rule_of(request)
+    if (
+        rule is None
+        or not is_shared_crew_teammate(request)
+        or remote_route_limit(str(getattr(request, "path", "") or "")) is not None
+    ):
+        return False
+    if rule.action == "bot.delete":
+        from kiro_crew.dashboard.handlers.undo_identity_guard import (
+            REQ_CARD_UNDO_CREWMATE_EXPECT,
+        )
+
+        return bool(request.get(REQ_CARD_UNDO_CREWMATE_EXPECT))
+    if rule.action == "library.delete":
+        if not str(request.path).startswith("/api/knowledge/sources/"):
+            return False
+        knowledge = getattr(request.app.get("state"), "knowledge_store", None)
+        source_id = str(request.match_info.get("id") or "")
+        if knowledge is None or not source_id:
+            return False
+        try:
+            unscanned = await asyncio.to_thread(source_awaits_first_scan, knowledge, source_id)
+        except Exception:
+            logger.debug("no state read for source %s", source_id, exc_info=True)
+            return False
+        if unscanned:
+            request[REQ_UNSCANNED_SOURCE_ONLY] = True
+        return unscanned
+    if not rule.except_own_session:
+        return False
+    log = getattr(request.app.get("state"), "conversation_log", None)
+    key = str(request.match_info.get("key") or "")
+    if log is None or not key:
+        return False
+    from kiro_crew.shared_crew.contracts import SessionAttribution
+
+    try:
+        meta, readable = await asyncio.to_thread(log.get_metadata_status, key)
+        if not readable:
+            return False
+        creator = SessionAttribution.from_metadata(meta).creator
+    except Exception:
+        logger.debug("no creator read for session %s", key, exc_info=True)
+        return False
+    return not creator.is_unknown and creator.id == principal_id_of(request)

@@ -62,6 +62,7 @@ import { FACE_CHANGE } from './desktopAgentMotion'
 // Set on a face while it waits out of view; a card's arm waits on it too.
 import { AWAY_ATTR } from '../../components/pressArm'
 import { ACTS, actOf } from './desktopAgentActs'
+import { useFirstClick } from './DesktopAgentHide'
 
 
 /** A fade the surface started. One it takes back is cancelled, never stopped:
@@ -221,6 +222,18 @@ interface Cover {
   fade: Fade | null
 }
 
+/** The control of *root* at a place: the smallest of those with a name there, as
+ *  the opened run's orb is its whole head row under the row's controls, else the
+ *  first of those without one. By their boxes: a copy takes no pointer. */
+function controlAt(root: HTMLElement, x: number, y: number): { el: Element; box: DOMRect } | undefined {
+  const under = (controls: NodeListOf<Element>) => [...controls]
+    .map(el => ({ el, box: el.getBoundingClientRect() }))
+    .filter(({ box }) => within(x, y, box))
+    .sort((a, b) => a.box.width * a.box.height - b.box.width * b.box.height)[0]
+  return under(root.querySelectorAll(ACTS)) ?? under(root.querySelectorAll('button, input, a'))
+}
+const within = (x: number, y: number, r: DOMRect) => x >= r.left && x < r.right && y >= r.top && y < r.bottom
+
 export interface DesktopAgentSurfaceProps {
   face: IslandView
   fit: IslandFit
@@ -365,13 +378,7 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
     coverHeld.current?.abort()
     const copy = covers.current.at(-1)
     if (!copy || e.button !== 0) return
-    const within = ({ clientX: x, clientY: y }: { clientX: number; clientY: number }, r: DOMRect) => x >= r.left && x < r.right && y >= r.top && y < r.bottom
-    const under = (controls: NodeListOf<Element>) => [...controls]
-      .map(el => ({ el, box: el.getBoundingClientRect() }))
-      .filter(({ box }) => within(e, box))
-      // The opened run's orb is its whole head row, under the row's controls.
-      .sort((a, b) => a.box.width * a.box.height - b.box.width * b.box.height)[0]
-    const on = under(copy.node.querySelectorAll(ACTS)) ?? under(copy.node.querySelectorAll('button, input, a'))
+    const on = controlAt(copy.node, e.clientX, e.clientY)
     const act = on ? actOf(on.el) : 'open'
     const box = on?.box ?? copy.node.getBoundingClientRect()
     const held = new AbortController()
@@ -379,13 +386,22 @@ export default function DesktopAgentSurface({ face, fit, still, ghost, coverPres
     const end = (up: PointerEvent) => {
       if (up.pointerId !== e.pointerId) return
       held.abort()
-      if (up.type !== 'pointerup' || !within(up, box)) return
+      if (up.type !== 'pointerup' || !within(up.clientX, up.clientY, box)) return
       const opens = act === 'open' ? coverPress?.[copy.face] : undefined
       if (opens) opens()
       else if (on) [...content.current?.querySelectorAll<HTMLElement>(ACTS) ?? []].find(el => actOf(el) === act)?.click()
     }
     for (const type of ['pointerup', 'pointercancel'] as const) document.addEventListener(type, end, { capture: true, signal: held.signal })
   }
+
+  // The click that activates the window lands on what the person sees: the copy
+  // while it covers a face that waits, else the face.
+  const actAt = useCallback((x: number, y: number) => {
+    const copy = content.current?.hasAttribute(AWAY_ATTR) ? covers.current.at(-1) : undefined
+    const el = copy ? controlAt(copy.node, x, y)?.el : document.elementFromPoint(x, y)?.closest(ACTS)
+    return el ? actOf(el) : null
+  }, [])
+  useFirstClick(actAt)
 
   // The keyboard's half of `pressCopy`: a face nobody sees yet is reached by
   // neither Tab, wherever the keys are, nor a key's click (its `detail` is 0; a

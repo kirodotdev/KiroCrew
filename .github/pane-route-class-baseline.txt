@@ -216,6 +216,7 @@ GET /api/memory/provider/items/{id}/revisions
 GET /api/memory/provider/migrations
 GET /api/memory/provider/migrations/{id}
 GET /api/outbox
+GET /api/owner-actions/grants
 GET /api/projects
 GET /api/projects/{id}
 GET /api/ready
@@ -461,6 +462,8 @@ POST /api/deploy/destroy
 POST /api/deploy/profiles
 POST /api/deploy/recall
 POST /api/deploy/verify
+POST /api/desktop-agent-screen/clear
+POST /api/desktop-agent-screen/draw
 POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover
 POST /api/gateway/live-target/removal-lease
@@ -533,6 +536,10 @@ POST /api/notifications/agent
 POST /api/notifications/agent/dismiss
 POST /api/notifications/push
 POST /api/outbox/notify
+POST /api/owner-actions/agent/request
+POST /api/owner-actions/grants
+POST /api/owner-actions/grants/revoke
+POST /api/owner-actions/perform
 POST /api/pinned-memory
 POST /api/pods/host-sign-in/refused
 POST /api/pods/host-sign-in/token

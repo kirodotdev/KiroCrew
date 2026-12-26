@@ -6,6 +6,7 @@ its own. Plain module, never collected.
 
 from __future__ import annotations
 
+import itertools
 import sys
 from collections import OrderedDict
 from typing import Any
@@ -207,8 +208,8 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     are reset the same way: ``dashboard.background_tasks._UNINSTALL`` (what their install
     undoes) and ``agent_sdk.background_tasks.STORE`` (the gateway's one record, which the
     KAS and Claude adapters write), so no test inherits another's tasks or listeners, and
-    so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn)
-    and its drop counts.
+    so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn),
+    its drop counts and the order it holds them in.
     Each module is only reset when it is loaded, so the floor imports nothing.
     """
     for name, attr in (
@@ -237,6 +238,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     if held is not None:
         _floor_monkeypatch.setattr(held, "_HELD", OrderedDict())
         _floor_monkeypatch.setattr(held, "_DROPPED", dict.fromkeys(held._DROPPED, 0))
+        _floor_monkeypatch.setattr(held, "_ORDER", itertools.count())
     dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
     if dash is not None:
         _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])
@@ -293,17 +295,27 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     # The store readers bound at first use, so a test's patched ``card_store_for``
     # is not the reader every later test on the worker gets.
     _DASH + "full_chat_waits": {"_READERS": None},
+    # Singletons built at first use on ``config_dir()``, or a skills loader rooted in the
+    # data home, so they keep the data home of the test that built them, and every later
+    # test on the worker reads and writes there.
+    "kiro_crew.artifacts": {"_default_store": None, "_default_folder_store": None},
+    "kiro_crew.slack.events_home_tab": {"_skills_loader": None},
+    # Loads one data home's code-channel bindings once and answers them from memory.
+    "kiro_crew.slack.code_channels.store": {"_STORE": None},
+    # Keyed on the marker files' names, mtimes and sizes, not on the data home they sit in.
+    "kiro_crew.crewmate_prune_migration": {"_removed_cache": None},
 }
 
 
 @per_test_guard
 def _forget_dashboard_plain_caches():
-    """Start and end each test with these dashboard memos empty.
+    """Start and end each test with these memos empty and these lazy singletons unbuilt.
 
-    Each one is keyed by a url, path, session or data home, or is a single reading of the
-    machine or a data folder, and tests reuse those keys under a fresh home, so a value one
-    test filled would be answered to the next test on the same xdist worker: a usage total,
-    a link preview, a system metric. Left out on purpose: threads, tasks, futures, locks and
+    Each one is keyed by a url, path, session or data home, is a single reading of the
+    machine or a data folder, or is a store or loader built on one test's data home, and
+    tests reuse those keys under a fresh home, so a value one test filled would be answered
+    to the next test on the same xdist worker: a usage total, a link preview, a system
+    metric, an artifact store. Left out on purpose: threads, tasks, futures, locks and
     pools, the caches that hold a token, a grant, a sign-in or a redaction, and the ones
     another reset in this file already owns. Cleared without each module's lock, since a
     test may hold a replacement lock that refuses entry when this guard tears down. Read
@@ -319,6 +331,28 @@ def _forget_dashboard_plain_caches():
             module = sys.modules.get(name)
             for attr, empty in empties.items() if module is not None else ():
                 setattr(module, attr, empty() if callable(empty) else empty)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _forget_inventory_gauges():
+    """Start and end each test with ``inventory_gauges`` read afresh.
+
+    Its ``_cache`` of counts, ``_probe_failures``, warned probes and the
+    ``_skills_loader`` / ``_lesson_store`` it builds on first use all come from one
+    test's data home. ``reset_for_testing`` drops them under the module's ``_lock``,
+    which its metric-reader threads also take.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.metrics.inventory_gauges")
+        if module is not None:
+            module.reset_for_testing()
 
     clear()
     try:

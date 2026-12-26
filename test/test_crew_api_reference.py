@@ -131,6 +131,15 @@ def test_an_available_operation_says_which_callers_it_serves() -> None:
         "| Status | Available now: owner and apps |" in generator.render(docs)["public-widgets.md"]
     )
 
+    for callers, status in (
+        (["owner", "teammate"], "owner and teammates"),
+        (["owner", "app", "teammate"], "owner, apps and teammates"),
+    ):
+        read["x-crew-available-to"] = callers
+        page = generator.render(docs)["public-widgets.md"]
+        assert f"| Status | Available now: {status} |" in page
+        assert "A teammate the owner let into this Kiro Crew" in page
+
     read["x-crew-available-to"] = "anyone"
     with pytest.raises(ValueError, match="x-crew-available-to"):
         generator.render(docs)

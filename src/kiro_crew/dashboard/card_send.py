@@ -108,10 +108,12 @@ class card_turn:
 
 
 #: The routes through which a running turn hands work to something that is NOT that turn:
-#: another session (create, fork, send, broadcast, continue, retry, revive), a workflow
-#: run, a task run, a cron job, a nudge loop, a monitor or a resource subscription. Each
-#: starts a turn or an agent that reads the thread's trust, or one that nobody marked as
-#: a card's. Sub-agents are refused by the spawn gate itself
+#: another session (create, fork, send, broadcast, continue, retry, revive, run-queued),
+#: a workflow run, a task run, a cron job, a nudge loop, a monitor or a resource
+#: subscription. Each starts a turn or an agent that reads the thread's trust, or one that
+#: nobody marked as a card's. Three start none: set-note puts its text into the session's
+#: next turn, and adopt and handoff change which session manages another, and so who may
+#: start its turns later. Sub-agents are refused by the spawn gate itself
 #: (``subagent_manager/admission/gate.py``).
 #:
 #: Each shape is the path's segments after ``/api/``; ``None`` stands for any one
@@ -120,7 +122,19 @@ _DELEGATION_ROUTES: frozenset[tuple[str | None, ...]] = frozenset(
     {
         *(
             ("session-control", verb)
-            for verb in ("create", "fork", "send", "broadcast", "continue", "retry", "revive")
+            for verb in (
+                "create",
+                "fork",
+                "send",
+                "broadcast",
+                "continue",
+                "retry",
+                "revive",
+                "run-queued",
+                "set-note",
+                "adopt",
+                "handoff",
+            )
         ),
         ("workflows", "run"),
         ("workflows", "run_intent"),
@@ -216,14 +230,33 @@ async def card_turn_delegation_middleware(request: web.Request, handler: Any) ->
         and is_delegation_route(request.method, request.path)
         and card_turn_seen(request, request.headers.get("X-Session-Key", "").strip())
     ):
-        refusal = _refuse(
-            403,
-            "card_turn_delegation_refused",
-            "a turn started by a Dashboard card cannot hand work to another session or job",
-        )
-        _audit(request, None, refusal)
-        return refusal
+        return _delegation_refusal(request)
     return await handler(request)
+
+
+def _delegation_refusal(request: web.Request) -> web.Response:
+    """The 403 for work a card's turn may not hand on, and its SEL record."""
+    refusal = _refuse(
+        403,
+        "card_turn_delegation_refused",
+        "a turn started by a Dashboard card cannot hand work to another session or job",
+    )
+    _audit(request, None, refusal)
+    return refusal
+
+
+def card_turn_queue_refusal(
+    request: web.Request, session_key: str, action: str
+) -> web.Response | None:
+    """The 403 for session-control queue *action* called from a card turn, or ``None``.
+
+    Listing and moving share ``POST /api/session-control/queue``, so its handler asks
+    here with the action the body names. Listing passes. Moving a message decides what
+    another session runs next, so it is refused, and so is any action added later.
+    """
+    if action == "list" or not card_turn_seen(request, session_key):
+        return None
+    return _delegation_refusal(request)
 
 
 def card_turn_cron_tool_refusal(
@@ -237,13 +270,7 @@ def card_turn_cron_tool_refusal(
     """
     if tool_name in _CARD_TURN_CRON_TOOLS or not card_turn_seen(request, session_key):
         return None
-    refusal = _refuse(
-        403,
-        "card_turn_delegation_refused",
-        "a turn started by a Dashboard card cannot hand work to another session or job",
-    )
-    _audit(request, None, refusal)
-    return refusal
+    return _delegation_refusal(request)
 
 
 def older_request_is_card(conv_log: ConversationLog, key: str, before: int) -> bool | None:

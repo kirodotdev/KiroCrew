@@ -502,6 +502,17 @@ the same and the difference is the whole security story:
   not widen the network bind or change authentication — every request still
   needs a dashboard session.
 
+  Under the Shared Crew preview with `dashboard.shared_crew.tailnet_direct` on and the
+  identity trust below, opening `https://<your-tailnet-name>/` from **another** device
+  signed in to your own Tailscale user needs no token: the daemon names you, you are the
+  owner, and nothing is stored, so it keeps working across gateway restarts and token
+  rotation. The machine running the gateway still needs a sign-in link, and so does
+  any request the kernel cannot prove came through the daemon. A teammate's device and
+  a tagged node need a link too, and must also pass the identity and allowlist checks.
+  Anyone who holds a device signed in to your Tailscale user is you, so lock the devices
+  you own. This works on macOS only for now: on Linux the kernel proof names only the
+  socket owner's user, so serve keeps asking for a token there.
+
   Optionally, opt in to **identity-pinned sessions** so the session pin binds to
   your device's daemon-verified tailnet identity instead of the tunnel's shared
   loopback address (and the audit trail names your login instead of
@@ -1135,6 +1146,16 @@ one person or Unattributed, and remembers your choice for this Crew. A session a
 schedule or a webhook started reads `Scheduled: <job name>` or `Webhook: <name>`,
 never a person. Until anyone else connects and no sharing path is set up, the
 Crew is personal: the list shows no creator names and no filter.
+
+A teammate can do what you can on the Crew, with two exceptions that stay yours:
+
+- **Security settings:** inviting people, connecting channels, deny rules and the
+  other Settings > Security controls, credentials, the whole-Crew export and import,
+  the Terminal, and signing the Crew in to Kiro.
+- **Deleting your things for good:** sessions you or anyone else started, Bots,
+  artifacts, skills, prompts, steering files, knowledge, remote crews, and emptying
+  the session trash. A teammate can delete a
+  session they started.
 
 Only one person types in a session at a time. When a teammate starts typing,
 your message box turns read-only and its buttons give way to "<name> is

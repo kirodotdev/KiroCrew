@@ -934,6 +934,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A deferred approval: the call's title in its tool row, its SEL row and the prompt
         # about its answer, as permission_prompt.py redacts it.
         "dashboard/chat_turn/approval_defer.py",
+        # The same prompt's call name, for the chat and for a sub-agent's run.
+        "dashboard/deferred_approvals.py",
+        "late_approvals.py",
         "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/eager_spawn.py",
@@ -1621,6 +1624,13 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # or an app gives a webhook connection. The store emits nothing; the owner's
         # Settings page and the Crew API read the masked text from it.
         "webhooks.py",
+        # A watch's error text, redacted before it is kept in the watch's state and put
+        # in the bell. `mcp_source` builds the error; `service` stores it. The Watches
+        # routes serve it and are the registered sink. `engine` redacts what a message
+        # will show before it cuts it; the delivery redacts the whole message again.
+        "event_watch/engine.py",
+        "event_watch/mcp_source.py",
+        "event_watch/service.py",
     }
 )
 

@@ -3642,6 +3642,74 @@ made first can land inside a token, and the fragment left behind fails the
 length-floored credential patterns and would be echoed. With no `reason` in the
 body -- an older gateway -- the refusal is byte-identical to what it was.
 
+## `kirocrew-watch`: pull requests and workflow runs as MCP events
+
+`src/kirocrew_watch/` is an MCP server (`python -m kirocrew_watch`, stdio) that
+offers the structured monitors' provider reads
+([monitor-architecture](../system-specs/modules/monitor-architecture.md), layer 2) as SEP-3415 events, for the Event service of
+[#59689](https://github.com/kirodotdev/KiroCrew/issues/59689) and any other MCP
+events client. Nothing in Kiro Crew starts it yet, and the structured monitors do not
+use it. Issue: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842).
+
+It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
+`events/list` and `events/poll` (poll delivery only). It has no tools.
+
+| Event | Arguments | One occurrence when |
+|---|---|---|
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's fingerprint changes; an extra is merged or closed (once each, also when it had already ended at the start) |
+| `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed (also when it had already ended at the start) |
+| `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
+
+What holds:
+
+- **The reads are today's providers.** `kirocrew_watch.providers.ProviderProbe` builds
+  the four pull-request providers and `GitHubWorkflowRunProvider`, and reads at most
+  `MAX_MONITOR_PROVIDER_CONCURRENCY` at a time on its own thread pool of that size
+  (a cancelled poll keeps its worker until the read ends), as the controller
+  bounds them. Targets are parsed by `monitoring.targets` (GitLab hosts from
+  `dashboard.gitlab_hosts`, read per poll off the event loop). `also_wake_on` is
+  counted as sent, before repeats are dropped. A kind an edition contributes is
+  registered in the gateway, never in this process, so it answers `Unsupported`.
+- **Owner credentials follow the agent-armed monitor's rule**
+  (`controller._channel_owner_credentials`): GitHub and GitLab run the user's `gh`
+  or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
+  the saved credentials. A workflow run follows the GitHub pull request's rule. The
+  dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
+- **The cursor is the last value seen**, and the server stores nothing. It holds the
+  subscription's key (name, kind, target, extras; not the interval), the count of
+  facts changes sent, the pull request's last facts fingerprint and each extra's
+  last state. The facts fingerprint hashes the provider's fingerprint with every
+  public fact, because the provider's alone names only the blockers while a check
+  fails. `eventId` is a hash of the key, the subject and the new value, plus that
+  count for a facts change (a fingerprint can come back; an end cannot), so a poll
+  with an older cursor (a client that restarted before it saved the newer one)
+  returns the same occurrences with the same ids, whatever else is on the page. A
+  cursor from another subscription starts again from now with `truncated: true`; any
+  other string this server did not make, the empty one included, is
+  `InvalidParams`. `maxAgeMs` is ignored: there is no replay, only the state
+  now. `maxEvents` pages with `hasMore`.
+- **A failed read is never "no change".** Any subject the provider could not read,
+  a rate limit and the shared GitHub cooldown included, fails the whole poll with
+  JSON-RPC code `-32000` and `data: {kind, reason, subject}` (plus `retryAfterMs`
+  while the GitHub cooldown runs), and the cursor does not move. On
+  `pull_request.changed`, a failed checks or review read under a readable lifecycle
+  (`supplemental_provider_error`) fails it too, as `supplemental_<kind>`; an extra
+  and `pull_request.ended` read only the lifecycle, so it does not. The GitHub
+  cooldown is the task coordinator's, registered in the gateway process only, so in
+  this process it reads as none until it is shared. An extra whose end was sent is
+  not read again. An open extra that cannot be read fails the poll; today's watch retires such an extra as
+  `unreadable` after the watch's provider-error budget, which belongs to the
+  subscriber here.
+- **It decides nothing about a wake.** Every new fingerprint is an occurrence. The
+  provider's `status` and `reason_code` ride along as data; the judge is the Event
+  service's.
+- `nextPollMs` is `interval_secs` (default `DEFAULT_MONITOR_CADENCE_SECS`, from
+  `MIN_MONITOR_CADENCE_SECS` to `MAX_MONITOR_CADENCE_SECS`). An ended pull request or
+  a completed run answers later polls with no events and no read.
+- Data is bounded: the pull request's public facts
+  (`_public_pull_request_observation`), with checks as counts (the
+  `checks:incomplete` cut marker of an incomplete rollup not counted) and at most 20 failed check names.
+
 ## The MCP-first rule
 
 **A new LLM-facing capability MUST ship as an MCP tool, not only as a CLI
@@ -4979,8 +5047,10 @@ nothing at runtime notices when only one half lands:
   so an app agent's deny universe holds it before the app is installed. A domain in
   `mcp_tools.GIVEN_DOMAINS` needs none: `desktop_sessions`, whose three tools
   (`sessions_overview`, `sessions_find`, `open_in_app`) only the policy read of a desktop
-  agent chat gives (`desktop_tools`, below), is skipped on the full build, so no other
-  chat's helper loads it. The names-only build loads it and names all three.
+  agent chat gives (`desktop_tools`, below), and `desktop_screen` (`screen_draw`,
+  `screen_clear`), given the same way on a Mac only (`mcp_tools.given_domains`). Both are
+  skipped on the full build, so no other chat's helper loads them. The names-only build
+  loads them and names all five.
 - Its **handler** is an entry in that module's `HANDLERS` map, called as
   `handler(name, args)`. `dispatch()` finds it by name and
   `mcp_core._call_tool_inner` delegates to that.

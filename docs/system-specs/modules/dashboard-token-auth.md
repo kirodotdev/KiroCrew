@@ -123,7 +123,7 @@ the gates after `spa_fallback` are appended by their lifecycle registrations, an
 
 ```mermaid
 graph LR
-    L[route_latency] --> K[card_turn_arrival] --> J[contract_refusals] --> R[relay_ingress] --> H[relay_header_strip] --> Z[deny_audit] --> O[app_web_origin] --> V[relay_origin] --> A[host_canonical_redirect] --> B[host_validation] --> X[reject_compressed_body] --> C[no_cache] --> D[csrf] --> E[token_auth] --> Q[redaction_audience] --> F[sel_audit] --> T[card_turn_delegation] --> S[slot_ownership] --> G[spa_fallback] --> W[_workflow_ready] --> P[_crewmate_prune_gate] --> N[team_config] --> Y[_change_card_hook]
+    L[route_latency] --> K[card_turn_arrival] --> J[contract_refusals] --> R[relay_ingress] --> H[relay_header_strip] --> Z[deny_audit] --> O[app_web_origin] --> V[relay_origin] --> A[host_canonical_redirect] --> B[host_validation] --> X[reject_compressed_body] --> C[no_cache] --> D[csrf] --> E[token_auth] --> Q[redaction_audience] --> F[sel_audit] --> T[card_turn_delegation] --> S[slot_ownership] --> G[spa_fallback] --> W[_workflow_ready] --> P[_crewmate_prune_gate] --> N[team_config] --> Y[_change_card_hook] --> I[teammate_rules]
 ```
 
 1. Route latency is outermost, so it times the full in-gateway handling, and the
@@ -166,6 +166,10 @@ graph LR
    Both RETURN their refusal, inner to `sel_audit`. With the shared Crew preview
    on, `team_config_middleware` (`shared_crew/lifecycle.py`) answers 403 to a
    shared teammate while the tailnet identity config cannot be read. Innermost,
+   `teammate_rule_middleware` (`shared_crew/teammate_gate.py`, both servers) refuses a
+   Shared Crew teammate what only the owner may do
+   ([shared-crew § What a teammate may do](shared-crew.md#what-a-teammate-may-do)). Just
+   outer to it,
    `_change_card_hook` (`_register_change_card_hook`) runs
    `change_card_middleware` (`dashboard/handlers/change_cards.py`) on the routes
    in `change_card_catalog.HOOKED_ROUTES` only. The owner's answer to a card over
@@ -1115,13 +1119,17 @@ do the same, under `crew_api.bots.goals.read` and `crew_api.bots.reports.resolve
 `GET /v1/crew/chats/{chat_id}/items` (`crew_api_chat_items`) is in `OWNER_ONLY_PUBLIC_ROUTES`
 under `crew_api.chats.items.list` and in no key of `APP_SERVED_ROUTES`, and passes no
 `app_route`: every app credential, whatever it holds (`chats:list` included), gets
-`403 owner_only` before the handler, and the handler then asks for the machine owner
-(`_host_owner_refusal`), so a person the owner let into a Shared Crew is refused too.
-Its scope-table row names no scope.
+`403 owner_only` before the handler. Its scope-table row names no scope.
 `GET /v1/crew/chats/{chat_id}/stream` (`crew_api_chat_stream_route`) is in
 `OWNER_ONLY_PUBLIC_ROUTES` under `crew_api.chats.stream.read` and passes no `app_route`:
 no app credential reaches it, and its handler asks for the machine owner, so a Shared
 Crew teammate gets `403 owner_only`.
+Past the owner gate, `GET /v1/crew/chats` and a chat's `/items` ask
+`crew_api_teammate.chat_reader_refusal`, which admits a Shared Crew teammate
+(`teammate_access.teammate_passes_owner_gate`) and otherwise asks for the machine owner
+(`_host_owner_refusal`). They are the only chat routes that serve a teammate
+(`crew_api_teammate.ROUTES`); a chat's `/stream` and `POST /v1/crew/chats` answer
+them `403 owner_only` ([shared-crew.md](shared-crew.md), "What a teammate may do").
 `POST /v1/crew/chats` (`crew_api_chat_create`) shares its path's row in
 `OWNER_ONLY_PUBLIC_ROUTES` with the `GET`, but only `("GET", "/v1/crew/chats")` is in
 `APP_SERVED_ROUTES`: it passes no `app_route`, so no app credential reaches it,
@@ -1518,6 +1526,76 @@ The CSRF origin check still applies: the listener's own origins
 `allowed_origins` after the listener binds, so the `Host` barrier and `Origin`
 check accept exactly those. Rules and platform status are in
 [shared-crew.md](shared-crew.md) section 2.
+
+#### `tailscale serve`: the owner needs no token
+
+Under the Shared Crew preview with the direct listener on (`dashboard.shared_crew.tailnet_direct`),
+`dashboard.tailscale.trust_identity` and a non-empty `allowed_logins`, the owner's own
+request through `tailscale serve` is admitted without a token (`tailnet_serve_owner.admit`, an arm
+of `_token_flow` before token extraction). All of these must hold, else the request
+runs the token flow unchanged:
+
+1. The loopback client is the Tailscale daemon, proved by the kernel
+   (`tailnet_proxy_proof`) from the process that holds the socket, and `whois` of its
+   single forwarded tailnet address names a login on `allowed_logins`, neither this
+   machine's own address (a local process dialling its own MagicDNS name is not the
+   owner's device; the direct listener's `self_connection`) nor a tagged node. Only
+   macOS reads the holding pid (`proves_holder`). Linux reads the socket owner's
+   uid, which any other process of that uid shares (a root TCP proxy relaying a
+   client-written header), so the arm is off there and Linux keeps the token flow;
+   so does every host with no proof (Windows).
+2. That login is this machine's own Tailscale user: the gate's owner has a user id
+   and the login equals the owner's case-insensitively. A forwarded peer carries no
+   user id, so the login is the only comparison, as it is for every other decision on
+   the serve path (the allowlist, session pins, a person's Shared Crew identity).
+3. The operator opted in: `trust_identity` is true, the policy is fully readable
+   (`identity_unknown` false) and the configured `allowed_logins` names the owner,
+   whatever the live access set says. A degraded policy makes the token flow
+   stricter and grants nothing here.
+4. No `X-Internal-Secret`, no query or cookie token claiming an app, no bearer on
+   any path (a programmatic client's credential, as on `/v1/chat/completions`; the
+   dashboard never sends one) and no `?token=` on a Crew API (`/v1/`) path, whose
+   rules stay its own. A strict internal path (an agent tool's leg) never takes the
+   arm; a mixed one (`/api/chat`, `/api/models`, ...) does, in the loopback branch
+   before its cookie check.
+5. The connection reached the gateway through serve's HTTP handler. A raw TCP
+   forward (`TCPForward`, from `tailscale serve --tcp`) passes the client's own
+   `X-Forwarded-For` through, so a tailnet peer could name the owner's address.
+   The first request of each connection reads the daemon's `serve status` for a
+   forward to the port the gateway bound, and the daemon's `status` for this
+   machine's current addresses, login and user id (about 30 ms; a status with no tailnet address counts as unreadable). A definite answer
+   is kept for that connection, which keeps the nature it was accepted with; a
+   forward, or a read that fails, leaves the request to the token flow, and a failed
+   read is asked again on the next request. A node that runs the Tailscale SSH server (`Self.SSH_HostKeys` in the status) is
+   treated the same way: `ssh -L` relays raw bytes to loopback from the daemon. The arm
+   cannot tell a connection serve's HTTP handler accepted from one that was already open
+   when a forward was removed, so Crew never creates a TCP forward to its port and the
+   operator must not add one. The owner's login, user id and the
+   machine's own address are therefore the daemon's current answer, not the gate's
+   start-up snapshot (`tailnet_serve_owner._machine`).
+6. The request carries no sign-in link (`?token=`) and no session cookie that
+   validates. A link or a valid cookie stays with the token flow, which exchanges
+   the link and bounds what the session may mint (`/api/auth/mobile-link`); the
+   check runs only for a peer that otherwise qualifies, so an install without the
+   arm validates each credential once. A stale link in the address bar therefore
+   gets the token flow's refusal, and the bare URL signs the owner in.
+
+The request then takes the direct listener's owner shape: the owner's dashboard
+subject with `auth_owner_whois`, `auth_tailnet_direct` set (`auth_method:
+tailnet_direct`), `auth_token` empty, no cookie minted, the Shared Crew actor the
+serve-attributed owner, and `_caller_bounds` lending no lifetime so a token-free
+request cannot mint a bearer link. `DELETE /api/shared-crew/tailscale/credential`
+and `DELETE /api/sessions` need `X-Kirocrew-Confirm: irreversible`, else 428
+(`tailnet_owner.admit_owner`, shared with the direct listener).
+
+Because nothing is stored, the session cannot expire, be rotated or end at a gateway
+restart. An open WebSocket or event stream is re-verified every 60 s like the direct
+listener's (`tailnet_serve_owner.run_with_reverify`): a peer the daemon no longer
+names as the owner, or cannot name at all, or a machine the daemon cannot be
+read for, loses the connection.
+Every device signed in to the owner's Tailscale user is the owner, including a lost
+unlocked phone, which is the trust this arm adds. Pinned by
+`test_token_auth_serve_owner.py`.
 
 #### Link re-exchange is deliberately allowed (the link is not single-use)
 
@@ -1929,7 +2007,8 @@ app.middlewares[:] = [
     spa_fallback,
 ]
 _insert_lts_gate(app, spa_shell_handler=None if app.get(HEADLESS_KEY, False) else handlers.index)  # nothing in an oss build
-# appended before runner.setup(): _workflow_ready, then _crewmate_prune_gate
+# appended before runner.setup(): _workflow_ready, _crewmate_prune_gate, the change-card
+# hook, and last teammate_rule_middleware
 site = web.SockSite(runner, _dashboard_sock)
 # _dashboard_sock: _reserve_dashboard_port(bind_address_for(local_only), port)
 ```
@@ -1968,7 +2047,8 @@ relay_header_strip → deny_audit_middleware → host_validation_middleware →
 reject_compressed_body_middleware → csrf_middleware → token_auth_middleware(
 internal_paths=_STRICT_INTERNAL_API_PATHS,
 mixed_internal_paths=_mixed_internal_api_paths(), spa_shell_handler=None) →
-sel_audit_middleware → slot_ownership_middleware`, then `_workflow_ready`. It generates and persists the same
+sel_audit_middleware → slot_ownership_middleware`, then `teammate_rule_middleware` and
+`_workflow_ready`. It generates and persists the same
 `~/.kiro/crew/.local_secret` (or the explicit `KIROCREW_HOME`), sets
 `app["local_secret"]`, and builds
 `app["allowed_origins"]`. `spa_shell_handler=None` because there is no UI — a
@@ -2392,6 +2472,19 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   checkpoint refuses such a caller on any slot: 403 `session_required` with no
   attested session, else 403 `owner_only`. The one exception is an attested `cron:`
   script on a slot whose `_created_by` is its own key, which reaches them as on main.
+- The cron run, cancel, ack, to-chat, history and history-detail routes
+  (`handlers/cron_runs.py`) and every Task Runner route that names one run (cancel,
+  pause, delete, rename, step edit, retry, plan context, plan YAML, to-chat, plan
+  edit, execute, and from-chat on an existing plan) hold it to its own object
+  through `own_target_refusal`: the attested key must be the job's `session_key` or
+  its `cron:<id>`, or the run's registered origin, `cron:` keys compared by job id
+  (`cron_owner_matches`), the job read strictly (a store that cannot confirm the
+  owner answers 409). A missing job is refused, except on run and cancel, whose own
+  404 answers. The unified cron history and the Task Runner status list only its
+  own jobs and runs (the status's top-level `agent` too), and the
+  refine status, cancel and answer routes, and a refine start while another runs,
+  are held to the session that started the refine. 403 `session_required` with no
+  attested session, else 403 `owner_only`, with the same `denied` row.
 
 Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
 there.
@@ -2574,7 +2667,7 @@ the published caller before any other branch: the owner of a personal Crew as th
 owner's own subject (`owner_id`, or `local-app` when none is configured), so every
 owner gate decides for them as for the owner at the machine; a teammate as
 `relay:<Kiro user ID>`, which is never the owner's subject: the owner gate admits
-them as a Shared Crew teammate on every route but the Terminal's
+them as a Shared Crew teammate on every route no owner-only rule keeps
 ([shared-crew § What a teammate may do](shared-crew.md#what-a-teammate-may-do)). It publishes `user`, an empty
 `app`, `is_dashboard_user`, `auth_from_query_token=false` and an empty
 `auth_token`. Admission runs before every token branch and token auth returns

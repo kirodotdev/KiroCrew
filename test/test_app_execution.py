@@ -128,6 +128,9 @@ class TestExecutionDecision:
         shipped_root = execution.shipped_builtin_app_root("workflows")
         assert shipped_root is not None
         assert execution.is_builtin_app(app_root=shipped_root)
+        assert execution.exempt_from_admission("workflows", "builtin")
+        assert not execution.exempt_from_admission("workflows", "registry")
+        assert not execution.exempt_from_admission("forged-builtin", "builtin")
         assert (
             execution.app_execution_denied(
                 "workflows",

@@ -878,23 +878,62 @@
     {
       "name": "aws-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-      "commit": "0ff30308e7f3ab1fe82e39c9e001f914e945d4f4",
-      "version": "0.1.10",
-      "treeSha256": "f7df323cfee28d5799ab5746345078ca3b18bfefafae942a93774b89404b86e3",
-      "archiveSha256": "90902764eaf3f6d5953b0e8f93993e13b61025ad341b4c868df055b81877bd01",
+      "commit": "c888b25dd209fd2de66add270cfaff98f5f69313",
+      "version": "0.1.16",
+      "treeSha256": "e5a505daff5959c1d3ed45b9f1fc4b1517da946394157fbfff7737e81ab0e809",
+      "archiveSha256": "d2c4974cd29c3df7b1d0359f7a8b3aae76dc1c961d7b41a42c98d539e78ca041",
       "minAppSdkLevel": 68,
       "legacyNav": {
         "route": "/aws-control",
         "icon": "Cloud"
+      },
+      "disclosure": {
+        "permissions": {
+          "awsCli": [
+            "ce get-cost-and-usage",
+            "resourcegroupstaggingapi get-resources",
+            "s3 presign",
+            "s3api copy-object",
+            "s3api create-bucket",
+            "s3api delete-object",
+            "s3api delete-objects",
+            "s3api get-bucket-policy",
+            "s3api get-object",
+            "s3api head-bucket",
+            "s3api head-object",
+            "s3api list-object-versions",
+            "s3api list-objects-v2",
+            "s3api put-bucket-policy",
+            "s3api put-bucket-versioning",
+            "s3api put-object",
+            "sts get-caller-identity",
+            "configure get",
+            "--version"
+          ],
+          "hostData": [
+            "awsProfiles.read",
+            "awsProfiles.edit",
+            "artifacts.read",
+            "export.snapshot",
+            "export.sessions",
+            "export.sessions.attachments",
+            "export.conversations"
+          ],
+          "api": [
+            "/api/apps/aws-control",
+            "/api/apps/aws-control/*",
+            "=/api/aws/consent"
+          ]
+        }
       }
     },
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "2bf15c17c71d670c192434ab7ea0329f194d9cf1",
-      "version": "1.1.10",
-      "treeSha256": "f2e2561c84d230481f9b95ca0d663edf146bc90c750e28206252a5bd671be040",
-      "archiveSha256": "fecf2410cbfa324f1c69de7c6c2782840f15b439207234ee3dfbc3fb87ac7659",
+      "commit": "872e6252088a2bef69fd245e401728a8e781b118",
+      "version": "1.1.12",
+      "treeSha256": "c4057ddf90b90d4d06b00f78b35a76837e95d6176589e3c6c6fed434180113b1",
+      "archiveSha256": "0763eb76f806281d244afb609fd254a6aba2ec9827df9bf87a231328eaeb7104",
       "minAppSdkLevel": 100,
       "legacyNav": {
         "route": "/dev-fleet",
@@ -1238,8 +1277,8 @@
             },
             {
               "name": "pod_api",
-              "description": "Send ONE read (GET or HEAD) to a running pod's own API and get back its status and body. The gateway mints the pod token, spends it on this one request over the pod's private socket, and scrubs it from the reply, so you never hold a token. Use it to read a pod you started with pod_up: GET /api/health, GET /api/kas-login, GET /api/kas-bundle (it confirms a bundle switch), or the endpoint under test. `path` is an /api path, with an optional query; a full URL's host is ignored, the request always goes to this pod. A route that mints, returns or manages a credential, and a read only the pod's owner may make (such as GET /api/config/kirocrew), are refused with nothing sent. Nothing but GET and HEAD is sent from here: a write is the owner's own `kirocrew pod api <worktree> PATCH ... --allow-write` in their terminal. The pod must be running from this worktree's checkout. Every call is recorded in the Security Event Log. The reply body is cut at 50,000 characters. Requires the Dev Fleet app to be enabled and its pod access approved.",
-              "entry": "pod_api@8be0088ad8191a20a5fe5cd2a2d4ba2a2ec458089872b95af80deee938121e6e"
+              "description": "Send ONE request to a running pod's own API and get back its status and body. The gateway mints the pod token, spends it on this one request over the pod's private socket, and scrubs it from the reply, so you never hold a token. Use it on a pod you started with pod_up. Reads: GET /api/health, GET /api/kas-login, GET /api/kas-bundle (it confirms a bundle switch), or the endpoint under test. Writes (POST, PUT, PATCH, DELETE, with a JSON `body`) drive the pod's chats as its owner, so do them yourself and never ask the owner to click: POST /api/chat/yolo-scope {\"scope\": \"gateway\"} turns on YOLO, POST /api/chat/mode {\"mode\": \"trust\"} turns on Trust, POST /api/chat {\"message\": ..., \"slot\": ...} sends a message (only those two fields; a new slot key opens the chat). Any other write or field (an approval answer, a stop, a config field, a file, a skill, an import) is refused: it stays the owner's `kirocrew pod api <worktree> PATCH ... --allow-write`. `path` is an /api path, with an optional query; a full URL's host is ignored, the request always goes to this pod. A route that mints, returns or manages a credential (a token, a sign-in link, an invite, a secret, a terminal, a cron job, an MCP server, hook or agent definition), and a read only the pod's owner may make (such as GET /api/config/kirocrew), are refused with nothing sent. The pod must be running from this worktree's checkout. Every call is recorded in the Security Event Log. The reply body is cut at 50,000 characters. Requires the Dev Fleet app to be enabled and its pod access approved.",
+              "entry": "pod_api@ed8bfefeaeb081b3b12d1b4cd80cc4d172029bb60abe444e1ac49a322acd482c"
             },
             {
               "name": "pod_provision_start",

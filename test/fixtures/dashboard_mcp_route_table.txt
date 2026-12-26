@@ -70,6 +70,8 @@ GET /api/desktop-agent-sessions/overview api_desktop_agent_sessions_overview
 HEAD /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
 GET /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
 POST /api/desktop-agent-sessions/open api_desktop_agent_open_in_app
+POST /api/desktop-agent-screen/draw api_desktop_agent_screen_draw
+POST /api/desktop-agent-screen/clear api_desktop_agent_screen_clear
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action
@@ -273,6 +275,7 @@ POST /api/browser/disconnect api_browser_harness_disconnect
 POST /api/computer-use/invoke api_computer_use_invoke
 POST /api/browser/op api_browser_op
 POST /api/app-tools/call api_app_agent_tool_call
+POST /api/owner-actions/agent/request api_owner_action_request
 HEAD /api/app-tools/list api_app_agent_tool_list
 GET /api/app-tools/list api_app_agent_tool_list
 POST /api/browser/handback api_browser_handback

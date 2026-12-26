@@ -665,8 +665,8 @@ def test_the_whole_census_holds_the_known_rebinds_and_an_owner_s_definitions() -
 #: audit is inner to them, the redaction audience sits right after token auth, the
 #: per-slot ownership checkpoint is inner to token auth and the audit record, and the
 #: workflow and crewmate-prune gates, the Shared Crew
-#: team-config gate and the change-card hook (innermost, after auth has classified
-#: the caller) are appended after the explicit list.
+#: team-config gate, the change-card hook and the teammate rule gate (innermost, after
+#: auth has classified the caller) are appended after the explicit list.
 _DASHBOARD_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
     ("card_turn_arrival_middleware", "card_turn_arrival_middleware"),
@@ -694,6 +694,7 @@ _DASHBOARD_CHAIN = (
     ("_crewmate_prune_gate", "_register_crewmate_prune_gate.<locals>."),
     ("team_config_middleware", "team_config_middleware"),
     ("_change_card_hook", "_register_change_card_hook.<locals>."),
+    ("teammate_rule_middleware", "teammate_rule_middleware"),
 )
 _API_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
@@ -710,6 +711,7 @@ _API_CHAIN = (
     ("shared_turn_owner_data_middleware", "shared_turn_owner_data_middleware"),
     ("slot_ownership_middleware", "slot_ownership_middleware"),
     ("team_config_middleware", "team_config_middleware"),
+    ("teammate_rule_middleware", "teammate_rule_middleware"),
     ("_workflow_ready", "_register_workflow_lifecycle.<locals>."),
 )
 
@@ -808,7 +810,7 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred
     _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -906,7 +908,7 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred
     _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred

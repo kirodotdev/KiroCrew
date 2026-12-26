@@ -765,7 +765,9 @@ async def test_a_chat_that_only_moved_or_grew_has_lost_no_row(
         if meanwhile in ("rotated", "not recorded"):
             assert log._maybe_rotate(path, _KEY, drop_at_most=40) == 40
         if meanwhile == "not recorded":
-            forget_rotated_record(log._dir / "archive", path.stem)
+            forget_rotated_record(
+                log._dir / "archive", path.stem, log.thread_transcript_identity(_KEY)
+            )
         elif meanwhile == "appended":
             for n in range(3):
                 log.append(_KEY, "tool", f"a crew's own row {n}")

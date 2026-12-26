@@ -1205,6 +1205,9 @@ export default [
               // (often a template literal carrying a query string), which is the
               // same machine value `fetch` above is excluded for.
               '^(get|send)JSON$',
+              // The argument is an action id from `teammate_rules.py`, compared with the
+              // ids `/api/auth/me` sends. The hook returns a boolean and renders nothing.
+              '^useOwnerOnlyAction$',
               'setAttribute', 'getAttribute', 'removeAttribute', 'classList\\.\\w+',
               // STRING COMPARISON. The argument is the value being compared AGAINST,
               // so that call cannot render it — the same reason the plugin already

@@ -1195,9 +1195,13 @@ export function useComposerVoice(host: ComposerVoiceHost) {
     voiceClearError()
   }, [voiceClearError])
 
+  /** Whether a release waits for its transcript, to send it. */
+  const sendWaits = useCallback(() => releaseSubmitRef.current !== null, [])
+
   return {
     voice,
     voiceOwned,
+    sendWaits,
     /** A cleanup pass that failed, merged into the capture's error at the boundary. */
     polishError,
     clearVoiceError,

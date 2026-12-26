@@ -106,6 +106,8 @@ async function openAgentsPanel(name = '1 agent') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(api.viewerOwnerOk).mockReset()
+  vi.mocked(api.viewerOwnerOnlyActions).mockReset()
   mockApi([channelOf()])
 })
 
@@ -829,6 +831,13 @@ describe('ChannelPage — New Channel dialog', () => {
 })
 
 describe('ChannelPage — close channel', () => {
+  it('is off for a teammate: closing a channel deletes its transcript', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['session.delete'])
+    await renderPage()
+    expect(await screen.findByTitle(i18nT('sharedCrew.owner_only'))).toBeDisabled()
+  })
+
   it('closes the channel on confirm and clears the selection', async () => {
     await renderPage()
     await userEvent.click(screen.getByTitle('Close channel'))

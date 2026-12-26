@@ -71,6 +71,7 @@ around it.
 | [Knowledge Library](knowledge-library-how-it-works.md) | Semantic search over your own documents, folders, and generated artifacts |
 | [Web Deploy](deploy-web.md) | Publish artifacts to a public HTTPS URL on your own AWS (private S3 + CloudFront + OAC) |
 | [Inbound Webhooks](inbound-webhooks.md) | Let a script, a job, a userscript or an app on this computer send a message to a chat or a Bot: recipes, error codes, limits, token rotation, and the older one-off runs |
+| [Watches](event-watches.md) | Check GitHub, GitLab, a file, a command or an MCP server on a timer and wake an agent only when something new appears |
 | [Feature Tips](feature-tips.md) | Occasional personalized tips above the composer pointing at features you have not used yet |
 | [Feature Videos](feature-videos.md) | Short recorded intro clips for features this install has not used yet, picked by a deterministic rule set |
 | [Follow-up Suggestions](followup-suggestions.md) | Agent-proposed next steps above the composer: start in a new chat (in a new git worktree when the project is a git repository), add to this session, or skip |

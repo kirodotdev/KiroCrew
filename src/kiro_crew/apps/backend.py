@@ -1860,6 +1860,8 @@ if _typing.TYPE_CHECKING:
         _restart_exited_backend,
         _settle_superseding_start,
         app_admission_denied,
+        boot_refusal,
+        exempt_from_admission,
         revive_lost_app_backends,
         shipped_builtin_app_root,
         shutdown_event,

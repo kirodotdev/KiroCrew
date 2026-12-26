@@ -564,6 +564,37 @@ class TestUnopenableRecordFileIsSkippedNotFatal:
 
         assert _read_installed("good-app") is not None
 
+    @pytest.mark.parametrize("damaged", ["[]", "null", '"x"', "7", "true"])
+    def test_non_object_record_skips_only_that_app(self, app_home, monkeypatch, caplog, damaged):
+        """A record that is JSON but not an object: that app is skipped and left alone."""
+        from kiro_crew.apps.manager import (
+            INSTALLED_META_FILENAME,
+            InstalledRecordShapeError,
+            app_dir,
+        )
+
+        manager = self._patch(monkeypatch)
+        record = app_dir("bad-lock-app") / INSTALLED_META_FILENAME
+        record.parent.mkdir(parents=True)
+        record.write_text(damaged, encoding="utf-8")
+
+        with caplog.at_level("ERROR"):
+            try:
+                registered = manager.register_builtin_apps()
+            except InstalledRecordShapeError as exc:
+                pytest.fail(f"one damaged record stopped every registration: {exc}")
+
+        assert registered == 1
+        # The app listed after the damaged one registered on this same call.
+        assert _read_installed("good-app") is not None
+        # Nothing was written for the damaged app: its record is as it was, alone.
+        assert record.read_text(encoding="utf-8") == damaged
+        assert [entry.name for entry in record.parent.iterdir()] == [INSTALLED_META_FILENAME]
+        assert any(
+            "bad-lock-app" in r.getMessage() and INSTALLED_META_FILENAME in r.getMessage()
+            for r in caplog.records
+        )
+
 
 class TestRegisterExternalDoesNotTakeOverBuiltin:
     """Self-registration must not overwrite a builtin-owned installed record.

@@ -1214,6 +1214,13 @@ side is the irreversible false positive, which nothing undoes.
   slot `_rotation_owed`, and the periodic flush (every 5 s) rotates the file once
   no turn runs. The flush does the same for a clean tab whose unstamped file an
   append found over the cap (`ConversationLog.unstamped_tab_files`).
+  A save's rotation that could not write stays owed, and the flush tries again no
+  sooner than 5 minutes later (`ConversationLog.rotation_failed`). With
+  `session.file_changes_keep_turns` on, a save's rotation leaves the oldest turn
+  inside the limit that holds file copies, and every row after it, in the live
+  file, unless those rows alone exceed the byte cap; a segment is never cut back
+  to the limit. An append's rotation does not
+  apply this.
   A full save writes `rows_before_window` (the rows ahead of its window) on the
   metadata line. While the tab is open, an append's rotation moves at most that
   many rows, so the window's rows stay in the live file, unless those rows alone
@@ -3409,10 +3416,30 @@ archived instead of being permanently deleted:
   good once archived rows are gone, retention included, when the chat has rotated
   (`rotation_generation` past 0) or still has segments. A record alone never locks a
   chat that has not rotated: the trash leaves a chat's record behind, and a new chat
-  that reuses the key reads it. Retention reads a segment
+  that reuses the key reads it. A write stamps a record it starts with the live file's
+  `created_at`; one that keeps the entries of a record without one leaves it unstamped,
+  since those entries may be another chat's. A reader ignores a record only when both
+  carry one and they differ; a record or live file without one is trusted, and so is a
+  record that cannot be read, or any record when the live file cannot be read or decoded
+  or is gone. A write with no live file (a copy a channel merge retired, or a restore not
+  yet published) keeps the record's own `created_at`; when the record names a chat, or one
+  is set aside, it adds no segment and retention keeps a segment with older rows that the
+  record does not list, removing the rest. A channel merge first clears the `created_at`
+  of the copy's record, so deleting the channel chat removes it. A writer that finds another chat's record renames it to
+  `<stem>@<created_at>-<digest>.json` instead of replacing it. A write waits, and
+  retention keeps the segments it could not note, when the live file cannot be read or
+  decoded; a live file read whole without
+  `created_at` writes as before. A restore from the trash puts back the record with the
+  restored file's `created_at`, and never fails the restore; when it cannot, the chat
+  reads its set-aside record in place of another chat's, or of no record, and its next
+  write of the record puts it back. A new segment's
+  name is chosen against every record of the key, so it never takes a name a trashed
+  segment will come back to. Retention reads a segment
   before it takes the chat's lock (under it on Windows) and checks the file's size and
   mtime again under it. Deleting a chat
-  removes its record, once the transcript is gone. One file lock, `archive/.rotated/.lock`, covers every write of a
+  removes its own records, once the transcript is gone: the key's record only after a
+  read shows it names that chat or none. One that names another chat of the key, or
+  cannot be read, stays, since that chat may come back from the trash. One file lock, `archive/.rotated/.lock`, covers every write of a
   record and retention's note with the delete that follows, in all processes; a read
   that cannot get it writes no record, and retention keeps the segments until its next
   sweep. The entry of a segment that is gone stays in it, with a fifth
