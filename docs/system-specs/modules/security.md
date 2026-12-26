@@ -6342,6 +6342,14 @@ run. `may_grant_builtin_at_gate` differs from `may_skip_gate` only by omitting t
 floor clause, which exists because a static grant skips this gate; this grant is
 made inside it.
 
+**Desktop drawing** (`desktop-drawing`, the grant row after `batch-guard-grant`) runs
+`screen_draw` and `screen_clear` with no card in the desktop agent's own chat on a Mac, for the
+reason in computer-use.md, "Writing and drawing on the screen". It answers only a host-trusted
+`kirocrew-core` identity with one of the two names, from a session whose own slot is the desktop
+agent's (no sub-agent, app or other chat), and never under `classifier_only` or
+`defer_reads_to_approver`, nor when governance or a `confirm_tools` pattern wants the prompt. It
+is not marked `read_only`.
+
 **Batch-guard grant** (`batch-guard-grant`, the grant row after
 `spec-builtin-grant`) answers a write-class MCP tool the KAS session's agent spec
 auto-approves but the batch write guard kept at `ask`
