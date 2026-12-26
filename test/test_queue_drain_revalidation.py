@@ -1119,6 +1119,7 @@ _NON_CONTAINMENT_REFUSALS = {
     "caller_unidentified",
     "unattended_caller",
     "app_scoped_caller",
+    "remote_credential_caller",
     "ephemeral_caller",
     "linked_session_caller",
     "mirrored_caller",

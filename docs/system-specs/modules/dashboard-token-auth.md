@@ -154,7 +154,8 @@ graph LR
    Contract: [App Kit platform §13](app-kit-platform.md).
    Just outer to it, `card_turn_delegation_middleware` (`dashboard/card_send.py`,
    dashboard only) answers 403 `card_turn_delegation_refused` on a delegation route
-   called from a session running a Dashboard card's turn; the matching
+   called from a session running a Dashboard card's turn, and `remote_credential_caller`
+   on the same routes from a remote credential's, also after it has ended; the matching
    `card_turn_arrival_middleware`, just inside route latency, records whether that
    session ran a card turn as the request arrived.
 7. `_workflow_ready` (`_register_workflow_lifecycle`) answers 503 on `/api/workflows`
@@ -676,6 +677,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (`test_an_entry_token_is_401_off_the_entry_port`,
      `test_a_local_grant_token_stays_401_through_the_entry_port`,
      `test_an_installed_apps_token_stays_401_through_the_entry_port`).
+   - The owner's own remote credential (`kind` `owner_remote`, see "Remote owner
+     credential" below) follows the entry grant's rule for the port. It is not an app
+     credential: `crew_api_owner_remote.refusal_for` judges it by its own route list,
+     in place of the table below.
    - A verified one from this machine is a known caller, and the answer comes from
      the row of the route it matched in `crew_api_scopes.ROUTES`. The table has one
      row per operation of the Crew API spec, keyed by method and path pattern: the
@@ -1139,7 +1144,8 @@ Shared Crew is on it makes nothing (`422 capability_unavailable`). It then asks
 makes, and answers `403 owner_only` when it would not: the sender is a person the gateway
 does not recognize as the owner. It then calls the dashboard's own `POST /api/chat/slots` handler on a clone of the request that keeps the
 caller's identity and `request.remote`, so a caller the Kiro relay named is still a
-remote one there.
+remote one there. The owner's remote credential is not on its list for this route either:
+`403 owner_only` on the entry port, whatever its scopes.
 `PATCH /v1/crew/chats/{chat_id}` (`crew_api_chat_edit`) is in `OWNER_ONLY_PUBLIC_ROUTES`
 under `crew_api.chats.update`, with the same two checks and no scope in its row.
 `POST /v1/crew/chats/{chat_id}/close` and `/reopen` (`crew_api_chat_close`) are in
@@ -1353,7 +1359,11 @@ For a request on the entry port it:
    served on this port;
 5. answers `403 owner_only` when the path or the matched route is an Owner route,
    a wrong method on a registered Owner path included
-   (`test_a_wrong_method_on_an_owner_route_is_403_on_the_entry_port`);
+   (`test_a_wrong_method_on_an_owner_route_is_403_on_the_entry_port`). One exception
+   goes on to token auth: a route in `crew_api_owner_remote.LISTED` whose bearer is an
+   access token that local authorization signed for an `owner_remote` grant
+   (`entry_gate._for_remote_owner`). Token auth answers it, 401 once it is expired or
+   revoked. An app's token is still 403 `owner_only` here;
 6. answers `401 invalid_token` when the request sends no `Authorization: Bearer`,
    so a cookie is never a credential there, and a `?token=` without a bearer is
    refused by this check of the gate, before the token flow. The one route it lets
@@ -1469,6 +1479,138 @@ The secret is in the creation answer alone: never in a log line, an audit row, a
 or a later answer. The grant is listed, paused, resumed and revoked through the Owner
 grant routes like any other, and the next request of its token is refused. Pinned by
 `test_crew_api_entry_grants.py`.
+
+**Remote owner credential.** The owner's own program on another machine gets a grant of
+kind `owner_remote` (`crew_api_owner_remote.py`). It is stored, traded, limited, listed,
+paused and revoked as an entry grant is. What differs:
+
+1. **Made on this machine only.** `POST /v1/crew/owner/grants` with `kind: owner_remote`
+   is `403 owner_only` unless the request came straight from this machine: over loopback
+   (`is_direct_local_request`) or over the gateway's own unix socket from the same OS
+   user (`_unix_peer_is_self`), with no forwarding header and no relay, and from the owner's own
+   process (`member_memory_auth.called_by_the_owners_own_process`): one
+   `/api/token/local` gives the owner's session to, so not a container that shares the
+   loopback or an agent's sandbox, and no App's backend, whether this gateway started it,
+   adopted it or finds it in the pidfile of an earlier one. It is refused too while it
+   cannot be told: the pidfile, a backend's Windows Job or the caller's chain of parents
+   cannot be read, or a backend is being stopped. What a stopped backend that this gateway started
+   left running in its process group or Job stays that App's. This is no fence against App code that runs unconfined as
+   the owner's OS user: a backend's process that left its session, what a stopped
+   backend that this gateway adopted left running, what an exited Windows
+   backend with no Job left behind, and an App's lifecycle script or hook are not found, and
+   they can read the owner's local secret anyway. The host owner's
+   session from another machine is refused too. `kirocrew grants create-remote` is the
+   terminal's way ([cli](cli.md)).
+2. **Terms.** Scopes from `crew_api_owner_remote.SCOPES`; any other is 400. 30 days when
+   left out, at most 90. `bots` and `chat_titles` are 400, an empty one too. The Owner
+   `PATCH` of such a grant refuses `bots`, `entitlements` and `workspace_roots` with 422
+   `capability_unavailable`, an empty list too: it keeps no such list, so nothing would be
+   narrowed. Its `bots` read `{"mode": "all"}` wherever the owner sees the grant, and
+   `kirocrew grants` prints `all`: its scopes alone bound it.
+3. **Its routes are a list.** `crew_api_owner_remote.ROUTES` maps each scope to
+   `(method, path pattern)` pairs, written out by hand and never read from
+   `crew_api_scopes.ROUTES`. Any other route is `403 owner_only`; a listed route whose
+   scope it lacks is `403 insufficient_scope`. A new route is refused until a person
+   lists it (`test_only_a_listed_route_lets_the_credential_in` walks the route table).
+   What it may do is what its scopes say when it is made. No route tells it:
+   `GET /v1/crew/capabilities` is 403 `owner_only`, and it reads the version from
+   `GET /v1/crew/info`. Its limits are `REQUESTS_PER_MINUTE` (600 requests in any 60 seconds,
+   or the lower number the owner set) and `_MAX_PROMPT_BYTES` (102,400 bytes for the prompt of
+   one turn, `instructions` and the conversation's earlier turns counted).
+4. **It is not the owner.** Token auth publishes `owner-remote:<grant id>` as both
+   `request["user"]` and `request["app"]`, and the credential under `REMOTE_KEY`, never
+   under `CREDENTIAL_KEY`. So every owner check refuses it unless the check asks
+   `crew_api_owner_remote.admitted`: `require_owner_dashboard_request`,
+   `_host_owner_refusal`, `_deny_app_caller` and the two Bot reads do.
+5. **Turns.** A turn runs in an owner session and follows
+   [the Trust and YOLO table](../../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
+   as every session of the owner's does. It opens in the Bot's approval mode, `trust` when the
+   Bot has none set, and a Trust or YOLO the owner turns on reaches it, also while it runs. So
+   under YOLO whoever holds the credential can have nearly every tool used without asking. With
+   neither on, a call that reaches Kiro Crew's approval step waits for an answer. The class held
+   for a person shows its card on every call, and that card, like every deny rule's, is allowed
+   on the dashboard only (`403 approval_requires_dashboard`). The credential turns no mode on,
+   sets no Bot to one but `normal`, and saves no answer for later calls. Hard refusals, the
+   sandbox and the audit are the owner's own turns'. Its session key is `resp-r-` and 32 hex
+   characters (`remote_turn.is_turn` matches the whole name). A turn of an App, a teammate or an untrusted channel sender
+   takes no mode. Two more things do not ask: a tool the agent's configuration
+   approves in advance (the engine runs it, and the call never reaches the approval step) and a
+   tool a hook approves. An approval nobody
+   answers is declined after `agent.tool_approval_timeout_secs` (600 by default, less when
+   the turn has less time left), reads `expired`, and the turn goes on without the tool.
+   With too little time left to wait, the tool is declined at once and leaves no approval
+   record. Crew's own tools leave no work of the turn behind: it starts no Crew sub-agent,
+   workflow, task run, job, loop, monitor, resource wake or hook, and creates and controls no other session
+   (`remote_credential_caller`), since each would outlive a revoke.
+   `remote_turn.LEAVES_WORK` is the one table of those tools (every verb a
+   channel agent may not call, `CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS`, and some more), and
+   `mcp_shared_calls.call_tool_with_logging`, which every built-in tool server calls its
+   tools with, refuses them. The gateway asks the same `remote_turn.is_turn` in
+   `card_send._delegation_refusal`, the spawn gate, `autonudge_authz.loop_hosting_refusal`
+   and `target_authorization`, for a call whose tool server could not tell its session.
+   A call that names no session could be such a turn's. So the same wrapper refuses one of
+   those tools to it, `register_hook` included, whenever this gateway holds a record of an
+   `owner_remote` grant in any status (`remote_turn.unidentified_refusal`). It asks the
+   gateway (`GET /api/crew-api/remote-credential-record`, open to the internal secret alone,
+   which answers `held` true or false and nothing else), and no answer refuses too. With no
+   such record the call is made as before. On a gateway with one, every caller that names no
+   session is refused, not the remote credential's alone. A revoked grant's record goes at
+   the first write once its last access token has ended, and the refusal with it; an
+   expired one's stays until the owner revokes it. The key needs no live session,
+   so a late call is refused too. `test_remote_turn.py` fails for a new built-in tool nobody
+   has sorted; an app's own tools are not sorted, since only the app knows what they do. A
+   shell command that was allowed can do what the owner's shell can. The session is closed
+   when the turn ends (`_release_workspace`), which ends its engine process, so the engine's
+   own sub-agents and background shells end with it; until then a sub-agent's tool that asks
+   does so in this turn. To run unattended, a program needs both `responses:write` and `approvals:answer`. Slash commands
+   and mentions are off, and it has no person's authority over session directives. Its entry in `ResponseStore.live` names the grant, so the grant reads and
+   cancels only its own turns, a `background: true` one included. A revoke or a pause stops them, and so does the grant's
+   end (`crew_api_responses._stop_when_expired`, which reads the end again each minute, since
+   a renewal may bring it nearer, and reads a pause as an end). A stop whose write went
+   through and whose sync failed answers 503 and stops them too. The grant is asked for once more from
+   memory right before the turn starts, and right before an approval is answered.
+   A yes it gives to a card whose turn went on without the answer is kept for the same call
+   made again. When that call comes, the grant is read once more
+   (`crew_api_owner_remote.yes_holds`): revoked, paused, renewed or ended by then, the yes is
+   not used and the call draws a new card. Pinned by `test_owner_remote_late_yes.py`.
+   A request already let in is not judged again, as an App's is: after a revoke, a pause or
+   the grant's end, a read, a replay or a retry that is already open may still be answered,
+   with what its scopes let it read: the output of its own turns, and with those scopes the
+   owner's approvals and Bots. The next request is refused and its turns are stopped.
+   Pinned by `test_owner_remote_self_revoke.py`.
+6. **Bots.** It sets the fields of `BOT_FIELDS` alone, `approval_mode` only to `normal`;
+   any other field, one added later included, is `403 insufficient_scope`. The gateway
+   writes `source` as `owner-remote:<grant id>`, and a `PATCH` or `DELETE` of a Bot with
+   another source is 403. The write compares the source again under its locks, so a Bot
+   given to someone else after that check is `409 changed_since_apply`. The grant is asked
+   for once more there, right before the file is changed (`run_twin`): one that was paused,
+   revoked, renewed or has ended by then is `401 token_revoked`, and nothing is saved.
+7. **Renewed under the same id.** `POST /v1/crew/owner/grants/{grant_id}/renew`
+   (`local_authorization_entry.renew`; `kirocrew grants renew-remote`), under the rule of
+   1, gives the grant a new secret and a new end. The id, client id, name, scopes and a
+   pause stay, so its Bots and turns stay its own. The record counts renewals
+   (`RENEWALS`) and the token carries the count, so `verify` refuses every token made
+   before the last one, and `stopped_in_memory` refuses a request already let in with
+   one. A running turn goes on, to the new end. An expired grant can be renewed: its
+   record is kept and listed until the owner revokes it. A revoked one is 404.
+8. **Audit.** Making and renewing a grant write `local_auth.entry.create` and
+   `local_auth.entry.renew` twice: `requested` before the record is written, then `created` or
+   `renewed` only after the write succeeded. A `requested` row with no second row means the
+   outcome is unknown: the write can fail after the file was already replaced. Each request writes the `crew_api.app_credential` row with the caller, the
+   method and path, the client id and the grant's name.
+
+Three limits the owner accepts by making one. `responses:write` alone reaches every tool the
+owner approved in advance, a Bot's Trust included, which can include reading files and opening
+web pages, so what a Bot can read may leave the machine. While YOLO is on, whoever holds the
+credential can have nearly every tool used without asking; so it should have the fewest scopes
+and the shortest time that do, and be revoked when unused. With `responses:write` and `approvals:answer` together, the program
+can allow its own turns' tools. `approvals:answer` reaches every approval that waits here,
+also the start of a sub-agent or a workflow in the owner's own chats (with no dashboard
+or Slack to show it, that start is refused and never listed); what it let start goes on after a revoke. Pinned by `test_crew_api_owner_remote.py`.
+
+`test_crew_api_owner_remote_table.py` holds one row for every request field of every listed route:
+the value sent and the answer. It checks the rows against the RFC's scope table, the contract and
+the real routes, so a route or a field added without a row fails. A Bot field added to the contract gets a 403 row by itself.
 
 Each refusal writes a `denied` row with operation `entry_gate` and answers in the
 Crew API error shape. Pinned by `test_entry_gate.py`, which reads the Owner routes

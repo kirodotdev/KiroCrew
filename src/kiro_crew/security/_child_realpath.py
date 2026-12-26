@@ -1,7 +1,7 @@
 """Symlink-resolution worker, run as a SCRIPT in its own interpreter.
 
 NOT PART OF THE POOL. This is :mod:`kiro_crew.subprocess_pool`'s first consumer:
-the pool is a general primitive for syscall-shaped work, and this file is the four
+the pool is a general primitive for syscall-shaped work, and this file is the five
 ops the sensitive-path resolver (:mod:`kiro_crew.security.paths_resolver`) asks of it.  It
 lives beside that resolver because the resolver is the only thing that knows what
 its answers mean.  Read the pool's own contract as the generic thing, and read this
@@ -14,17 +14,18 @@ would execute ``kiro_crew/__init__.py`` first and drag the gateway's dependency
 graph into a process whose reason for existing is to start in about ten
 milliseconds.  So this file imports STDLIB ONLY, and nothing here may ever import
 ``kiro_crew`` -- a violation does not fail loudly, it just makes every child start
-cost seconds instead of milliseconds.  The gateway's resolver does import four names
+cost seconds instead of milliseconds.  The gateway's resolver does import five names
 from here, :func:`realpaths_sharing_folders`, :func:`realpaths_of_files_in_folders`,
-:func:`long_name_spelling` and :func:`has_short_name`, so a path resolved in the gateway
+:func:`long_name_spelling`, :func:`has_short_name` and :func:`non_folders`, so a path resolved in the gateway
 and one resolved in the child are read the same way.
 
-It answers exactly one kind of question, in four shapes: "what are the
+It answers questions about where a path leads, in five shapes: "what are the
 symlink-resolved spellings of this path" (one candidate), those and the path normalized,
 with each Windows 8.3 short name spelled as its folder lists it (a deny-side candidate on
 WSL), "what is the ``realpath`` of each of these paths" (the anchor rebuild, a few hundred
 paths in one frame so the parent pays one round trip rather than one per anchor), and the
-same for files a loader opens as written (a named policy file).  It does not
+same for files a loader opens as written (a named policy file), and "which of these
+paths name something that is not a folder" (a configured folder setting).  It does not
 execute, compile, import or evaluate anything derived from the request; the only
 thing it does with the bytes it is handed is hand them to ``os.path.realpath``,
 ``os.path.normpath``, ``os.path.isdir``, ``os.lstat``, ``pathlib.Path.resolve`` and, for a
@@ -58,6 +59,7 @@ OP_REALPATH_SPELLINGS = 1
 OP_REALPATH_MANY = 2
 OP_REALPATH_FILE_IN_FOLDER = 3
 OP_LONG_NAME_SPELLINGS = 4
+OP_NON_FOLDERS = 5
 
 STATUS_OK = 0
 STATUS_ERROR = 1
@@ -375,6 +377,19 @@ def realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
     return out
 
 
+def non_folders(paths: list[str]) -> list[str | None]:
+    """Each path whose name exists and does not lead to a folder; ``None`` for a folder,
+    a missing name, or where the check raised."""
+    out: list[str | None] = []
+    for path in paths:
+        try:
+            os.lstat(path)
+            out.append(None if os.path.isdir(path) else path)
+        except (OSError, ValueError):
+            out.append(None)
+    return out
+
+
 def _handle(body: bytes) -> bytes:
     """One response body for one request body.
 
@@ -403,6 +418,9 @@ def _handle(body: bytes) -> bytes:
             answer = _pack_strings([os.fsencode(path) if path else b"" for path in found])
         elif op == OP_LONG_NAME_SPELLINGS:
             answer = _pack_strings(long_name_spellings(payload))
+        elif op == OP_NON_FOLDERS:
+            found = non_folders([os.fsdecode(raw) for raw in _unpack_strings(payload)])
+            answer = _pack_strings([os.fsencode(path) if path else b"" for path in found])
         else:
             raise ValueError("unknown op")
     except BaseException as exc:  # noqa: BLE001 - a child that dies is a wedge

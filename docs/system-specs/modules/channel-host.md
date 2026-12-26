@@ -282,7 +282,24 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
   `connect --builtin` to read its key file there, so a `channel_servers.servers`
   entry named `bot-messaging` shares nothing with it.
-- **Events.** `events_poll` keeps the Slack tool's shape; its events follow
+- **Events.** The server speaks the SEP-3415 Events extension itself
+  (`kirocrew_channel_kit/events.py`, served from `events.py`), with no `events_poll`
+  tool: `server/discover` advertises `io.modelcontextprotocol/events` to a bot's
+  events key only, and `events/*` from any other key (the model's action key, a UI
+  key, none) is refused `Forbidden` (-32024), so a harness with its own MCP events
+  and the auto events shim, which reach the server through the facade's action key,
+  never subscribe. `events/list` offers `message.received`, `message.posted`,
+  `reaction.added` and `member.changed`, each with `delivery: ["poll", "push"]`, an
+  `inputSchema` that takes no arguments and a flat-string `payloadSchema`; no
+  `message.stop` (there is no Stop button). An unknown name is `NotFound` (-32023),
+  a bad cursor or arguments `InvalidParams`, and `Mcp-Name` must equal
+  `params.name` on `events/poll` and `events/stream` (`HeaderMismatch`, HTTP 400).
+  The ack is the cursor a poll or a stream opens with, one floor per bot and event
+  name (`message.received` keeps the bot's own row); a stream ends itself after one
+  page (50 events), after 20 s, or when the server is told to stop, so the next
+  open acks what the host stored. `truncated` is true when the start moved past
+  the cursor sent (the stored floor, or `maxAgeMs`); `null` is "from now", and the
+  host opens with `"0"` the first time, so what waits arrives. Its events follow
   SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
   `reaction.added` and `member.changed`, each with the message's whole text
   (at most `common.MAX_TEXT`; only the host polls events). The host scrubs that
@@ -290,13 +307,14 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   turn, so no cut splits a credential from the label the scrub finds it by; a
   message cut short reaches the Bot's turn with the host's
   note to read the rest with `read_history` and `before` one past its id (`bot_messaging.truncated_note`), which reaches it however many messages came since; `read_history` pages back with `before`, and the overflow notice names the first message it stands for. A Bot set to hear mentions only gets a `message.posted` only when it names
-  `@bot`. A poll for `message.received`, which the shim sends, gets every kind
+  `@bot`. A subscription to `message.received`, the shim's, gets every kind
   under that name with `data.kind` telling them apart.
 - **Switches.** Kiro bot messaging has one Feature Preview, `bot_messaging`
-  (`dashboard.feature_previews.bot_messaging`, default off), and it is the only
+  (`dashboard.feature_previews.bot_messaging`, on by default through
+  `FEATURE_PREVIEW_DEFAULT_ON`; the owner's saved `false` turns it off), and it is the only
   switch it needs: it has no `FEATURE_PREVIEW_REQUIRES` row, so neither
-  `mcp_events` nor `slack_v2` is needed. Its own host polls its server's events
-  (`events_poll`), so the events it needs start with it; `mcp_events` (the auto
+  `mcp_events` nor `slack_v2` is needed. Its own host streams its server's events
+  (`events/stream`), so the events it needs start with it; `mcp_events` (the auto
   events shim for kit servers) and the `slack_v2` servers stay off until they are
   set up. `bot_messaging.preview_on` is `edition_locks.preview_on`. There is no
   `bot_messaging` setting. It is read at gateway start: `start_channel_host` calls
@@ -314,6 +332,45 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   On, the routes are the machine owner's alone: a Shared Crew teammate, whom the
   owner gate admits, gets 403 `owner_only` (`is_host_owner_dashboard_request`),
   since a post there leads as the owner's.
+- **Channels policy.** Kiro bot messaging is a built-in feature that supports
+  Bots, not a chat app, so the `channels` scope does not govern it: its start,
+  its events (no `boot.admit`), each Bot's posting (`bot_messaging_boot.bot_posts_permitted`,
+  the facade's `connect._serve` under `--builtin`) and its own server ask no
+  `channels` rule, its pinned conversation list (`allowed_channel_ids`)
+  included: the host that starts it (`ChannelHost(builtin=True)`) runs its
+  posture gate as `posture --builtin`, which permits every conversation, so the
+  exemption follows what the server is, never its name. The same server package
+  run as a `channel_servers` entry gets the plain gate and keeps the list. Only its
+  Feature Preview turns it on or off (an LTS build reads every preview off), and
+  each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
+  On by default, it starts on a fresh boot, so the host's state directories are
+  made owner-only (`owner_only_files.ensure_directory`) and the server process
+  runs under a `077` umask, keeping its database and logs owner-only too.
+  That grant is its only check, so both places ask it `fail_closed`: an error
+  evaluating it refuses the post (an outside server's facade keeps the default).
+  When the `channels` policy (enterprise or local) or the host profile would have
+  held `bot-messaging` as a chat app (it refuses the member: a matching deny, or an
+  allow list, empty included, that does not list it), has an allow or deny entry
+  that matches it (its name, `*`, `bot-*`), or pins a `posture` for it (its
+  conversation list included), the start logs one warning, naming each, that the
+  policy no longer limits bot messaging and that the `bot_messaging` setting turns
+  it on or off (`bot_messaging_boot.warn_if_channels_would_hold_it`). A `channel_servers` entry is
+  an outside chat app whatever it is named, so one whose name or `channel_type` is
+  `bot-messaging` is still held by an allowlist that leaves it out, and its events
+  by its pinned conversation list (`boot.admit`). A post a Bot's facade refuses
+  names the refusal's own reason (`ChannelBridge`'s `refusal`), so a
+  `capabilities.messaging` denial is never reported as a channels one. A channel
+  server granted to a Bot under the name `bot-messaging` keeps that name and its
+  tools in the Bot's own chat, which then mounts no home-channel tools, and the
+  chat's spec build logs a warning saying so (`bot_grant.granted_chat_spec`).
+  While such a grant stands (`bot_grant.takes_home_name`), a home post's reply
+  tool would be that server's, so the post route refuses a post in that Bot's
+  home channel with `bot_messaging.HOME_NAME_TAKEN` (the page shows it as the
+  send's refusal) and a home event that still arrives starts no turn, logged
+  once a Bot. That chat's start records no home-channel tools
+  (`BotMessaging.mounted`), so once the grant goes, the next home post waits for
+  its reload. shortcut: a server of that name in the Bot's own agent spec is not
+  seen here, since it needs the spec built.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the
@@ -365,12 +422,14 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   moves it then. A queued event waits while its server is not ready
   (`ChannelHost._deliver_for`), so no Bot turn starts without it. The route and queue files are
   read off the event loop (`Routes.load`, `Delivery.resume`). Each
-  delivery asks the same `channels` policy and posture leaf as any channel
-  server's (`boot.admit`). A membership change reaches no session. The way out is
-  held to the same leaf: the server asks `CHANNEL_POSTURE_GATE`
-  (`kirocrew_channel_bot_messaging/posture.py`) about the conversation each Bot
-  tool call names and refuses one the posture's `allowed_channel_ids` does not
-  allow, and `list_conversations` shows only the allowed ones.
+  delivery asks Bot membership only, no `channels` rule (see *Channels policy*).
+  A membership change reaches no session. The way out is the same: the server
+  still asks `CHANNEL_POSTURE_GATE` (`kirocrew_channel_bot_messaging/posture.py`)
+  about each conversation a Bot's tool call names and each one
+  `list_conversations` shows, as every instance of the package does, and the
+  built-in server's gate (`posture --builtin`) answers yes to each, so a pinned
+  `allowed_channel_ids` neither refuses a Bot's tool call nor hides a channel from
+  `list_conversations` there.
 - **A Bot's home channel.** `home-<slug>` (`common.HOME_PREFIX`, which no other
   channel may take: the New channel route makes "Home office" `home_office`; the prefix and the Bot's whole id, so an 80-character Bot id has
   one too) is an ordinary channel made by `open_home` with one Bot,
@@ -662,7 +721,7 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
   (created `O_EXCL|O_NOFOLLOW`, path kept inside it), and reads a relative upload
   path from it, so a received file can be sent back through the gate.
 
-`events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
+On the Slack servers, `events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
 listed and callable only with the bot's events key, which the host holds and the
 bot never sees. A `tools/call` naming an argument the tool does not declare is
 refused with the list of arguments it takes; the SDK would otherwise drop the
@@ -763,8 +822,17 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   where it may post, and like the rest of the entry it is read at start. On a
   server several entries share, each conversation goes to one bot instead
   (`ServerSpec.takes`; see One connection per chat app below).
-- **Shim.** `channel_host/shim.py`, one per (server, bot), long-polls
-  `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
+- **Shim.** `channel_host/shim.py`, one per (server, bot). For a server whose
+  `ServerSpec.push_events` is set (Bot messaging; set by name, never probed) it
+  opens `events/stream` for `message.received` on the `MODERN_PROTOCOL` era
+  (`mcp_http.McpHttpClient.stream`, with `Mcp-Method` and `Mcp-Name`) and takes
+  each pushed event as it comes; a heartbeat's cursor is saved only after every
+  event before it was taken, a held event closes the stream so no later frame is
+  read, and any end of a stream (its final result, none, or a drop) leads to a new
+  open from the saved cursor. Only Kiro Crew's own servers are supported: the two
+  Slack servers keep the tool path below until they move to the extension, and the
+  last of those changes deletes it and every `events_poll` left. On the tool path it
+  long-polls `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after
   the session took the event, and drops a re-delivered `eventId`. A gateway
@@ -1547,7 +1615,7 @@ entry is built under the config lock, keeping the reference of a token left out.
 A save the config write refuses (a second tab's create, a hand-written entry)
 drops its own names, which nothing else references, and leaves every stored token
 as it was. A written edit or a remove deletes no token: the one it replaces stays
-in the vault, listed under Settings > Secrets for the owner to delete, because a
+in the vault, listed under Settings > Secrets for the owner to delete from the gateway's own machine (a remote session may not write or delete a `channel-` name), because a
 running host's servers resolve the references they started with on every respawn
 and a hand-written entry may reference the same name (in any `secret://` form). The
 remove confirmation says so. With `slack.transport: relay` a Slack save takes no
@@ -1739,12 +1807,14 @@ the base on.
   while its saved value differs from `mcp_events_at_start` on `/api/status`
   (`auto_boot.preview_at_start`), since both are read only at gateway start.
   The Bot messaging row does the same against `bot_messaging_at_start` (the
-  switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`,
-  whatever the channels policy then allowed), so a reload after an unapplied flip
-  still shows the restart pill and a policy refusal never asks for a restart.
-  The routes agree: a start the policy refused answers 503 "bot messaging is
-  turned off by the channels policy" (`bot_messaging.not_running_message`), and
-  only a gateway that never started it says a restart applies it.
+  switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`),
+  so a reload after an unapplied flip still shows the restart pill.
+  While the server starts the routes answer 503 "bot messaging is starting";
+  once it listens an unknown conversation, message or Bot answers 404
+  `not_found` (the host's MCP client drops the SDK's `Error executing tool
+  <name>: ` lead from a tool error, so the route reads the tool's own "no ..."
+  text). A gateway that never started it says a restart applies it
+  (`bot_messaging.not_running_message`).
 
 ## Settings
 

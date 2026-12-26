@@ -203,6 +203,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/desktop-agent-screen/clear"): RouteAccess(
         "desktop_agent.screen.clear", UNSTABLE
     ),
+    # Strict internal path: asked by the tool servers with the internal secret
+    # (handlers/crew_api_remote_record.py). It answers one boolean and writes nothing.
+    ("GET", "/api/crew-api/remote-credential-record"): RouteAccess(
+        "crew_api.remote_credential_record.read", UNSTABLE
+    ),
     # Owner dashboard only (require_owner_dashboard_request in
     # handlers/office_deck.py): a deck's bytes, served after its text is screened.
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
@@ -408,6 +413,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): RouteAccess("crew_api.grants.update", PREVIEW),
     ("POST", "/v1/crew/owner/grants/{grant_id}/resume"): RouteAccess(
         "crew_api.grants.resume", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone on this machine (crew_api_entry_grants): a new
+    # secret for an owner_remote grant. Contract test: test_crew_api_owner_remote.py.
+    ("POST", "/v1/crew/owner/grants/{grant_id}/renew"): RouteAccess(
+        "crew_api.grants.renew", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_artifacts): the twins of
     # GET /api/artifacts, GET /api/artifacts/{slug}/versions and

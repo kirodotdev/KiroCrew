@@ -1529,7 +1529,7 @@ class TestARealUpdate:
     @staticmethod
     def _restart() -> None:
         """What a gateway start does to the grants: nothing in memory, then its reconcile."""
-        la._STOPPED.clear()
+        la._WORKING.clear()
         asyncio.run(crew_api_grant.reconcile_after_listen())
 
     @pytest.mark.parametrize("how", ["update_app", "registration", "registration on the loop"])

@@ -660,6 +660,8 @@ jobs:
           # guarantee for that inner pipe).
           capped="$(printf '%s' "$intent" | head -c 8000 | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true)"
           printf '%s' "$capped" > "$INTENT_FILE"
+          # For the choice of the recorded decisions: one can be cited past the cut.
+          printf '%s' "$intent" > "$INTENT_FILE.whole"
           # Flag truncation so the reviewer never reads a silently-cut body as
           # complete and raises a FALSE scope-mismatch for content past the cut.
           if [ "$(printf '%s' "$intent" | wc -c)" -gt 8000 ]; then
@@ -706,8 +708,12 @@ jobs:
           done
           git show "$BASE_SHA:scripts/scope_redact.py" > "$round/scope_redact.py" \
             || { echo "::error::Could not read scripts/scope_redact.py from the base commit ($BASE_SHA); failing closed."; exit 1; }
+          for f in scripts/project_memory.py review-prompts/project-memory.md; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" 2>/dev/null || true
+          done
           . "$round/review-round.sh"
-          round_plan "$round" gpt "<!-- codex-ai-review -->" "$INTENT_FILE"
+          round_plan "$round" gpt "<!-- codex-ai-review -->" "$INTENT_FILE" || exit 1
+          ! declare -F round_memory > /dev/null || round_memory "$round" "$INTENT_FILE.whole"
 
       - name: Install review CLI
         if: steps.human_override.outputs.active != 'true' && (steps.pr.outputs.obsolete != 'true')
@@ -1924,6 +1930,11 @@ jobs:
 
           cp .github/review-prompts/gpt-block-adjudication.md .review-adjudication/prompt.md
           sed -i "s/__HEAD_SHA__/$HEAD/g" .review-adjudication/prompt.md
+          memory="$RUNNER_TEMP/review-round/memory.md"
+          if [ -s "$memory" ]; then
+            cat "$memory" >> .review-adjudication/prompt.md
+            echo "memory=true" >> "$GITHUB_OUTPUT"
+          fi
 
           {
             echo "count=$count"
@@ -2104,7 +2115,8 @@ jobs:
           IDS: ${{ steps.adj_input.outputs.ids }}
           FENCED_IDS: ${{ steps.adj_input.outputs.fenced_ids }}
           AT: ${{ steps.adj_input.outputs.at }}
-          REASONS: disproportionate-remedy|harm-warrants-remedy|unrecoverable-loss|security-class|autosde-blocking-rule|evidence-incomplete
+          MEMORY: ${{ steps.adj_input.outputs.memory }}
+          REASONS: disproportionate-remedy|recorded-decision:[^[:space:]]+|harm-warrants-remedy|unrecoverable-loss|security-class|autosde-blocking-rule|evidence-incomplete
         run: |
           set -uo pipefail
           # Every branch that is not a fully reconciled clearance leaves
@@ -2213,7 +2225,17 @@ jobs:
             fi
             rows="$(grep -E "$vline" "$parse" || true)"
             lines="$(num "$(grep -cE "$vline" "$parse" || true)")"
-            bad_dwn="$(num "$(grep -E '^DOWNGRADE F[0-9]+ ' "$parse" | grep -cvE 'reason=disproportionate-remedy$' || true)")"
+            may="disproportionate-remedy"
+            if [ "${MEMORY:-}" = true ]; then
+              # The row names a record that can settle a finding: a decision entry that this
+              # run was given and that no later one supersedes.
+              while IFS= read -r name; do
+                may="$may|recorded-decision:(docs/decisions/)?${name//./\\.}"
+              done < "$RUNNER_TEMP/review-round/memory/settles.txt" || true
+            fi
+            bad_dwn="$(num "$(grep -E '^DOWNGRADE F[0-9]+ ' "$parse" | grep -cvE " reason=($may)$" || true)")"
+            bad_uph="$(num "$(printf '%s\n' "$rows" | grep -cE '^UPHOLD .* reason=(disproportionate-remedy|recorded-decision:.*)$' || true)")"
+            recorded="$(num "$(printf '%s\n' "$rows" | grep -c 'reason=recorded-decision:' || true)")"
             if [ -z "$total" ]; then
               note="The adjudication footer for $HEAD is malformed (no total/uphold/downgrade counts), so GPT's verdict stands."
             elif [ "$total" -ne "$adjudicable" ]; then
@@ -2228,7 +2250,9 @@ jobs:
               seen="$(printf '%s\n' "$rows" | awk '{print $2, $3}' | tr '\n' ' ')"
               note="Adjudication ruled on [${seen% }], but was asked about [$AT], so GPT's verdict stands."
             elif [ "$bad_dwn" -gt 0 ]; then
-              note="A DOWNGRADE carries a reason other than disproportionate-remedy, which the contract does not allow, so GPT's verdict stands."
+              note="A DOWNGRADE carries a reason other than ${may/|/ or }, which this run does not allow, so GPT's verdict stands."
+            elif [ "$bad_uph" -gt 0 ]; then
+              note="An UPHOLD carries a reason of a DOWNGRADE, so the ruling contradicts itself and GPT's verdict stands."
             else
               actual_uph="$(num "$(grep -cE '^UPHOLD F[0-9]+ ' "$parse" || true)")"
               if [ "$actual_uph" -ne "$uph" ]; then
@@ -2242,7 +2266,10 @@ jobs:
                 note="$fenced of $count blocking finding(s) are security-class and were withheld from adjudication, so the blocking verdict stands."
               else
                 decision="cleared"
-                note="Adjudication downgraded all $total blocking finding(s): the remedy each one requires is disproportionate to the harm it prevents."
+                why="the remedy each one requires is disproportionate to the harm it prevents"
+                [ "$recorded" -eq 0 ] || why="a recorded decision settles $recorded, and the remedy of the other $((total - recorded)) is disproportionate to the harm it prevents"
+                [ "$recorded" -ne "$total" ] || why="a recorded decision settles the behavior each one reports"
+                note="Adjudication downgraded all $total blocking finding(s): $why."
               fi
               if [ "$actual_uph" -eq "$uph" ] && [ "$fenced_ok" = true ]; then
                 settled=true
@@ -2300,7 +2327,7 @@ jobs:
               # never from the adjudication prose.
               if [ "${ADJ_DECISION:-}" = "cleared" ]; then
                 kind="clear"; verdict="✅ no blocking findings (all downgraded on adjudication)"
-                note="Opus 5.5 adjudication downgraded every blocking finding. Downgraded: the remedy each one needs is disproportionate to the harm it prevents. ${ADJ_NOTE:-}"
+                note="Opus 5.5 adjudication downgraded every blocking finding. ${ADJ_NOTE:-}"
               else
                 kind="blocked"; verdict="🔴 changes requested (blocking)"
                 note="${ADJ_NOTE:-}"

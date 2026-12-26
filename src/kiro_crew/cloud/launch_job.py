@@ -340,8 +340,12 @@ class LaunchJobStore:
         expires_at: float = 0.0,
         label: str = "",
         signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE,
+        attach: Optional[Mapping[str, object]] = None,
     ) -> LaunchJob:
         """Build + persist a fresh PENDING job.
+
+        With *attach*, the record of a machine that is attached and not launched: DONE, in
+        no region, and complete in its first write.
 
         The size key is validated up front ONLY for the built-in EC2 provisioner:
         ``sizes.py`` is the EC2 instance-type ladder, and another provisioner's
@@ -364,9 +368,11 @@ class LaunchJobStore:
         job = LaunchJob(
             id=_new_job_id(),
             profile=profile,
-            region=region or _default_region(),
+            region=region if attach else region or _default_region(),
             size_key=size_key,
             provider_id=provider_id,
+            status=DONE if attach else PENDING,
+            attach=dict(attach or {}),
             steps=default_steps(step_labels),
             login_target=login_target or KiroLoginTarget(),
             subnet_id=subnet_id,

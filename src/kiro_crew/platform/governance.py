@@ -805,7 +805,7 @@ def _config_files_state() -> tuple[bool, bool, bool]:
         try:
             # As the load reads it: where the sandbox seals these files, a deleted or
             # tampered one is its endorsed copy, so the owner's key still counts.
-            text = read_endorsed_config_text(path)
+            text = read_endorsed_config_text(path, any_depth=True)
         except FileNotFoundError:
             continue
         except Exception:  # noqa: BLE001 — bytes that cannot be read cannot show the key unset
@@ -815,7 +815,7 @@ def _config_files_state() -> tuple[bool, bool, bool]:
         names_deny = names_deny or "auto_deny_tools" in text
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             torn = True
             continue
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):

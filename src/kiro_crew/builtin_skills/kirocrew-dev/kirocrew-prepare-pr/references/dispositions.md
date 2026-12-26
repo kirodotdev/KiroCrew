@@ -51,6 +51,19 @@ What to do:
    in a file you already change. Otherwise list all of them in **one** follow-up issue
    before the merge, and name that issue in the report.
 
+## Recorded decisions
+
+The GPT lane gets the recorded decisions and running projects near your change, from the base
+commit (`docs/ci/ci-and-reviews.md`, *Project memory*). `local_review.py` puts the same list
+into the local GPT brief, under *Project memory*. Read it before you write code:
+
+- When your change goes against a decision there, stop. Only a maintainer changes a
+  decision, with an entry that supersedes it.
+- When a lane reports a decided behaviour as a defect, rebut it with the path of the
+  record and the sentence that decided it.
+- When your change rests on a decision or an RFC, link its file in the description. The
+  linked records come first in the list.
+
 ## Write the disposition for the ledger, not for a reader
 
 The remote GPT lane's **ADJUDICATION LEDGER** keeps only the marker,

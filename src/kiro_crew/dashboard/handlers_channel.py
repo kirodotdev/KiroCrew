@@ -679,6 +679,11 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
             status=403,
         )
     if agent._approval_future and not agent._approval_future.done():
+        # Only a click on the waiting card answers it. A saved card with no id is an earlier one.
+        if body.get("approval_id") != agent._pending_approval_id:
+            # The words the page reads as final (``isTerminalApprovalRefusal``): the clicked
+            # card is over, and pressing it again gets the same answer.
+            return _deny_trust_grant(agent, action, "approval_superseded", "no pending approval")
         if action in ("trust_command", "trust_base"):
             # Per-command grant scoped to THIS agent, derived SERVER-SIDE
             # from the pending approval's canonical shell command (stashed by

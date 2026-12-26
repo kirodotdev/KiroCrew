@@ -3649,16 +3649,24 @@ offers the structured monitors' provider reads
 ([monitor-architecture](../system-specs/modules/monitor-architecture.md), layer 2) as SEP-3415 events, for the Event service of
 [#59689](https://github.com/kirodotdev/KiroCrew/issues/59689) and any other MCP
 events client. Nothing in Kiro Crew starts it yet, and the structured monitors do not
-use it. Issue: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842).
+use it. Issues: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842),
+[#59931](https://github.com/kirodotdev/KiroCrew/issues/59931) (the SEP-3415 rules).
 
 It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
 `events/list` and `events/poll` (poll delivery only). It has no tools.
 
 | Event | Arguments | One occurrence when |
 |---|---|---|
-| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's fingerprint changes; an extra is merged or closed (once each, also when it had already ended at the start) |
-| `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed (also when it had already ended at the start) |
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's fingerprint changes; an extra is merged or closed (once each) |
+| `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed |
 | `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
+
+A first poll (`cursor: null`) replays nothing. When the pull request, an extra or
+the run has already ended, it answers JSON-RPC `-32001` with `data: {reason:
+"already_ended", subject, state, endedAt?}` (and `conclusion` for a run) instead of
+an empty page, so a subscriber learns at once that nothing will come. A reset (below)
+is not a first poll: an end found then is passed over and the page says
+`truncated`, so a subscriber already watching can go on.
 
 What holds:
 
@@ -3675,23 +3683,43 @@ What holds:
   or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
   the saved credentials. A workflow run follows the GitHub pull request's rule. The
   dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
+- **`timestamp` is when it happened upstream.** A merge or close carries the
+  provider's time (`PullRequestProbeResult.ended_at`: GitHub `mergedAt`/`closedAt`
+  and REST `merged_at`/`closed_at`, GitLab `merged_at`/`closed_at`, Azure DevOps
+  `closedDate`; Bitbucket gives none), a completed run its `updatedAt`
+  (`GitHubWorkflowRunProbeResult.completed_at`), fractions kept. Both are kept out of
+  `canonical`, so no monitor's fingerprint moves. On `pull_request.changed`, the facts
+  change that is the merge or close itself (the cursor last saw the pull request
+  open) has that time too; any other facts change, and an end with no provider
+  time, carry the time they were seen.
 - **The cursor is the last value seen**, and the server stores nothing. It holds the
   subscription's key (name, kind, target, extras; not the interval), the count of
   facts changes sent, the pull request's last facts fingerprint and each extra's
   last state. The facts fingerprint hashes the provider's fingerprint with every
   public fact, because the provider's alone names only the blockers while a check
-  fails. `eventId` is a hash of the key, the subject and the new value, plus that
-  count for a facts change (a fingerprint can come back; an end cannot), so a poll
-  with an older cursor (a client that restarted before it saved the newer one)
-  returns the same occurrences with the same ids, whatever else is on the page. A
-  cursor from another subscription starts again from now with `truncated: true`; any
-  other string this server did not make, the empty one included, is
-  `InvalidParams`. `maxAgeMs` is ignored: there is no replay, only the state
-  now. `maxEvents` pages with `hasMore`.
+  fails. The cursor also keeps the pull request's last lifecycle and the time of its
+  last read (format version 2; a version 1 cursor has neither and resets). A merge, close or completion has an `eventId` built from the upstream
+  event alone (kind, subject with GitHub's case folded, state, provider time, and a
+  run's conclusion), so it is the same on every subscription it matches: a
+  `pull_request.ended` subscription, an `also_wake_on` extra of another one, and the
+  facts change that is the merge itself. A facts change can come back to an earlier
+  value, so its id hashes the subscription's key, its count of facts changes and the
+  new fingerprint. Either way a poll with an older cursor (a client that restarted
+  before it saved the newer one) returns the same occurrences with the same ids. A
+  cursor from another subscription, or one this server made in another format
+  version, starts again from now with `truncated: true`; text no version of this
+  server could have made, the empty string included, is `InvalidParams`. `maxAgeMs`
+  passes over an occurrence older than the limit: it is not sent, the cursor moves
+  past it and `truncated` is true; `truncated` is also set when the floor passed the
+  cursor's last read. It does not apply to a null cursor. `maxEvents` and `maxAgeMs`
+  take any JSON integer, `60000.0` included. `maxEvents` pages with `hasMore`.
 - **A failed read is never "no change".** Any subject the provider could not read,
   a rate limit and the shared GitHub cooldown included, fails the whole poll with
   JSON-RPC code `-32000` and `data: {kind, reason, subject}` (plus `retryAfterMs`
-  while the GitHub cooldown runs), and the cursor does not move. On
+  while the GitHub cooldown runs), and the cursor does not move. An `authorization`
+  failure is `Forbidden` (`-32024`) with the same data instead, the SEP-3415 signal
+  that ends a poll subscription whose access is gone; so is a GitLab host not in
+  `dashboard.gitlab_hosts` (`reason: host_not_allowlisted`). On
   `pull_request.changed`, a failed checks or review read under a readable lifecycle
   (`supplemental_provider_error`) fails it too, as `supplemental_<kind>`; an extra
   and `pull_request.ended` read only the lifecycle, so it does not. The GitHub
@@ -3709,6 +3737,9 @@ What holds:
 - Data is bounded: the pull request's public facts
   (`_public_pull_request_observation`), with checks as counts (the
   `checks:incomplete` cut marker of an incomplete rollup not counted) and at most 20 failed check names.
+- `test/test_kirocrew_watch_schema.py` checks real stdio answers against a pinned
+  copy of the official Events schema (`test/fixtures/mcp_events_schema/`, with its
+  source commit and Apache-2.0 licence).
 
 ## The MCP-first rule
 
@@ -7765,7 +7796,10 @@ declared (the per-row `can_stub` on the MCP Servers page says so too).
 
 `register_hook` resolves through `require_strict_session_key`. Member hooks
 capture their originating execution record before provider allocation; Global
-hooks retain their existing no-conversation behavior. Hook context and display
+hooks retain their existing no-conversation behavior, except that a caller that
+names no session is refused while the gateway holds a record of an `owner_remote`
+grant, or does not say whether it does (`remote_turn.unidentified_refusal`, for
+every tool in `LEAVES_WORK`). Hook context and display
 labels do not retarget that record. Direct and pooled member MCP use the same
 ordinary transport contract.
 

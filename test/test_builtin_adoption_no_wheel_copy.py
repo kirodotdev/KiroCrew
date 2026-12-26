@@ -419,6 +419,8 @@ async def test_a_disabled_record_adopts_disabled(world):
 async def test_a_pending_record_is_never_orphaned_or_cleaned_up_while_pinned(
     world, monkeypatch, tmp_path
 ):
+    from kiro_crew.apps import hosts_attach
+
     drop_wheel_copy(world)
     world.git_outcome = "network"
     world.archive_error = urllib.error.URLError(OSError("offline"))
@@ -429,6 +431,7 @@ async def test_a_pending_record_is_never_orphaned_or_cleaned_up_while_pinned(
     assert not manager.migrated_builtin_cleanup_applies(NAME)
     refused = manager.uninstall_app(NAME, keep_data=False, retired_builtin=True)
     assert (refused.ok, refused.error_code) == (False, "not_orphaned")
+    assert not hosts_attach.app_is_gone(NAME), "its attached machines and their pods stay"
     assert not manager.cleanup_migrated_builtin(NAME).ok
     assert "orphaned" not in _row()
     assert _row()["adoption"] == {
