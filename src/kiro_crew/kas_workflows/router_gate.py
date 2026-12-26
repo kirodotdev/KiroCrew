@@ -453,6 +453,7 @@ def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, origin: RunOrigi
         oldest = next(iter(self._run_origins))
         self._run_origins.pop(oldest)
         self._run_holds.pop(oldest, None)
+        self.__dict__.get("_outside_answers", {}).pop(oldest, None)
 
 
 def _note_outside(self: KasWorkflowRouter, workflow_id: str) -> None:
@@ -462,6 +463,10 @@ def _note_outside(self: KasWorkflowRouter, workflow_id: str) -> None:
     words."""
     kept = self._run_holds.get(workflow_id)
     _note_run_origin(self, workflow_id, RunOrigin.OUTSIDE)
+    if workflow_id in self._run_origins:
+        # Each outside answer counts: an "Always" decided before it and written after goes.
+        counts = self.__dict__.setdefault("_outside_answers", {})
+        counts[workflow_id] = counts.get(workflow_id, 0) + 1
     if kept is not None and workflow_id in self._run_origins:
         self._run_holds[workflow_id] = kept
     for session_id in list(self._step_grants):

@@ -316,7 +316,6 @@ async def answer_question(
             raise KasWorkflowError(str(exc).capitalize() + ".") from exc
     self._questions.pop(key, None)
     self.revision += 1
-    self._retire(key)
     # The person's answer, as the chat path records one (dismissed: decline).
     await self._audit_question(
         question.claim,
@@ -330,9 +329,7 @@ async def answer_question(
             question.claim,
             result,
             still=still,
-            on_write=(
-                (lambda: _r_gate._note_outside(self, question.workflow_id)) if outside else None
-            ),
+            on_write=lambda: _question_written(self, key, question.workflow_id, outside),
         )
     except _r_answers.AccessEnded:
         # Nothing was written: the request is still owed, so the owner answers it.
@@ -340,7 +337,16 @@ async def answer_question(
         self.revision += 1
         raise KasWorkflowError(ACCESS_ENDED) from None
     if not sent:
+        self._retire(key)
         raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
+
+
+def _question_written(self: KasWorkflowRouter, key: str, workflow_id: str, outside: bool) -> None:
+    """A question's answer just reached the pipe: its notice ends, and an outside answer
+    changes whose the run is before the step can act on it."""
+    self._retire(key)
+    if outside:
+        _r_gate._note_outside(self, workflow_id)
 
 
 #: The step statuses whose session can still run a turn: running, or parked.

@@ -176,9 +176,11 @@ class KasRuntime(Protocol):
         result: dict[str, Any],
         *,
         withdrawal_check: Callable[[], None] | None = None,
+        on_written: Callable[[bytes], None] | None = None,
     ) -> None:
         """``withdrawal_check`` runs under the write lock right before the write and
-        may raise to withdraw it (``AcpRuntime.send_response``)."""
+        may raise to withdraw it; ``on_written`` once the pipe took the frame, before
+        the drain (``AcpRuntime.send_response``)."""
 
     async def send_notification(self, method: str, params: dict[str, Any]) -> None: ...
 

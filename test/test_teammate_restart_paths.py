@@ -1721,3 +1721,35 @@ async def test_words_for_a_run_whose_ancestor_cannot_be_read_are_refused(monkeyp
     req = _Req(state)
     publish_teammate(req)
     assert await deny_override.note_asking(state, req, "gone1", KEY) is False
+
+
+@pytest.mark.asyncio
+async def test_a_grant_whose_wait_is_cancelled_after_the_write_keeps_its_audit(
+    tmp_path, monkeypatch
+) -> None:
+    """The grant's success record is made by the worker that commits it, so a cancel of
+    the HTTP wait after the file is written still leaves it."""
+    import asyncio
+
+    from kiro_crew.config import loader
+    from kiro_crew.dashboard import always_allow_tool
+    from kiro_crew.dashboard.handlers import core
+
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    audits: list[str] = []
+    monkeypatch.setattr(loader, "config_path", lambda: path)
+    monkeypatch.setattr(
+        always_allow_tool, "_audit", lambda _r, _op, outcome, **_k: audits.append(outcome)
+    )
+
+    async def cancelled() -> None:
+        raise asyncio.CancelledError  # shutdown, once the file is written
+
+    monkeypatch.setattr(core, "_hot_apply_after_write", cancelled)
+    req = _Req(_state())
+    publish_teammate(req)
+    with pytest.raises(asyncio.CancelledError):
+        await always_allow_tool.save_grant(req, "@srv/tool", add=True, operation="x")
+    assert "@srv/tool" in path.read_text(encoding="utf-8")
+    assert audits == ["success"]

@@ -658,6 +658,11 @@ async def apply_approval_mode(
                 state.sessions.set_approval_policy(_reads_key, "")
         else:
             await _end_trust_scopes(list(state._slots.values()), audit_caller)
+            if admitted is not None and not admitted():
+                # After the last await, before every slot's flag.
+                from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+                return teammate_access_ended()
             for s in state._slots.values():
                 s._trust = False
                 s._trust_reads = True
@@ -771,6 +776,11 @@ async def apply_approval_mode(
                 mgr._channels[linked_ch]._save()
         else:
             await _end_trust_scopes(list(state._slots.values()), audit_caller)
+            if admitted is not None and not admitted():
+                # After the last await, before every slot's flag.
+                from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+                return teammate_access_ended()
             for s in state._slots.values():
                 s._trust = False
                 s._trust_reads = False

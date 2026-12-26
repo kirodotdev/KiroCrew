@@ -284,6 +284,7 @@ class KasWorkflowRouter:
         #: Whose work each run does, kept from the run's first sighting for its whole
         #: life (``router_gate._run_origin``).
         self._run_origins: dict[str, RunOrigin] = {}
+        self._outside_answers: dict[str, int] = {}
         #: What each run's own-chat origin holds on (``router_base.HeldOrigin``).
         self._run_holds: dict[str, HeldOrigin] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
@@ -1037,7 +1038,7 @@ class KasWorkflowRouter:
         limits: tuple[str, ...] = ()
         # Read before this answer's waits: an outside answer meanwhile ends its grants.
         wf = approval.workflow_id
-        outside_before = self._run_origins.get(wf) == RunOrigin.OUTSIDE
+        outside_before = self._outside_answers.get(wf, 0)
         if allowed:
             # A person's allow meets every admission check again, as the sweep
             # does: a rule added while the step waited still refuses it.
@@ -1088,8 +1089,9 @@ class KasWorkflowRouter:
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
 
-        def _grants() -> None:
-            if not outside_before and self._run_origins.get(wf) == RunOrigin.OUTSIDE:
+        def _written() -> None:
+            self._retire(key)  # the notice ends with a written answer, not before it
+            if self._outside_answers.get(wf, 0) != outside_before:
                 return  # an outside answer since ended the run's "Always": this one too
             if kind == "allow_always" and not approval.is_plan and approval.grant_key:
                 self._record_step_grant(approval.session_id, approval.grant_key)
@@ -1098,20 +1100,19 @@ class KasWorkflowRouter:
         self._pending.pop(key, None)
         self._decided_under.pop(key, None)
         self.revision += 1
-        self._retire(key)
         try:
-            # The answer's grants are kept at the frame write, after the admission check.
             sent = await self._send(
                 approval.claim,
                 {"outcome": {"outcome": "selected", "optionId": sent_id}},
                 still=still,
-                on_write=_grants,
+                on_write=_written,
             )
         except _r_answers.AccessEnded:
             self._pending.setdefault(key, approval)  # unwritten: still the owner's to answer
             self.revision += 1
             raise KasWorkflowError(ACCESS_ENDED) from None
         if not sent:
+            self._retire(key)
             raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
 
     # ── Questions ──

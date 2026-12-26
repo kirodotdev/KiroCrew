@@ -413,6 +413,16 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     await waitFor(() => expect(vi.mocked(api.viewerTeammateAdmitted).mock.calls.length).toBeGreaterThan(reads))
   })
 
+  it("says so, and reads it again, when the owner check fails in a teammate's session", async () => {
+    vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('down'))
+    renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-ok'])?.status).toBe('error'))
+    const reads = vi.mocked(api.viewerOwnerOk).mock.calls.length
+    open('Normal')
+    await waitFor(() => expect(screen.getAllByText("Couldn't check whether you can change approval modes here.").length).toBeGreaterThan(0))
+    await waitFor(() => expect(vi.mocked(api.viewerOwnerOk).mock.calls.length).toBeGreaterThan(reads))
+  })
+
   it("offers Retry and the agent hand-off in the menu when a teammate's access check fails", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.viewerTeammateAdmitted).mockRejectedValue(new Error('down'))

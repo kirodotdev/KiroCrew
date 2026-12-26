@@ -1747,7 +1747,9 @@ async def test_a_question_whose_answerer_lost_access_meanwhile_stays_held(kas):
 
 
 @pytest.mark.parametrize("prompt", ["approval", "question"])
-async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothing(kas, prompt):
+async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothing(
+    kas, prompt, monkeypatch
+):
     """The recheck runs under the runtime's write lock: access that ends while the answer
     waits there sends nothing."""
     rt = driven(kas.router, parallel_state())
@@ -1761,11 +1763,13 @@ async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothi
     admitted = [True]
     real = rt.send_response
 
-    async def revoked_at_the_lock(request_id, result, *, withdrawal_check=None):
+    async def revoked_at_the_lock(request_id, result, **kwargs):
         admitted[0] = False  # the revoke lands while the write waits for its lock
-        return await real(request_id, result, withdrawal_check=withdrawal_check)
+        return await real(request_id, result, **kwargs)
 
     rt.send_response = revoked_at_the_lock
+    retired: list = []
+    monkeypatch.setattr(kas.router, "_retire", lambda k: retired.append(k))
     with pytest.raises(router_mod.KasWorkflowError):
         if prompt == "approval":
             await kas.router.answer(key, "yes", still=lambda: admitted[0])
@@ -1774,6 +1778,7 @@ async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothi
     assert rt.responses == []
     # Nothing was written: the request is still owed, and the owner can answer it.
     assert [p["key"] for p in held()] == [key]
+    assert retired == []  # its notice stays unread
 
 
 async def test_a_teammates_refused_question_answer_changes_no_step_state(kas, monkeypatch):
@@ -1798,7 +1803,10 @@ async def test_a_teammates_refused_question_answer_changes_no_step_state(kas, mo
     assert noted == [] and rt.responses == []
 
 
-async def test_an_outside_answer_meanwhile_ends_the_owners_in_flight_always(kas, monkeypatch):
+@pytest.mark.parametrize("outside_already", [False, True], ids=["first", "again"])
+async def test_an_outside_answer_meanwhile_ends_the_owners_in_flight_always(
+    kas, monkeypatch, outside_already
+):
     """An outside answer that ends a run's "Always" while the owner's own "Always" waits
     on its audit ends that one too: it is not recorded at its frame write."""
     rt = driven(kas.router, parallel_state())
@@ -1810,6 +1818,9 @@ async def test_an_outside_answer_meanwhile_ends_the_owners_in_flight_always(kas,
     await async_wait_until(kas.router.approvals, timeout=FALLBACK_TIMEOUT_SECS)
     key = kas.router.approvals()[0]["key"]
     workflow_id = kas.router._pending[key].workflow_id
+    if outside_already:
+        # Each outside answer counts, not only the first one to make the run another's.
+        router_mod._r_gate._note_outside(kas.router, workflow_id)
     real = kas.router._audit_person_answer
 
     async def audit_then_outside(*args, **kwargs):
@@ -1821,3 +1832,32 @@ async def test_an_outside_answer_meanwhile_ends_the_owners_in_flight_always(kas,
     monkeypatch.setattr(kas.router, "_record_step_grant", lambda *a: recorded.append(a))
     await kas.router.answer(key, "always")
     assert recorded == []
+
+
+async def test_an_answer_the_pipe_never_took_changes_nothing(kas):
+    """The answer's effects run once the pipe took the frame: a runtime that died while
+    the answer waited for the lock writes nothing, and nothing changes."""
+    from kiro_crew.kas_workflows import router_answers
+
+    effects: list[str] = []
+
+    class _Died:
+        def is_alive(self) -> bool:
+            return True
+
+        async def send_response(self, _rid, _result, *, withdrawal_check=None, on_written=None):
+            withdrawal_check()  # the claim is taken under the lock ...
+            raise RuntimeError("runtime is dead")  # ... and the dead-runtime check refuses
+
+    import weakref
+
+    died = _Died()
+    claim = router_answers.AnswerClaim(
+        session_id="sa",
+        request_id=7,
+        method="session/request_permission",
+        runtime=weakref.ref(died),
+        stopped={},
+    )
+    sent = await router_answers._send(kas.router, claim, {}, on_write=lambda: effects.append("x"))
+    assert sent is False and effects == []

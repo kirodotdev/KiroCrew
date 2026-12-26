@@ -410,18 +410,18 @@ async def save_grant(
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 
+    def _write_then_audit() -> None:
+        # Audited by the worker that commits it: a cancelled HTTP wait after the write
+        # still leaves the record of who saved it.
+        write_grant(ref, add=add, launches=launches, still=lambda: teammate_still_acting(request))
+        _audit(request, operation, "success", resources=ref)
+
     async with _get_config_lock():
         try:
             # The caller's gate ran before the waits that led here (the card's refusal
             # read, both config locks): a teammate whose access ended meanwhile writes
             # nothing, asked under the file's lock.
-            await asyncio.to_thread(
-                write_grant,
-                ref,
-                add=add,
-                launches=launches,
-                still=lambda: teammate_still_acting(request),
-            )
+            await asyncio.to_thread(_write_then_audit)
         except AccessEnded:
             return teammate_access_ended()
         except PendingEditBlocksSave as exc:
@@ -436,7 +436,6 @@ async def save_grant(
     # The gate reads its patterns from the watcher's reload; wait for that cycle
     # so the next call is judged under the new list.
     await _hot_apply_after_write()
-    _audit(request, operation, "success", resources=ref)
     return None
 
 

@@ -25,17 +25,20 @@ export function useCanSetApprovalModes(
  * says it admits (`/api/auth/me`'s `teammate_admitted`); the pick names that session,
  * and the server checks it again.
  *
- * `checkFailed`: a teammate's admission check failed with no answer yet, so the row
- * stays hidden and the menu says so (`retry` reads it again).
+ * `checkFailed`: in a teammate's session, the owner check or the teammate's admission
+ * check failed with no answer yet, so the row stays hidden and the menu says so
+ * (`retry` reads the check that failed again).
  */
 export function useChatYoloGate(remote = false, sessionKey = '') {
-  const { owner, notOwner } = useViewerIsNotOwner(dashboardQueryClient, true)
+  const ownerCheck = useViewerIsNotOwner(dashboardQueryClient, true)
+  const { owner, notOwner } = ownerCheck
   const teammateSession = useAppSelector(s => !!sessionKey && s.dashboard.slots?.find(r => r.key === sessionKey)?.teammate_session === true)
   const needed = !remote && notOwner && teammateSession
   const admitted = useViewerIsAdmittedTeammate(dashboardQueryClient, needed)
+  const ownerFailed = !remote && teammateSession && ownerCheck.failed
   return {
     can: !remote && (owner || (needed && admitted.admitted)),
-    checkFailed: needed && admitted.failed,
-    retry: admitted.retry,
+    checkFailed: ownerFailed || (needed && admitted.failed),
+    retry: ownerFailed ? ownerCheck.retry : admitted.retry,
   }
 }

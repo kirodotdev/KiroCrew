@@ -1077,9 +1077,12 @@ change before the effect (a Kiro Workflows start: the chat still open, no Pause 
 for me, the one tool-grant writer a card's "Always allow this tool" and the Settings list
 share, a card's answer, a new chat's seed, the Kiro Workflows router's answer to an
 approval or a question) asks `deny_override.teammate_still_acting` at the write: the
-config file's lock for a grant, the runtime's write lock right before a Kiro Workflows
-answer's frame is written (an outside answer's change of the run's origin and a
-teammate's step grants are made there too, before the step can act on it). Their access
+config file's lock for a grant (whose success the writing worker audits), the runtime's
+write lock right before a Kiro Workflows answer's frame is written. What a written answer
+changes happens once the pipe took the frame, before the drain (`on_written`): its notice
+ends, an outside answer changes whose the run is, and the answer's step grants are kept
+unless an outside answer came while it waited; a refused answer leaves its prompt and
+notice to the owner, and its logged decision uncorrected (#60001). Their access
 is live and the session they act from is still open and one. A pick asks it before it
 takes its place in the pick order and again at the grant write (`apply_approval_mode`'s
 `admitted`, the YOLO arm included). A saved participants entry, dropped id or dropped
