@@ -20,6 +20,7 @@ from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, Valid
 from kiro_crew.validation_parts.input_bounds import (
     _JOB_ID_RE,
     _MODEL_NAME_RE,
+    _REMOVE_JOB_ID_RE,
     CHANNEL_ID_RE,
     CHANNEL_MAX_LEN,
     MAX_CRON_MESSAGE,
@@ -129,7 +130,6 @@ CRON_LIST_SCHEMA = ToolSchema(
             "ids",
             list,
             item_type=str,
-            item_max_len=16,
             max_items=200,
             item_pattern=_JOB_ID_RE,
         ),
@@ -139,21 +139,21 @@ CRON_LIST_SCHEMA = ToolSchema(
 CRON_REMOVE_SCHEMA = ToolSchema(
     tool_name="cron_remove",
     fields=[
-        FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+        FieldSpec("job_id", str, required=True, max_len=16, pattern=_REMOVE_JOB_ID_RE),
     ],
 )
 
 CRON_PAUSE_SCHEMA = ToolSchema(
     tool_name="cron_pause",
     fields=[
-        FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+        FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
     ],
 )
 
 CRON_RESUME_SCHEMA = ToolSchema(
     tool_name="cron_resume",
     fields=[
-        FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+        FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
     ],
 )
 
@@ -181,7 +181,7 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
     "cron_update": ToolSchema(
         tool_name="cron_update",
         fields=[
-            FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+            FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
             FieldSpec("name", str, max_len=MAX_SHORT_STRING),
             FieldSpec("message", str, max_len=MAX_CRON_MESSAGE),
             FieldSpec("cron_expr", str, max_len=100),
@@ -229,7 +229,7 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
     "cron_trigger": ToolSchema(
         tool_name="cron_trigger",
         fields=[
-            FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+            FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
         ],
     ),
     # Agent-initiated vault-secret REQUEST for a script cron. Records a
@@ -240,7 +240,7 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
         tool_name="cron_secret_request",
         custom_validator=_validate_cron_secret_request,
         fields=[
-            FieldSpec("job_id", str, required=True, max_len=16, pattern=_JOB_ID_RE),
+            FieldSpec("job_id", str, required=True, pattern=_JOB_ID_RE),
             FieldSpec("secrets", dict),
             FieldSpec("withdraw", bool),
         ],

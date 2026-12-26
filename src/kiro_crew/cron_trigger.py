@@ -5,7 +5,6 @@ from __future__ import annotations
 import http.client
 import io
 import json
-import re
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -21,7 +20,10 @@ from kiro_crew.loopback_http import (
     unix_socket_urlopen,
 )
 
-_JOB_ID_RE = re.compile(r"[a-f0-9]{6,12}")
+# The cron tools' job-id grammar, read here so the trigger and the schemas cannot
+# disagree; ``mcp_cron`` reads it from this module.
+from kiro_crew.validation_parts.input_bounds import _JOB_ID_RE
+
 _TIMEOUT_SECS = 10  # endpoint returns immediately after starting execution
 
 
