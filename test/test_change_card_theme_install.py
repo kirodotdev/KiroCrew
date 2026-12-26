@@ -65,12 +65,20 @@ def _context(**extra: Any) -> dict[str, Any]:
         ({"source": {"type": "local", "path": ""}}, "invalid_param"),
         ({"source": {"type": "local", "path": "/tmp/x", "extra": 1}}, "unknown_param"),
         ({"source": {"type": "local", "path": "/tmp/x\udcff"}}, "invalid_param"),
+        ({"source": {"type": "local", "path": "./daybreak"}}, "invalid_param"),
+        ({"source": {"type": "local", "path": "daybreak"}}, "invalid_param"),
     ],
 )
 def test_bad_params_are_refused(params, code):
     with pytest.raises(catalog.CardCatalogError) as exc:
         catalog.validate_params(KIND, params)
     assert exc.value.code == code
+
+
+def test_a_home_relative_path_is_kept_exactly_as_given():
+    # ``~`` names the owner's home, not the gateway's working folder.
+    params = {"source": {"type": "local", "path": "~/daybreak"}}
+    assert catalog.validate_params(KIND, params) == params
 
 
 def test_preview_shape_labels_install_and_declared_level_two_as_code_exec():
@@ -544,6 +552,37 @@ def test_press_refuses_an_update_after_a_settings_reinstall(tmp_path, monkeypatc
         assert (tmp_path / "themes" / "lcars" / "theme.json").read_bytes() == before
 
     _run(state, go, monkeypatch, tmp_path)
+
+
+@pytest.mark.parametrize("slug", theme_validate._OFFICIAL_THEME_SLUGS)
+def test_preview_refuses_the_slug_of_a_theme_that_ships_with_kiro_crew(tmp_path, monkeypatch, slug):
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    _edit_manifest(pack, slug=slug)
+    state = _State()
+
+    async def go(client: TestClient):
+        proposed = await _propose(client, pack)
+        assert proposed.status == 400, await proposed.text()
+        assert (await proposed.json())["code"] == "theme_name_taken"
+        assert state._change_card_store.pending(SLOT) == []
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_preview_reads_the_manifest_through_the_settings_copy_gate(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    pack = _make_theme(tmp_path / "source")
+    real = theme_handlers.safe_read_file_bytes_nolink
+    gates: list[Any] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        gates.append(kwargs.get("canonical_gate"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(theme_handlers, "safe_read_file_bytes_nolink", spy)
+    preview = theme_handlers.preview_theme_install(_source(pack), _any_read)
+    assert preview["action"] == "install"
+    assert gates[0] is True
 
 
 def test_preview_refuses_a_slug_owned_by_an_editor_theme(tmp_path, monkeypatch):

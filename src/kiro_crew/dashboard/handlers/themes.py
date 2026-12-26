@@ -108,6 +108,7 @@ _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this s
 _THEME_CHANGED_SINCE_PREVIEW = "theme changed since preview"
 #: A card preview's refusal when an editor theme (``themes/<slug>.json``) holds the slot.
 _THEME_EDITOR_SLUG_TAKEN = "an editor theme already uses this pack's name"
+_THEME_OFFICIAL_SLUG_TAKEN = "a theme that comes with Kiro Crew already uses this pack's name"
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -399,6 +400,8 @@ def _read_theme_card_manifest(
             manifest_path,
             within_root=str(root),
             max_bytes=_THEME_FILE_CAPS["manifest"],
+            # The gate the Settings copy uses, so a stalled resolver refuses neither.
+            canonical_gate=True,
             opened_path_allowed=read_allowed,
         )
     except (FileTooLargeError, OSError, ValueError):
@@ -461,6 +464,10 @@ def _read_theme_card_manifest(
     if (_themes_dir() / f"{destination}.json").exists():
         # The press refuses this slot under its lock, so a card for it could never apply.
         return None, _THEME_EDITOR_SLUG_TAKEN
+    if destination in _OFFICIAL_THEME_SLUGS:
+        # A pack here would replace a theme that ships with Kiro Crew, which this
+        # card does not offer. shortcut: Settings still can; label it there if asked.
+        return None, _THEME_OFFICIAL_SLUG_TAKEN
     try:
         installed = _installed_theme_revision(destination)
     except OSError:

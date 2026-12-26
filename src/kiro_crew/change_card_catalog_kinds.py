@@ -864,7 +864,7 @@ KINDS: dict[str, KindDef] = {
             "Install or update a theme pack from a local folder. The card shows "
             "the manifest identity and declared level; Settings validates the full "
             "pack when the user presses the button. Nothing is installed until then. "
-            "`source` is {type: 'local', path}. GitHub and ZIP installs remain "
+            "`source` is {type: 'local', path}, with an absolute path. GitHub and ZIP installs remain "
             "available in Settings.",
             _obj(
                 {

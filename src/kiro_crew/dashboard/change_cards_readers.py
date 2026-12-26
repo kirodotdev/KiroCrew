@@ -1345,6 +1345,7 @@ def _theme_install_context(
     """
     from kiro_crew.dashboard.handlers.themes import (
         _THEME_EDITOR_SLUG_TAKEN,
+        _THEME_OFFICIAL_SLUG_TAKEN,
         _theme_install_admission,
         preview_theme_install,
         theme_card_read_allowed,
@@ -1377,6 +1378,11 @@ def _theme_install_context(
         raise catalog.CardCatalogError(
             "theme_name_taken",
             "an editor theme already uses this pack's name; rename one in Settings",
+        )
+    if result.get("error") == _THEME_OFFICIAL_SLUG_TAKEN:
+        raise catalog.CardCatalogError(
+            "theme_name_taken",
+            "a theme that comes with Kiro Crew already uses this pack's name; rename the pack",
         )
     if isinstance(result.get("error"), str):
         raise catalog.CardCatalogError(

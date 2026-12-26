@@ -353,7 +353,11 @@ Settings-only sources.
   or one at or under the slot it would replace. A refused proposal returns
   fixed `invalid_theme` text and exposes no validator or manifest detail to the
   agent; a slug an editor theme (`themes/<slug>.json`) already holds is refused as
-  `theme_name_taken`, since the press could never apply it.
+  `theme_name_taken`, since the press could never apply it, and so is the slug of a
+  theme that ships with Kiro Crew, which the card does not replace. The card's path
+  must be absolute (`invalid_param` otherwise), because the proposer's working folder
+  is not the gateway's; Settings keeps its own path rule. The `theme.json` read uses
+  the canonical sensitive-path gate Settings' copy uses.
 - **Apply.** The owner's press runs the existing `POST /api/themes/install` route
   under the card hook's exact-plan check, through Settings' local-folder install
   path (`_do_install`) with the card's preview passed in. The install checks its
