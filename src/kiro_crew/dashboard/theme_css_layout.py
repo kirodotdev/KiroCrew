@@ -50,13 +50,16 @@ def _css_comment_spans(text: str) -> list[tuple[int, int]]:
 
     A ``/*`` inside a quoted value (``content:"src/*.ts"``) is text, not a
     comment, as a CSS tokenizer reads it; strings end as ``_css_skip_quoted``
-    ends them. An unclosed ``/*`` is left as text. Mirrors the frontend
-    ``_commentSpans`` in ``website/src/hooks/themeCss.ts``."""
+    ends them, and a backslash outside a string escapes the next char. An
+    unclosed ``/*`` is left as text. Mirrors the frontend ``_stripComments`` in
+    ``website/src/hooks/themeCss.ts``."""
     spans: list[tuple[int, int]] = []
     i, n = 0, len(text)
     while i < n:
         c = text[i]
-        if c in "\"'":
+        if c == "\\":
+            i += 2  # an escaped char (`owner\'s`) is text: no quote, no comment
+        elif c in "\"'":
             i = _css_skip_quoted(text, i)
         elif c == "/" and text.startswith("/*", i):
             end = text.find("*/", i + 2)

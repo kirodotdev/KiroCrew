@@ -397,10 +397,19 @@ _THEME_CSS_DENY_RE = re.compile(
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 
-def _css_denylist_normalize(s: str) -> str:
+def _css_denylist_normalize(s: str) -> tuple[str, str]:
     """Strip comments + decode escapes — the two browser-tokenizer steps a pack
-    could exploit to hide a denylisted token (external url(), expression(), …)."""
-    return _decode_css_escapes(_CSS_COMMENT_RE.sub("", s))
+    could exploit to hide a denylisted token (external url(), expression(), …).
+
+    Two readings, and the denylist runs on both. The string-aware strip is what
+    the browser reads: a quoted ``/*`` opens no comment, so it cannot swallow the
+    text up to a later real comment and hide an escaped token there. The plain
+    regex strip is the older, wider reading and stays as a second pass, so
+    nothing it refused passes now."""
+    return (
+        _decode_css_escapes(_css_strip_comments(s, "")),
+        _decode_css_escapes(_CSS_COMMENT_RE.sub("", s)),
+    )
 
 
 _THEME_CSS_FORBIDDEN = ("iframe", "script", "[data-auth]", ".token", ".credential", "#app-root")
@@ -1020,7 +1029,10 @@ def _validate_overrides_css(text: str, *, enforce_font_pins: bool = False) -> st
         line = text.count("\n", 0, m.start()) + 1
         found = _refusal_excerpt(m.group(0))
         return f"overrides.css uses a forbidden pattern on line {line}: {found}"
-    m = _THEME_CSS_DENY_RE.search(_css_denylist_normalize(text))
+    m = next(
+        filter(None, (_THEME_CSS_DENY_RE.search(n) for n in _css_denylist_normalize(text))),
+        None,
+    )
     if m:
         return (
             "overrides.css uses a forbidden pattern written with CSS comments or "

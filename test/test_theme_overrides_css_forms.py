@@ -88,6 +88,27 @@ CONTROLS = {
     ),
 }
 
+# A quoted `/*` before a real comment must not hide an escaped denied token from
+# the denylist's comment strip (refused before the string-aware strip, too).
+_QUOTED_OPENER = '.a::before{content:"/*"} .b{%s} /* */'
+CONTROLS.update(
+    {
+        f"denied-after-quoted-comment-opener-{i}": _QUOTED_OPENER % body
+        for i, body in enumerate(
+            [
+                "background:u\\72l(http://evil/x.png)",
+                "background:url(ht\\74p://evil/x.png)",
+                "background:url(\\2f\\2f evil/x.png)",
+                'background:url("ht\\74p://evil/x.png")',
+                "x:e\\78pression(alert(1))",
+                "-moz-bindin\\67:url(a.xml)",
+                "background:\\75rl(//evil/x.png)",
+            ]
+        )
+    }
+)
+
+
 LEGIT = {
     "benign-color": ".topbar{color:#123456}",
     "nested-allowlisted": ".topbar{color:red;&:hover{color:blue}}",
@@ -127,6 +148,9 @@ LEGIT = {
         '.topbar::before{content:"src/*.ts"}\n/* Colors */\n.topbar{color:red}'
     ),
     "comment-holding-a-quote": "/* don't */ .topbar{color:red}",
+    "escaped-quote-outside-string-before-comment": (
+        ".topbar{background:url(../branding/owner\\'s.svg)} /* owner's badge */"
+    ),
 }
 
 

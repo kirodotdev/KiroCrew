@@ -205,6 +205,28 @@ describe('scopeOverridesCss comments beside strings', () => {
     expect(r.css).not.toContain("don't")
   })
 
+  it("keeps an escaped quote outside a string before a comment that holds a quote", () => {
+    const r = scopeOverridesCss(".topbar{background:url(../branding/owner\\'s.svg)} /* owner's badge */")
+    expect(r.dropped).toBe(0)
+    expect(r.kept).toBe(1)
+    expect(r.css).toContain("owner\\'s.svg")
+    expect(r.css).not.toContain('badge')
+  })
+
+  it.each([
+    'background:u\\72l(http://evil/x.png)',
+    'background:url(ht\\74p://evil/x.png)',
+    'background:url(\\2f\\2f evil/x.png)',
+    'background:url("ht\\74p://evil/x.png")',
+    'x:e\\78pression(alert(1))',
+    '-moz-bindin\\67:url(a.xml)',
+    'background:\\75rl(//evil/x.png)',
+  ])('drops the escaped denied token in %s after a quoted "/*"', (body) => {
+    const r = scopeOverridesCss(`.topbar::before{content:"/*"} .topbar{${body}} /* */`)
+    expect(r.css).not.toMatch(/evil|expression|binding/i)
+    expect(r.dropped).toBeGreaterThan(0)
+  })
+
   it('still reads and drops an off-allowlist rule after a quoted "/*"', () => {
     const r = scopeOverridesCss('.topbar::before{content:"/*"} .approval-card button{opacity:0} /* */')
     expect(r.css).not.toContain('approval-card')

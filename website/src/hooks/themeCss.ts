@@ -552,8 +552,9 @@ function _skipQuoted(text: string, i: number): number {
 
 /** `text` with each closed comment outside a string replaced by `repl`. A `/*`
  *  inside a quoted value (`content:"src/*.ts"`) is text, as a CSS tokenizer
- *  reads it; strings end as `_skipQuoted` ends them, and an unclosed `/*` is
- *  left as text. Mirrors the backend `_css_comment_spans`. */
+ *  reads it; strings end as `_skipQuoted` ends them, a backslash outside a
+ *  string escapes the next char, and an unclosed `/*` is left as text. Mirrors
+ *  the backend `_css_comment_spans`. */
 function _stripComments(text: string, repl: string): string {
   let out = ''
   let at = 0
@@ -561,7 +562,9 @@ function _stripComments(text: string, repl: string): string {
   const n = text.length
   while (i < n) {
     const c = text[i]
-    if (c === '"' || c === "'") {
+    if (c === '\\') {
+      i += 2 // an escaped char (`owner\'s`) is text: no quote, no comment
+    } else if (c === '"' || c === "'") {
       i = _skipQuoted(text, i)
     } else if (c === '/' && text[i + 1] === '*') {
       const end = text.indexOf('*/', i + 2)
