@@ -884,7 +884,9 @@ def launched_from(entry: Any) -> dict[str, Any] | None:
     path = snapshot_dir() / snapshot_name(*ref)
     try:
         info = path.lstat()
-        if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        if os.name == "posix" and (
+            info.st_uid != platform_compat.effective_uid() or info.st_mode & 0o077
+        ):
             return None
         doc = json.loads(read_regular_with_retry(path))
     except (OSError, ValueError, RecursionError):
