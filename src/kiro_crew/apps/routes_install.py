@@ -45,6 +45,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _backend_platform_refusal,
     _check_min_version,
     _deregister_app_off_loop,
+    _deregister_app_that_may_not_run,
     _prune_dropped_resources,
     _record_damaged_error,
     _redact_warning,
@@ -74,7 +75,8 @@ async def handle_update_app(request: web.Request) -> web.Response:
     updates the app from the registry. ``trustRepository`` (optional, only with
     that source) is the consent proof from an ``app_trust_local_only`` refusal:
     the app's local-only grant is switched to that repository for the update and
-    put back if the update fails (:mod:`kiro_crew.apps.local_trust_switch`).
+    put back if the update fails before the new version is in place
+    (:mod:`kiro_crew.apps.local_trust_switch`).
 
     A Bot chat whose app tools the update takes away or adds catches up on its next
     turn (``bot_chat_app_tools``).
@@ -127,20 +129,24 @@ async def _update_app(request: web.Request) -> web.Response:
 
         await _reach_sessions(request)
 
-    status, payload = await apply_app_update(
-        request.match_info["name"],
-        source=source if isinstance(source, str) else None,
-        cron_service=getattr(state, "crons", None) if state else None,
-        state=state,
-        trust_repository=body.get("trustRepository"),
-        trust_caller=request.get("user", "dashboard"),
-        reach_sessions=_reach_open_chats,
-    )
-    if status < 400:
-        # A committed update can revoke its grant by dropping its last scope.
-        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
 
-        await stop_ended_grant_turns_after(request.app.get("state"), "app update", request)
+    try:
+        status, payload = await apply_app_update(
+            request.match_info["name"],
+            source=source if isinstance(source, str) else None,
+            cron_service=getattr(state, "crons", None) if state else None,
+            state=state,
+            trust_repository=body.get("trustRepository"),
+            trust_caller=request.get("user", "dashboard"),
+            reach_sessions=_reach_open_chats,
+        )
+    finally:
+        # A committed update can revoke its grant by dropping its last scope, and one
+        # that failed late or was cancelled can be committed too. The sweep reads each
+        # grant as it stands, so an update that changed nothing stops nothing.
+        await stop_ended_grant_turns_after(state, "app update", request)
+    if status < 400:
         _announce_app_ui_changed(request, request.match_info["name"])
         return web.json_response(payload)
     # Every refusal carries a machine-readable ``code``; a manager error with
@@ -202,7 +208,7 @@ async def apply_app_update(
     *trust_repository* is the route's ``trustRepository``, the consent proof from an
     ``app_trust_local_only`` refusal: the app's local-only grant is switched to that
     repository for a registry update of this same app and put back if the update
-    fails (:mod:`kiro_crew.apps.local_trust_switch`). *trust_caller* is who the
+    fails before the new version is in place (:mod:`kiro_crew.apps.local_trust_switch`). *trust_caller* is who the
     switch is audited as. The automatic updater passes neither.
 
     *reach_sessions*, when given, runs once a completed update registered MCP
@@ -459,7 +465,7 @@ async def _update_from_registry(
         except BaseException:
             await _revert_switch()
             raise
-        if not reg_install.get("ok"):
+        if not reg_install.get("ok") and not reg_install.get("version_landed"):
             await _revert_switch()
             if (
                 switched_to is not None
@@ -555,6 +561,8 @@ async def _update_from_path(
             subprocess_executor(), lambda: ctx.run(update_app, source, expected_name=name)
         )
         if not up_result.ok:
+            if up_result.record_written:
+                await _prune_dropped_resources(name)
             restore_refused = await _restore_app_after_failed_update(name)
             sel().log_api_access(
                 caller=caller,
@@ -579,7 +587,7 @@ async def _update_from_path(
         still_enabled = await _app_may_run_after_install(name)
         if not still_enabled:
             # An app that may not run keeps none of the agent configs kept above.
-            await _deregister_app_off_loop(name)
+            await _deregister_app_that_may_not_run(name)
         else:
             await _prune_dropped_resources(name)
             up_reg = await _register_app_off_loop(name)
@@ -723,27 +731,35 @@ async def handle_register_external(request: web.Request) -> web.Response:
     async with app_lifecycle_lock(name):
         # Read before the registration writes the app: only a re-registration is an update.
         before = await permissions_waiting_note.snapshot(name)
-        result = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
-            partial(
-                register_external_app,
-                name=name,
-                version=version,
-                display_name=display_name,
-                source=source,
-                manifest_data=body.get("manifest"),
-                origin="external",
-                resources=body.get("resources", "app"),
-                lifecycle=body.get("lifecycle", "app"),
-            ),
-        )
-        if result.ok:
-            # The manager has committed the manifest and narrowed its grant.
-            from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
+        # Imported here so the routes facade gains none of these names.
+        from kiro_crew.apps.manager import apps_dir
+        from kiro_crew.apps.registry import _probe_settled
+        from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns_after
 
+        try:
+            # A cancel is held until the worker ends: a thread cannot be stopped, and only
+            # then is it known what the grant came to.
+            result, cancelled = await _probe_settled(
+                lambda _apps_dir: register_external_app(
+                    name=name,
+                    version=version,
+                    display_name=display_name,
+                    source=source,
+                    manifest_data=body.get("manifest"),
+                    origin="external",
+                    resources=body.get("resources", "app"),
+                    lifecycle=body.get("lifecycle", "app"),
+                ),
+                # Not the app's own folder: the registration refuses an unsafe name itself.
+                apps_dir(),
+                executor=subprocess_executor(),
+            )
+        finally:
+            # Each grant is read again, so a registration that changed nothing stops nothing.
             await stop_ended_grant_turns_after(
                 request.app.get("state"), "external registration", request
             )
+        if result.ok or result.record_written:
             # The manifest just written can declare config_keys; republish the
             # snapshot config validation reads, as install and update do. A
             # directory scan, so it runs in the same executor.
@@ -754,7 +770,6 @@ async def handle_register_external(request: web.Request) -> web.Response:
             # now, at the owner's registration (``protected_app_ui``). Imported here
             # so the routes facade, which serves this module's names, gains none.
             from kiro_crew.apps import protected_app_ui
-            from kiro_crew.apps.manager import apps_dir
 
             try:
                 await asyncio.get_running_loop().run_in_executor(
@@ -772,6 +787,9 @@ async def handle_register_external(request: web.Request) -> web.Response:
             else:
                 # Its scripts were just replaced: an open dashboard reloads them.
                 _announce_app_ui_changed(request, name)
+        if cancelled:
+            # Only now: what follows a landed registration does not wait for the next one.
+            raise asyncio.CancelledError()
     if not result.ok:
         sel().log_api_access(
             caller="dashboard",
@@ -926,6 +944,8 @@ async def handle_install_app(request: web.Request) -> web.Response:
             subprocess_executor(),
             partial(install_app, source, expected_name=lock_name),
         )
+        if result.ok or result.record_written:
+            invalidate_app_secret_cache(result.name)
         if not result.ok:
             sel().log_api_access(
                 caller="dashboard",
@@ -935,7 +955,6 @@ async def handle_install_app(request: web.Request) -> web.Response:
                 error=result.error,
             )
             return web.json_response(result.to_dict(), status=400)
-        invalidate_app_secret_cache(result.name)
 
         # Same gate as the registry paths: the live record decides. ``install_app``
         # writes it disabled, so the app's resources are not registered and its

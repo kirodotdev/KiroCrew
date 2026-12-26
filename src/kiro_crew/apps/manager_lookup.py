@@ -921,7 +921,9 @@ def set_app_provenance(
     marker it persists WHICH source the app actually came from (*url* plus the
     originating external *registry* id, empty for the bundled catalog), the
     *commit* resolved in that source clone, and the verified *signer* if the
-    admission layer verified one.  Updates resolve from these fields instead of
+    admission layer verified one.  An install or update writes all of these with
+    its record instead (``registry_source_repository``, ``register_external_app``);
+    this changes them on a record that is already there.  Updates resolve from these fields instead of
     re-looking-up the bare name, so a same-named entry published by a different
     registry source cannot capture an installed app's updates.
 
