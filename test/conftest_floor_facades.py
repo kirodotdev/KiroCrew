@@ -31,12 +31,17 @@ This does not touch ``kiro_crew._facade_mirror``: the install still refuses a ge
 divergence loudly, here and at collection. It removes the one way a transient test patch
 could be read as that divergence.
 
+The owner gates have the same hazard with no install to catch it: a module that binds one
+by name while a test has replaced it answers every later request with the stand-in. The
+same fixture imports every such module first (``owner_gate_binding_module_names``).
+
 Part of the rootdir ``conftest.py``, which loads it by path and binds its fixture and the
 discovery into its own namespace. Plain module, never collected.
 """
 
 from __future__ import annotations
 
+import ast
 import sys
 from collections.abc import Iterator
 from importlib import import_module
@@ -91,7 +96,65 @@ def import_every_mirrored_facade() -> None:
     here keeps one odd module from erroring every test on the worker; it does not hide the
     problem, because those guards do not swallow.
     """
-    for name in mirrored_facade_module_names():
+    _import_unloaded(mirrored_facade_module_names())
+
+
+#: The owner gates a test replaces on their source module to let its request through.
+OWNER_GATE_NAMES = frozenset(
+    {
+        "require_owner_dashboard_request",
+        "require_owner_for_dashboard_caller",
+        "is_owner_dashboard_request",
+        "is_host_owner_dashboard_request",
+    }
+)
+
+_GATE_BINDERS: tuple[str, ...] | None = None
+
+
+def owner_gate_binding_module_names() -> tuple[str, ...]:
+    """Every ``src/kiro_crew`` module that binds an owner gate by name when its body runs.
+
+    A module-level ``from ... import require_owner_dashboard_request`` copies the gate.
+    When that body first runs while a test has replaced the gate on its source -- a lazy
+    import inside a card press, say -- the module keeps the test's stand-in after the
+    patch is undone, and every later test on the worker that routes through it gets the
+    stand-in's answer. MEASURED: ``test_crewmate_import_route.py`` replaces
+    ``handlers._shared.require_owner_dashboard_request``, its card press first imports
+    ``handlers.agent_capabilities``, and ``test_mate_capabilities_field_types.py`` then gets
+    the stand-in's 403 on the worker. Found by parsing the source, so a new binder is
+    covered on the commit that adds it. Computed once per process.
+    """
+    global _GATE_BINDERS
+    if _GATE_BINDERS is not None:
+        return _GATE_BINDERS
+    names: list[str] = []
+    for path in _SRC_ROOT.rglob("*.py"):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if not any(gate in text for gate in OWNER_GATE_NAMES):
+            continue
+        try:
+            body = ast.parse(text).body
+        except SyntaxError:
+            continue
+        if any(
+            isinstance(node, ast.ImportFrom)
+            and any(alias.name in OWNER_GATE_NAMES for alias in node.names)
+            for node in body
+        ):
+            parts = path.relative_to(_SRC_ROOT).with_suffix("").parts
+            if parts[-1] == "__init__":
+                parts = parts[:-1]
+            names.append(".".join(parts))
+    _GATE_BINDERS = tuple(sorted(names))
+    return _GATE_BINDERS
+
+
+def _import_unloaded(names: tuple[str, ...]) -> None:
+    for name in names:
         if name in sys.modules:
             continue
         try:
@@ -102,6 +165,7 @@ def import_every_mirrored_facade() -> None:
 
 @pytest.fixture(autouse=True, scope="session")
 def _preimport_mirrored_facades() -> Iterator[None]:
-    """Load every mirrored facade once per worker, before the first test can patch a source."""
+    """Load every mirrored facade and owner-gate binder once per worker, before any patch."""
     import_every_mirrored_facade()
+    _import_unloaded(owner_gate_binding_module_names())
     yield
