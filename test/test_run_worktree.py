@@ -166,6 +166,54 @@ def test_a_half_removed_folder_that_stays_is_kept_with_both_reasons(projects, mo
     assert report.kept_because != f"{left.PARTLY_REMOVED}: "  # git's own error follows
 
 
+@pytest.mark.parametrize("planted", ["", "while git removes"])
+def test_a_run_made_again_clears_the_folder_git_left_once_nothing_holds_it(
+    projects, monkeypatch, planted
+):
+    """Without a pinned walk (Windows) the folder a held file kept is recorded, and the
+    same run id made again gets its worktree there; a file saved while git removes keeps
+    the folder, and the run id stays refused."""
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    # A filesystem with no directory birth time writes no receipt; pin one from the inode.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.worktree_leftovers.birth_time",
+        lambda info, **_kw: float(info.st_ino),
+    )
+    root, repo = projects
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    real = wt._run_git
+    half = _half_removing_git(real)
+
+    def run_git(args, cwd, **kw):
+        if planted and args[:2] == ["worktree", "remove"]:
+            with open(os.path.join(args[-1], "recovery.txt"), "w", encoding="utf-8") as fh:
+                fh.write("unsaved\n")
+        return half(args, cwd, **kw)
+
+    monkeypatch.setattr(wt, "_run_git", run_git)
+    monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed and os.listdir(made.path)  # the held folder stays
+    assert not lists_worktree(_registered(repo), made.path)
+    monkeypatch.setattr(wt, "_run_git", real)
+    if planted:
+        with pytest.raises(cw.WorktreeRefused, match="is not this run's worktree"):
+            cw.make_run_worktree(repo, RUN_A, [root])
+        with open(os.path.join(made.path, "recovery.txt"), encoding="utf-8") as fh:
+            assert fh.read() == "unsaved\n"
+        return
+    try:
+        again = cw.make_run_worktree(repo, RUN_A, [root])
+    except cw.WorktreeRefused as refused:
+        pytest.fail(f"the run made again was refused its worktree: {refused}")
+    assert again.path == made.path
+    assert os.path.isfile(os.path.join(again.path, ".git"))
+    assert lists_worktree(_registered(repo), again.path)
+    assert _git(repo, "status", "--porcelain") == ""
+
+
 def test_a_commit_keeps_the_worktree_and_is_reported(projects):
     root, repo = projects
     made = cw.make_run_worktree(repo, RUN_A, [root])

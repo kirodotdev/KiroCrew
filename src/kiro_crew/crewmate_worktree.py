@@ -1008,12 +1008,15 @@ def make_run_worktree(
     run id, a worktree the repository registers at that exact place is reused.
     Raises :class:`WorktreeRefused` with a plain reason: no repository (or a bare
     one), a repository the edition works in place or lays out per worker, a checkout filter,
-    no parent folder, no allowed root, the place taken by something else, a registered
+    no parent folder, no allowed root, the place taken by something else (not a folder
+    git half-removed, below parents holding no link, that
+    :func:`~kiro_crew.crewmate_worktree_leftover.reclaim` removes), a registered
     worktree there that git still locks as an add that did not finish, no HEAD, a folder
     on the way that cannot be opened, or a failed ``worktree add`` (which leaves no folder,
     registration or ref behind). *pre_add*, given the folder, runs just before the add;
     a :class:`WorktreeRefused` it raises refuses so too. Blocks; callers run it off the loop.
     """
+    from kiro_crew import crewmate_worktree_leftover as leftover
     from kiro_crew.pinned_fs import PinnedPathRefusal
 
     if not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id):
@@ -1055,7 +1058,11 @@ def make_run_worktree(
             return RunWorktree(
                 source_cwd=cwd, path=dest, base=base, cwd=_mapped_cwd(wt, repo, dest, cwd)
             )
-        if os.path.lexists(dest):
+        if os.path.lexists(dest) and not (
+            not registered
+            and _parents_plain(anchor[0], anchor[1])
+            and leftover.reclaim(wt, repo, dest)
+        ):
             raise WorktreeRefused(f"isolate: {dest} already exists and is not this run's worktree")
         if registered:
             # Its folder was deleted by hand: drop this one stale registration.
@@ -1124,7 +1131,8 @@ def remove_run_worktree(
     remove`` runs, never with ``--force``. An empty *base* (recorded before an add that
     never returned) is removed forced, only while git locks it with its own add reason.
     What a removal leaves unregistered is cleared or kept as
-    :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says.
+    :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says; a folder it
+    keeps as partly removed is recorded (``record_half_removed``) for the run id made again.
     *remove* false only reports the commits ``base..HEAD``.
     Never raises; blocks, so callers run it off the loop.
     """
@@ -1156,6 +1164,8 @@ def remove_run_worktree(
             commits, count = _commits_since(wt, expected, base)
             if not remove:
                 return kept("", commits, count)
+            # Read before the checks, so an entry saved after them is never recorded for removal.
+            entries = leftover.folder_entries(expected)
             why = ""
             if not base:
                 if wt._lock_reason(repo, expected) != wt._GIT_ADD_LOCK_REASON:
@@ -1194,6 +1204,8 @@ def remove_run_worktree(
             left: str | None = None
             if proc.returncode != 0:
                 left = leftover.clear_half_removed(wt, repo, expected, identity)
+                if left == leftover.PARTLY_REMOVED:
+                    leftover.record_half_removed(repo, expected, identity, entries)
     except Exception:  # noqa: BLE001 - no sandbox, no git: keep it
         logger.warning("Run worktree %s could not be checked; kept", path, exc_info=True)
         return RunWorktreeReport(path, False, "it could not be checked", (), -1)
