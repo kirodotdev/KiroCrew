@@ -282,7 +282,7 @@ def _build_up_to_date(
 ) -> bool:
     """Run the up-to-date build path; whether it reached the build and install.
 
-    This is main's #59082 path for a stale dashboard, shared with the pending
+    This is the rebuild path for a stale dashboard, shared with the pending
     finish so the two cannot drift: re-check repo-named git drivers after the
     fetch, refuse a tracked edit, snapshot memory, then build and install.
     """
