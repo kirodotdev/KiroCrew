@@ -352,9 +352,10 @@ Installing approves none of them: the trust prompt lists each `<connection>/<too
 and the owner approves them on the app's detail page. They tick the tools they want, so
 expect some approved and others not: a tool left out answers `connection_call_not_approved`
 until they approve it there later. An approval is standing: an approved
-tool runs without a prompt, a tool that changes data included, until the app is turned
-off or uninstalled, or the Connection's sign-in ends (a Disconnect, an expired sign-in that
-cannot be renewed, or a new sign-in), which withdraws the approval.
+tool runs without a prompt, a tool that changes data included, until the app is
+uninstalled or the Connection's sign-in ends (a Disconnect, an expired sign-in that
+cannot be renewed, or a new sign-in), which withdraws the approval. Turning the app off
+stops its calls; turning it on again under the same sign-in brings the approved tools back.
 An update that adds a tool holds it there; the approved ones keep working.
 
 From your backend, with your app token (no `permissions.api` entry is needed):

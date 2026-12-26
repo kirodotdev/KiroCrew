@@ -19848,7 +19848,8 @@ in any family. Once they hold one (a Kiro operation, an api entry, a tool under 
 a tool the owner left out keeps its checkbox and is never the main button, after a reload too. Beside other permissions, which are approved together as before, a tool has
 one. While only Connection tools wait the banner uses the first-approval words
 (`stagedGrantsOf`'s `onlyConnectionCalls`), since a tool left unticked is not new. Turning the app off,
-uninstalling it or an update that drops the tool stops the next call.
+uninstalling it or an update that drops the tool stops the next call. Turning the app off keeps
+its approvals: turned on again under the same sign-in, it calls them with no new approval.
 
 **An approval is for one sign-in.** Every pair Crew holds carries a grant id
 (`crew_oauth.Tokens.grant`, `new_grant_id()`): a sign-in mints a fresh one, a refresh

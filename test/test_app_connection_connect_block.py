@@ -153,6 +153,19 @@ def test_the_sign_in_state_names_why_connect_cannot(
     assert calls._sign_in_state(SLUG) == state
 
 
+@pytest.mark.parametrize(("block", "state"), [(None, "sign_in"), ("not_owned", "not_owned")])
+def test_a_held_sign_in_a_call_found_dead_is_not_renewed_again(
+    monkeypatch: pytest.MonkeyPatch, block: str | None, state: str
+) -> None:
+    from kiro_crew.dashboard import connect_card_raise
+
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda _s: True)
+    monkeypatch.setattr(crew_oauth, "holds_grant", lambda _s: True)
+    monkeypatch.setattr(calls, "connect_block", lambda _s: block)
+    monkeypatch.setattr(connect_card_raise, "grant_needs_auth", lambda s: s == SLUG)
+    assert calls._sign_in_state(SLUG) == state
+
+
 @pytest.mark.usefixtures("approved")
 @pytest.mark.asyncio
 async def test_a_renewed_sign_in_the_vendor_refuses_names_the_step_where_connect_cannot_serve(

@@ -361,6 +361,16 @@ class FakeMcp:
         self.hold: asyncio.Event | None = None
         #: The method whose request is read and then dropped with no answer.
         self.drop: str | None = None
+        #: The ``Mcp-Session-Id`` of each session the client asked to end (``DELETE``).
+        self.ended: list[str | None] = []
+        #: While set, each ``DELETE`` waits on it before it answers.
+        self.end_hold: asyncio.Event | None = None
+
+    async def end(self, request: web.Request) -> web.Response:
+        if self.end_hold is not None:
+            await self.end_hold.wait()
+        self.ended.append(request.headers.get("Mcp-Session-Id"))
+        return web.Response(status=204)
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         msg = await request.json()
@@ -467,6 +477,7 @@ async def mcp(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[FakeMcp, F
     fake = FakeMcp()
     app = web.Application()
     app.router.add_post("/mcp", fake.handle)
+    app.router.add_delete("/mcp", fake.end)
 
     async def elsewhere(request: web.Request) -> web.Response:
         fake.seen.append({"method": "redirected", "auth": request.headers.get("Authorization")})
@@ -477,6 +488,7 @@ async def mcp(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[FakeMcp, F
     await server.start_server()
     monkeypatch.setattr(calls, "resolve_proxy", lambda _url: None)
     monkeypatch.setattr(calls, "_tools_cache", {})
+    monkeypatch.setattr(calls, "_session_ends", set())
     monkeypatch.setattr(calls, "_in_flight", {})
     seams = FakeSeams(str(server.make_url("/mcp")))
     monkeypatch.setattr(calls, "DEFAULT_SEAMS", seams.seams())
@@ -484,6 +496,10 @@ async def mcp(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[FakeMcp, F
     try:
         yield fake, seams
     finally:
+        if fake.end_hold is not None:
+            fake.end_hold.set()
+        # Each session end is bounded by its own timeout, so this wait ends.
+        await asyncio.gather(*calls._session_ends, return_exceptions=True)
         await server.close()
 
 

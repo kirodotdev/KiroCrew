@@ -25,8 +25,9 @@ superseded-by: []
 > approval is for one sign-in: it is given only while the Connection is connected, it names
 > that grant's id, and a call sends a token only under the approval of its grant, so a
 > Disconnect or a new sign-in asks the owner again. Not built yet: a control on the app's page that
-> unticks one tool (the app's approvals end today by turning it off, uninstalling it or a
-> Disconnect), and Phases 2 and 3.
+> unticks one tool (the app's approvals end today by uninstalling it or a Disconnect;
+> turning it off stops its calls until it is turned on again under the same sign-in),
+> and Phases 2 and 3.
 > It answers [#26266](https://github.com/kirodotdev/KiroCrew/issues/26266).
 > It is the follow-up that section 9 of the accepted
 > [rfc-app-kiro-bff-calls.md](rfc-app-kiro-bff-calls.md) left to "its own RFC", and

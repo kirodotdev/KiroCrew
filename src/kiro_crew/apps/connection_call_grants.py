@@ -14,9 +14,9 @@ for the Connection, and the page sends back the id of the grant it showed
 (:func:`connection_consent_bindings`); the id is stored beside the approved set
 (:func:`connection_call_bindings`). Once approved, the app may call the tool, write
 tools included (RFC ``rfc-app-connection-calls.md``, open question 1), while that
-same grant is held, until the app is turned off or uninstalled or an update drops
-the tool. A new sign-in or a Disconnect ends it with nothing to withdraw: no
-approval names the new grant.
+same grant is held, until the app is uninstalled or an update drops the tool;
+turning the app off pauses it, and turning it on again resumes it. A new sign-in
+or a Disconnect ends it with nothing to withdraw: no approval names the new grant.
 
 :func:`app_connection_calls` and :func:`connection_call_bindings` are what the call
 path reads (``apps/connection_calls.py``), fresh at every token read, so a disable,

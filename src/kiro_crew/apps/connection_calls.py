@@ -99,6 +99,8 @@ _MAY_HAVE_RUN = " The tool may have run: check before you call again."
 _CLIENT_INFO = {"name": "kirocrew-app-connection-call", "version": "1"}
 #: Answers to a server's own requests sent at once; past it a request goes unanswered.
 _MAX_ANSWERS = 8
+#: How long ending the provider's session may take after the call.
+_SESSION_END_SECS = 3.0
 
 
 class ConnectionCallError(Exception):
@@ -152,7 +154,11 @@ def _sign_in_state(slug: str) -> str:
         return "unavailable"
     # ``None`` (the vault could not be read) is no known absence: the token read decides.
     if crew_oauth.custody_on(slug) and crew_oauth.holds_grant(slug) is not False:
-        return "ok"
+        from kiro_crew.dashboard.connect_card_raise import grant_needs_auth  # noqa: PLC0415
+
+        # A grant a call found dead is refused here, with no second renewal sent.
+        if not grant_needs_auth(slug):
+            return "ok"
     return connect_block(slug) or "sign_in"
 
 
@@ -347,6 +353,26 @@ class _Sent(list[str]):
     status: int | str = "-"
 
 
+#: The session ends still running, held so none is collected before it finishes.
+_session_ends: set[asyncio.Task[None]] = set()
+
+
+async def _end_session(url: str, headers: dict[str, str], proxy: str | None) -> None:
+    """Ask the provider to drop the session it issued (MCP ``DELETE``). Never raises.
+
+    Best effort and bounded, on an HTTP session of its own: the call already has its
+    result or error, and nothing here can change it.
+    """
+    try:
+        async with (
+            aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_SESSION_END_SECS)) as http,
+            http.delete(url, headers=headers, allow_redirects=False, proxy=proxy),
+        ):
+            pass
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
+        logger.debug("the provider's session was not ended (%s)", type(exc).__name__)
+
+
 class _Session:
     """One MCP session against one endpoint with one token. Holds the token; ``repr`` does not."""
 
@@ -402,12 +428,20 @@ class _Session:
     async def __aenter__(self) -> _Session:
         return self
 
-    async def __aexit__(self, *_exc: object) -> None:
-        """End the answers still being sent; the HTTP session closes next."""
+    async def __aexit__(self, exc_type: object, *_exc: object) -> None:
+        """End the answers still being sent, and start ending the provider's session."""
         answers = list(self._answers)
         for task in answers:
             task.cancel()
         await asyncio.gather(*answers, return_exceptions=True)
+        # A refused token would be refused again; the retry's own session is ended instead.
+        if "Mcp-Session-Id" in self._headers and exc_type is not _Unauthorized:
+            # Apart from the call, so the call's deadline never waits on it.
+            task = asyncio.create_task(
+                _end_session(self._url, self._request_headers(), self._proxy)
+            )
+            _session_ends.add(task)
+            task.add_done_callback(_session_ends.discard)
 
     async def _send(self, method: str, params: dict[str, Any], *, notify: bool = False) -> Any:
         body: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params}
@@ -797,7 +831,8 @@ async def call_connection_tool(
         audit_connection_call(app, slug, tool, caller, "error", detail)
         failure = _redacted_error(exc, sent)
     except asyncio.CancelledError:
-        audit_connection_call(app, slug, tool, caller, "cancelled", "outcome unknown")
+        detail = "outcome unknown" if sent.tool_call else "not sent"
+        audit_connection_call(app, slug, tool, caller, "cancelled", detail)
         sent.clear()
         raise
     except Exception as exc:
