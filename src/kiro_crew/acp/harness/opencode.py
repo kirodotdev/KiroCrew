@@ -29,7 +29,13 @@ from typing import Any, Collection, Sequence
 import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
-from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
+from kiro_crew.acp.harness.base import (
+    HarnessReadBack,
+    ProcessAdapter,
+    ProcessSession,
+    SpawnContext,
+    SpawnPlan,
+)
 from kiro_crew.acp.harness.version_check import version_check_outcome
 from kiro_crew.acp.harness_tool_names import (
     MAX_HARNESS_CONFIG_MCP_SERVERS,
@@ -67,20 +73,19 @@ OPENCODE_INSTALL_COMMAND = _OPENCODE_LAUNCH.install_command
 # harness's routing from a declared-but-unverified seed.
 _OPENCODE_CONFIG_READBACK_ARGS = ("debug", "config")
 # The flag that prints the resolved binary's own version. Every launch reads it
-# back fresh and refuses a major outside ``_OPENCODE_TESTED_MAJOR`` BEFORE the
+# back fresh and refuses a major outside ``_OPENCODE_TESTED_MAJORS`` BEFORE the
 # read-back runs: the read-back's parser and the session spawn are measured only
 # against that major, and a PATH refresh onto another line must refuse rather
 # than let an unmeasured binary decide how the permission gate reads.
 _OPENCODE_VERSION_ARGS = ("--version",)
-# The major line the whole launch has been measured against: the real-adapter
-# lane installs opencode-ai from a manifest pinned inside this major and drives
-# the spawn, the permission read-back and the MCP mount against it. The 2.x line
-# reworks the plugin API, the server API and the config file layout, and none of
-# that has been measured here -- so until those measurements are re-run against
-# a 2.x binary, the launch refuses one. Widen it only after re-measuring. It
-# lives beside the probe's argv -- the only code that reads it -- the way the pi
-# harness keeps its minimum version in its own module.
-_OPENCODE_TESTED_MAJOR = 1
+# The major lines the whole launch has been measured against: the real-adapter
+# lane installs each pinned release and drives the spawn, the permission
+# read-back and the MCP mount against it. One probed major is chosen per spawn,
+# and every child after the probe (the read-back, the spawn env, the session)
+# uses the arm for that major. Widen it only after re-measuring. It lives beside
+# the probe's argv -- the only code that reads it -- the way the pi harness keeps
+# its minimum version in its own module.
+_OPENCODE_TESTED_MAJORS: tuple[int, ...] = (1,)
 # The version child is bounded like the read-back: a binary that hangs on the
 # flag must refuse the launch, not stall the gateway loop that awaited it.
 _OPENCODE_VERSION_TIMEOUT_S = 15.0
@@ -122,12 +127,17 @@ def _opencode_readback_remedy() -> str:
     )
 
 
+def _opencode_tested_majors_text() -> str:
+    """The tested majors in prose: ``1``, or ``1 or 2``."""
+    return " or ".join(str(major) for major in _OPENCODE_TESTED_MAJORS)
+
+
 def _opencode_version_remedy() -> str:
-    """What an operator does when the resolved binary is not the tested major."""
+    """What an operator does when the resolved binary is not a tested major."""
     return (
         f"Install a tested release with '{OPENCODE_INSTALL_COMMAND}', or set "
         f"{_OPENCODE_LAUNCH.bin_env_var} to a binary of major "
-        f"{_OPENCODE_TESTED_MAJOR}."
+        f"{_opencode_tested_majors_text()}."
     )
 
 
@@ -163,7 +173,7 @@ def _parse_opencode_major(version_output: str) -> int | None:
 #: The npm package ``OPENCODE_INSTALL_COMMAND`` installs, whose manifest names the release.
 _OPENCODE_NPM_PACKAGE = "opencode-ai"
 #: The release the install row names as missing beside a wrong-major one.
-OPENCODE_TESTED_RELEASE = f"{_OPENCODE_TESTED_MAJOR}.x"
+OPENCODE_TESTED_RELEASE = " or ".join(f"{major}.x" for major in _OPENCODE_TESTED_MAJORS)
 
 
 def opencode_wrong_major_version(opencode_bin: str) -> str:
@@ -177,7 +187,7 @@ def opencode_wrong_major_version(opencode_bin: str) -> str:
     """
     version = launch_mod._node_adapter_manifest_version([opencode_bin], _OPENCODE_NPM_PACKAGE)
     major = _parse_opencode_major(version) if version else None
-    return version if major is not None and major != _OPENCODE_TESTED_MAJOR else ""
+    return version if major is not None and major not in _OPENCODE_TESTED_MAJORS else ""
 
 
 #: Deliberately NO cache on this answer. The binary resolution next door caches per
@@ -242,13 +252,14 @@ async def _opencode_version_refusal(
     sandbox_mode: str,
     hidden: tuple[str, ...],
     expose: tuple[str, ...],
+    read_back: HarnessReadBack | None = None,
 ) -> tuple[str, str]:
-    """Refuse a resolved binary whose major is not the one this launch was measured
-    against.
+    """Refuse a resolved binary whose major is not one this launch was measured
+    against, and record the major it reports in *read_back*.
 
     Everything the launch does below this check -- the read-back that establishes
     the asking posture, and the session spawn that trusts it -- is measured only
-    against ``_OPENCODE_TESTED_MAJOR``. A PATH refresh onto another line would
+    against ``_OPENCODE_TESTED_MAJORS``. A PATH refresh onto another line would
     otherwise move the session onto it silently: the read-back may parse shapes it
     was never tested against or refuse a session that is fine, and neither failure
     names the upgrade that caused it.
@@ -259,7 +270,7 @@ async def _opencode_version_refusal(
     sandbox with the same mask as the read-back -- same binary, same trust level --
     and runs off the loop like it.
     """
-    tested = _OPENCODE_TESTED_MAJOR
+    tested = _opencode_tested_majors_text()
     version_argv, cleanup = await launch_mod.wrap_harness_child(
         wrap_argv_async,
         ACP_BACKEND_OPENCODE,
@@ -286,7 +297,9 @@ async def _opencode_version_refusal(
         # child has exited -- refusal paths included.
         if cleanup:
             await asyncio.to_thread(launch_mod._unlink_readback_launcher, cleanup)
-    if major == tested:
+    if read_back is not None:
+        read_back.harness_major = major
+    if major in _OPENCODE_TESTED_MAJORS:
         return "", ""
     if major is None:
         return (
@@ -1078,6 +1091,7 @@ class OpencodeLaunch(ProcessAdapter):
             sandbox_mode=ctx.sandbox_mode,
             hidden=hidden,
             expose=expose,
+            read_back=self.read_back,
         )
         if version_issue:
             # Raised DIRECTLY as the ACP-layer type rather than through
