@@ -1,4 +1,4 @@
-"""Ratchet: a new module-level cache in ``src/kiro_crew`` ships its per-test reset.
+﻿"""Ratchet: a new module-level cache in ``src/kiro_crew`` ships its per-test reset.
 
 A module-level dict, set or list a production function fills (a store cache, a
 memo) outlives the test that filled it, so the next test on the same xdist worker
@@ -17,8 +17,9 @@ And a dict memo, whatever its name: a module-level empty dict (``{}``, ``dict()`
 ``OrderedDict()``, ``defaultdict(...)``) that a function in the same module stores a
 key into (``_NAME[key] = ...`` or ``_NAME.setdefault(...)``), as Dev Fleet's
 ``runtime._TRUSTED_BIN_CACHE`` keeps a ``None`` for a ``git`` resolved under a
-patched ``IS_WINDOWS``. Each must be reset by the test floor: its name and its module's name both appear
-in ``conftest.py`` or ``test/conftest*.py``. The ones that had no reset when each
+patched ``IS_WINDOWS``. Each must be reset by the test floor: one top-level statement of
+``conftest.py`` or ``test/conftest*.py`` names both its module and it
+(``process_cache_floor_statements`` lists the spellings that count). The ones that had no reset when each
 shape was first counted are listed in :data:`BASELINE_FILE`; that list only
 shrinks. A value that cannot leak between tests (filled once from constants, keyed
 by something no test changes, a worker pool or lock holding no per-test data) says
@@ -36,6 +37,8 @@ import functools
 import re
 import sys
 from pathlib import Path
+
+from process_cache_floor_statements import FloorStatements
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "kiro_crew"
@@ -338,23 +341,17 @@ def dict_fills_in(source: str) -> list[tuple[int, str]]:
     return sorted((dicts[name], name) for name in filled)
 
 
-def _floor_text() -> str:
-    return "\n".join(p.read_text(encoding="utf-8") for p in FLOOR_FILES)
+@functools.lru_cache(maxsize=1)
+def _floor() -> FloorStatements:
+    return FloorStatements((p.read_text(encoding="utf-8") for p in FLOOR_FILES), SRC_ROOT)
 
 
-@functools.lru_cache(maxsize=2)
-def _words(text: str) -> frozenset[str]:
-    return frozenset(re.findall(r"\w+", text))
-
-
-def _is_reset(rel: str, name: str, floor: str) -> bool:
-    words = _words(floor)
-    return name in words and Path(rel).stem in words
+def _is_reset(rel: str, name: str) -> bool:
+    return _floor().resets(rel, name)
 
 
 @functools.lru_cache(maxsize=1)
 def unreset() -> frozenset[str]:
-    floor = _floor_text()
     found: set[str] = set()
     for path in sorted(SRC_ROOT.rglob("*.py")):
         rel = path.relative_to(SRC_ROOT).as_posix()
@@ -367,7 +364,7 @@ def unreset() -> frozenset[str]:
         found.update(
             f"{rel}::{name}"
             for _, name in (*caches_in(source), *scalar_memos_in(source), *dict_fills_in(source))
-            if not _is_reset(rel, name, floor)
+            if not _is_reset(rel, name)
         )
     return frozenset(found)
 
@@ -538,7 +535,7 @@ def test_the_launcher_memo_counts_as_reset_by_its_floor_entry() -> None:
     rel = "agent_parts/kirocrew_launcher.py"
     source = (SRC_ROOT / rel).read_text(encoding="utf-8")
     assert "_KIROCREW_BIN" in [name for _, name in scalar_memos_in(source)]
-    assert _is_reset(rel, "_KIROCREW_BIN", _floor_text())
+    assert _is_reset(rel, "_KIROCREW_BIN")
 
 
 def _write_baseline() -> int:
