@@ -890,7 +890,17 @@ async def api_send_message(request: web.Request) -> web.Response:
                     # text and title already redacted above
                     # Text wrapper kept for LLM context and queue detection;
                     # cronLabel in cls JSON provides structured data for frontend.
-                    wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{text}\n{CRON_NOTIFY_END}'
+                    # A closer copy in the job-authored name or text would end
+                    # the frame early, and a line break in the name would split
+                    # the label line the drain reads.
+                    from kiro_crew.context_assembly.markers import (
+                        cron_notify_label,
+                        neutralize_cron_notify_closer,
+                    )
+
+                    label = cron_notify_label(label)
+                    framed = neutralize_cron_notify_closer(text)
+                    wrapped = f'{CRON_NOTIFY_PREFIX}"{label}"]\n{framed}\n{CRON_NOTIFY_END}'
                     # The session decides idle (a cron row and a turn) vs running (a
                     # queued card, dropping the oldest entry when the live queue is full).
                     from kiro_crew.dashboard import session_deliver

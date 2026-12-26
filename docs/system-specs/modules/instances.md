@@ -3788,7 +3788,11 @@ own, an unfinished tag, a comment that a list item or quote ended without its
 renderer. The title is collapsed
 to one line for the same reason: a heading is one line, so a newline in a
 user-renamed title would otherwise put a second, unescaped block beneath it. The
-provenance table is the only place a value is escaped, since an unescaped `|` there
+metadata lines (the title, each role heading's label and timestamp, the provenance
+cells) are data, not Markdown: each is html-escaped and its inline openers (`\`,
+`` ` ``, `*`, `_`, `[`, `]`) are backslash-escaped (`_escape_inline`), so a title
+reading `![t](https://host/t.png)` renders as that text, never an image fetched when
+the file is viewed. The provenance table also escapes `|`, since an unescaped one
 shifts every later column.
 
 **Streamed, never assembled.** `write_markdown_file` writes a message at a time

@@ -19,6 +19,13 @@ from kiro_crew.teams.transport import TEAMS_CAPABILITIES
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
 
+def _block_text(block: dict) -> str:
+    """A body block's text, whether a ``TextBlock`` or a one-run ``RichTextBlock``."""
+    if block["type"] == "RichTextBlock":
+        return "".join(run["text"] for run in block["inlines"])
+    return block["text"]
+
+
 class _FakeClient:
     def __init__(self) -> None:
         self.typing: list[tuple[str, str]] = []
@@ -210,7 +217,7 @@ class TestApprovalCardArguments:
     async def test_the_arguments_are_shown_as_written(self) -> None:
         args = '{"to": "ops@example.com",\n  "body": "**see**  [a](https://x.example/a)"}'
         body = await self._body(args)
-        assert [b.get("text") for b in body][:2] == ["Run `email_send`?", "Send the report"]
+        assert [_block_text(b) for b in body][:2] == ["Run `email_send`?", "Send the report"]
         assert body[2] == {
             "type": "RichTextBlock",
             "inlines": [{"type": "TextRun", "text": args, "fontType": "Monospace"}],
@@ -226,14 +233,15 @@ class TestApprovalCardArguments:
     async def test_an_input_that_cannot_be_shown_exactly_is_hidden(self, args: str) -> None:
         body = await self._body(args)
         assert body[2] == {"type": "TextBlock", "text": INPUT_HIDDEN, "wrap": True}
-        assert all(b["type"] == "TextBlock" for b in body)
+        assert all(b["type"] == "TextBlock" for b in body[2:])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("args", ["", " \n\t"])
     async def test_no_input_leaves_the_card_unchanged(self, args: str) -> None:
         body = await self._body(args)
-        assert [b["type"] for b in body] == ["TextBlock"] * 3
-        assert [b["text"] for b in body][:2] == ["Run `email_send`?", "Send the report"]
+        # The model-authored title and purpose are plain runs; the scope note is ours.
+        assert [b["type"] for b in body] == ["RichTextBlock", "RichTextBlock", "TextBlock"]
+        assert [_block_text(b) for b in body][:2] == ["Run `email_send`?", "Send the report"]
 
 
 class _EditingClient:

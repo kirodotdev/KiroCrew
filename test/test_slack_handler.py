@@ -937,7 +937,7 @@ class TestToolApproval:
         blocks = _build_approval_blocks(event)
         code_section = blocks[1]
         # Should contain redacted marker, not the raw URL
-        assert "&access_token=[REDACTED:" in code_section["text"]["text"]
+        assert "&amp;access_token=[REDACTED:" in code_section["text"]["text"]
         assert "Zq7mVx9pLw2Kd8Rt4Ny6" not in code_section["text"]["text"]
 
     @pytest.mark.asyncio

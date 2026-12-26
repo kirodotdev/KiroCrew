@@ -1105,6 +1105,20 @@ async def _deliver_send_message_fallback(
         # copy is re-scanned in its own settled form before it is stored.
         # The legs below still send the already-scanned original bytes.
         bell_text, _ = redact_for_display(bell_text, _redact_all)
+    # The sender's messaging grant, asked once for whichever egress leg below
+    # would run (the route lets at most one of them take a send). A refusal sends
+    # on none of them, and answers 403 like a refused channel DM. It is asked
+    # before the bell: a refused send writes no bell entry either.
+    if channel_target or channel_type or (send_to_slack and state.slack_client):
+        app_refusal = await _vet_sender_messaging(
+            state,
+            request_app,
+            attribution_session or (caller_session if is_cron_caller else declared_session),
+        )
+        if app_refusal:
+            outcome.channel_code = "channel_not_permitted"
+            outcome.channel_detail = app_refusal
+            return
     note = state.notify(
         "agent",
         title,
@@ -1122,19 +1136,6 @@ async def _deliver_send_message_fallback(
     source_line = _proactive_source_line(
         state, caller_session, declared_session, is_cron_caller=is_cron_caller
     )
-    # The sender's messaging grant, asked once for whichever egress leg below
-    # would run (the route lets at most one of them take a send). A refusal sends
-    # on none of them, and answers 403 like a refused channel DM.
-    if channel_target or channel_type or (send_to_slack and state.slack_client):
-        app_refusal = await _vet_sender_messaging(
-            state,
-            request_app,
-            attribution_session or (caller_session if is_cron_caller else declared_session),
-        )
-        if app_refusal:
-            outcome.channel_code = "channel_not_permitted"
-            outcome.channel_detail = app_refusal
-            return
     markdown = body.get("format") == "markdown"
     if channel_target:
         outcome.sent_channel, outcome.channel_code, outcome.channel_detail = (
