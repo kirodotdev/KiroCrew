@@ -206,6 +206,11 @@ from kiro_crew.mrkdwn_title import slack_title_text  # noqa: F401 - read by the 
 from kiro_crew.option_marker_scan import (  # noqa: F401 - read by the owners
     LINE_BREAKS,
     FencePairing,
+    after_last_unicode_break,
+    comments_only,
+    cut_after_unicode_breaks,
+    may_be_comments_only,
+    opens_quote_or_item,
 )
 from kiro_crew.parent_turns import note_turn_landed, settle_turn
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR

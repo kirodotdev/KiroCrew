@@ -336,7 +336,7 @@ class _AnswerStream:
         # ``<thinking>`` blocks went (see ``_drop_thinking``).
         self.read_for_thinking = ""
         # Text held inside a fence whose fate is not known yet (see ``_filter_streamed``).
-        self.fence_hold: tuple[list[str], list[str], str] | None = None
+        self.fence_hold: tuple[list[str], list[str], str, bool] | None = None
         self.last_edit = 0.0
         # The text a reply posted without a stream shows ahead of its cursor: "" for the
         # placeholder alone; None for no reply posted, one delivery gave the answer, or
@@ -884,10 +884,11 @@ class _AnswerStream:
     def _settle_fence_hold(self) -> None:
         """Before a tool card or an approval prompt: what a code fence still holds goes
         out as the holds read it, above the card, because text added after the card
-        reads below it. The fence's own pairing goes on."""
+        reads below it. The fence's own pairing goes on. A quote's hold goes out as written:
+        the turn goes on after the card, so its line is not the reply's last."""
         if self.fence_hold is not None:
             self.bracket_hold, self.stream_buffer = _settle_fenced(
-                self.fence_hold, self.bracket_hold, self.stream_buffer, False
+                self.fence_hold, self.bracket_hold, self.stream_buffer, self.fence_hold[3]
             )
             self.fence_hold = None
 

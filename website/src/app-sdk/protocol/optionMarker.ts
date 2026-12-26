@@ -428,6 +428,58 @@ function markersBefore(text: string, last: RegExpMatchArray): RegExpMatchArray[]
   return runEnd === end ? run : []
 }
 
+/** Whether `line` opens a block quote (`>`) or a list item (`-`, `*`, `+`, `1.` or `1)` then a
+ * space or tab), after at most three spaces. Mirrors the backend's `opens_quote_or_item`. */
+function opensQuoteOrItem(line: string): boolean {
+  let i = 0
+  while (line[i] === ' ') i++
+  if (i > 3) return false
+  if (line[i] === '>') return true
+  let j = i
+  while (j < line.length && line[j] >= '0' && line[j] <= '9') j++
+  let mark = -1
+  if (j === i && (line[i] === '-' || line[i] === '*' || line[i] === '+')) mark = i + 1
+  if (j > i && j - i < 10 && (line[j] === '.' || line[j] === ')')) mark = j + 1
+  return mark > 0 && (line[mark] === ' ' || line[mark] === '\t')
+}
+
+/** What reads as blank after a quoted marker line. Mirrors the backend's `BLANKS`. */
+const BLANKS =
+  ' \t\v\f\x1c\x1d\x1e\x1f\x85\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005' +
+  '\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000\n\r\u2028\u2029'
+
+/** Whether `text` holds nothing but `BLANKS` and whole `<!-- ... -->` lines, which a reader
+ * does not see. Mirrors the backend's `comments_only`. */
+function commentsOnly(text: string): boolean {
+  let at = 0
+  while (at <= text.length) {
+    let stop = at
+    while (stop < text.length && !isLineBreak(text[stop])) stop++
+    let first = at
+    while (first < stop && BLANKS.includes(text[first])) first++
+    let last = stop
+    while (last > first && BLANKS.includes(text[last - 1])) last--
+    const body = text.slice(first, last)
+    if (body && !(body.startsWith('<!--') && body.indexOf('-->', 4) === body.length - 3)) {
+      return false
+    }
+    at = stop + 1
+  }
+  return true
+}
+
+/** Whether the marker at `start`..`end` sits on a block quote or list item line that more
+ * reply text follows: a quote of a marker, not the reply's footer. Blanks and comments are
+ * not more reply text (`commentsOnly`). */
+function quotedWithTextAfter(text: string, start: number, end: number): boolean {
+  let lineStart = start
+  while (lineStart > 0 && !isLineBreak(text[lineStart - 1])) lineStart--
+  let lineEnd = end
+  while (lineEnd < text.length && !isLineBreak(text[lineEnd])) lineEnd++
+  if (lineEnd === text.length || !opensQuoteOrItem(text.slice(lineStart, lineEnd))) return false
+  return !commentsOnly(text.slice(lineEnd))
+}
+
 /** Marker heads one message may carry before EVERY marker in it is refused, which bounds
  *  the per-message work. */
 const HEAD_CAP = 256
@@ -439,7 +491,8 @@ const HEAD_CAP = 256
  * it is a marker, so `[OPTIONS: A] [OPTIONS: B then arr[0]` keeps both as written.
  * Siblings join only when the final marker offers a label, as on every channel. Labels that
  * cross a line break are refused too, since the pattern's body stops only at `\n`. A line
- * inside a closed code fence is code, so nothing on it is a marker (`closedFenceSpans`). */
+ * inside a closed code fence is code, so nothing on it is a marker (`closedFenceSpans`), and
+ * so is a block quote or list item line that more reply text follows (`quotedWithTextAfter`). */
 export function findOptionMarkers(content: string): RegExpMatchArray[] {
   if ([...content.matchAll(new RegExp(HEAD_RE))].length > HEAD_CAP) return []
   const out: RegExpMatchArray[] = []
@@ -450,6 +503,7 @@ export function findOptionMarkers(content: string): RegExpMatchArray[] {
     const start = m.index ?? 0
     while (at < fenced.length && fenced[at][1] <= start) at++
     if (at < fenced.length && fenced[at][0] <= start) continue
+    if (quotedWithTextAfter(content, start, start + m[0].length)) continue
     const labels = labelsOf(m)
     if (labelsHaveUnmatchedOpener(labels) || [...labels].some(isLineBreak)) continue
     const before = markersBefore(content, m)

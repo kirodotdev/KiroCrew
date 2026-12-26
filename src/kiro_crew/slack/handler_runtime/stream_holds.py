@@ -21,7 +21,12 @@ if TYPE_CHECKING:
         MARKER_WRAPPERS,
         OPTIONS_RE_LINE,
         FencePairing,
+        after_last_unicode_break,
+        comments_only,
+        cut_after_unicode_breaks,
         is_control_tag_tail,
+        may_be_comments_only,
+        opens_quote_or_item,
         relocate_glued_tail_marker,
         strip_control_comments,
     )
@@ -228,9 +233,9 @@ def _filter_streamed(
     bracket_hold: str,
     stream_buffer: str,
     line_start: bool,
-    fence_hold: tuple[list[str], list[str], str] | None,
-) -> tuple[str, str, tuple[list[str], list[str], str] | None]:
-    """Filter a streamed chunk the way the finished reply reads its code fences.
+    fence_hold: tuple[list[str], list[str], str, bool] | None,
+) -> tuple[str, str, tuple[list[str], list[str], str, bool] | None]:
+    """Filter a streamed chunk the way the finished reply reads its code fences and quotes.
 
     Returns *(bracket_hold, stream_buffer, fence_hold)*. Each piece of *text* goes through
     ``_filter_options_brackets``, as on a line outside a fence. Inside a fence *pairing*
@@ -238,35 +243,53 @@ def _filter_streamed(
     the text waits for the fence's fate (``_settle_fenced``). A fence that closes makes it
     code, sent as written, as the finished reply shows a sample of the footer; one that
     does not (the pairing stops, or the message ends inside it) sends the filter's
-    output, as the finished reply reads that marker as its footer. *fence_hold* is that
-    text, the filter's output for it, both in pieces, and the output's last characters,
-    the part of it the filter reads.
+    output, as the finished reply reads that marker as its footer. A piece the filter
+    drops some of on a block quote or list item line starts a hold too: reply text after
+    that line makes the line a quote, sent as written, and the message ending first makes
+    it the footer. *fence_hold* is that text, the filter's output for it, both in pieces,
+    the output's last characters, the part of it the filter reads, and whether it is a
+    quote's hold.
     """
     for piece, inside in pairing.pieces(text):
-        if fence_hold is not None and not inside:
-            bracket_hold, stream_buffer = _settle_fenced(
-                fence_hold, bracket_hold, stream_buffer, not pairing.stopped
-            )
-            fence_hold = None
-        if fence_hold is None:
-            held = bracket_hold
-            bracket_hold, sent = _filter_options_brackets(piece, held, stream_buffer, line_start)
-            out = sent[len(stream_buffer) :]
-            # The filter only holds and drops, so it dropped none of the piece when what
-            # it sent and holds is what it was given.
-            if not inside or held + piece == out + bracket_hold:
-                stream_buffer = sent
+        # The parsers also end a line at U+2028 and U+2029, so the quote rule reads
+        # each part between them as its own line.
+        before = pairing.line
+        for part in cut_after_unicode_breaks(piece):
+            line = after_last_unicode_break(before) + part
+            before += part
+            if fence_hold is not None and fence_hold[3]:
+                if not may_be_comments_only("".join(fence_hold[0][2:]) + part):
+                    # More reply text: the held line is a quote, and it and the blanks after
+                    # it go out as written; this part is then filtered on its own.
+                    bracket_hold, stream_buffer = _settle_fenced(
+                        fence_hold, bracket_hold, stream_buffer, True
+                    )
+                    fence_hold = None
+            elif fence_hold is not None and not inside:
+                bracket_hold, stream_buffer = _settle_fenced(
+                    fence_hold, bracket_hold, stream_buffer, not pairing.stopped
+                )
+                fence_hold = None
+            if fence_hold is None:
+                held = bracket_hold
+                bracket_hold, sent = _filter_options_brackets(part, held, stream_buffer, line_start)
+                out = sent[len(stream_buffer) :]
+                # The filter only holds and drops, so it dropped none of the part when what
+                # it sent and holds is what it was given.
+                quoted = not inside and opens_quote_or_item(line)
+                if (not inside and not quoted) or held + part == out + bracket_hold:
+                    stream_buffer = sent
+                    continue
+                fence_hold = ([held, part], [out], sent[-5:], quoted)
                 continue
-            fence_hold = ([held, piece], [out], sent[-5:])
-            continue
-        # The filter reads only its output's last character and whether the line that
-        # ends it is at most three blanks long, which the last five characters tell.
-        raw, outs, tail = fence_hold
-        bracket_hold, sent = _filter_options_brackets(piece, bracket_hold, tail, line_start)
-        raw.append(piece)
-        outs.append(sent[len(tail) :])
-        fence_hold = (raw, outs, sent[-5:])
-    if fence_hold is not None and not pairing.inside:
+            # The filter reads only its output's last character and whether the line that
+            # ends it is at most three blanks long, which the last five characters tell.
+            raw, outs, tail, quoted = fence_hold
+            bracket_hold, sent = _filter_options_brackets(part, bracket_hold, tail, line_start)
+            raw.append(part)
+            outs.append(sent[len(tail) :])
+            fence_hold = (raw, outs, sent[-5:], quoted)
+    if fence_hold is not None and not fence_hold[3] and not pairing.inside:
         bracket_hold, stream_buffer = _settle_fenced(
             fence_hold, bracket_hold, stream_buffer, not pairing.stopped
         )
@@ -275,7 +298,7 @@ def _filter_streamed(
 
 
 def _settle_fenced(
-    fence_hold: tuple[list[str], list[str], str],
+    fence_hold: tuple[list[str], list[str], str, bool],
     bracket_hold: str,
     stream_buffer: str,
     closed: bool,
@@ -286,7 +309,7 @@ def _settle_fenced(
     nothing of it stays held. Otherwise what the filter sent for it is sent, and the
     filter's own hold is kept, as outside a fence.
     """
-    raw, out, _tail = fence_hold
+    raw, out, _tail, _quoted = fence_hold
     if closed:
         return "", stream_buffer + "".join(raw)
     return bracket_hold, stream_buffer + "".join(out)
@@ -294,12 +317,17 @@ def _settle_fenced(
 
 def _end_fenced(
     pairing: FencePairing,
-    fence_hold: tuple[list[str], list[str], str] | None,
+    fence_hold: tuple[list[str], list[str], str, bool] | None,
     bracket_hold: str,
     stream_buffer: str,
 ) -> tuple[str, str]:
     """Settle what a fence holds where its message ends, by whether the message's last line
-    closes that fence (``FencePairing.end``); returns *(bracket_hold, stream_buffer)*."""
+    closes that fence (``FencePairing.end``); returns *(bracket_hold, stream_buffer)*. A
+    quote's hold is the footer when only blanks and comments followed its line, and the
+    filter's output goes; else the line is a quote, sent as written."""
     if fence_hold is None:
         return bracket_hold, stream_buffer
-    return _settle_fenced(fence_hold, bracket_hold, stream_buffer, pairing.end())
+    closed = pairing.end()
+    if fence_hold[3]:
+        closed = not comments_only("".join(fence_hold[0][2:]))
+    return _settle_fenced(fence_hold, bracket_hold, stream_buffer, closed)
