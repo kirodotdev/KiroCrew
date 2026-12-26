@@ -3387,6 +3387,24 @@ about the code. Each is a hermeticity gap, and each has one fix:
   Then Linux CI sees the path every Mac user takes. Do not pin the resolver to the
   fixture's git to turn macOS green: the pin above is for a test about what the seam
   does with git's answers, not one about which git answers.
+- **A fixture's patch does not reach a child process.** `monkeypatch.setattr` changes
+  the module object in the pytest worker only. A test that runs the code in a new
+  interpreter (a `python -c` script, a `subprocess` of Python, a re-exec, a `spawn`
+  start method) gets a new import of that module, with the real function back, so the
+  child reads the real host. A `fork` child without an exec keeps the patch. When the
+  patch pins a host trait (`sys.platform`, the runner OS, a backend probe), Linux CI
+  is the host the patch stands for and stays green, and the macOS shards read the
+  real Mac. MEASURED:
+  the `host` fixture in `test/test_host_pod_driver.py` (#57516) pinned
+  `job_mod.pod_runner` to `detached`, but `_on_host` runs the job in a `python -c`
+  child that imports `host_pod_job` again. There `pod_runner()` read `darwin` and
+  returned `launchd`, so seven driver tests and two `test_host_pod_job_env.py` tests
+  (which call `_on_host`) were red on macOS shards 15 and 16 of every pull request
+  whose macOS suite ran (`('bootstrap' == 'installed'`, `this Mac has no launchd
+  session`, run 51864304156), while Linux and `main`'s push runs stayed green. #59580
+  writes the pin into the child's own script. Put a pin that the code in a child must
+  see into that child: in the script it runs, in its environment, or in a file it
+  reads. A patch in the worker covers only code the worker itself runs.
 - **`tmp_path` has ancestors.** A walk that runs to the filesystem root — the kirocrew
   launcher resolver's `.venv` search, `artifact_source`'s project-marker walk — finds what
   sits above the temp root: with `TMPDIR` inside a checkout that is a real

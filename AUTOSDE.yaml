@@ -667,6 +667,18 @@ custom-rules:
           stderr, as a git before 2.44 does. Pinning the resolver to the fixture's git
           to turn macOS green is not the fix (testing-conventions § What the
           host lends the suite, the fixture's git and the code's git).
+      27. A `monkeypatch.setattr` (or a fixture's) that pins a host trait
+          (`sys.platform`, a runner or backend probe such as `pod_runner`),
+          while the code under test runs in a new interpreter the test starts
+          (`python -c`, a Python `subprocess`, a re-exec, a `spawn` start
+          method) that imports the module again.
+          The patch stays in the pytest worker, so the child reads the real
+          host: green on Linux, red on every macOS shard (#57516's `_on_host`
+          in `test_host_pod_driver.py`, `pod_runner` read `launchd` in the
+          child, nine tests on shards 15 and 16, run 51864304156, fixed in
+          #59580). Put the pin into the child itself (its script, its env or
+          a file it reads) (testing-conventions § What the host lends the
+          suite, a fixture's patch does not reach a child process).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
