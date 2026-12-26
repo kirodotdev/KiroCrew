@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -46,3 +47,17 @@ class TestBundledBinary:
         monkeypatch.setattr(launcher, "BUNDLED_BINARY", _binary(tmp_path, 0o644))
         monkeypatch.setenv("SLACK_RUST_SERVER", "1")
         assert launcher.bundled_binary() is None
+
+
+def test_the_parent_watch_starts_before_the_server_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    watched: list[int | None] = []
+    monkeypatch.setattr(launcher, "bundled_binary", lambda: None)
+    monkeypatch.setattr(launcher, "host_secret", lambda: "secret")
+    monkeypatch.setattr(launcher, "exit_with_parent", watched.append)
+    monkeypatch.setenv("CHANNEL_HOST_PID", "4242")
+    monkeypatch.setitem(sys.modules, "kirocrew_channel_slack.server", None)
+    with pytest.raises(ModuleNotFoundError, match=r"kirocrew_channel_slack\.server"):
+        launcher.main()
+    assert watched == [4242]

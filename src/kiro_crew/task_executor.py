@@ -1869,6 +1869,7 @@ async def self_review(
 # Grace period between SIGTERM and SIGKILL when reaping a timed-out test's
 # process group.
 _TEST_KILL_GRACE = 5.0
+_TEST_TASKKILL_TIMEOUT = 30.0
 
 
 async def _reap_process_group(proc: asyncio.subprocess.Process) -> None:
@@ -1895,26 +1896,22 @@ async def _reap_process_group(proc: asyncio.subprocess.Process) -> None:
     if platform_compat.IS_POSIX:
         await platform_compat.terminate_and_reap(proc, grace=_TEST_KILL_GRACE)
         return
-    try:
-        await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)
-    except (ProcessLookupError, OSError):
-        # Already gone, or a group we refuse to signal — nothing to escalate.
-        return
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=_TEST_KILL_GRACE)
-        return
-    except Exception:
-        # The wait timed out or failed: escalate to SIGKILL below.
-        pass
-    try:
-        await platform_compat.kill_process_tree_async(pid, platform_compat.SIGKILL)
-    except (ProcessLookupError, OSError):
-        return
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=_TEST_KILL_GRACE)
-    except Exception:
-        # The tree is already SIGKILLed; there is nothing more to do here.
-        pass
+    for sig in (platform_compat.SIGTERM, platform_compat.SIGKILL):
+        if proc.returncode is not None:
+            return
+        try:
+            await asyncio.to_thread(
+                platform_compat.kill_process_tree, pid, sig, timeout=_TEST_TASKKILL_TIMEOUT
+            )
+        except ProcessLookupError:
+            return
+        except OSError:
+            logger.debug("run_tests: tree kill of pid %d failed", pid, exc_info=True)
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=_TEST_KILL_GRACE)
+            return
+        except Exception:
+            pass
 
 
 def _close_proc_pipes(proc: asyncio.subprocess.Process) -> None:
