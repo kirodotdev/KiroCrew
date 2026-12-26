@@ -141,7 +141,8 @@ class FloorStatements:
     def __init__(self, sources: Iterable[str], src_root: Path) -> None:
         self._src_root = src_root
         self._facades: dict[str, tuple[str, ...]] = {}
-        self._units: list[tuple[frozenset[str], frozenset[str]]] = []
+        #: Module -> the words of each floor statement that names it.
+        self._units: dict[str, list[frozenset[str]]] = {}
         self._functions: dict[str, dict[str, frozenset[str]]] = {}
         for text in sources:
             self._read(text)
@@ -267,8 +268,9 @@ class FloorStatements:
         return self._facades[module]
 
     def _add(self, modules: set[str], words: set[str]) -> None:
-        if modules:
-            self._units.append((frozenset(modules), frozenset(words)))
+        frozen = frozenset(words)
+        for module in modules:
+            self._units.setdefault(module, []).append(frozen)
 
     def _module_functions(self, rel: str) -> dict[str, frozenset[str]]:
         """Each top-level function of *rel* -> the names it, or a module function it calls,
@@ -297,9 +299,7 @@ class FloorStatements:
     def resets(self, rel: str, name: str) -> bool:
         """Whether one floor statement names *rel*'s module and its cache *name*."""
         module = module_of(rel)
-        for modules, words in self._units:
-            if module not in modules:
-                continue
+        for words in self._units.get(module, ()):
             if name in words:
                 return True
             functions = self._module_functions(rel)
