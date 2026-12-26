@@ -476,9 +476,7 @@ def session_identity_headers(session_key: str) -> dict[str, str]:
     return {"X-Session-Key": session_key, **_session_token_header()}
 
 
-def _transport_failure(
-    message: str, mark: bool, exc: BaseException | None = None
-) -> dict:
+def _transport_failure(message: str, mark: bool, exc: BaseException | None = None) -> dict:
     """Error payload for a transport failure.
 
     ``transport_error`` means acceptance is undetermined — the request may have
@@ -746,9 +744,7 @@ def _send(
                 return _http_error_body(exc)
             except urllib.error.URLError as exc:
                 if not isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
-                    return _transport_failure(
-                        str(exc), mark_transport_error, exc
-                    )
+                    return _transport_failure(str(exc), mark_transport_error, exc)
                 refusal = exc
             except Exception as exc:
                 return _transport_failure(str(exc), mark_transport_error, exc)
@@ -787,16 +783,12 @@ def _send(
                 # Both refused; retry the re-resolved base, the fresher
                 # evidence of where the gateway lives.
                 return _retry_refused(retry_target, retry_exc)
-            return _transport_failure(
-                str(retry_exc), mark_transport_error, retry_exc
-            )
+            return _transport_failure(str(retry_exc), mark_transport_error, retry_exc)
         except Exception as retry_exc:
             # The replay reached the gateway, then failed (e.g. a read timeout
             # after spawn acceptance). Acceptance is unknown, so flag it like a
             # first-attempt failure, or spawn_run orphans a running member.
-            return _transport_failure(
-                str(retry_exc), mark_transport_error, retry_exc
-            )
+            return _transport_failure(str(retry_exc), mark_transport_error, retry_exc)
     except Exception as e:
         # The request may have reached the gateway before the response failed
         # (for example, a read timeout after spawn acceptance). Callers must

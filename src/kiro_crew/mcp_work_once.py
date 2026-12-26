@@ -130,7 +130,9 @@ def post_once(send: Send, body: dict[str, Any], deadline: float) -> Sent:
             return Sent(send(body, wait), 1, False)
         if not resp.get("error"):
             return Sent(resp, tries, attempt > 0 and not _is_replay(resp, request_id))
-        lost = bool(resp.get("transport_error"))
+        # A nothing-sent failure is the safest resend of all: no byte left
+        # this process, so repeating under the same id cannot double-run it.
+        lost = bool(resp.get("transport_error") or resp.get("nothing_sent"))
         replayed = _is_replay(resp, request_id) and resp.get("code") not in _REPLAY_UNKNOWN_CODES
         if attempt > 0 and not lost and not replayed:
             return Sent({**resp, "transport_error": True}, tries, False)

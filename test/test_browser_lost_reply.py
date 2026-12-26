@@ -175,7 +175,7 @@ def test_a_card_op_whose_allowed_run_times_out_is_not_sent_to_a_closed_card(
 def test_only_a_failure_at_connect_means_nothing_reached_the_gateway(
     monkeypatch: pytest.MonkeyPatch, exc: BaseException, lost: bool
 ) -> None:
-    def _raise(_req: Any, timeout: float) -> Any:
+    def _raise(_req: Any, timeout: float, **_kw: Any) -> Any:
         raise exc
 
     monkeypatch.setattr(mcp_core, "_api_urlopen", _raise)
@@ -224,6 +224,10 @@ def test_nothing_sent_tells_a_connect_timeout_from_a_lost_answer() -> None:
     assert nothing_sent(urllib.error.URLError(ConnectTimeoutError("connect timed out")))
     assert nothing_sent(PermissionError(errno.EACCES, "denied"))
     assert nothing_sent(OSError(errno.ENOTSOCK, "not a socket"))
+    # Socket creation / connect-bind failures: no byte can have been written.
+    assert nothing_sent(OSError(errno.EMFILE, "too many open files"))
+    assert nothing_sent(OSError(errno.ENFILE, "file table overflow"))
+    assert nothing_sent(OSError(errno.EADDRNOTAVAIL, "cannot assign requested address"))
     # A bare TimeoutError is a send/read timeout: the gateway may have taken it.
     assert not nothing_sent(urllib.error.URLError(TimeoutError("timed out")))
     assert not nothing_sent(ConnectionResetError(errno.ECONNRESET, "reset"))
@@ -247,7 +251,7 @@ def test_a_connect_failure_post_is_marked_nothing_sent(
     never send again.
     """
 
-    def _raise(_req: Any, timeout: float) -> Any:
+    def _raise(_req: Any, timeout: float, **_kw: Any) -> Any:
         raise exc
 
     monkeypatch.setattr(mcp_core, "_api_urlopen", _raise)
@@ -279,3 +283,28 @@ def test_release_deferred_sends_again_after_a_nothing_sent_failure(
     hold.release_deferred({"member-1"})
     assert hold.released
     assert len(calls) == 2
+
+
+def test_probe_holds_while_a_deferred_release_is_still_owed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed probe must not drop a release that never reached the gateway."""
+    import time
+
+    from kiro_crew.mcp_tools.spawn_parts.wave import _ResumeHold
+
+    monkeypatch.setattr(
+        mcp_core,
+        "_post",
+        lambda *_a, **_kw: {"error": "connect timed out", "nothing_sent": True},
+    )
+
+    def _get_down(*_a: Any, **_kw: Any) -> Any:
+        raise ConnectionRefusedError("gateway down")
+
+    monkeypatch.setattr(mcp_core, "_get", _get_down)
+    hold = _ResumeHold("subagent:parent-1", time.monotonic() + 60)
+    hold.release_deferred({"member-1"})
+    assert hold.release_pending
+    done, note = hold.probe()
+    assert not done and note is None

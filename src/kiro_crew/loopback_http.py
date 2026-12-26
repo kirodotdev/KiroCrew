@@ -623,7 +623,9 @@ def nothing_sent(exc: BaseException) -> bool:
     The one classifier both gateway transports read, so "the gateway may have
     taken it" is never claimed for a request that never left this process:
     a refused or missing socket, a failed name lookup, a socket the process
-    may not use (``EACCES`` / ``ENOTSOCK``), and a timeout while connecting
+    may not use (``EACCES`` / ``ENOTSOCK``), a socket the process could not
+    create or bind for the connect (``EMFILE`` / ``ENFILE`` / ``EADDRNOTAVAIL``,
+    all raised before any request byte can be written), and a timeout while connecting
     (:class:`ConnectTimeoutError`, which the connect paths in this module
     raise in place of the bare ``TimeoutError`` a send or read timeout also
     surfaces as). A bare ``TimeoutError``, a reset and every other failure
@@ -644,7 +646,13 @@ def nothing_sent(exc: BaseException) -> bool:
         ),
     ):
         return True
-    return isinstance(reason, OSError) and reason.errno in (errno.EACCES, errno.ENOTSOCK)
+    return isinstance(reason, OSError) and reason.errno in (
+        errno.EACCES,
+        errno.ENOTSOCK,
+        errno.EMFILE,
+        errno.ENFILE,
+        errno.EADDRNOTAVAIL,
+    )
 
 
 def deadline_expired(exc: BaseException) -> bool:
