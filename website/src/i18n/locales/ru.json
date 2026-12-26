@@ -24423,6 +24423,7 @@
     "current_state_label": "Что этот Bot делает сейчас"
   },
   "sharedCrew": {
+    "app_data_owner_only": "Удалить данные приложения может только владелец этого Crew.",
     "owner_only": "Изменить это может только владелец этого Crew.",
     "approved_by_person": "{{name}} одобрил(а)",
     "refused_crew_queue_counts": "Очередь Crew заполнена (ожидает {{n}} из {{limit}}). Черновик сохранён.",

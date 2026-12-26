@@ -23894,6 +23894,7 @@
     "current_state_label": "Cosa fa ora questo Bot"
   },
   "sharedCrew": {
+    "app_data_owner_only": "Solo il proprietario di questa Crew può eliminare i dati dell'app.",
     "owner_only": "Solo il proprietario di questa Crew può modificarlo.",
     "approved_by_person": "{{name}} ha approvato",
     "refused_crew_queue_counts": "La coda del Crew è piena ({{n}} su {{limit}} in attesa). La bozza è conservata.",
