@@ -38,6 +38,19 @@ def _subagent_replay_has_owner(frame: object) -> bool:
     return isinstance(slot, str) and bool(slot.strip())
 
 
+def _ticks_pending(ws: Any, state: Any) -> bool:
+    """True when, as this dashboard socket's replay starts, the coalescer may send a
+    newer tick: the replay then goes as one batch ahead of it (an app socket keeps the
+    per-frame send). Judged once: a replay crossing the threshold keeps per-frame order.
+
+    shortcut: relies on aiohttp sending in call order (3.13's send lock; setup.cfg allows
+    3.9+, as the 9+ frame batch does): raise the floor if an older one lets ticks pass.
+    """
+    coalescing = getattr(getattr(state, "subagent_coalescer", None), "coalescing", None)
+    dashboard = bool(ws.get("_is_dashboard_user", False))
+    return dashboard and callable(coalescing) and coalescing() is True
+
+
 async def _send_subagent_replay(ws: Any, state: Any, frames: list[dict]) -> None:
     """Send replay *frames* to *ws* through the same gates the live frames take.
 
@@ -59,7 +72,7 @@ async def _send_subagent_replay(ws: Any, state: Any, frames: list[dict]) -> None
         and state._ws_client_allowed(ws, str(_f.get("type", "")), _f.get("data", {}))
     ]
     try:
-        if len(frames) > SUBAGENT_REPLAY_BATCH_THRESHOLD:
+        if (frames and _ticks_pending(ws, state)) or len(frames) > SUBAGENT_REPLAY_BATCH_THRESHOLD:
             # ``subagent_snapshot_batch`` is deliberately absent from every
             # ws_event_scope table: it is delivery packaging for frames THIS socket
             # is already cleared for (filtered item-by-item above), never a
