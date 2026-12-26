@@ -17,6 +17,7 @@ from hook_root_helpers import (  # noqa: F401
     admitted_tmp_path_fixture,
     hook_plant_root_fixture,
     no_git_bash_fixture,
+    spec_hook_lines,
 )
 
 from kiro_crew import agent as agent_mod
@@ -59,7 +60,7 @@ def _apply(kiro_hooks: object) -> dict:
     _apply_user_kiro_hooks(
         config, {"agent": {"kiro_hooks": kiro_hooks, "kiro_hooks_autoimport": False}}
     )
-    return config["hooks"]
+    return spec_hook_lines(config["hooks"])
 
 
 @pytest.fixture()
