@@ -61,6 +61,14 @@ export function strandsWireName(wire: StrandsWire): string {
   }
 }
 
+function urlOrigin(raw: string): string {
+  try {
+    return new URL(raw.trim()).origin
+  } catch {
+    return ''
+  }
+}
+
 function presetName(preset: StrandsPreset): string {
   return preset.id === CUSTOM_PRESET_ID ? i18nT('pages.developer.strandsProviders.preset_custom') : preset.name
 }
@@ -218,6 +226,9 @@ function EntryEditor({
   const [keyEditing, setKeyEditing] = useState(false)
   // Remove on the key field unmaps the key from this entry; the vault entry stays.
   const [keyCleared, setKeyCleared] = useState(false)
+  // Switching to a preset on a different origin detaches the previous host's key
+  // without an Undo path that could send it to the new vendor (vault item stays).
+  const [keyDetached, setKeyDetached] = useState(false)
   const [headerRows, setHeaderRows] = useState<HeaderRow[]>(
     Object.entries(entry?.headers ?? {}).map(([name, ref]) => ({ name, ref, draft: '' })),
   )
@@ -239,10 +250,23 @@ function EntryEditor({
 
   const pickPreset = (next: string) => {
     const p = findStrandsPreset(next)
+    const nextUrl = p.baseUrls[0] ?? ''
+    const nextOrigin = urlOrigin(nextUrl)
     setPresetId(p.id)
     if (p.id === CUSTOM_PRESET_ID) return
+    // Switching to a preset on a different origin must never carry the previous
+    // host's vault key or secret-header references to the new vendor (vault items stay).
+    const switchingHost = (entry !== null && urlOrigin(entry.base_url) !== nextOrigin)
+      || (urlOrigin(baseUrl) !== '' && urlOrigin(baseUrl) !== nextOrigin)
+    if (switchingHost) {
+      setKeyDetached(true)
+      setKeyCleared(false)
+      setKeyDraft('')
+      setKeyEditing(true)
+      setHeaderRows([])
+    }
     setWire(p.wire)
-    setBaseUrl(p.baseUrls[0] ?? '')
+    setBaseUrl(nextUrl)
     setModels(p.models.join('\n'))
     // A fresh entry is named after its preset unless the user named it already.
     if (!entry && !trimmedId && !strandsEntryIdProblem(p.id, taken)) setId(p.id)
@@ -277,7 +301,7 @@ function EntryEditor({
         await api.secretsSave(vault, row.draft)
         headers[row.name.trim()] = `${SECRET_REF_PREFIX}${vault}`
       }
-      const key = typed ? `${SECRET_REF_PREFIX}${name}` : keyCleared ? '' : (entry?.key ?? '')
+      const key = typed ? `${SECRET_REF_PREFIX}${name}` : (keyCleared || keyDetached) ? '' : (entry?.key ?? '')
       const next: StrandsProviderEntry = {
         id: trimmedId,
         // The stored id, not the catalog's reading of it: a preset this build does
@@ -393,7 +417,7 @@ function EntryEditor({
       <SecretField
         label={i18nT('pages.developer.strandsProviders.key_label')}
         hint={i18nT('pages.developer.strandsProviders.key_hint')}
-        isSet={keySaved}
+        isSet={keySaved && !keyDetached}
         preview={SECRET_PREVIEW}
         replaceLabel={i18nT('pages.developer.strandsSetup.replace')}
         value={keyDraft}

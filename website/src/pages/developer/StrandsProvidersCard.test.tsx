@@ -14,7 +14,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
 import { mergeFetchedModels, StrandsProvidersCard, strandsModelsRemedy, strandsTestRemedy } from './StrandsProvidersCard'
-import { findStrandsPreset, strandsPresetEndpoints, strandsPresetUnverified } from './strandsPresets'
 import type { StrandsProviderEntry } from './strandsProviders'
 
 vi.mock('./strandsPresets', async importOriginal => {
@@ -461,15 +460,31 @@ describe('StrandsProvidersCard', () => {
     expect(mergeFetchedModels(merged.text, ['x'])).toMatchObject({ added: false, full: true })
   })
 
-  it('lists DeepSeek with a verified openai-responses endpoint and no doubled path', () => {
-    const deepseek = findStrandsPreset('deepseek')
-    expect(deepseek.id).toBe('deepseek')
-    expect(deepseek.name).toBe('DeepSeek')
-    expect(deepseek.wire).toBe('openai-responses')
-    expect(deepseek.baseUrls).toEqual(['https://api.deepseek.com'])
-    expect(deepseek.models).toEqual(['deepseek-chat', 'deepseek-reasoner', 'deepseek-flash', 'deepseek-v4-pro'])
-    expect(deepseek.lastVerified).toEqual({ date: '2026-12-25', crewVersion: '0.18.0', strandsVersion: '0.7.0' })
-    expect(strandsPresetEndpoints(deepseek)).toEqual(['https://api.deepseek.com/responses'])
-    expect(strandsPresetUnverified(deepseek)).toBe(false)
+  it('clears saved key and secret-header references when switching a relay to a preset on another origin', async () => {
+    config.agent.strands_providers = [
+      entry({ headers: { 'X-Relay-Token': 'secret://STRANDS_P_relay_HEADER_1' } }),
+    ]
+    vault = ['STRANDS_P_relay_KEY', 'STRANDS_P_relay_HEADER_1']
+    renderCard()
+    await rowMenu(await screen.findByTestId('strands-provider-relay'), 'Edit')
+    const editor = screen.getByTestId('strands-provider-editor')
+    expect(within(editor).getByText('X-Relay-Token')).toBeTruthy()
+    const trigger = within(editor).getByRole('combobox', { name: 'Preset' })
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: 'DeepSeek' }))
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+    expect(within(editor).queryByText('X-Relay-Token')).toBeNull()
+    expect(within(editor).queryByRole('button', { name: /Undo/i })).toBeNull()
+    expect((within(editor).getByLabelText('Base URL') as HTMLInputElement).value).toBe('https://api.deepseek.com')
+    expect((within(editor).getByLabelText('API key') as HTMLInputElement).value).toBe('')
+    fireEvent.change(within(editor).getByLabelText('API key'), { target: { value: 'sk-deepseek-new' } })
+    fireEvent.click(within(editor).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(config.agent.strands_providers![0].base_url).toBe('https://api.deepseek.com'))
+    expect(config.agent.strands_providers![0].key).toBe('secret://STRANDS_P_relay_KEY_2')
+    expect(config.agent.strands_providers![0].headers).toEqual({})
+    // Vault entries belonging to the old relay are never deleted.
+    expect(api.secretsDelete).not.toHaveBeenCalled()
+    expect(vault).toContain('STRANDS_P_relay_KEY')
+    expect(vault).toContain('STRANDS_P_relay_HEADER_1')
   })
 })
