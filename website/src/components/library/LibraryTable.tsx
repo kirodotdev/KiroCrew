@@ -329,13 +329,10 @@ export function FolderMenu({ folder, folders, actions }: { folder: ArtifactFolde
 /**
  * One declared column of a library-shaped table.
  *
- * The table CHROME is shared and the ROW is not, deliberately. Two surfaces
- * render this table today -- the artifact library and the AWS Control cloud
- * drive -- and their rows have nothing in common: an artifact row carries a
- * drag payload, a popout, a pin and a publication badge keyed on `slug`, while a
- * drive row carries an S3 key with download, share and delete. Forcing one row
- * component to serve both would be a props union that is a conditional in
- * disguise. What they DO share is the header: the `th` styling, the sort
+ * The table CHROME is one piece and the ROW is the caller's, deliberately: an
+ * artifact row carries a drag payload, a popout, a pin and a publication badge
+ * keyed on `slug`, which another list's row would not have. What every such list
+ * shares is the header: the `th` styling, the sort
  * control, and the pinned Actions cell with its measured seam -- which is the
  * part that is easy to get subtly wrong and expensive to keep in sync by hand.
  */

@@ -256,6 +256,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # session only. It answers a card request only for a turn the owner's own Slack
     # message opened; the owner's press on the card is what stores anything.
     app.router.add_post("/api/slack/permissions", _deferred("permissions", "api_slack_permissions"))
+    # The schedule tools' gateway leg: strict internal, the caller's attested chat only.
+    app.router.add_post("/api/automation", _deferred("automation", "api_automation"))
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
@@ -288,6 +290,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_post(
         "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
+    )
+    # Asked by the tool servers before a call that names no session starts work
+    # (``remote_turn.unidentified_refusal``): one boolean. Strict internal.
+    app.router.add_get(
+        "/api/crew-api/remote-credential-record",
+        _deferred("crew_api_remote_record", "api_crew_api_remote_credential_record"),
     )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only

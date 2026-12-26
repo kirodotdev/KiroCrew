@@ -1,7 +1,8 @@
 """The parts of a channel server only Kiro Crew calls, the same for every chat app.
 
-``events_poll`` is the events shim's queue read, ``set_posting`` its grant switch;
-both answer the harness key only. :func:`fill_schemas` hands the
+``events_poll`` is the events shim's queue read for a server that does not speak
+the Events extension, ``set_posting`` its grant switch; both answer the harness
+key only. :func:`fill_schemas` hands the
 :class:`~kirocrew_channel_kit.guard.Guard` each tool's audience and arguments.
 """
 
@@ -100,6 +101,7 @@ def add_harness_tools(
     for none): it vouches for a poll answer under it. *workspace* names the
     account the platform signed in to, as the poll answer carries it.
     """
+    add_set_posting(mcp, keys, posting)
 
     @mcp.tool(
         name="events_poll",
@@ -136,6 +138,10 @@ def add_harness_tools(
 
             answer["mac"] = answer_mac(secret, nonce, answer)
         return answer
+
+
+def add_set_posting(mcp: MCPServer[Any], keys: Keys, posting: Posting) -> None:
+    """Register ``set_posting``: Kiro Crew turns a bot's posting on and off."""
 
     @mcp.tool(
         meta={AUDIENCE: AUDIENCE_HARNESS},

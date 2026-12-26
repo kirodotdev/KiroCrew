@@ -2,8 +2,9 @@
 
 Kiro Crew's channel host starts it with the Slack token in its environment and
 talks to it over Streamable HTTP on loopback. A bot reaches it through Kiro
-Crew's stdio facade with its own action key; Kiro Crew's events shim polls it
-with that bot's events key. No bot ever holds the Slack token.
+Crew's stdio facade with its own action key; Kiro Crew's events shim streams its
+SEP-3415 events (``events.py``) with that bot's events key. No bot ever holds the
+Slack token.
 
 Environment (all set by the channel host):
 
@@ -73,10 +74,11 @@ from slack_sdk.http_retry.builtin_handlers import (
 from slack_sdk.web import WebClient
 
 from kirocrew_channel_kit import files as kit_files
-from kirocrew_channel_kit.guard import Guard, Keys, Posting
+from kirocrew_channel_kit.events import ChannelEvents
+from kirocrew_channel_kit.guard import AUDIENCE_HARNESS, Guard, Keys, Posting, request_headers
 from kirocrew_channel_kit.harness import (
     _LOG_TIME,
-    add_harness_tools,
+    add_set_posting,
     fill_schemas,
     json_env,
     log,
@@ -90,6 +92,7 @@ from kirocrew_channel_kit.inbox import Inbox, _hears
 from kirocrew_channel_kit.posture import PostureGate
 from kirocrew_channel_slack import files as slack_files
 from kirocrew_channel_slack import markdown as slack_md
+from kirocrew_channel_slack.events import InboxSource
 
 REAL_BASE = "https://slack.com/api/"
 #: agents.sessions.setStatus states the built-in Slack sends
@@ -320,7 +323,7 @@ class ReplyGrants:
 
 def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]:
     """The server for *env*. *secret* is what this process handed the host
-    (``owner.host_secret``, empty for none): it vouches for a poll answer under it."""
+    (``owner.host_secret``, empty for none): it vouches for each events answer under it."""
     real = env.get("CHANNEL_REAL") == "1"
     if real and env.get("CHANNEL_TYPE") != CHANNEL_MEMBER:
         # The host gates and posture-checks an entry by its channel_type; a real
@@ -493,6 +496,17 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 if feed is not None:
                     feed.stop()
 
+    def events_bot(ctx: Any) -> str | None:
+        who = keys.lookup(request_headers(ctx))
+        return who[0] if who is not None and who[1] == AUDIENCE_HARNESS else None
+
+    # The host believes ``live`` and ``workspace`` only with this: a MAC under the
+    # secret this process handed it, over the request's own nonce and each answer.
+    from kiro_crew.channel_host.shim import frame_mac
+
+    def sign(nonce: str, n: int, method: str, params: dict[str, Any]) -> str:
+        return frame_mac(secret, nonce, n, method, params)
+
     schemas: dict[str, tuple[str, frozenset[str]]] = {}
     mcp: MCPServer[Any] = MCPServer(
         "kirocrew-channel-slack",
@@ -509,6 +523,10 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         ),
         lifespan=lifespan,
         middleware=[Guard(keys, schemas, posting)],
+        # The workspace is the organization, else the team, this token signed in to.
+        extensions=[
+            ChannelEvents(InboxSource(inbox, workspace), events_bot, sign if secret else None)
+        ],
     )
 
     def bot_of(ctx: Context) -> str:
@@ -789,8 +807,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         # token with search:read), so the bot is not shown a tool that always fails.
         mcp.tool(description="Search Slack messages the workspace lets this bot search.")(search)
 
-    # The workspace is the organization, else the team, this token signed in to.
-    add_harness_tools(mcp, keys, inbox, posting, secret, lambda: workspace)
+    add_set_posting(mcp, keys, posting)
 
     if relay:
         # The relay carries no file: no tool that would always fail.

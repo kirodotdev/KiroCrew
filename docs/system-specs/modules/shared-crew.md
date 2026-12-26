@@ -746,7 +746,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `crew_backup.transfer`, `api_access.manage`, `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write` |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write` |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
@@ -771,7 +771,9 @@ Bot. No handler lists paths of its own.
    the owner-only part a query flag or a route of its own. When a body field decides it,
    the handler asks for the owner alone once it reads that field, under the row's action:
    `require_owner_dashboard_request(request, "<action>", host_only=True)`, as an app
-   update does for `trustRepository`, which moves the app's trust grant.
+   update does for `trustRepository`, which moves the app's trust grant. An app's own route
+   gets no row, because the table names no app: it asks
+   `ctx.require_owner(request, "<operation>", host_only=True)` for the same two reasons.
 4. **Add its case** to `REFUSED` in `test/test_teammate_rules.py` (a `held_in` row is
    tested with its handler), and its name to the table above.
 5. **In the dashboard**, wrap the control in `<OwnerOnly action="…">`, or read
@@ -848,7 +850,8 @@ reading a channel and sending through it stay open. Deleting one deletes its tra
 (`session.delete`). `saved_credentials.write` picks which stored secret or AWS profile the
 agents and sign-ins use: a project's AWS profile, an MCP server's client secret, an OAuth
 client, a deploy profile and the default one (`PUT /api/deploy/config`). A cron job's secret grant hands a
-vault value to a job. A backup holds the raw config and an import replaces it. Turning
+vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
+trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
 refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for the
 same reason); reading its state stays open. "Always allow" on a chat card stays a
@@ -1470,6 +1473,7 @@ Audited sites, all through `schedule_action_audit`:
 | `approval`, `question_answer` | `DecisionRegistry.resolve` (`decisions.audit_decision_response`), target the decision id | the decision's initiator | the verified responder | `applied` for the winner, `conflict` for a different response that lost, including one that reaches the settled decision after its wait ended (`DecisionRegistry.classify_late`, from the question answer and approval routes); a replay of the winner and a response to nothing pending add no record |
 | `memory_change` | `cron.api_lessons_create` (`memory_changes.announce_replacement`), target `lesson:<category>` | the lesson's writer | | `applied`; only for a write that replaced stored lessons |
 | `person_display` | `routes_people.api_set_display`, target `person:<user_id>` | the person who made the change | | `applied`; `display_change` in `extra` and the event metadata: `{user_id, login, old_name, new_name, avatar_changed}` |
+| `start_now` | `routes_admission.api_slot_start_now` (`admission_start_now.record_attempt`), target the work id (empty for a caller refused before the slot is read) | request actor | | `applied` when the turn started (`forced` false when it was already admitted), `failed` when its admission write failed, `rejected` otherwise; `extra` `{over, in_use, max, code, forced, caller}` (`in_use` left out when no admission service is installed), plus `memory` on a `memory_floor` refusal and `queue` on an expired turn |
 
 ### Memory changes
 
@@ -1833,6 +1837,19 @@ the full handler after admission, preserving its start-time checks. Telegram and
 `ChannelTurns` callers dispatch commands before entering their turn gates.
 
 A turn started from another turn's end (the chat queue drain, a Side Chat follow-up, a channel wake or held retry) starts outside its predecessor's admission (`turn_gate.independent_turn`) and is admitted on its own; work nested inside a turn stays in that turn's admission.
+
+### Start now
+
+Owner: `shared_crew.admission_start_now` ([RFC, #55507](https://github.com/kirodotdev/KiroCrew/pull/55507)). The machine owner can start one chat turn that fair admission holds queued, above the limit that holds it.
+`POST /api/chat/slots/{slot}/start-now` takes the body's `work_id` when it has the `new_work_id` shape and is the tab's waiting turn (which `admitted_chat_turn` sets with the pending mark) or its admitted turn until it settles, each matched on its own (`admission_entry.startable_work_id`), so a retry finds a running turn past a parked follow-up. Any other id (a parked follow-up, a finished turn) answers `not_queued` and forces nothing, and only an id of that shape reaches the audit target; otherwise it calls `start_now`:
+
+1. A work id that already holds a slot answers `started` with `forced: false` once its `admitted` write has landed (an in-flight one is awaited); a parked message (waiting behind its own session's running turn), a child and an unknown id answer `not_queued`, and a turn whose end is still being written waits up to 5 s for it (`END_SETTLE_SECS`), so a failed write answers `runtime_error` and one still unwritten answers `not_queued` with `queue: end_unsettled` in the audit.
+2. While `START_NOW_EXTRA_MAX` (2, a constant in `shared_crew/scheduler.py` that `force_admit` reads) forced turns hold a slot, it answers `start_now_limit`.
+3. The memory floor is read off the loop (`spawn_min_memory_gb` against `_host_memory_reading_off_loop`). On a turn still queued after the read, one past its queue expiry whose sender no longer waits ends `expired` (`queue_expired`) and answers `not_queued` (`runtime_error` if that write fails); then a reading below the floor, or none (unreadable cgroup usage included), answers `memory_floor`. A turn admitted during the read is step 1.
+4. `FairScheduler.force_admit` takes the ticket out of its person's FIFO as `cancel_queued` does, marks it `forced` and activates it with no limit check. The answer names the scopes it went past (`principal`, `crew`).
+5. The record moves `queued -> admitted` with the root run deadline and `extra.forced` / `extra.forced_over`, and the turn's own waiter runs it as for any admission: the session start gate and the MCP spawn gate still apply. When that write fails the work ends (`_fail_closed`) and the answer is `runtime_error`, never `started`; an expiry or cancellation that ends it first answers `not_queued`.
+
+A forced turn counts in `root_active` and the Crew total like any other, so the scope it pushed over admits nothing new until it is back under its limit (the charge-back). A forced turn that ends frees its share. On restart `_reconcile_one` copies `extra.forced` onto the held ticket, so a forced turn still running keeps counting. Every attempt is audited (`start_now`, §3 Audit), logged at `info` and counted on `kirocrew.shared_crew.start_now` once, with the authenticated caller type (`dashboard`, `app`, `internal`). A request refused before the handler is recorded by `routes_admission.record_checkpoint_refusal`, which the slot-ownership checkpoint, the app-scope check (which then answers `app_token_not_allowed`) and each internal-auth refusal call (an app backend there gets `app_token_not_allowed` too). Each row names the matched tab's session when no work record names one, and an actor not yet published is the verified app, else the `internal` caller. The handler records the rest, an unknown slot included. With admission off nothing is queued, so the route answers `not_queued`, also when a refresh turns it off during the memory read.
 
 ### Accepted work, revalidation and recovery
 
@@ -2443,9 +2460,10 @@ that never learned a revision sends none and is not compared.
 | `GET /api/shared-crew/people` | observed collaborators with usage (`is_owner` per row, `tailscale_share` rows), and the directory state. With the preview off it reads no session catalogue and no Tailscale daemon, so it lists no session creators and no sharees, only people this process saw; the dashboard does not request it then |
 | `GET /api/shared-crew/mode` | the mode body (§2 People and setup modes), with `viewer_via` and `owner_label`. With the preview off it reads no session catalogue, so no session creator makes the mode `network`; it is `network` then only through a set-up sharing path, a relay team Crew or another person seen on a request, which is what `sharedCrewInUse` reads from the cache the chat strip fills (the strip reads the mode with the preview off, once per chat). The chat page's fallback to the first chat issues the same read before it picks (`useSharedCrewLanding`) |
 | `GET` / `PUT /api/shared-crew/preview` `{enabled}` | owner only, registered with the preview off: `{enabled, active, env_override, restart_required}` (Release gate) |
-| `GET /api/shared-crew/capacity` | `CapacityResponse` for the viewer |
+| `GET /api/shared-crew/capacity` | `CapacityResponse` for the viewer, plus `start_now` `{in_use, max}` (§4 Start now) |
 | `GET /api/shared-crew/work?session_key=` | public `AcceptedWork` list |
 | `POST /api/shared-crew/work/{work_id}/cancel` `{expected_revision}` | the next `AcceptedWork`, or 409 with `current`; a planned task or schedule run is owner only (403 `owner_only`), as on its own cancel route |
+| `POST /api/chat/slots/{slot}/start-now` `{work_id}` | machine owner only: 200 `{started: true, forced, start_now, work}` (`over` when `forced`), also when the turn was already admitted; 409 `not_queued`; 429 `start_now_limit` with `start_now`; 503 `memory_floor`; 500 `runtime_error` when the admission write failed or the admission service could not load; 403 `owner_only` (a teammate, an internal caller, any other non-owner) or `app_token_not_allowed`; 404 `slot_not_found` (§4 Start now) |
 | a chat send | 200 when admitted, 202 with `work` when queued, 429 / 413 / 503 with `error_body`; 409 `send_pending` (`winner: null`) when another send to the session is still pending past the settle wait |
 | an approval or answer, with `response_id` | the `SharedDecision`; 409 `already_resolved` with it on a lost race |
 | `GET /api/shared-crew/presence?session_key=` | the session's `PresenceEntry` list (dashboard users only) |

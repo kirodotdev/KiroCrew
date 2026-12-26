@@ -34,7 +34,7 @@ from typing import Any, BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec
+from kiro_crew.channel_host.settings import BotSpec, ServerSpec, speaks_events
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
 from kiro_crew.http_proxy import _PROXY_ENV_VARS
 from kiro_crew.owner_only_files import ensure_directory
@@ -931,6 +931,9 @@ class ChannelHost:
             take,
             proof=lambda: (server.start, server.secret),
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
+            push=speaks_events(server.spec),
+            # Bot messaging has no Stop button; every Slack server answers ``message.stop``.
+            stops=not server.spec.push_events,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

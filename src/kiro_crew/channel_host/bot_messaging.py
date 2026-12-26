@@ -380,6 +380,7 @@ def server_spec(python: str, sessions: dict[str, str]) -> ServerSpec:
         {"PYTHONPATH": str(root)} if root is not None else {},
         "default",
         tuple(bot_spec(s, sessions[s]) for s in sorted(sessions)),
+        push_events=True,
     )
 
 

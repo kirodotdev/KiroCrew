@@ -2924,7 +2924,10 @@ leaving it running with no parent. Windows does not end a child when its parent
 exits, so the launcher also waits on the process that started it (the engine,
 one hop above a venv's `python.exe` redirector) from a daemon thread and ends itself, and so its job, once that process is
 gone; a parent already gone when the launcher looks ends the launcher before
-any server starts. A server may still detach a process by
+any server starts, and so does one whose pid Windows has already given to a
+process created after the launcher or its redirector
+(`windows_parent_identity.started_this_process`, which the channel servers'
+host watch shares). A server may still detach a process by
 asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
 starts the server without it. Each launcher then exits with its server's
 status read as signed 32-bit (`kas_env_shim._child_exit_status`): Windows reads
@@ -7796,7 +7799,10 @@ declared (the per-row `can_stub` on the MCP Servers page says so too).
 
 `register_hook` resolves through `require_strict_session_key`. Member hooks
 capture their originating execution record before provider allocation; Global
-hooks retain their existing no-conversation behavior. Hook context and display
+hooks retain their existing no-conversation behavior, except that a caller that
+names no session is refused while the gateway holds a record of an `owner_remote`
+grant, or does not say whether it does (`remote_turn.unidentified_refusal`, for
+every tool in `LEAVES_WORK`). Hook context and display
 labels do not retarget that record. Direct and pooled member MCP use the same
 ordinary transport contract.
 

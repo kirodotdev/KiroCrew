@@ -261,7 +261,7 @@ const MainRoutes = memo(function MainRoutes() {
           ranks static paths higher than parameterized ones, so /settings, /agents
           etc. still match first. Unrecognized paths fall through to /chat.
           The trailing splat also matches the BARE app path (empty splat),
-          so this one arm serves /aws-control and /aws-control/usage alike —
+          so this one arm serves /my-app and /my-app/usage alike —
           an app carries sub-segments for its own path navigation, same
           shape as /settings/<tab>. */}
       {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}

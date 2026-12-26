@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for existing importers
@@ -1077,6 +1077,20 @@ class AcpEvent:
     #: rebuilds the event as that child's unknown command with this text and cwd
     #: (``acp.codex_child_reads``). Never read by any gate.
     codex_read_command: dict[str, str] | None = None
+    #: The command that only a codex approval request states, for a call shown under a title
+    #: of its own ("Read file 'a'"); empty for every other call: the script, then the line
+    #: around it when the adapter quoted or wrapped it. Codex builds the request from what it
+    #: is about to run. Only the gate's deny rules and governance read it
+    #: (``ToolCall.stated_commands``), so it can refuse the call and never grant it.
+    stated_commands: tuple[str, ...] = ()
+    #: The request's arguments as the owner's card shows them once a rule refused the call
+    #: (:meth:`judge_as_stated_command`), with the script for the command, or the whole line
+    #: when another program runs it; ``""`` when a card cannot show them as they are
+    #: or the first frame was not seen, and then the refusal stands with no card.
+    stated_input: str = ""
+    #: The event as it came, once :meth:`judge_as_stated_command` changed this one. A second
+    #: judgement reads that one, so only the rule that was set aside differs from the first.
+    judged_as: AcpEvent | None = None
     #: spawn_target: the agent a KAS sub-agent spawn will start, read from the
     #: engine-written ``_meta.kiro.consent.resource`` of a consent-classified
     #: request (``_dispatch.kas_consent_tool``). Empty on every other event. The
@@ -1348,6 +1362,21 @@ class AcpEvent:
                 if cmd:
                     return cmd
         return None
+
+    @property
+    def stated_command(self) -> str:
+        """The script of :attr:`stated_commands`, or ``""``."""
+        return self.stated_commands[0] if self.stated_commands else ""
+
+    def judge_as_stated_command(self) -> None:
+        """Go on as the shell call it is, once a rule refused its command: the card and the
+        record then read the command, as :attr:`stated_input` shows it."""
+        if not self.stated_input:
+            return
+        self.judged_as = replace(self)
+        self.title = str(json.loads(self.stated_input)["command"])
+        self.tool_input = self.stated_input
+        self.tool_kind, self.is_shell = "execute", True
 
     @property
     def path_scope_trusted(self) -> bool:

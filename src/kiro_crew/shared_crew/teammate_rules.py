@@ -310,6 +310,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ),
     ),
     OwnerRule("cron_secrets.grant", Reason.SECURITY, ("/api/crons/{id}/secrets",), methods=ANY),
+    # Start now on a queued chat turn trades another person's wait for the caller's.
+    OwnerRule("start_now.use", Reason.SECURITY, ("/api/chat/slots/{slot}/start-now",), methods=ANY),
     # The archive holds the raw config and settings documents, and an import replaces them.
     OwnerRule(
         "crew_backup.transfer",

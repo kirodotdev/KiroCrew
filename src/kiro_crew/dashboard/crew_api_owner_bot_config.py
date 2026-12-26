@@ -16,9 +16,12 @@ The path names the Bot by its slug, the ``slug`` field of its row in
 ``GET /v1/crew/owner/bots``. Slugs are lossy, so where two Bots share one the
 optional ``member`` query parameter (the row's exact ``name``) picks the Bot.
 
-Who may call: the machine owner alone. :func:`owner_route` refuses an app credential
+Who may call: the machine owner. :func:`owner_route` refuses an app credential
 ``403 owner_only`` and :func:`_host_owner_refusal` refuses a Shared Crew teammate
-and a loopback internal caller, both before the body is read.
+and a loopback internal caller, both before the body is read. The owner's
+``owner_remote`` credential with ``bots:manage`` reads any Bot, and changes or deletes
+only the Bots it made (:func:`_not_its_bot`), in the fields of
+``crew_api_owner_remote.BOT_FIELDS`` alone.
 
 Where the profile's ``PUT`` ignores a field it does not know, ``PATCH`` answers
 ``400 invalid_request`` naming it in ``param``: a client that misspells a field
@@ -50,6 +53,7 @@ from typing import Any, Final
 from aiohttp import web
 from multidict import CIMultiDict
 
+from kiro_crew.dashboard import crew_api_owner_remote
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import Handler, owner_route
@@ -158,6 +162,41 @@ async def _resolve_bot(request: web.Request, cfg: Any = None) -> tuple[str, Any]
             "member",
         )
     return names[0], cfg
+
+
+def remote_fields_error(
+    request: web.Request, body: Mapping[str, Any], *, creating: bool
+) -> web.Response | None:
+    """The refusal of a field the ``owner_remote`` credential may not set, or ``None``."""
+    found = crew_api_owner_remote.bot_fields_refusal(body, creating=creating)
+    if found is None:
+        return None
+    status, message, field = found
+    code = "insufficient_scope" if status == 403 else "invalid_request"
+    return _error(request, status, code, message, field)
+
+
+async def _not_its_bot(request: web.Request, agent: Any) -> web.Response | None:
+    """403 when an ``owner_remote`` credential would change a Bot it did not make.
+
+    The twin then holds the Bot to the one read here (:func:`_expect_identity`)."""
+    remote = crew_api_owner_remote.admitted(request)
+    if remote is None or getattr(agent, "source", "") == crew_api_owner_remote.source_of(remote):
+        return None
+    await _audit_soon(
+        request,
+        "crew_api.owner_bots.write",
+        "denied",
+        {"bot": request.match_info["name"]},
+        error="not-made-by-this-credential",
+    )
+    return _error(
+        request,
+        403,
+        "insufficient_scope",
+        "this credential may change only the Bots it made",
+        "slug",
+    )
 
 
 def _overlay_record(name: str) -> tuple[bool, Any]:
@@ -308,15 +347,48 @@ def _expect_identity(request: web.Request, agent: Any) -> None:
     The twin checks the expectation against the record it holds under its lock and
     answers 409 ``changed_since_apply``. A legacy Bot with no ``member_id`` is armed
     to expect none: every create path gives a new Bot an id, so a Bot re-made under
-    the name since the read is refused.
+    the name since the read is refused. For an ``owner_remote`` credential the twin also
+    refuses a Bot whose ``source`` is another's by then (:func:`_not_its_bot`).
     """
     from kiro_crew.dashboard.handlers.undo_identity_guard import (
         EXPECT_NO_MEMBER_ID,
         REQ_CARD_UNDO_CREWMATE_EXPECT,
+        REQ_CREWMATE_EXPECT_SOURCE,
     )
 
     member_id = str(getattr(agent, "member_id", "") or "")
     request[REQ_CARD_UNDO_CREWMATE_EXPECT] = member_id or EXPECT_NO_MEMBER_ID
+    if (remote := crew_api_owner_remote.admitted(request)) is not None:
+        request[REQ_CREWMATE_EXPECT_SOURCE] = crew_api_owner_remote.source_of(remote)
+
+
+class _GrantStopped(Exception):
+    """The grant of the ``owner_remote`` credential ended before its write was made."""
+
+
+async def run_twin(twin: Handler, request: web.Request) -> web.StreamResponse:
+    """*twin*'s answer to a write of a Bot. An ``owner_remote`` credential's write is made
+    only while its grant still works: the caller decides how long the body takes, so the
+    twin asks again under the lock on the config file, right before it changes it. A grant
+    stopped or ended by then is 401 ``token_revoked`` and nothing is saved."""
+    remote = crew_api_owner_remote.admitted(request)
+    if remote is None:
+        return await twin(request)
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.handlers.undo_identity_guard import REQ_CREWMATE_BEFORE_WRITE
+
+    # Made here, off the loop and before the lock: it reads files, and the check none.
+    grants = await asyncio.to_thread(la.gateway_local_authorization)
+
+    def _still_works() -> None:
+        if crew_api_owner_remote.stopped(remote, grants):
+            raise _GrantStopped
+
+    request[REQ_CREWMATE_BEFORE_WRITE] = _still_works
+    try:
+        return await twin(request)
+    except _GrantStopped:
+        return _error(request, 401, "token_revoked", "the credential no longer works")
 
 
 def _code_of(response: web.StreamResponse) -> Any:
@@ -476,6 +548,8 @@ def _read_value(agent: Any, field: str) -> Any:
 
 async def _update(request: web.Request, twin: Handler, name: str, cfg: Any) -> web.StreamResponse:
     """``PUT /api/agents/{name}``, after the field and trust checks, audited per field."""
+    if (foreign := await _not_its_bot(request, cfg.agents[name])) is not None:
+        return foreign
     if (owned := await _overlay_refusal(request, name)) is not None:
         return owned
     try:
@@ -485,6 +559,11 @@ async def _update(request: web.Request, twin: Handler, name: str, cfg: Any) -> w
         return _error(request, 400, "invalid_request", "the body is not JSON")
     if not isinstance(body, dict):
         return _error(request, 400, "invalid_request", "the body must be a JSON object")
+    if (
+        crew_api_owner_remote.admitted(request) is not None
+        and (refused := remote_fields_error(request, body, creating=False)) is not None
+    ):
+        return refused
     unknown = sorted(k for k in body if k not in PATCH_FIELDS)
     if unknown:
         return _error(
@@ -555,8 +634,8 @@ async def _update(request: web.Request, twin: Handler, name: str, cfg: Any) -> w
                 " send the new value whole",
                 field,
             )
-    # shortcut: no owner credential carries scopes yet, so a trust change is gated only by
-    # the host-owner check; add a scope check when one does.
+    # Only the machine owner reaches a trust change: an ``owner_remote`` credential may
+    # set approval_mode to normal alone (:func:`remote_fields_error`).
     widened = trust_fields(body)
     fields = sorted(k for k in body if k not in _COMPARE_FIELDS)
     if widened:
@@ -585,7 +664,7 @@ async def _update(request: web.Request, twin: Handler, name: str, cfg: Any) -> w
     request[REQ_REFUSE_MASKED_STARTERS] = True
     request[REQ_CAPTURE_CHANGES] = True
     memory_before = await _memory_before(_PUT_ROUTE, name, body)
-    response = await twin(request)
+    response = await run_twin(twin, request)
     if response.status == 409 and _code_of(response) == "starters_masked":
         # The twin's flat error drops param; answer with it.
         response = _error(
@@ -628,13 +707,15 @@ async def _update(request: web.Request, twin: Handler, name: str, cfg: Any) -> w
 
 async def _delete(request: web.Request, twin: Handler, name: str, cfg: Any) -> web.StreamResponse:
     """``DELETE /api/agents/{name}``, audited with the name the Bot was shown under."""
+    if (foreign := await _not_its_bot(request, cfg.agents[name])) is not None:
+        return foreign
     if (owned := await _overlay_refusal(request, name)) is not None:
         return owned
     agent = cfg.agents[name]
     shown = str(getattr(agent, "display_name", "") or "")
     _expect_identity(request, agent)
     memory_before = await _memory_before(_DELETE_ROUTE, name, None)
-    response = await twin(request)
+    response = await run_twin(twin, request)
     ok = response.status < 400
     if ok:
         _memory_line(_DELETE_ROUTE, name, None, memory_before)

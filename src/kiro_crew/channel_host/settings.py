@@ -147,6 +147,10 @@ class ServerSpec:
     #: Set by the host on the one server it runs for several entries that hold the
     #: same credentials (:mod:`kiro_crew.channel_host.grouping`).
     shared: bool = False
+    #: Set in code for Bot messaging, which speaks the SEP-3415 Events extension and
+    #: has no Stop button. A Slack entry is read from its command instead
+    #: (:func:`speaks_events`).
+    push_events: bool = False
 
     @property
     def policy_member(self) -> str:
@@ -233,6 +237,29 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
         tuple(c.strip() for c in conversations),
         owner_id.strip(),
     )
+
+
+#: The module of Kiro Crew's Slack server, as an entry's ``command`` names it.
+SLACK_MODULE = "kirocrew_channel_slack"
+
+
+def speaks_events(spec: ServerSpec) -> bool:
+    """Whether the server *spec* starts speaks the SEP-3415 Events extension, so the
+    events shim streams it; otherwise the shim polls its ``events_poll`` tool.
+
+    Read from what the host starts, never probed: Bot messaging's spec says so
+    (``push_events``), and ``python -m kirocrew_channel_slack`` runs the Python
+    server, which does, unless that module hands over to the bundled Rust build
+    for this environment (``bundled_binary``), which still serves the tool.
+    """
+    if spec.push_events:
+        return True
+    command = list(spec.command)
+    if SLACK_MODULE not in command or command[command.index(SLACK_MODULE) - 1] != "-m":
+        return False
+    from kirocrew_channel_slack.__main__ import bundled_binary
+
+    return bundled_binary(spec.env) is None
 
 
 def parse_server(name: str, raw: dict[str, Any]) -> ServerSpec | None:

@@ -963,6 +963,7 @@ _SOMEONE = {
         ("dashboard:resp-" + "a" * 32, {}),
         ("dashboard:resp-g-" + "a" * 32, {}),
         ("dashboard:resp-w" + "a" * 32, {}),
+        ("dashboard:resp-r-" + "a" * 32, {}),
         ("dashboard:oai-chatcmpl-" + "a" * 24, {}),
         ("subagent:abc", {}),
         ("wf:run1", {}),

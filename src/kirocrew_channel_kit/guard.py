@@ -3,8 +3,9 @@
 Three kinds of caller, told apart by the bearer key on each HTTP request:
 
 * a bot's action key: the model tools only (send, read, react, search);
-* a bot's events key: ``events_poll`` only, held by Kiro Crew's events shim,
-  never by the model;
+* a bot's events key: Kiro Crew's own tools and the Events extension
+  (``events/*``, :mod:`kirocrew_channel_kit.events`), held by Kiro Crew's events
+  shim, never by the model;
 * anything else: nothing.
 
 :class:`Guard` is SDK middleware, so it runs before the SDK looks a tool up. It
@@ -22,6 +23,8 @@ from typing import Any
 
 from mcp.server.context import CallNext, HandlerResult, ServerMiddleware, ServerRequestContext
 from mcp_types import CallToolResult, ListToolsResult, TextContent
+
+from kirocrew_channel_kit.events import gate as events_gate
 
 #: ``_meta`` key that marks which caller kind a tool is for.
 AUDIENCE = "io.kirocrew/audience"
@@ -119,9 +122,13 @@ class Guard(ServerMiddleware[Any]):
     async def __call__(
         self, ctx: ServerRequestContext[Any, Any], call_next: CallNext
     ) -> HandlerResult:
+        who = self.keys.lookup(request_headers(ctx))
+        # The Events extension: a bot's events key only (``kirocrew_channel_kit.events``).
+        answer = events_gate(ctx, call_next, who is not None and who[1] == AUDIENCE_HARNESS)
+        if answer is not None:
+            return await answer
         if ctx.method not in ("tools/list", "tools/call"):
             return await call_next(ctx)
-        who = self.keys.lookup(request_headers(ctx))
         if ctx.method == "tools/list":
             result = await call_next(ctx)
             audience = who[1] if who else None

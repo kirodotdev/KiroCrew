@@ -24,8 +24,10 @@ from test_channel_host_slack_relay import TEAM, _entry, _event, _Relay
 
 from kiro_crew.channel_host.slack_relay import NOT_ADMITTED, BotRelay
 from kiro_crew.testing.wait import async_wait_until
+from kirocrew_channel_kit.events import ChannelEvents, _SubParams
 from kirocrew_channel_kit.inbox import Inbox
 from kirocrew_channel_slack import relay_feed
+from kirocrew_channel_slack.events import LIVE_META
 from kirocrew_channel_slack.relay_feed import RelayFeed
 
 ALLOW = {"momo": ["U0OWNER"]}
@@ -124,12 +126,23 @@ async def _server(
     # Off the loop: its auth.test is a blocking call to the door this loop serves.
     mcp = await asyncio.to_thread(server.create_server, env)
     shim = SimpleNamespace(headers={"authorization": "Bearer ev"})
-    events_poll = mcp._tool_manager.get_tool("events_poll").fn
+    events = next(e for e in mcp._extensions if isinstance(e, ChannelEvents))
 
     async def poll(
         cursor: int = 0, wait_ms: int = 0, name: str = "message.received"
     ) -> dict[str, Any]:
-        return dict(await events_poll(shim, name=name, cursor=str(cursor), timeoutMs=wait_ms))
+        """One ``events/poll``, asked again until it has events or *wait_ms* passed,
+        as the host's push stream waits; ``live`` lists each event's ``_meta`` mark."""
+        end = asyncio.get_running_loop().time() + wait_ms / 1000
+        params = _SubParams(name=name, cursor=str(cursor))
+        while True:
+            out = dict(await events._poll(shim, params))
+            left = end - asyncio.get_running_loop().time()
+            if out["events"] or left <= 0:
+                break
+            await events._source.wait(left)
+        out["live"] = [e["_meta"][LIVE_META] for e in out["events"]]
+        return out
 
     try:
         async with mcp.settings.lifespan(mcp):
