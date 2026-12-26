@@ -30,7 +30,12 @@ from kiro_crew.dashboard.handlers._shared import (
 from kiro_crew.dashboard.host_sandbox_refusal import plan_error_text
 from kiro_crew.dashboard.inbox_settle import settle_paused_run
 from kiro_crew.dashboard.request_priority import owner_start_priority
-from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
+from kiro_crew.dashboard.slot_ownership import (
+    APP_ISOLATION_SOURCE,
+    TASK_REVIEW_SLOT_PREFIX,
+    _record_isolation_denial,
+    task_review_session_key,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.task_run_notices import runs_the_bell_leads_to
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
@@ -329,6 +334,104 @@ async def _gate_auto_approve(
     return granted
 
 
+def _not_own_agent() -> web.Response:
+    """The answer to an app caller that names an agent it may not run."""
+    return web.json_response(
+        {
+            "error": "an app may name only its own agents, by their declared name; a begun run keeps its own",
+            "code": "not_own_agent",
+        },
+        status=403,
+    )
+
+
+def _kept_agent(runner: Any, task_id: str) -> str | None:
+    """The agent execute leaves on a run that has begun, by the runner's own test; else ``None``."""
+    run = runner._runs.get(task_id)
+    return None if run is None or run.status == "planned" else str(run.agent or "")
+
+
+def _foreign_agent_reason(
+    agent: object, app: str, operation: str, kept: str | None = None, defer_allow: bool = False
+) -> str:
+    """Why *app* may not name *agent*, or ``""`` for one of its own. Blocking; fails closed.
+
+    *kept* is :func:`_kept_agent`'s answer on execute: a run that has begun keeps its
+    agent, so a name it would not run is refused too.
+    The proof is the one ``ctx.turns`` holds a turn to (``_not_own_denial``): the
+    resolver a step session starts from (``agent.spec_pins`` applied) must pick the
+    file the app bridge wrote for this app and this name. The agents roster is not
+    asked: it keeps one row per name, so it cannot say which file a pin chose.
+    Either answer files its :func:`_agent_row` here, the allow unless *defer_allow*.
+    """
+    from kiro_crew.apps.agent_turn_sdk import _not_own_denial
+
+    if isinstance(agent, str):
+        reason = _not_own_denial(app, agent) or ""
+        if not reason and kept not in (None, agent):
+            reason = f"app {app!r} named {agent!r} on a run that keeps agent {kept!r}"
+    else:
+        reason = f"app {app!r} named an agent that is not a string"
+    if reason or not defer_allow:
+        _agent_row(app, operation, agent, reason)
+    return reason
+
+
+def _agent_row(app: str, operation: str, agent: object, refusal: str = "") -> None:
+    """One app-isolation SEL row for *app*'s named agent. Blocking; a log fault changes no answer."""
+    if refusal:
+        _record_isolation_denial(app, operation, "agent=", refusal)
+        return
+    try:
+        _sel().log_api_access(
+            caller=app,
+            operation=operation,
+            outcome="allowed",
+            source=APP_ISOLATION_SOURCE,
+            resources=f"agent={agent}",
+        )
+    except Exception:  # noqa: BLE001 - a log fault must not refuse the app's own agent
+        logger.warning("failed to record an app-isolation allow", exc_info=True)
+
+
+async def _foreign_agent_refusal(
+    request: web.Request, agent: object, endpoint: str, kept: str | None = None
+) -> web.Response | None:
+    """403 for an app caller that names an agent that is not one of its own.
+
+    The proof (:func:`_foreign_agent_reason`) reads the agents directory, so it runs off
+    the loop. Not judged: a request that names no agent (absent, ``null`` or ``""``), the
+    owner's dashboard (``request["app"] == ""``) and an internal caller with no app claim.
+    """
+    app = request.get("app")
+    if not app or agent is None or agent == "":
+        return None
+    operation = f"taskrunner.{endpoint}"
+    # Execute files its one row itself, when the request ends (``api_taskrunner_execute_plan``).
+    defer = endpoint == "execute"
+    check = asyncio.ensure_future(
+        asyncio.to_thread(_foreign_agent_reason, agent, app, operation, kept, defer)
+    )
+    try:
+        reason = await asyncio.shield(check)
+    except asyncio.CancelledError:  # the check ends, and an allow still files its deferred row
+        await _drain_worker(check)
+        if defer and not check.exception() and not check.result():
+            await _file_agent_row(app, operation, agent)
+        raise
+    return _not_own_agent() if reason else None
+
+
+async def _file_agent_row(app: str, operation: str, agent: object, refusal: str = "") -> None:
+    """:func:`_agent_row` off the loop. A cancel never drops the write: it waits, then goes on."""
+    worker = asyncio.ensure_future(asyncio.to_thread(_agent_row, app, operation, agent, refusal))
+    try:
+        await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await _drain_worker(worker)
+        raise
+
+
 # ── Task Runner ──
 
 
@@ -593,6 +696,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    foreign = await _foreign_agent_refusal(request, body.get("agent", ""), "start")
+    if foreign is not None:
+        return foreign
     spec_path = body.get("spec", "")
     if not spec_path:
         return web.json_response({"error": "spec path required"}, status=400)
@@ -1300,6 +1406,8 @@ async def api_taskrunner_plan(request: web.Request) -> web.Response:
     spec_path = body.get("spec", "")
     agent = body.get("agent", "")
     workspace_dir = body.get("workspace_dir", "")
+    if (foreign := await _foreign_agent_refusal(request, agent, "plan")) is not None:
+        return foreign
     if source == "file":
         validated, failure = await asyncio.to_thread(_validate_spec_path, spec_path)
         if validated is None:
@@ -1463,6 +1571,28 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
+    kept = _kept_agent(state.task_runner, task_id) if request.get("app") and agent else None
+    if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept)) is not None:
+        return foreign
+    from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
+
+    # An app's named agent passed the check. ONE app-isolation row is filed for the request, in the
+    # ``finally``, whatever way it ends: the denial when the runner refused the agent, else the allow.
+    named: dict[str, Any] = {"app_agent": agent} if request.get("app") and agent else {}
+    verdict: list[str] = []
+    try:
+        return await _execute_checked(request, state, task_id, body, agent, named, verdict)
+    except AgentTurnRefused:  # the run began after the first read above
+        return _not_own_agent()
+    finally:
+        if named:
+            await _file_agent_row(request["app"], "taskrunner.execute", agent, "".join(verdict))
+
+
+async def _execute_checked(
+    request: web.Request, state: Any, task_id: str, body: Any, agent: Any, named: Any, verdict: Any
+) -> web.Response:
+    """The execute route after its ownership check; *named* is the runner's ``app_agent``, if any."""
     # bool("false") is True: the shared reader maps the usual spellings, and any
     # other value keeps the plain ``bool()`` truth test.
     fresh = body.get("fresh", False)
@@ -1490,6 +1620,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
         from kiro_crew.shared_crew.admission_entry import background_replay_response
 
         return background_replay_response(run_admission, execution_key="task_id")
+    from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
     from kiro_crew.shared_crew.containment import principal_scope
 
     run_principal = None if run_admission.work is None else run_admission.work.budget_key
@@ -1505,7 +1636,12 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
                 fresh=fresh,
                 workspace_dir=workspace_dir,
                 auto_approve=auto_approve,
+                **named,
             )
+    except AgentTurnRefused as exc:  # recorded before the cleanup, which a cancel can cut short
+        verdict.append(str(exc))
+        await run_admission.abandon()
+        raise
     except WorkflowInitializing as exc:
         await run_admission.abandon()
         return web.json_response({"error": str(exc), "code": exc.code}, status=503)
