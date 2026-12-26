@@ -5133,10 +5133,11 @@ in a plugin: the test must fail on the old code and pass on the new.
 **A scalar memo leaks the same way, and the ratchet counts it too.**
 `test_process_cache_floor_ratchet.py` also counts a module-level `_NAME = None`
 (annotated or not, any name) that a function in the same module rebinds with `global` to
-something other than `None`, and fails it unless ONE floor statement names both it and its
-module (a guard, a helper it calls, one entry of a module table; a call of that module's
-own `reset_for_tests`-style function counts for the names that function rebinds:
-`test/process_cache_floor_statements.py` lists the spellings), its line carries `# process-cache-ok: <reason>` (a worker pool or lock that holds
+something other than `None`, and fails it unless ONE per-test floor statement names both
+it and its module (a guard, a helper it calls, or one entry of a module table; the name
+and the module in two unrelated statements do not count, and
+`test/process_cache_floor_statements.py` lists the spellings), its line carries
+`# process-cache-ok: <reason>` (a worker pool or lock that holds
 no per-test data), or it is in `test/process_cache_floor_baseline.txt`, which listed every
 such memo with no reset when the scalar shape was first counted and only shrinks. A flag
 that starts as `True`, `False` or a number is not counted: grep for it with the second
