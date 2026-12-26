@@ -63,7 +63,8 @@ SCOPE: Final[str] = "provider:usage_limit"
 _SAME_WINDOW_SECS: Final[float] = 60.0
 
 #: How long after a Kiro 402 a reading's spent window still holds background
-#: passes: two of the dashboard's usage refresh intervals.
+#: passes: two of the dashboard's usage refresh intervals. A Bot's reports wait this long
+#: after a limit that names no reset (``dashboard.limit_continue.limit_unreset``).
 _LIMIT_MET_SECS: Final[float] = 1200.0
 
 _lock = threading.Lock()

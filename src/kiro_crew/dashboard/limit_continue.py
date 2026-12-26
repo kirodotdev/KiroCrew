@@ -46,6 +46,8 @@ from kiro_crew.dashboard.system_notices import (
     SESSION_SWITCH_KIND,
     is_system_notice,
 )
+from kiro_crew.history_schema import transcript_sort_key
+from kiro_crew.usage_limit_pause import _LIMIT_MET_SECS
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -180,6 +182,20 @@ def limit_reset_of(messages: list[dict]) -> float | None:
     seconds; ``None`` with no such row or no readable ``reset_at``."""
     meta = usage_limit_row(messages)
     return None if meta is None else _instant(meta.get("reset_at"))
+
+
+def limit_unreset(messages: list[dict]) -> bool:
+    """Whether a turn started now would meet the usage limit the chat ends on
+    (:func:`usage_limit_row`): its reset is still ahead or, when the row names none,
+    the row is newer than ``usage_limit_pause._LIMIT_MET_SECS``."""
+    meta = usage_limit_row(messages)
+    if meta is None:
+        return False
+    reset_at = _instant(meta.get("reset_at"))
+    if reset_at is None:
+        row = next(m for m in reversed(messages) if m.get("meta") is meta)
+        reset_at = transcript_sort_key(str(row.get("ts") or ""))[1] + _LIMIT_MET_SECS
+    return reset_at > time.time()
 
 
 def cancel(slot_key: str) -> bool:
