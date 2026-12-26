@@ -12,12 +12,15 @@ implementation.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import urllib.parse
 from dataclasses import dataclass
-from pathlib import PurePath
+from pathlib import PurePath, PurePosixPath
 from typing import Any
 
+from kiro_crew import platform_compat
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.skill_providers import _http
 from kiro_crew.skill_providers.base import (
     INSTALL_RECORD,
@@ -214,7 +217,8 @@ class SkillsShProvider:
 
         Returns a list of (relative_path, content) tuples, or None when there is
         nothing to install (a malformed id, or a bundle with no usable file). A
-        fetch that fails raises ``SkillProviderError`` with the reason.
+        fetch that fails raises ``SkillProviderError`` with the reason, as does, on
+        Windows, a bundle with a file name Windows cannot hold.
         Uses GET /api/download/{id} which returns all skill files.
         """
         # The skills.sh id is an "owner/repo/skill" path whose slashes are real
@@ -279,7 +283,117 @@ class SkillsShProvider:
                 f"This skill has a file or folder named {INSTALL_RECORD}, "
                 "the name an install uses.",
             )
+        if result and platform_compat.IS_WINDOWS:
+            names = list(result)
+            if "SKILL.md" not in result and "AGENTS.md" in result:
+                # The install writes AGENTS.md's text to SKILL.md, which a folder would block.
+                names.append("SKILL.md")
+            if problem := await asyncio.to_thread(_windows_name_problem, names):
+                raise SkillProviderError(
+                    "refused", f"Can't install this skill on Windows: {problem}."
+                )
         return list(result.items()) if result else None
+
+
+# Characters Windows does not allow in a file name. A colon costs most: NTFS reads
+# ``notes:v2.md`` as a stream on an empty ``notes``, and the write appears to succeed.
+_WINDOWS_RESERVED_CHARS = frozenset('<>:"\\|?*')
+
+# Control characters (C0, DEL and C1), refused as the dashboard's upload check does.
+_CONTROL_CHARS = frozenset(map(chr, [*range(0x20), *range(0x7F, 0xA0)]))
+
+# Names Windows keeps for a device in any folder and with any extension: the
+# shared stems, plus the console names and superscript ports app storage refuses.
+_SUPERSCRIPT_PORTS = {port + digit for port in ("com", "lpt") for digit in "\u00b9\u00b2\u00b3"}
+_WINDOWS_DEVICE_NAMES = WINDOWS_DEVICE_STEMS | {"conin$", "conout$"} | _SUPERSCRIPT_PORTS
+
+# Room for each name in a refusal naming one path, two, or two and a folder: all fit in 300.
+_SHOWN_ONE, _SHOWN_TWO, _SHOWN_THREE = 180, 100, 60
+
+
+def _fold(name: str) -> str:
+    # Upper case, then case folding. Two names that either step makes equal count
+    # as one, which covers every pairing the other name checks treat as one.
+    return name.upper().casefold()
+
+
+def _shown(name: str, room: int = _SHOWN_THREE) -> str:
+    pieces = [ch if ch.isprintable() else ascii(ch)[1:-1] for ch in name]
+    text = "".join(pieces)
+    if len(text) <= room:
+        return f"'{text}'"
+    # Both ends stay, the first folder and the file, cut between characters, never in an escape.
+    room -= 3
+    head = tail = ""
+    for piece in reversed(pieces):
+        if len(tail) + len(piece) > room // 2:
+            break
+        tail = piece + tail
+    for piece in pieces:
+        if len(head) + len(piece) > room - len(tail):
+            break
+        head += piece
+    return f"'{head}...{tail}'"
+
+
+def _windows_name_problem(paths: list[str]) -> str:
+    """Why Windows cannot hold the bundle's files under these names, or ``''``.
+
+    Windows refuses some names and quietly changes others: ``what?.md`` fails the write, ``trail.``
+    lands on ``trail``, and ``Run.py`` and ``run.py`` are one file. Asked of the whole set before
+    anything is written, so the install is refused with the file's name, not left short of a file.
+
+    Unlike the GitHub provider's allowlist, this refuses only names Windows cannot hold and a few it
+    can, such as DEL and C1 control characters and pairs that upper-casing and case folding make
+    equal, like ``straße.md`` and ``strasse.md``; a name with a space or a letter outside ASCII
+    installs as elsewhere. Folders that differ only in case pass when no file in them collides,
+    since Windows merges them, as do a file listed twice with one spelling and two spellings of a
+    top-level SKILL.md or AGENTS.md, which the install may write to one file.
+    """
+    # One entry per name per folder, folded and as spelled: linear in the paths' total length.
+    folded: dict[tuple[int, str], tuple[int, int, bool, str]] = {}
+    spelled: dict[tuple[int, str], int] = {}
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        folder = as_spelled = 0
+        for index, segment in enumerate(parts):
+            bad = next((ch for ch in segment if ch in _WINDOWS_RESERVED_CHARS), None)
+            if bad is not None:
+                return (
+                    f"{_shown(path, _SHOWN_ONE)} has {_shown(bad)}, which Windows does "
+                    "not allow in a file name"
+                )
+            bad = next((ch for ch in segment if ch in _CONTROL_CHARS), None)
+            if bad is not None:
+                return (
+                    f"{_shown(path, _SHOWN_ONE)} has the control character {_shown(bad)} "
+                    "in its name"
+                )
+            if segment.endswith((".", " ")):
+                end = "a dot" if segment.endswith(".") else "a space"
+                return f"{_shown(path, _SHOWN_ONE)} has a name ending in {end}, which Windows drops"
+            stem = segment.split(".", 1)[0].rstrip(" ")
+            if _fold(stem) in _WINDOWS_DEVICE_NAMES:
+                return (
+                    f"{_shown(path, _SHOWN_ONE)} uses {_shown(stem)}, a name Windows keeps "
+                    "for a device"
+                )
+            is_file = index == len(parts) - 1
+            as_spelled = spelled.setdefault((as_spelled, segment), len(spelled) + 1)
+            folder, first_spelled, first_is_file, first_path = folded.setdefault(
+                (folder, _fold(segment)), (len(folded) + 1, as_spelled, is_file, path)
+            )
+            if is_file == first_is_file and (first_spelled == as_spelled or not is_file):
+                continue
+            if is_file and first_is_file:
+                if index == 0 and _fold(segment) in ("skill.md", "agents.md"):
+                    continue  # the install may land it on the earlier spelling, as elsewhere
+                pair = f"{_shown(path, _SHOWN_TWO)} and {_shown(first_path, _SHOWN_TWO)}"
+                return f"{pair} are one name when case is ignored"
+            pair = f"{_shown(path)} and {_shown(first_path)}"
+            ignoring = "" if first_spelled == as_spelled else " when case is ignored"
+            return f"{pair} need {_shown(segment)} as both a file and a folder{ignoring}"
+    return ""
 
 
 def _fetch_failure(exc: _http.FetchError, what: str) -> SkillProviderError:
