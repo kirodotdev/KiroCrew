@@ -7058,14 +7058,27 @@ passes the link check and `O_NOFOLLOW`, and a blocking open with no writer
 would park the sweep or a spawn's adopt forever; non-blocking, the open returns
 and the `fstat` regular-file check rejects it.
 
-A quarantined tree keeps the work, not what tools rebuild: each sweep strips
+A quarantined tree keeps the work, not what tools rebuild: the sweep strips
 its regenerable subtrees (`agent_scratch._strip_regenerable`). Those are the
 names in `_REGENERABLE_DIRNAMES`, venvs, top-level pytest basetemps, native
 build output (`agent_scratch_build_output`) and tool caches
 (`agent_scratch_tool_caches`: npm's `_cacache` holding `content-v2` or
 `index-v5`, `node-compile-cache`, and a directory whose `CACHEDIR.TAG` starts
 with the convention's signature). The tag is the only file read, without
-following a link and only the signature's bytes. Each move into the quarantine
+following a link and only the signature's bytes. The sweep does not walk a
+young tree again on every pass (`agent_scratch._strip_unless_unchanged`): it
+walks one in full at least once per `_STRIP_RECHECK_SECONDS` (24 hours), and
+also on the first sweep after its top folder changes (an entry added, removed
+or renamed there, or its times set), after a walk that removed something or
+could not list a folder or read or remove an entry, after a walk that began within
+`_STRIP_MARK_SETTLE_SECONDS` (2 seconds) of a change to its top folder, and
+after a gateway start, since the mark of a complete walk (its top folder's
+device, inode, mtime and ctime, read before the walk) is kept only in memory.
+A change below the top folder moves none of the times the mark holds, so it
+waits for the next full walk. Nothing works in the quarantine, so a
+re-walk of an unchanged tree removes nothing, and it was most of the sweep's
+`lstat` cost. Marks of trees that left the quarantine are dropped each pass.
+Each move into the quarantine
 and each expiry delete logs a WARNING, the gateway's default level, because
 the line is the user's only notice of the delete date.
 

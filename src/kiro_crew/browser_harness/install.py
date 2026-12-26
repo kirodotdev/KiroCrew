@@ -154,12 +154,18 @@ ProgressCallback = Callable[[str, str], None]
 
 
 class InstallError(RuntimeError):
-    """A step failed; ``detail`` is the bounded, operator-readable reason."""
+    """A step failed; ``detail`` is the bounded, operator-readable reason.
 
-    def __init__(self, stage: str, detail: str) -> None:
+    ``message`` is what the install job shows: ``<stage>: <detail>``, or, for a
+    *plain* detail that already leads with a sentence for the owner, the detail
+    alone, cut from its end so that sentence survives the cap.
+    """
+
+    def __init__(self, stage: str, detail: str, *, plain: bool = False) -> None:
         super().__init__(f"{stage}: {detail}")
         self.stage = stage
-        self.detail = detail[-ERROR_DETAIL_CAP:]
+        self.detail = detail[:ERROR_DETAIL_CAP] if plain else detail[-ERROR_DETAIL_CAP:]
+        self.message = self.detail if plain else f"{stage}: {self.detail}"
 
 
 @dataclass(frozen=True)
@@ -368,7 +374,8 @@ def install_sync(
                 should_stop=stop.is_set if stop is not None else None,
             )
         except chromium.ChromiumDownloadError as exc:
-            raise InstallError(chromium.STAGE_DOWNLOADING, str(exc)) from exc
+            plain = isinstance(exc, chromium.ChromiumCertificateError)
+            raise InstallError(chromium.STAGE_DOWNLOADING, str(exc), plain=plain) from exc
     notify(STAGE_FINISHING, str(prefix))
     return install_state(home)
 
