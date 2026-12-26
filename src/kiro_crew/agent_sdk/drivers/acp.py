@@ -42,6 +42,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.drivers.acp_opencode_shadow import opencode_side_shadow_issue
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from contextlib import AbstractContextManager
@@ -1299,19 +1301,6 @@ def goose_side_home_supported() -> bool:
     from kiro_crew.acp.harness.goose import side_home_supported
 
     return side_home_supported()
-
-
-def opencode_side_shadow_issue(env: Any, work_dir: str) -> str:
-    """Why opencode Side Chat cannot confine its side turn, or ``""`` when it can.
-
-    A plugin or custom tool that could replace a read-only built-in name runs
-    without asking, so the side turn must not start. Function-local import keeps
-    the ACP layer behind this driver (the agent-sdk-boundary gate refuses a new
-    edge from application code).
-    """
-    from kiro_crew.acp.harness.opencode import opencode_side_shadow_issue as _impl
-
-    return _impl(env, work_dir)
 
 
 def claude_adapter_honours_session_options() -> bool:
