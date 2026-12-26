@@ -537,7 +537,9 @@ const _DECL_DENY_RE =
 // here). data: and pack-relative strings stay allowed.
 // Sticky: matched only where the scan stands, so the walk stays linear.
 const _IMAGE_SET_RE = /image-set\s*\(/iy
-const _EXTERNAL_STRING_RE = /^['"]\s*(?:https?:)?\/\//i
+// The URL parser drops every ASCII tab, LF and CR in a URL and leading C0
+// controls and spaces, so `"ht\9tps://…"` (a decoded tab) is `https://…`.
+const _EXTERNAL_STRING_RE = /^['"][\s\x00-\x20]*(?:https?:)?\/\//i
 function _skipQuoted(text: string, i: number): number {
   const q = text[i]
   i++
@@ -696,7 +698,8 @@ function _externalImageSet(text: string): boolean {
       if (c === '"' || c === "'") {
         const end = _skipQuoted(text, i)
         // Decode the string's own escapes; its boundaries come from the raw text.
-        if (_EXTERNAL_STRING_RE.test(_decodeCssEscapes(text.slice(i, end)))) return true
+        const url = _decodeCssEscapes(text.slice(i, end)).replace(/[\t\n\r]/g, '')
+        if (_EXTERNAL_STRING_RE.test(url)) return true
         i = end
         continue
       }

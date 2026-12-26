@@ -251,3 +251,24 @@ describe('scopeOverridesCss image-set() after an escaped quote', () => {
     expect(r.dropped).toBeGreaterThan(0)
   })
 })
+
+// An escaped tab, LF or CR in the scheme decodes to a char the URL parser drops,
+// so the browser still fetches `https://…`.
+describe('scopeOverridesCss image-set() with URL-ignored chars', () => {
+  it.each([
+    'ht\\9tps://evil.example/x.png',
+    'ht\\a tps://evil.example/x.png',
+    'ht\\d tps://evil.example/x.png',
+    'https:/\\9/evil.example/x.png',
+  ])('drops image-set("%s")', (url) => {
+    const r = scopeOverridesCss(`.topbar{background-image:image-set("${url}" 1x)}`)
+    expect(r.css).not.toContain('evil')
+    expect(r.dropped).toBe(1)
+  })
+
+  it('keeps a pack-relative image-set() string', () => {
+    const r = scopeOverridesCss('.topbar{background-image:image-set("../branding/a.png" 1x)}')
+    expect(r.dropped).toBe(0)
+    expect(r.css).toContain('a.png')
+  })
+})

@@ -29,7 +29,10 @@ def _decode_css_escapes(s: str) -> str:
 
 
 _CSS_IMAGE_SET_RE = re.compile(r"image-set\s*\(", re.IGNORECASE)
-_CSS_EXTERNAL_STRING_RE = re.compile(r"['\"]\s*(?:https?:)?//", re.IGNORECASE)
+_CSS_EXTERNAL_STRING_RE = re.compile(r"['\"][\s\x00-\x20]*(?:https?:)?//", re.IGNORECASE)
+# The URL parser drops every ASCII tab, LF and CR in a URL and leading C0
+# controls and spaces, so `"ht\9tps://…"` (a decoded tab) is `https://…`.
+_URL_IGNORED_CHARS = str.maketrans("", "", "\t\n\r")
 
 
 def _css_skip_quoted(text: str, i: int) -> int:
@@ -192,7 +195,8 @@ def _css_external_image_set(text: str) -> str | None:
                 end = _css_skip_quoted(text, i)
                 # The string's own escapes are decoded (`"\68ttps://…"`), its
                 # boundaries are not: they were found on the raw text.
-                if _CSS_EXTERNAL_STRING_RE.match(_decode_css_escapes(text[i:end])):
+                url = _decode_css_escapes(text[i:end]).translate(_URL_IGNORED_CHARS)
+                if _CSS_EXTERNAL_STRING_RE.match(url):
                     return text[start : i + 60]
                 i = end
                 continue

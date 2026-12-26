@@ -91,6 +91,12 @@ HOSTILE = {
     "image-set-after-escaped-dquote-in-ident": (
         '.topbar{--a:a\\"; background-image:image-set("https://evil.example/x.png" 1x);--b:"z"}'
     ),
+    # An escaped tab, LF or CR in the scheme decodes to a char the URL parser
+    # drops, so the browser still fetches `https://…`.
+    "image-set-scheme-escaped-tab": '.topbar{background-image:image-set("ht\\9tps://evil.example/x.png" 1x)}',
+    "image-set-scheme-escaped-lf": '.topbar{background-image:image-set("ht\\a tps://evil.example/x.png" 1x)}',
+    "image-set-scheme-escaped-cr": '.topbar{background-image:image-set("ht\\d tps://evil.example/x.png" 1x)}',
+    "image-set-slashes-escaped-tab": '.topbar{background-image:image-set("https:/\\9/evil.example/x.png" 1x)}',
 }
 
 # Refused before this change too; they must stay refused.
