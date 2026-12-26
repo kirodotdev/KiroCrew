@@ -3551,6 +3551,10 @@
       "stop": "Stop",
       "unanswered_here": "{{name}} hasn't replied here.",
       "unanswered_transcript": "See the working transcript.",
+      "working_steps": "See the live steps",
+      "working_transcript_tip": "Working transcript: {{name}}'s own chat, with every step it takes",
+      "back_to_messages_tip": "Back to messages: the conversation everyone here posts in",
+      "transcript_reply_to": "Replies go to {{name}}'s messages.",
       "home_ready": "{{name}}'s messages are ready.",
       "open_home": "Open"
     },

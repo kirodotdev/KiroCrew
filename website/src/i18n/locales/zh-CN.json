@@ -21160,6 +21160,10 @@
       "stop": "停止",
       "unanswered_here": "{{name}} 没有在这里回复。",
       "unanswered_transcript": "查看工作记录。",
+      "working_steps": "查看进行中的步骤",
+      "working_transcript_tip": "工作记录：{{name}} 自己的对话，包含它的每一步",
+      "back_to_messages_tip": "返回消息：这里所有人发言的对话",
+      "transcript_reply_to": "回复会发到 {{name}} 的消息里。",
       "home_ready": "{{name}} 的消息已就绪。",
       "open_home": "打开"
     },

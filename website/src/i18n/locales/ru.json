@@ -22693,6 +22693,10 @@
       "stop": "Остановить",
       "unanswered_here": "Ответа от {{name}} здесь нет.",
       "unanswered_transcript": "Смотри рабочую запись.",
+      "working_steps": "Смотреть текущие шаги",
+      "working_transcript_tip": "Рабочая запись: собственный чат {{name}} со всеми шагами",
+      "back_to_messages_tip": "Назад к сообщениям: беседа, в которую здесь пишут все",
+      "transcript_reply_to": "Ответы уходят в сообщения {{name}}.",
       "home_ready": "Сообщения {{name}} готовы.",
       "open_home": "Открыть"
     },

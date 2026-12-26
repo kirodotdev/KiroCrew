@@ -182,11 +182,13 @@ for (const theme of ['light', 'dark']) {
     await page.getByTestId('bot-home-transcript-toggle').click()
     await page.getByTestId('bot-home-transcript-bar').waitFor()
     await page.getByText('Pushed the version bump').first().waitFor()
-    const composer = await page.getByTestId('member-thread-pane').locator('textarea').count()
-    check('transcript read only', composer === 0, `textareas=${composer}`)
+    const composer = await page.getByTestId('member-thread-pane').locator('textarea:not([data-testid="bot-messaging-input"])').count()
+    // The Bot's own chat draws no composer; the footer is the home channel's box.
+    const reply = await page.getByTestId('bot-home-transcript-bar').getByTestId('bot-messaging-input').count()
+    check('transcript read only', composer === 0 && reply === 1, `chat textareas=${composer} home reply box=${reply}`)
     await page.waitForTimeout(400)
     await page.screenshot({ path: `${OUT}/bot-home-transcript.png` })
-    // The header's switch is the one way back (the footer names the view only).
+    // The header's switch is the one way back.
     await page.getByTestId('bot-home-transcript-toggle').click()
     await page.getByTestId('bot-home-stream').waitFor()
     check('transcript back', true, 'home stream again')
@@ -227,7 +229,7 @@ for (const member of ['radar', 'fixer']) {
   await page.getByTestId('bot-home-transcript-bar').waitFor()
   await page.getByText('Patch or minor version bump?').waitFor()
   await page.getByTestId('approval-title').waitFor()
-  const composer = await page.getByTestId('member-thread-pane').locator('textarea').count()
+  const composer = await page.getByTestId('member-thread-pane').locator('textarea:not([data-testid="bot-messaging-input"])').count()
   const allow = await page.getByRole('button', { name: 'Allow once' }).isEnabled()
   const patch = await page.getByRole('button', { name: /Patch/ }).first().isEnabled()
   const focused = await page.evaluate(() => !!document.activeElement?.closest('[data-answer-cards]'))
@@ -294,7 +296,7 @@ for (const theme of ['light', 'dark']) {
   const kept = page.getByTestId('chat-pane-read-only-kept-answer')
   await kept.waitFor()
   const text = (await kept.textContent()) || ''
-  const composer = await page.getByTestId('member-thread-pane').locator('textarea').count()
+  const composer = await page.getByTestId('member-thread-pane').locator('textarea:not([data-testid="bot-messaging-input"])').count()
   check('kept draft', /Patch bump, then push the tag\./.test(text) && composer === 0, `"${text.trim()}" textareas=${composer}`)
   await page.waitForTimeout(400)
   await page.screenshot({ path: `${OUT}/bot-home-kept-draft.png` })

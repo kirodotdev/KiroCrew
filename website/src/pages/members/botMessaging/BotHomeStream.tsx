@@ -6,8 +6,8 @@
  * and posts in the same conversation, each message under its author.
  *
  * Around the stream: the Bot's live status line over the composer, and the
- * "Working transcript" switch, which shows the Bot's own chat read only (a debug
- * view) in place of the stream.
+ * "Working transcript" switch, which shows the Bot's own chat read only in
+ * place of the stream, with the home channel's composer under it.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -26,10 +26,11 @@ import { chatColumnWidth } from '../../chat/contentWidth'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { slotRowByKey } from '../../../store/slotIndex'
+import { selectSlotStreamState } from '../../../store/chatSlice'
 import HeaderControl from '../HeaderControl'
-import { Conversation } from './BotMessagingView'
+import { Conversation, HomeComposer } from './BotMessagingView'
 import { BotHomeUnanswered } from './BotHomeUnanswered'
-import { botMessagingView, useBotHome, useBotHomeOn, useBotMessagingUsers, useBotMessagingView, useOpenChannel } from './useBotMessaging'
+import { botMessagingView, useBotHome, useBotHomeOn, useBotMessagingUsers, useBotMessagingView, useConversation, useOpenChannel } from './useBotMessaging'
 
 /** What the Bot page asks: show the home stream, the Bot's chat (a gateway with
  *  no home channels), or the open's failure with a retry. Once the Bot's own chat
@@ -105,6 +106,11 @@ function StatusLine({ bot, slotKey, activity, needsYou }: { bot: string; slotKey
   // Its phase follows the slot's server stop state, so a remount (the
   // transcript and back, another Bot) never re-arms a plain Stop mid-cancel.
   const ownTurn = !!slotKey && !!paneSlot?.running
+  // Live steps to see: a turn of the Bot's own chat, by its slot or by its
+  // stream (which a turn the page did not start can reach before the slot
+  // row does). A wake or a worker in another session has none there.
+  const ownStream = useAppSelector(s => (slotKey ? selectSlotStreamState(s, slotKey) !== 'idle' : false))
+  const ownSteps = ownTurn || ownStream
   const stop = useSlotStop({ slotKey, busy: ownTurn, paneSlot, dispatch })
   // A force stop that stalls gives the button back as Force reset, as in the composer.
   const { escaped: killingEscaped } = useStopEscapeHatch(stop.paneStopState)
@@ -113,8 +119,9 @@ function StatusLine({ bot, slotKey, activity, needsYou }: { bot: string; slotKey
     {/* No hand-off: the home channel composer below holds the reader's unsent
         draft (kept per channel), and Ask the agent leaves the page. */}
     <ErrorNotice variant="inline" askAgent={false} className="mx-4 mt-2" title={stop.stopErrorDetail ? stop.stopError : undefined} message={stop.stopErrorDetail || stop.stopError} onDismiss={stop.dismissStopError} testId="bot-home-stop-error" />
-    {/* Only while the Bot works or waits: the way to its transcript is the
-        header's Working transcript switch. */}
+    {/* Only while the Bot works or waits. A turn of its own chat leads to its
+        live steps, which show only in the working transcript; a wake in
+        another session has none there. */}
     {(needsYou || working) && (
     <div className="flex items-center gap-2 px-4 pt-2 text-[12.5px] text-muted" data-testid="bot-home-status-line" data-working={working || undefined}>
       {needsYou ? (
@@ -128,6 +135,9 @@ function StatusLine({ bot, slotKey, activity, needsYou }: { bot: string; slotKey
         <>
           <span className="h-2 w-2 shrink-0 rounded-full bg-ok animate-pulse motion-reduce:animate-none" aria-hidden="true" />
           <span className="min-w-0 truncate" role="status">{activity.label}</span>
+          {ownSteps && activity.kind !== 'stopping' && (!stop.paneStopState || stop.paneStopState === 'idle') && (
+            <Clickable onClick={() => botMessagingView.setTranscript(bot)} className="shrink-0 text-accent hover:underline cursor-pointer" data-testid="bot-home-working-open">{t('pages.botMessaging.working_steps')}</Clickable>
+          )}
         </>
       )}
       {working && ownTurn && (
@@ -201,13 +211,20 @@ export function BotHomeStream({ bot, slotKey, channelId, topInset, activity, cov
   )
 }
 
+/** The Working transcript switch's tooltip: what the view it leads to shows,
+ *  since the two views share one header. */
+function transcriptSwitchTip(on: boolean, name: string, t: (key: string, vars?: Record<string, unknown>) => string): string {
+  return on ? t('pages.botMessaging.back_to_messages_tip') : t('pages.botMessaging.working_transcript_tip', { name })
+}
+
 /** The same switch as a menu row, for a header that holds a linked channel's
  *  chip in the switch's place (`BotLinkedChannels`' `leadRow`). */
 export function WorkingTranscriptMenuRow({ bot }: { bot: string }) {
   const { t } = useTranslation()
   const on = useBotMessagingView().transcript === bot
+  const name = useBotMessagingUsers().name(bot)
   return (
-    <DropdownMenuItem onSelect={() => botMessagingView.setTranscript(on ? null : bot)} data-testid="bot-home-transcript-menu-row">
+    <DropdownMenuItem onSelect={() => botMessagingView.setTranscript(on ? null : bot)} title={transcriptSwitchTip(on, name, t)} data-testid="bot-home-transcript-menu-row">
       {on ? <MessagesSquare size={13} className="shrink-0 text-muted" aria-hidden="true" /> : <ScrollText size={13} className="shrink-0 text-muted" aria-hidden="true" />}
       <span className="flex-1">{t(on ? 'pages.botMessaging.back_to_messages' : 'pages.botMessaging.working_transcript')}</span>
     </DropdownMenuItem>
@@ -237,6 +254,7 @@ export function OwnChatBackOpener({ inBar }: { inBar: boolean }) {
 export function WorkingTranscriptOpener({ bot, inBar }: { bot: string; inBar: boolean }) {
   const { t } = useTranslation()
   const { transcript } = useBotMessagingView()
+  const name = useBotMessagingUsers().name(bot)
   const on = transcript === bot
   return (
     <HeaderControl
@@ -244,6 +262,7 @@ export function WorkingTranscriptOpener({ bot, inBar }: { bot: string; inBar: bo
       chipClassName="glass-hover flex items-center justify-center gap-1.5 h-8 min-w-8 px-2 sm:px-3 rounded-full shrink-0 text-[12.5px] text-text cursor-pointer"
       barClassName="mc-touch-hit p-2 rounded-md shrink-0 text-text hover:text-text-strong hover:bg-bg-hover cursor-pointer bg-transparent border-none"
       onClick={() => botMessagingView.setTranscript(on ? null : bot)}
+      title={transcriptSwitchTip(on, name, t)}
       aria-pressed={on}
       data-testid="bot-home-transcript-toggle"
     >
@@ -280,11 +299,15 @@ function focusAnswerCards(from: HTMLElement | null): boolean {
   return document.activeElement === control
 }
 
-/** The read-only working transcript's footer, in the composer's place: it draws
- *  nothing (the header's switch says where the reader is and leads back).
- *  Opened to answer a waiting card, it takes the reader to that card once the
- *  pane draws it. */
-export function TranscriptReadOnlyBar() {
+/** The read-only working transcript's footer, in the composer's place: the home
+ *  channel's own composer (its draft, its post), under one line that says a
+ *  reply goes there, so the reader can answer while watching the steps. Nothing
+ *  is sent into the transcript's chat. Opened to answer a waiting card, it takes
+ *  the reader to that card once the pane draws it. */
+export function TranscriptReadOnlyBar({ bot, channelId }: { bot: string; channelId: string }) {
+  const { t } = useTranslation()
+  const name = useBotMessagingUsers().name(bot)
+  const channel = useConversation(channelId)
   const { answer } = useBotMessagingView()
   const barRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -295,13 +318,30 @@ export function TranscriptReadOnlyBar() {
     const until = performance.now() + ANSWER_FOCUS_WAIT_MS
     let frame = 0
     const step = () => {
-      if (focusAnswerCards(barRef.current) || performance.now() > until) { botMessagingView.answered(); return }
+      // The reader typing a reply in the box below keeps their focus.
+      const typing = !!barRef.current?.contains(document.activeElement)
+      if (typing || focusAnswerCards(barRef.current) || performance.now() > until) { botMessagingView.answered(); return }
       frame = requestAnimationFrame(step)
     }
     frame = requestAnimationFrame(step)
     return () => cancelAnimationFrame(frame)
   }, [answer])
-  return <div ref={barRef} className="h-3" data-testid="bot-home-transcript-bar" />
+  return (
+    <div
+      ref={barRef}
+      // Opaque, as the composer is: the transcript scrolls under the dock.
+      className="mx-auto w-full bg-bg"
+      style={{ maxWidth: 'var(--mc-input-width, 900px)' }}
+      // Text dragged from the transcript lands in the reply box; the pane's
+      // read-only drop guard still takes a dropped file.
+      onDrop={e => { if (!e.dataTransfer.types.includes('Files')) e.stopPropagation() }}
+      data-testid="bot-home-transcript-bar"
+    >
+      {/* The line names the box under it: none while the channel's row is not read yet. */}
+      {channel && <div className="px-4 pt-2 text-[12.5px] text-muted" data-testid="bot-home-transcript-reply-to">{t('pages.botMessaging.transcript_reply_to', { name })}</div>}
+      <HomeComposer channelId={channelId} bot={bot} />
+    </div>
+  )
 }
 
 /** A roster row's unread count from the Bot's home channel (`useBotHomeUnread`),

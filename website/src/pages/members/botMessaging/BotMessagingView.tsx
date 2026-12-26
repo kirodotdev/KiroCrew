@@ -655,6 +655,15 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, covered, 
   )
 }
 
+/** A home channel's composer on its own, for a view of the Bot's page that
+ *  draws no stream (the working transcript): the same box, draft and post as
+ *  under the stream. */
+export function HomeComposer({ channelId, bot }: { channelId: string; bot: string }) {
+  const c = useConversation(channelId)
+  if (!c) return null
+  return <Composer key={c.id} c={c} bot={bot} />
+}
+
 export interface HomeParts {
   /** The page's floating header lies over the pane's top: the rows start below it. */
   topInset: number

@@ -21160,6 +21160,10 @@
       "stop": "停止",
       "unanswered_here": "{{name}} はここではまだ返信していません。",
       "unanswered_transcript": "作業記録を見てください。",
+      "working_steps": "進行中の手順を見る",
+      "working_transcript_tip": "作業記録: {{name}} 自身のチャット。すべての手順が表示されます",
+      "back_to_messages_tip": "メッセージに戻る: ここにいる全員が投稿する会話",
+      "transcript_reply_to": "返信は {{name}} のメッセージに送られます。",
       "home_ready": "{{name}} のメッセージの準備ができました。",
       "open_home": "開く"
     },

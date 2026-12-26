@@ -604,15 +604,21 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   under the page header as the Bot chat's does (`EdgeFade`).
   The roster row keeps its unread dot for the Bot's own chat when the home count is
   0. The Bot's
-  status line, only while it works or waits (the identity pill's reading, with a labelled Stop for its turn, the same
+  status line, only while it works or waits (the identity pill's reading; while its own chat runs a turn, "See the live steps" beside it opens the transcript, where those steps are, and a wake or a worker in another session gets no such link; with a labelled Stop for its turn, the same
   press protocol as the transcript's, `chat-core/stop/useSlotStop.ts`, each surface
   holding its own press) and its
   Background tasks bar sit over the composer, its roster row shows the channel's
   unread, the Bot's own chat is marked read only while it or its Working transcript is on
   screen (the home stream does not draw its rows),
   home channels stay out of the Channels list, and the header's Working
-  transcript switch shows the Bot's own chat through ChatPane's opt-in `readOnly`
-  (`components/ChatPaneReadOnly.tsx`: no composer, queue, starters, Resume, file drop or Run in terminal, and
+  transcript switch (its tooltip says what the view it leads to shows: "Working
+  transcript: radar's own chat, with every step it takes", or "Back to messages:
+  the conversation everyone here posts in") shows the Bot's own chat through ChatPane's opt-in `readOnly`
+  with the home channel's own composer as its footer (`TranscriptReadOnlyBar`:
+  "Replies go to radar's messages." over the same box, draft and post as under
+  the stream, so a reply never needs the switch; nothing is sent into the Bot's
+  own chat from there)
+  (`components/ChatPaneReadOnly.tsx`: no chat composer, queue, starters, Resume, file drop or Run in terminal, and
   no press reaches a conversation card's control but its readers, and a browser card
   shows its picture with no control over the browser; the pending question and tool approval
   cards stay and answer the waiting turn with no chat message). The home stream's
@@ -642,8 +648,9 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   above the composer, never over the rows. The
   read-only footer names the draft: "Unsent draft in radar's chat". The home composer's draft is kept
   per channel in the tab's sessionStorage, so a reload keeps it. The header's
-  switch is the only Working transcript control; the
-  transcript's footer draws no label of its own. A post goes out as typed
+  switch is the one control that goes both ways (the status line's "See the live
+  steps" only opens the transcript); the
+  transcript's footer names where a reply goes and nothing else. A post goes out as typed
   (only the blank check trims, and trailing blank lines are left out), so an
   indented first line stays code.
 - **Approvals.** A Kiro bot messaging bot's tool prompts are answered in the dashboard, as

@@ -22182,6 +22182,10 @@
       "stop": "Interrompi",
       "unanswered_here": "{{name}} non ha risposto qui.",
       "unanswered_transcript": "Vedi la trascrizione di lavoro.",
+      "working_steps": "Vedi i passaggi in corso",
+      "working_transcript_tip": "Trascrizione di lavoro: la chat di {{name}}, con ogni passaggio che fa",
+      "back_to_messages_tip": "Torna ai messaggi: la conversazione in cui scrivono tutti qui",
+      "transcript_reply_to": "Le risposte vanno nei messaggi di {{name}}.",
       "home_ready": "I messaggi di {{name}} sono pronti.",
       "open_home": "Apri"
     },

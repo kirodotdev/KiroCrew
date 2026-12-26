@@ -1272,9 +1272,10 @@ export function MembersPageThreadColumn({
                         slotKey={activeSlot}
                         agentLocked
                         composerInput={CrewComposer}
-                        // The Working transcript is a read-only debug view.
+                        // The Working transcript is read only; its footer is the
+                        // home channel's composer, so a reply goes to the channel.
                         readOnly={home.transcript}
-                        readOnlyFooter={<TranscriptReadOnlyBar />}
+                        readOnlyFooter={home.channel ? <TranscriptReadOnlyBar bot={active.slug} channelId={home.channel} /> : undefined}
                         frameless
                         followContentWidth
                         // The DM is this page's main composer, so it owns the

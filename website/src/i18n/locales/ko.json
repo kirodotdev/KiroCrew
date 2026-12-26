@@ -21160,6 +21160,10 @@
       "stop": "중지",
       "unanswered_here": "{{name}}이(가) 여기에 답하지 않았습니다.",
       "unanswered_transcript": "작업 기록을 확인하세요.",
+      "working_steps": "진행 중인 단계 보기",
+      "working_transcript_tip": "작업 기록: {{name}}의 자체 채팅, 모든 단계 포함",
+      "back_to_messages_tip": "메시지로 돌아가기: 여기 모두가 글을 올리는 대화",
+      "transcript_reply_to": "답장은 {{name}}의 메시지로 갑니다.",
       "home_ready": "{{name}}의 메시지가 준비되었습니다.",
       "open_home": "열기"
     },

@@ -1666,7 +1666,9 @@ export default function ChatPane({
         {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={inputAreaRef} onComplete={endQuoteFlight} />}
         <div ref={inputAreaRef} className="relative z-10 dock-inert">
         {readOnly ? (
-          <div data-testid="chat-pane-read-only-footer">
+          // Inert itself, as the dock is: only what it draws takes a press, so the
+          // space beside its centred column still scrolls the transcript.
+          <div className="dock-inert" data-testid="chat-pane-read-only-footer">
             {/* What answers a waiting turn stays answerable. */}
             <div className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-input-width, 900px)' }} data-answer-cards="approval">
               <ReadOnlyApprovalCard slotKey={slotKey} approvalMode={displayMode} />

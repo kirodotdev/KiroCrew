@@ -21,7 +21,8 @@ import { PREVIEW_BOT_MESSAGING } from '../../../utils/previewFlags'
 import { KILLING_ESCAPE_MS } from '../../../hooks/useStopEscapeHatch'
 import { SOFT_STOP_DEBOUNCE_MS } from '../../chat/types'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
-import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, transcriptSwitchShown, useBotHomeStream } from './BotHomeStream'
+import { BotHomeOpenFailed, BotHomeStream, TranscriptReadOnlyBar, WorkingTranscriptMenuRow, WorkingTranscriptOpener, transcriptSwitchShown, useBotHomeStream } from './BotHomeStream'
+import { DropdownMenu, DropdownMenuContent } from '../../../components/ui/dropdown-menu'
 import { botMessagingView, setBotMessagingDraft, useBotMessagingView, useOwnChatEndsOnBotSwitch } from './useBotMessaging'
 import { __resetPaneDraftsForTests, mergePaneDraft, readPaneDraft, writePaneDraft } from '../../../utils/chatPaneDrafts'
 import { isDraftKey } from '../../../lib/paneDraftMirror'
@@ -245,21 +246,72 @@ describe('Bot home stream', () => {
     expect(result.current.transcript).toBe(true)
   })
 
-  it('the transcript footer draws no label: the header switch says where the reader is', () => {
-    render(<TranscriptReadOnlyBar />, { wrapper: wrap })
-    expect(screen.getByTestId('bot-home-transcript-bar').textContent).toBe('')
+  it('the transcript footer carries the home composer: it says where a reply goes and posts it to the home channel', async () => {
+    const post = vi.spyOn(botMessagingApi, 'postMessage').mockResolvedValue({ ...LATER, id: 9, by: 'owner', text: 'Thanks' })
+    render(<TranscriptReadOnlyBar bot="momo" channelId="home-momo" />, { wrapper: wrap })
+    const bar = screen.getByTestId('bot-home-transcript-bar')
+    // The name comes from the users read: wait for it.
+    await waitFor(() => expect(within(bar).getByTestId('bot-home-transcript-reply-to')).toHaveTextContent("Replies go to Momo's messages."))
+    const box = await within(bar).findByTestId('bot-messaging-input')
+    fireEvent.change(box, { target: { value: 'Thanks', selectionStart: 6 } })
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }) })
+    expect(post).toHaveBeenCalledWith('home-momo', 'Thanks')
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  })
+
+  it('the transcript footer\'s composer shares the home channel\'s draft', async () => {
+    setBotMessagingDraft('home-momo', 'half a reply')
+    render(<TranscriptReadOnlyBar bot="momo" channelId="home-momo" />, { wrapper: wrap })
+    expect(await screen.findByTestId('bot-messaging-input')).toHaveValue('half a reply')
+  })
+
+  it('the switch as a linked-channel menu row carries the same tooltip', async () => {
+    render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuContent><WorkingTranscriptMenuRow bot="momo" /></DropdownMenuContent>
+      </DropdownMenu>,
+      { wrapper: wrap },
+    )
+    const row = await screen.findByTestId('bot-home-transcript-menu-row')
+    await waitFor(() => expect(row).toHaveAttribute('title', "Working transcript: Momo's own chat, with every step it takes"))
+    act(() => { botMessagingView.setTranscript('momo') })
+    expect(screen.getByTestId('bot-home-transcript-menu-row')).toHaveAttribute('title', 'Back to messages: the conversation everyone here posts in')
+  })
+
+  it('the header switch says what each view shows in its tooltip', async () => {
+    render(<WorkingTranscriptOpener bot="momo" inBar={false} />, { wrapper: wrap })
+    const toggle = screen.getByTestId('bot-home-transcript-toggle')
+    await waitFor(() => expect(toggle).toHaveAttribute('title', "Working transcript: Momo's own chat, with every step it takes"))
+    act(() => { botMessagingView.setTranscript('momo') })
+    expect(toggle).toHaveAttribute('title', 'Back to messages: the conversation everyone here posts in')
   })
 
   it('the transcript footer, opened to answer, focuses the first answer card control', async () => {
     render(
       <>
         <div data-answer-cards="approval"><button type="button">Allow once</button></div>
-        <TranscriptReadOnlyBar />
+        <TranscriptReadOnlyBar bot="momo" channelId="home-momo" />
       </>,
       { wrapper: wrap },
     )
     await act(async () => { botMessagingView.answerInTranscript('momo') })
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Allow once' })))
+  })
+
+  it('the answer jump leaves the reader typing in the reply box where they are', async () => {
+    render(
+      <>
+        <div data-answer-cards="approval"><button type="button">Allow once</button></div>
+        <TranscriptReadOnlyBar bot="momo" channelId="home-momo" />
+      </>,
+      { wrapper: wrap },
+    )
+    const box = await screen.findByTestId('bot-messaging-input')
+    act(() => { box.focus() })
+    await act(async () => { botMessagingView.answerInTranscript('momo') })
+    // A few frames: the jump would have landed on the card by now.
+    for (let i = 0; i < 3; i++) await act(async () => { await new Promise(r => requestAnimationFrame(() => r(null))) })
+    expect(document.activeElement).toBe(box)
   })
 
   it('the answer jump stays in its own pane: another session\'s question card is never focused', async () => {
@@ -268,7 +320,7 @@ describe('Bot home stream', () => {
         <div data-pane-slot="dashboard_worker-1"><div data-answer-cards="question"><button type="button">Other session</button></div></div>
         <div data-pane-slot="member-momo">
           <div data-answer-cards="approval"><button type="button">Allow once</button></div>
-          <TranscriptReadOnlyBar />
+          <TranscriptReadOnlyBar bot="momo" channelId="home-momo" />
         </div>
       </>,
       { wrapper: wrap },
@@ -282,7 +334,7 @@ describe('Bot home stream', () => {
       <>
         <div data-answer-cards="question"><div role="status"><button type="button">Dismiss</button></div></div>
         <div data-answer-cards="approval"><div data-testid="motion" data-settling=""><button type="button">Allow once</button></div></div>
-        <TranscriptReadOnlyBar />
+        <TranscriptReadOnlyBar bot="momo" channelId="home-momo" />
       </>,
       { wrapper: wrap },
     )
@@ -566,6 +618,35 @@ describe('Bot home stream', () => {
     render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'working', label: 'Working' }} />, { wrapper: wrap })
     await within(await screen.findByTestId('bot-messaging-messages')).findByText('Bump the version?')
     expect(screen.queryByTestId('bot-home-unanswered')).toBeNull()
+    act(() => { store.dispatch(sseSlots([] as never)) })
+  })
+
+  it('a turn of the Bot\'s own chat: the status line links to its live steps in the transcript', async () => {
+    botChat('member-momo', null, true)
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'working', label: 'Working' }} />, { wrapper: wrap })
+    const line = await screen.findByTestId('bot-home-status-line')
+    const link = within(line).getByTestId('bot-home-working-open')
+    expect(link).toHaveTextContent('See the live steps')
+    const open = vi.spyOn(botMessagingView, 'setTranscript')
+    fireEvent.click(link)
+    expect(open).toHaveBeenCalledWith('momo')
+    act(() => { store.dispatch(sseSlots([] as never)) })
+  })
+
+  it('a wake or a worker in another session is no turn in the working transcript: no live-steps link', async () => {
+    botChat('member-momo', null, false)
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'working', label: 'Working' }} />, { wrapper: wrap })
+    const line = await screen.findByTestId('bot-home-status-line')
+    expect(line.textContent).toContain('Working')
+    expect(within(line).queryByTestId('bot-home-working-open')).toBeNull()
+    act(() => { store.dispatch(sseSlots([] as never)) })
+  })
+
+  it('no live-steps link while the Bot\'s turn is stopping', async () => {
+    botChat('member-momo', null, true)
+    render(<BotHomeStream bot="momo" slotKey="member-momo" channelId="home-momo" topInset={0} activity={{ kind: 'stopping', label: 'Stopping' }} />, { wrapper: wrap })
+    const line = await screen.findByTestId('bot-home-status-line')
+    expect(within(line).queryByTestId('bot-home-working-open')).toBeNull()
     act(() => { store.dispatch(sseSlots([] as never)) })
   })
 

@@ -22410,6 +22410,10 @@
       "stop": "Durdur",
       "unanswered_here": "{{name}} burada yanıt vermedi.",
       "unanswered_transcript": "Çalışma dökümüne bakın.",
+      "working_steps": "Süren adımlara bakın",
+      "working_transcript_tip": "Çalışma dökümü: {{name}} kendi sohbeti, attığı her adımla",
+      "back_to_messages_tip": "Mesajlara dön: buradaki herkesin yazdığı sohbet",
+      "transcript_reply_to": "Yanıtlar {{name}} mesajlarına gider.",
       "home_ready": "{{name}} mesajları hazır.",
       "open_home": "Aç"
     },

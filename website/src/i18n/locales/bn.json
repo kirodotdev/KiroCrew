@@ -21671,6 +21671,10 @@
       "stop": "থামাও",
       "unanswered_here": "{{name}} এখানে উত্তর দেয়নি।",
       "unanswered_transcript": "কাজের ট্রান্সক্রিপ্ট দেখো।",
+      "working_steps": "চলতি ধাপগুলো দেখো",
+      "working_transcript_tip": "কাজের ট্রান্সক্রিপ্ট: {{name}}-এর নিজের চ্যাট, তার প্রতিটি ধাপসহ",
+      "back_to_messages_tip": "বার্তায় ফিরে যান: যে কথোপকথনে এখানে সবাই লেখে",
+      "transcript_reply_to": "উত্তর যাবে {{name}}-এর বার্তায়।",
       "home_ready": "{{name}}-এর বার্তাগুলো প্রস্তুত।",
       "open_home": "খোলো"
     },

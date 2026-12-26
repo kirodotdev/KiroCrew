@@ -65,8 +65,9 @@ _WEBSITE = "website"
 # walks the transcript's speaker headings (chat-heading-walk.spec.ts), and eight
 # that list what still needs an inline-permitting script policy
 # (strict-script-policy.spec.ts), and one that presses the scroll keys in a file
-# opened from a Bot's workspace (markdown-panel-scroll-keys.spec.ts).
-MIN_EXECUTED_SPECS = 263
+# opened from a Bot's workspace (markdown-panel-scroll-keys.spec.ts), and one
+# that replies from a Bot's working transcript (bot-home-panes.spec.ts).
+MIN_EXECUTED_SPECS = 264
 
 # Skips are silent passes. A spec should seed its preconditions rather than skip
 # when they are absent, so the intended steady state is zero. Specs excluded by
@@ -739,11 +740,15 @@ def test_dashboard_playwright_suite() -> None:
             usage_egress_guard() as (proxy_env, egress),
         ):
             report = Path(tmp) / "playwright-results.json"
+            # Where a spec releases a `[[SLOW_HOLD:<token>]]` turn: the fake backend
+            # the gateway spawns reads it, and the spec writes the token's file.
+            holds = Path(tmp) / "fake-acp-holds"
+            holds.mkdir()
             # The gateway alone goes through the guard (``usage_egress_guard``): the
             # placeholder sign-in seeded below must never reach a usage endpoint.
             # The harness reads ``os.environ`` at spawn, so the proxy is set for
             # the spawn only and the Playwright run below does not inherit it.
-            saved_environ = _set_environ(proxy_env)
+            saved_environ = _set_environ({**proxy_env, fake_acp_backend.SLOW_HOLD_DIR_ENV: str(holds)})
             with contextlib.ExitStack() as stack:
                 stack.callback(_restore_environ, saved_environ)
                 gw = stack.enter_context(spawn_feature_gateway(fixture="minimal", approval="reads"))
@@ -823,6 +828,8 @@ def test_dashboard_playwright_suite() -> None:
                         # isolated tmp KIROCREW_HOME (spawn_feature_gateway --test-mode),
                         # so its slots are disposable.
                         "KIROCREW_E2E_EPHEMERAL": "1",
+                        # The hold directory above, for specs that hold a fake turn open.
+                        "KIROCREW_E2E_FAKE_ACP_HOLD_DIR": str(holds),
                         "KIROCREW_E2E_LEGACY_MEMBERS": json.dumps(legacy_members),
                         "KIROCREW_E2E_INVALID_MEMORY_BINDINGS": json.dumps(invalid_memory_bindings),
                         # The link `dashboard_preview` hands a crewmate, built by the

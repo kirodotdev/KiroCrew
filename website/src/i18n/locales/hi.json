@@ -21671,6 +21671,10 @@
       "stop": "रोको",
       "unanswered_here": "{{name}} ने यहाँ जवाब नहीं दिया।",
       "unanswered_transcript": "कार्य लॉग देखो।",
+      "working_steps": "चल रहे कदम देखो",
+      "working_transcript_tip": "कार्य लॉग: {{name}} की अपनी चैट, उसके हर कदम के साथ",
+      "back_to_messages_tip": "संदेशों पर वापस जाओ: वह बातचीत जिसमें यहाँ सब लिखते हैं",
+      "transcript_reply_to": "जवाब {{name}} के संदेशों में जाते हैं।",
       "home_ready": "{{name}} के संदेश तैयार हैं।",
       "open_home": "खोलो"
     },

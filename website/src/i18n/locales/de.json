@@ -21671,6 +21671,10 @@
       "stop": "Stoppen",
       "unanswered_here": "{{name}} hat hier nicht geantwortet.",
       "unanswered_transcript": "Sieh im Arbeitsprotokoll nach.",
+      "working_steps": "Laufende Schritte ansehen",
+      "working_transcript_tip": "Arbeitsprotokoll: der eigene Chat von {{name}} mit jedem Schritt",
+      "back_to_messages_tip": "Zurück zu den Nachrichten: die Unterhaltung, in die hier alle schreiben",
+      "transcript_reply_to": "Antworten gehen an die Nachrichten von {{name}}.",
       "home_ready": "Die Nachrichten von {{name}} sind bereit.",
       "open_home": "Öffnen"
     },
