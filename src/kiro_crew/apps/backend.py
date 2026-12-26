@@ -1377,7 +1377,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # No wrap was applied, so nothing scrubs the env: spawn the backend's own argv.
         sandboxed_cmd = cmd
     # On Linux a non-null cleanup path is the namespace launcher script this process
-    # generated, whose main() forks once: the Popen root waits for the server child.
+    # generated, whose main() forks one child at a time: the Popen root waits for the server
+    # child.
     # IS_LINUX excludes the macOS seatbelt profile. A no-op wrap returns None, so an
     # app's argv can never set this flag. Compute it before cgroup_scope_argv, which
     # execs without adding a fork. A future Linux tier writing a cleanup artifact
