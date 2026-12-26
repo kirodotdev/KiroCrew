@@ -34,7 +34,8 @@ checkpoint, while a dry-run plan or a file import reads as ``cancelled`` (plan a
 or import the file again), since the resume route refuses both.
 
 The export format is JSONL ``kirocrew-memory/1``: a header line, one item per line
-in the contract's wire form (``revisions`` added when asked for), and a trailer line
+in the contract's wire form (``revisions`` added when asked for; ``masked`` on a line
+whose credential the export's scrub replaced, which an import refuses), and a trailer line
 with the item count, the count per kind and the SHA-256 of the item lines, so an
 import can tell a truncated file. A file without a trailer still imports, with a
 warning.
@@ -45,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -55,7 +57,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -1195,6 +1197,56 @@ async def rollback(
 # ── Export and import ────────────────────────────────────────────────────────
 
 
+def _imported(record: dict[str, Any]) -> dict[str, Any]:
+    """The fields of *record* an import reads: all but ``revisions``, which it drops."""
+    return {name: value for name, value in record.items() if name != "revisions"}
+
+
+def _credential_masks(record: dict[str, Any]) -> int:
+    """How many credential placeholders the fields of *record* an import reads hold."""
+    from kiro_crew.security import CREDENTIAL_REDACTION_TAGS
+
+    text = json.dumps(_imported(record), ensure_ascii=False, default=str)
+    return sum(text.count(tag) for tag in CREDENTIAL_REDACTION_TAGS)
+
+
+def _unique_names(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON name")
+    return obj
+
+
+def _without_masks(value: Any, fill: Iterator[int] | None = None) -> Any:
+    """*value* with only its quoted placeholders replaced; names left alike become pairs."""
+    fill = itertools.count(1) if fill is None else fill
+    if isinstance(value, dict):
+        pairs = [(_without_masks(k, fill), _without_masks(v, fill)) for k, v in value.items()]
+        obj = dict(pairs)
+        return obj if len(obj) == len(pairs) else [list(pair) for pair in pairs]
+    if isinstance(value, list):
+        return [_without_masks(item, fill) for item in value]
+    if not isinstance(value, str):
+        return value
+    from kiro_crew.security import CREDENTIAL_REDACTION_TAGS
+    from kiro_crew.terminal_safe import strip_control_characters
+
+    if value.lstrip().startswith(("{", "[", '"')):
+        try:
+            decoded = json.loads(value, object_pairs_hook=_unique_names)
+            cleared_doc = _without_masks(decoded, fill)
+            return value if cleared_doc == decoded else json.dumps(cleared_doc)
+        except (ValueError, RecursionError):
+            pass
+    if "[" not in value:
+        return value
+    # A control character inside a quoted placeholder goes with it, as the scrub drops it.
+    dropped = "".join(c for c in map(chr, range(0xA0)) if not strip_control_characters(c))
+    gap = f"[{re.escape(dropped)}]*"
+    quoted = "|".join(gap.join(map(re.escape, tag)) for tag in CREDENTIAL_REDACTION_TAGS)
+    return re.sub(quoted, lambda _match: f" {next(fill)} ", value)
+
+
 async def export_lines(
     provider: MemoryProvider,
     provider_id: str,
@@ -1244,7 +1296,14 @@ async def export_lines(
                 history = []
             if history:
                 record["revisions"] = [r.to_wire() for r in history[:EXPORT_REVISIONS_MAX]]
-        line = json.dumps(scrub(record), ensure_ascii=False) + "\n"
+        scrubbed = scrub(record)
+        if _credential_masks(scrubbed) and _credential_masks(
+            scrub(_without_masks(_imported(record)))
+        ):
+            # Scrub again without quoted placeholders so only a mask introduced
+            # by the scrub can cause the import to refuse this item.
+            scrubbed["masked"] = True
+        line = json.dumps(scrubbed, ensure_ascii=False) + "\n"
         digest.update(line.encode("utf-8"))
         count += 1
         _count(by_kind, item.kind)
@@ -1317,6 +1376,9 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
                 record.get("cut") is True or (isinstance(text, str) and was_cut(text))
             ):
                 errors.append(f"line {number}: the export holds only part of this item")
+                continue
+            if isinstance(record, dict) and record.get("masked") is True:
+                errors.append(f"line {number}: the export masked a credential in this item")
                 continue
             items.append(item_from_wire(record))
         except ProviderError as exc:
