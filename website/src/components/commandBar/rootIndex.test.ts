@@ -379,6 +379,35 @@ describe('rankRootRows', () => {
     expect(ROOT_GROUPS).not.toContain('folders')
   })
 
+  it('finds a Customize tab by name but leaves the tabs off the idle page', () => {
+    // No rail row names a Customize tab, so a typed name is the only way from the
+    // bar to the Workflows editor. The idle page stays what it was.
+    const rows: RootRow[] = [
+      row({ id: 'cmd', title: 'New Session', group: 'commands' }),
+      row({ id: 'customize:capabilities-workflows', title: 'Workflows', group: 'customize', kind: 'navigate', route: '/capabilities?tab=workflows', keywords: ['Customize'] }),
+      row({ id: 'customize:capabilities-skills', title: 'Skills', group: 'customize', kind: 'navigate', route: '/capabilities?tab=skills', keywords: ['Customize'] }),
+    ]
+    expect(rankRootRows(rows, '', {}, 0).map(r => r.id)).toEqual(['cmd'])
+    for (const query of ['workflow', 'wor']) {
+      expect(rankRootRows(rows, query, {}, 0)[0]?.id, query).toBe('customize:capabilities-workflows')
+    }
+    expect(rankRootRows(rows, 'customize', {}, 0).map(r => r.id).sort()).toEqual([
+      'customize:capabilities-skills',
+      'customize:capabilities-workflows',
+    ])
+  })
+
+  it('lists every Customize tab for "customize", past the per-group cap', () => {
+    // Eight tabs tie on the shared keyword and the alphabet breaks the tie, so a cap of
+    // six dropped the two that sort last: Steering files and Workflows.
+    const tabs = ['Bots', 'Hooks', 'Knowledge', 'MCP Servers', 'Prompts', 'Skills', 'Steering files', 'Workflows']
+    const rows = tabs.map(title =>
+      row({ id: `customize:${title}`, title, group: 'customize', kind: 'navigate', keywords: ['Customize'] }),
+    )
+    const out = rankRootRows(rows, 'customize', {}, 0).map(r => r.title)
+    expect(out.sort()).toEqual([...tabs].sort())
+  })
+
   it('leads with the sessions that need the reader, then the ones they were last in', () => {
     // Group order is the product decision, and `recent` sits between the two things
     // it is not: a session waiting on the reader outranks one they merely left, and

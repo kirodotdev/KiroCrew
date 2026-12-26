@@ -9,6 +9,9 @@ import { localizedSettingLabel } from '../../components/commandPalette/settingsS
 import { settingsSubtitle, settingsTabLabel } from '../../components/commandPalette/settingsTabLabel'
 import CommandBarOverlay from './CommandBarOverlay'
 import { pressMouse } from '../../test/mousePress'
+// The rail's registrations, which the Customize tab rows read, as `App.tsx` loads them.
+import '../../surfaces/builtins'
+import { getPinnableSurfaces, surfaceLabel } from '../../surfaces/registry'
 
 /**
  * Row-level behaviour of the launcher: what a row DOES when activated, and what the
@@ -50,6 +53,8 @@ vi.mock('../../store/chatSlice', () => ({
   switchSlot: (arg: string | { key: string; keepTargetOnMissing?: boolean }) =>
     typeof arg === 'string' ? { type: 'switchSlot', key: arg } : { type: 'switchSlot', ...arg },
   requestFolderReveal: (folderId: string) => ({ type: 'requestFolderReveal', folderId }),
+  // Read by a rail surface's badge in `surfaces/builtins`, never by the bar.
+  selectSubagentActivityCount: () => 0,
 }))
 vi.mock('../../components/commandPalette/paletteActions', () => ({
   usePaletteActions: () => ({ navigate, enterInsertOrNewSession, newSessionWithToken }),
@@ -303,6 +308,44 @@ describe('CommandBarOverlay rows', () => {
     scoreSettingEntry.spy!.mockClear()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automatic' } })
     expect(scoreSettingEntry.spy).toHaveBeenCalledWith('automatic', expect.objectContaining({ id: 'about.update-overnight' }))
+  })
+
+  it('offers Customize → Workflows for "workflow" and opens that tab', async () => {
+    // No rail row names a Customize tab, so a search was the only way from the bar
+    // to the Workflows editor, and it found nothing but settings rows.
+    // The title is split by the match highlight, so the row is found by its text.
+    const workflowsRow = () => screen.queryAllByRole('option').find(o => o.textContent?.startsWith('Workflows'))
+    const onClose = mount()
+    expect(workflowsRow()).toBeUndefined()
+    for (const query of ['wor', 'workflow']) {
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: query } })
+      const option = workflowsRow()
+      expect(option, query).toHaveTextContent('Customize')
+      expect(screen.getAllByRole('option')[0], query).toBe(option)
+    }
+    await pressAndSettle(workflowsRow()!, onClose)
+    expect(navigate).toHaveBeenCalledWith('/capabilities?tab=workflows')
+  })
+
+  it('names "Customize" once on a tab row the page name matched', () => {
+    // The matched alias and the row's kind are the same word here; drawn side by
+    // side the row read "Customize Customize".
+    mount()
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'customize' } })
+    const option = screen.getAllByRole('option').find(o => o.textContent?.startsWith('Skills'))!
+    expect(option.textContent?.match(/Customize/g)).toHaveLength(1)
+  })
+
+  it('lists every registered Customize tab for "customize"', () => {
+    // From the real registry, so a tab added to Customize is held to this too.
+    mount()
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'customize' } })
+    const titles = screen.getAllByRole('option').map(o => o.textContent ?? '')
+    const tabs = getPinnableSurfaces().map(surfaceLabel)
+    expect(tabs.length).toBeGreaterThan(6)
+    for (const tab of tabs) {
+      expect(titles.some(t => t.startsWith(tab)), tab).toBe(true)
+    }
   })
 
   it('navigates and closes on a settings row', () => {

@@ -28,6 +28,7 @@ import type { SettingsSearchGovernance } from '../../components/commandPalette/s
 import { settingsRoute } from '../../components/commandPalette/settingsRoute'
 import { settingsSubtitle } from '../../components/commandPalette/settingsTabLabel'
 import { appIcon } from '../../components/commandPalette/providers/appsProvider'
+import { getPinnableSurfaces, surfaceLabel } from '../../surfaces/registry'
 import {
   isEmptyNewSlot,
   recencyEpoch,
@@ -47,7 +48,8 @@ import type { useCommandBarOverlayEngines } from './useCommandBarOverlayEngines'
 /**
  * The Command Bar's first page: the launcher rows built from what is already in memory
  * (the sessions that owe the reader something, the ones they were last in, the
- * product's commands, contributed commands, app destinations and settings), ranked
+ * product's commands, contributed commands, app destinations, the Customize tabs
+ * and settings), ranked
  * against the LIVE query. Issues no request. A new root row or group belongs here.
  */
 
@@ -418,6 +420,24 @@ export function useCommandBarOverlayRootRows({
         // which the group header above them and the label to their right both
         // already said.
         icon: appIcon(target),
+      })
+    }
+    // The Customize page's tabs, from the surface registry that registers each one as
+    // a pinnable rail destination: the list, label, route and glyph the rail and the
+    // palette's Pages tab already use. No rail row names a tab until the user pins
+    // it, so without these a search for "workflow" found no way to the Workflows
+    // editor. Found by name only (see `ROOT_GROUPS`).
+    const customize = i18nT('nav.agent_capabilities')
+    for (const surface of getPinnableSurfaces()) {
+      rows.push({
+        id: `customize:${surface.navId}`,
+        title: surfaceLabel(surface),
+        group: 'customize',
+        kind: 'navigate',
+        route: surface.route,
+        icon: surface.icon,
+        // The page's own name, so typing "customize" lists what is on it.
+        keywords: [customize],
       })
     }
     for (const entry of SETTINGS_REGISTRY) {
