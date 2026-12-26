@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MONITOR_ARMED = str(
@@ -191,7 +192,7 @@ class TestABrieflyHeldStore:
         fake_open, calls = self._refusing_open(module, refusals=2)
         monkeypatch.setattr(module, "open", fake_open, raising=False)
         monkeypatch.setattr(module, "_WINDOWS", True)
-        monkeypatch.setattr(module.time, "sleep", lambda _secs: None)
+        monkeypatch.setattr(module, "time", SimpleNamespace(sleep=lambda _secs: None))
 
         loops = module.load_loops(tmp_path / "autonudge.json")
 
@@ -204,7 +205,7 @@ class TestABrieflyHeldStore:
         fake_open, calls = self._refusing_open(module, refusals=10**6)
         monkeypatch.setattr(module, "open", fake_open, raising=False)
         monkeypatch.setattr(module, "_WINDOWS", True)
-        monkeypatch.setattr(module.time, "sleep", lambda _secs: None)
+        monkeypatch.setattr(module, "time", SimpleNamespace(sleep=lambda _secs: None))
 
         try:
             module.load_loops(tmp_path / "autonudge.json")
