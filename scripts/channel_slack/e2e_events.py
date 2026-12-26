@@ -239,9 +239,9 @@ def _run(ev: Wire, port: int, base: str, checks: dict[str, Any]) -> None:
             check(answer["error"], "ForbiddenError")
             forbidden.append(answer["error"]["code"] == -32024)
     checks["forbidden_ok"] = all(forbidden)
-    # The tool is gone: no events_poll for any key.
+    # Events are no tool: the events key lists set_posting only.
     _, tools = ev.call("tools/list", {})
-    checks["no_events_poll_tool_ok"] = "events_poll" not in json.dumps(tools)
+    checks["events_key_tools_ok"] = [t["name"] for t in tools["result"]["tools"]] == ["set_posting"]
 
     # events/list.
     _, listed = ev.call("events/list", {})
@@ -327,7 +327,12 @@ def _run(ev: Wire, port: int, base: str, checks: dict[str, Any]) -> None:
     checks["stop_query_ok"] = [
         (e["name"], e["data"]["kind"], e["_meta"]["io.kirocrew/live"])
         for e in stops["result"]["events"]
-    ] == [("message.stop", "stop", False)] and [e["data"]["kind"] for e in still["result"]["events"]] == ["message", "stop"]
+    ] == [("message.stop", "stop", False)] and [
+        e["data"]["kind"] for e in still["result"]["events"]
+    ] == [
+        "message",
+        "stop",
+    ]
     tail = still["result"]["cursor"]
 
     # A stream: active, then each event as it comes (timed), a heartbeat when quiet.
