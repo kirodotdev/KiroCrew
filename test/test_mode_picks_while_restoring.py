@@ -35,7 +35,7 @@ def _gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(chat_handlers, "deny_session_approval_caller", AsyncMock(return_value=None))
     monkeypatch.setattr(chat_handlers, "cron_slot_creator", AsyncMock(return_value=""))
     monkeypatch.setattr(chat_handlers, "cron_mode_refusal", AsyncMock(return_value=None))
-    monkeypatch.setattr(mode_scope, "_owner_only", lambda _request, _code: None)
+    monkeypatch.setattr(mode_scope, "_owner_only", lambda _request, _code, **_kw: None)
     monkeypatch.setattr(chat_handlers, "yolo_policy_permits", lambda: True)
     monkeypatch.setattr(chat_handlers, "session_mode_permitted", lambda _mode: True)
     monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _mode: True)

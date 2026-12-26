@@ -362,6 +362,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
 
     _owner_sent = _person_send and _sp.is_owner_dashboard_request(request)
     _host_owner_sent = _person_send and _sp.is_host_owner_dashboard_request(request)
+    # A teammate's send names them: each tool call asks again whether they are admitted.
+    from kiro_crew.shared_crew.turn_sender import NO_SENDER, sender_of
+
+    _teammate_sent = sender_of(request) if _owner_sent and not _host_owner_sent else NO_SENDER
     if _requested_key and (_guide_tab or _ui_lang) and _owner_sent:
         from kiro_crew.dashboard.guide_observe import note_chat_sender
 
@@ -1093,6 +1097,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # Stated rather than defaulted, because the default fails closed.
                 user_origin=_person_send,
                 owner_origin=_host_owner_sent,
+                teammate_origin=_teammate_sent,
                 # Captured HERE, before the RPC suspends, for the same reason the peer
                 # path captures it: the requeue runs in the turn's teardown and a slot
                 # read there folds a mirror linked during the suspension into the
@@ -1191,6 +1196,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             message,
             directive_user_origin=_person_send,
             directive_owner_origin=_host_owner_sent,
+            directive_teammate_origin=_teammate_sent,
             # A queued turn reaches the runner through the DRAIN, so the dispatch
             # keyword this handler passes for an IMMEDIATE send cannot carry the
             # actor here. It rides the entry's meta instead, which is what
@@ -1358,6 +1364,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             meta=_hold_meta,
             directive_user_origin=_person_send,
             directive_owner_origin=_host_owner_sent,
+            directive_teammate_origin=_teammate_sent,
         )
         retire_answered_card(state, slot, _answers)
         if _sender_outside:
@@ -1815,6 +1822,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # starts takes it with it (``turn_entry``). Without it a person's turn takes
         # no chat mode (``deny_override.opener_is_outside``).
         _turn_kwargs["_directive_owner_origin"] = _host_owner_sent
+        _turn_kwargs["_directive_teammate_origin"] = _teammate_sent
         if _sender_outside:
             _turn_kwargs["_outside_text"] = True
         if card_origin:
@@ -1823,6 +1831,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # nor the owner's directive authority a typed owner send carries.
             _turn_kwargs["_directive_user_origin"] = False
             _turn_kwargs["_directive_owner_origin"] = False
+            _turn_kwargs["_directive_teammate_origin"] = NO_SENDER
             # Nor do they inherit an auto-approval: the turn's tool calls prompt
             # as untrusted even in a thread that trusts (RFC section 3.6).
             _turn_kwargs["_card_origin"] = True

@@ -308,6 +308,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     _still_owning,
     _sweep_pending_approvals,
     _sweep_stale_permissions,
+    _teammate_outside_session,
     api_chat_mode,
     apply_approval_mode,
     deny_session_approval_caller,
