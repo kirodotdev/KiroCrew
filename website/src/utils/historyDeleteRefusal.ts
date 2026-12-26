@@ -18,6 +18,10 @@
  * behind, with `ok: false` and the shortfall in the body. Its refusal carries
  * `bulk` and renders through this same function, so a left-behind row reads
  * the same as when it was deleted on its own.
+ *
+ * One code is not a refusal: `channel_link_release_unsaved` (503) says the
+ * sessions WERE deleted and only the release of a channel link is not on disk
+ * yet, so its sentence never says "could not delete".
  */
 import { i18nT } from '../i18n/t'
 import { isUntitledSession, sessionDisplayTitle } from './sessionDisplayTitle'
@@ -34,9 +38,9 @@ export type HistoryDeleteRow = {
 export type HistoryDeleteRefusal = HistoryDeleteRow & {
   report?: ErrorReport
   /** Set only by the Older Sessions "Delete all". `left` is how many closed
-   *  sessions stayed on disk (`failed` plus `undeletable` of the 200 body), or
+   *  sessions stayed on disk (`failed` plus `undeletable` of the answer's body), or
    *  `null` when the request itself was refused and nothing was deleted.
-   *  `cleared` is how many sessions the clear did delete (the 200 body's
+   *  `cleared` is how many sessions the clear did delete (the same body's
    *  `cleared`), 0 for a refused request. `rows` are the `undeletable` entries,
    *  each with its own code; a `failed` row comes back with no id, so it is
    *  only counted. */
@@ -49,6 +53,9 @@ export const CRON_OWNERSHIP_UNKNOWN_CODE = 'cron_ownership_unknown'
 export const CRON_STORE_BUSY_CODE = 'cron_store_busy'
 /** The cron store file could not be read at all. */
 export const CRON_STORE_UNREADABLE_CODE = 'cron_store_unreadable'
+
+/** The delete happened; the release of its channel link is not saved yet. */
+export const CHANNEL_LINK_RELEASE_UNSAVED_CODE = 'channel_link_release_unsaved'
 
 /** How many left-behind rows a "Delete all" notice names; the count covers the rest. */
 export const BULK_NAMED_ROWS = 3
@@ -69,12 +76,19 @@ export function historyDeleteRefusalMessage(r: HistoryDeleteRefusal): string {
  *  Otherwise a count comes first (with how many the clear did delete, when it
  *  deleted any), then the first few named rows' sentences, so
  *  each named row's remedy is still said, then one retry line when some left
- *  row is not named, each on its own line. */
+ *  row is not named, each on its own line. An unsaved channel link adds its own
+ *  line, or stands with the deleted count when nothing was left behind. */
 function bulkDeleteRefusalMessage(
   code: string,
   { left, cleared, rows }: NonNullable<HistoryDeleteRefusal['bulk']>,
 ): string {
+  const linkUnsaved = code === CHANNEL_LINK_RELEASE_UNSAVED_CODE
+    ? [i18nT('pages.chatPage.deleted_sessions_channel_link_unsaved')]
+    : []
   if (!left) {
+    if (linkUnsaved.length) {
+      return [i18nT('pages.chatPage.older_sessions_deleted_count', { count: cleared }), ...linkUnsaved].join(' ')
+    }
     if (code === CRON_STORE_UNREADABLE_CODE) {
       return i18nT('pages.chatPage.could_not_delete_closed_sessions_cron_store_unreadable')
     }
@@ -92,6 +106,7 @@ function bulkDeleteRefusalMessage(
     head,
     ...named.map(r => rowDeleteRefusalMessage(r, true)),
     ...(left > named.length ? [i18nT('pages.chatPage.retry_delete_all')] : []),
+    ...linkUnsaved,
   ].join(BULK_LINE_BREAK)
 }
 
@@ -110,6 +125,8 @@ function rowDeleteRefusalMessage(r: HistoryDeleteRow, inList = false): string {
       return i18nT('pages.chatPage.could_not_delete_cron_store_busy', { title })
     case CRON_STORE_UNREADABLE_CODE:
       return i18nT('pages.chatPage.could_not_delete_cron_store_unreadable', { title })
+    case CHANNEL_LINK_RELEASE_UNSAVED_CODE:
+      return i18nT('pages.chatPage.deleted_session_channel_link_unsaved', { title })
     default:
       return i18nT('pages.chatPage.could_not_delete_this_session', { title })
   }

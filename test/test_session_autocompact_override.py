@@ -1169,6 +1169,7 @@ class TestSlotlessDeletionPreservesOverride:
         state = MagicMock(spec=DashboardState)
         state._slots = {}
         state.sessions = mgr
+        state.conversation_log = None
 
         await _remove_slot_for_history_key(state, key)
 

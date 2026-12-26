@@ -17,6 +17,7 @@ from typing import Any, Callable
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
     _capture_history_delete_claim,
+    _claim_channel_links,
     _HistoryDeleteClaim,
     _live_slot_sid,
     _release_cron_ownership,
@@ -37,7 +38,9 @@ async def _remove_slot_for_history_key(
     delete_claim: _HistoryDeleteClaim | None = None,
 ) -> None:
     """Remove only the exact slot and manager generation captured before unlink."""
-    claim = delete_claim or _capture_history_delete_claim(state, key)
+    claim = delete_claim or await _claim_channel_links(
+        state, key, _capture_history_delete_claim(state, key)
+    )
     slot = None
     # The unit the slot serves for the claim's session, read in the same step that proves the
     # slot is still the claim's: a unit that has not landed a turn has no ACP id in the claim.
@@ -155,6 +158,9 @@ async def _remove_slot_for_history_key(
                 target_session_key,
                 exc_info=True,
             )
+    await _release_channel_links(
+        state, key, claim, destroyed=target_session_key if session_destroyed else None
+    )
     if not session_destroyed:
         proven -= torn_down
     await kas_record_retirement.retire_deleted_chat(
@@ -322,6 +328,62 @@ async def _remove_slot_for_history_key(
             await service.release_session_storage(stems)
         except Exception:
             logger.warning("History delete: storage release failed for %s", key, exc_info=True)
+
+
+async def _release_channel_links(
+    state: DashboardState, key: str, claim: _HistoryDeleteClaim, *, destroyed: str | None
+) -> None:
+    """Drop the channel links a deleted chat's session-map rows still hold. Never raises.
+
+    ``destroy_if`` deletes the row of a chat that was open. A chat closed earlier has no
+    slot to destroy, and its close kept the row, link included, so a channel message could
+    bring it back. With the transcript gone the link would only refuse the conversation
+    to every other session (``SessionMap.mirror_claim_blockers``).
+
+    A closed channel chat's session outlives its tab, so a session existing under the key
+    proves nothing. The link is kept when a slot owns the key, when a turn is running on
+    it, when its generation moved after the claim, or when the row holds another binding
+    than the claim read: a successor holds it then. *destroyed* is the session this delete
+    tore down, whose generation that teardown advanced once. The checks and the clear have
+    no ``await`` between them. Only the link goes; the row's settings stay.
+
+    The map waits for competing writers off-loop, then checks ownership on the loop
+    under the same lock as the clear. The routes await the deferred save.
+    """
+    # Call-time, as in ``_remove_slot_for_history_key``.
+    from kiro_crew.dashboard.session_owners import slot_owns_session
+    from kiro_crew.messaging.link import UNBIND_REASON_SESSION_DESTROYED, canonical_key
+
+    # A legacy ``dashboard:`` row first, as ``clear_mirror_link`` does: a lock-free read
+    # between two clears then never answers the binding the channel row superseded.
+    for link in sorted(
+        claim.channel_links, key=lambda link: not link.row_key.startswith("dashboard:")
+    ):
+        own_teardown = destroyed is not None and canonical_key(destroyed) == canonical_key(
+            link.owner
+        )
+
+        def still_owned() -> bool:
+            return (
+                state.sessions.session_generation(link.owner) == link.generation + own_teardown
+                and not state.sessions.is_busy(link.owner)
+                and not any(
+                    slot_owns_session(state, held, key) for held in {link.owner, link.row_key}
+                )
+            )
+
+        try:
+            if await state.sessions.clear_mirror_row_if(
+                link.row_key,
+                link.binding,
+                still_owned=still_owned,
+                reason=UNBIND_REASON_SESSION_DESTROYED,
+            ):
+                logger.info("History delete: released the channel link of %s", link.row_key)
+        except Exception:
+            logger.warning(
+                "History delete: channel link release failed for %s", link.row_key, exc_info=True
+            )
 
 
 #: The bound on EACH of the delete funnel's two waits before it takes the lease: the

@@ -27,6 +27,7 @@ def _make_state(slots: dict) -> MagicMock:
     state.push_slots_update = MagicMock()
     state.sessions = MagicMock()
     state.sessions.destroy = AsyncMock()
+    state.sessions.aflush = AsyncMock()
     session_generation = 1
     state.sessions.session_generation = MagicMock(return_value=session_generation)
     state.sessions.session_keys = MagicMock(return_value=set())

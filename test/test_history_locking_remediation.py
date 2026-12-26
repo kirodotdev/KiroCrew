@@ -1311,6 +1311,7 @@ class TestOnLoopCallersOffload:
         log.delete_session = _spy  # type: ignore[method-assign]
 
         state = MagicMock()
+        state.sessions.aflush = AsyncMock()
         state.conversation_log = log
         state._slots = {}
         state.push_slots_update = MagicMock()

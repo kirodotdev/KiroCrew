@@ -16,6 +16,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.channel_transcript_migration import _orphan_target_stem
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.handlers._shared import guard_owner_surface_routes
 from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
@@ -30,6 +31,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
     LEDGER_EXCLUSION_UNWRITABLE_CODE,
     _AppOwnershipLost,
     _capture_history_delete_claim,
+    _claim_channel_links,
     _cron_ownership_unknown_refusal,
     _cron_store_refusal,
     _delete_history_session,
@@ -51,6 +53,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.history_reads import (
 )
 from kiro_crew.dashboard.handlers.sessions_parts.slot_teardown import _remove_slot_for_history_key
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.history import transcript_stem, transcript_stems
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
@@ -111,6 +114,18 @@ async def _delete_claimed_session(
         swept = await _owner_keys_bound_to_transcript(crons, (key,))
     except (CronStoreBusy, CronStoreUnreadable) as exc:
         return _cron_store_refusal(exc)
+
+    try:
+        delete_claim = await _claim_channel_links(state, key, delete_claim)
+    except OSError:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "Could not read the session map. The chat was kept.",
+                "code": _SESSION_MAP_UNREADABLE,
+            },
+            status=503,
+        )
 
     # A worker chat's open work-board item is released BEFORE the unlink, as a
     # recorded entry, and a release that cannot be recorded refuses the delete with
@@ -201,9 +216,55 @@ async def _delete_claimed_session(
         except Exception:
             logger.warning("cleanup failed for session %s", key, exc_info=True)
         state.release_deleted_slot_keys(_history_delete_candidate_keys(key))
+    # Also for a row that is already gone: that is the retry of a delete whose save failed.
+    saved = await _session_map_saved(state, key)
+    if ok:
+        # Also unsaved: it reports the removed slot, which the session map does not hold.
         state.push_slots_update()
         state.push_refresh("history")
+    if not saved:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": _LINK_RELEASE_UNSAVED,
+                "code": "channel_link_release_unsaved",
+                "deleted": ok,
+            },
+            status=503,
+        )
     return web.json_response({"ok": ok})
+
+
+_SESSION_MAP_UNREADABLE = "session_map_unreadable"
+
+
+#: The transcript is already gone, but a restart could restore the link.
+_LINK_RELEASE_UNSAVED = (
+    "The session map could not be saved, so a channel link of the deleted chat may come "
+    "back after a restart. The next session map save will retry the change."
+)
+
+
+async def _session_map_saved(state: DashboardState, *keys: str) -> bool:
+    """Land the session map's deferred save; False when a removal of *keys* is still owed.
+
+    A delete drops the chat's row or its channel link in memory, and the write is
+    debounced. Reported before it lands, a restart would bring the link back and refuse
+    the conversation to every other chat. A failed write stays owed (``SessionMap.aflush``),
+    so the next delete, or any other change to the map, retries it. A removal another
+    delete left owed is retried too, but only that delete's own transcript reports it.
+    """
+    if state.sessions is None or not state.sessions.pending_history_deletes():
+        return True
+    try:
+        await state.sessions.aflush()
+    except Exception:
+        logger.warning("History delete: the session map was not saved", exc_info=True)
+        stems = {stem for key in keys for stem in transcript_stems(key)}
+        owed = {transcript_stem(row) for row in state.sessions.pending_history_deletes()}
+        # A channel chat's link can be owed under its older ``dashboard:`` spelling.
+        return stems.isdisjoint(owed | {_orphan_target_stem(stem) for stem in owed})
+    return True
 
 
 async def api_sessions_clear(request: web.Request) -> web.Response:
@@ -267,8 +328,12 @@ async def _clear_history_rows(
             continue
 
         delete_claim = _claim_history_delete(delete_windows, state, key)
-        # The worker release first, as in the single delete: a row whose open item
-        # cannot be released is reported undeletable and left alone.
+        try:
+            delete_claim = await _claim_channel_links(state, key, delete_claim)
+        except OSError:
+            undeletable.append({"id": key, "code": _SESSION_MAP_UNREADABLE})
+            continue
+        # As in the single delete, keep a row whose open item cannot be released.
         # A release that raises is this row's refusal, not the batch's: the rows already
         # unlinked still reach the cleanup below.
         try:
@@ -363,7 +428,9 @@ async def _clear_history_rows(
             for cleanup_key, _claim in cleanup_claims
             for candidate in _history_delete_candidate_keys(cleanup_key)
         )
+    saved = await _session_map_saved(state, *(key for key, _claim in cleanup_claims))
     if count:
+        # Also unsaved, as in the single delete.
         state.push_slots_update()
         state.push_refresh("history")
     logger.info(
@@ -373,8 +440,34 @@ async def _clear_history_rows(
         failed,
         len(undeletable),
     )
+    if saved and any(row["code"] == _SESSION_MAP_UNREADABLE for row in undeletable):
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "Could not read the session map. Chats with unknown channel links were kept.",
+                "code": _SESSION_MAP_UNREADABLE,
+                "cleared": count,
+                "skipped": skipped,
+                "failed": failed,
+                "undeletable": undeletable,
+            },
+            status=503,
+        )
     # ``ok`` means nothing clearable was left behind: an undeletable row stays on
     # disk exactly as a failed one does, so either one makes the clear partial.
+    if not saved:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": _LINK_RELEASE_UNSAVED,
+                "code": "channel_link_release_unsaved",
+                "cleared": count,
+                "skipped": skipped,
+                "failed": failed,
+                "undeletable": undeletable,
+            },
+            status=503,
+        )
     return web.json_response(
         {
             "ok": failed == 0 and not undeletable,

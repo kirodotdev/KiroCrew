@@ -89,6 +89,7 @@ def _fake_state(
     conv_log.delete_session.side_effect = _delete
 
     state = MagicMock()
+    state.sessions.aflush = AsyncMock()
     state.conversation_log = conv_log
     state._slots = slots or {}
     state.crons = None
@@ -227,6 +228,7 @@ async def test_unparseable_metadata_is_excluded_from_count_and_bulk_delete(
     assert meta == {}
 
     state = MagicMock()
+    state.sessions.aflush = AsyncMock()
     state.conversation_log = log
     state._slots = {}
 
@@ -412,6 +414,7 @@ def _seed_mixed_history(tmp_path) -> ConversationLog:
 
 def _real_state(log: ConversationLog) -> MagicMock:
     state = MagicMock()
+    state.sessions.aflush = AsyncMock()
     state.conversation_log = log
     state._slots = {}
     state.crons = None

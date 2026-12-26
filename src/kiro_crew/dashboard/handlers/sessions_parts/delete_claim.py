@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Collection
+from typing import Any, Callable, Collection, NamedTuple
 
 from aiohttp import web
 
@@ -391,6 +391,19 @@ def _cron_ownership_unknown_refusal(crons: Any, owner_keys: Collection[str]) -> 
     )
 
 
+class _ChannelLinkClaim(NamedTuple):
+    """One channel link a deleted chat holds, as it stood before the unlink."""
+
+    #: The session-map row that stores the link.
+    row_key: str
+    #: The session the row belongs to, and its generation: one that moved other than by
+    #: this delete's own teardown means a later session took the key, and its link, over.
+    owner: str
+    generation: int
+    #: The stored binding (``SessionMap.mirror_rows``). Only this one is cleared.
+    binding: dict[str, Any]
+
+
 @dataclass(frozen=True)
 class _HistoryDeleteClaim:
     """Slot, manager, and exact cron ownership captured before transcript unlink."""
@@ -419,6 +432,8 @@ class _HistoryDeleteClaim:
     #: captured here for the same reason every other field is: after the
     #: teardown there is nothing left to ask.
     acp_session_id: str | None = None
+    #: The channel links this conversation holds (:func:`_claim_channel_links`).
+    channel_links: tuple[_ChannelLinkClaim, ...] = ()
     #: The crew-log units of a row with NO open slot, listed before the unlink
     #: (:func:`_closed_row_units`). The teardown reads them only when *slot* is None.
     closed_row_units: frozenset[str] = frozenset()
@@ -514,6 +529,80 @@ def _history_delete_candidate_keys(key: str) -> tuple[str, ...]:
             )
         )
     )
+
+
+def _read_channel_links(
+    state: DashboardState, key: str, session_key: str | None
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """``(row key, owning session key, binding)`` per link of the transcript named *key*.
+
+    Blocking (the map lock, transcript probes): call it off the event loop, before the
+    unlink. Rows are matched on the filename stem of the row's own key, never on the
+    transcript's metadata, which an agent can write.
+
+    ``dashboard:telegram_…`` is either the legacy spelling of a channel chat's row
+    (``SessionMap._mirror_key``) or the row of a dashboard chat that was given such a
+    name. A transcript of the row's own name does not tell them apart: an upgraded
+    install can hold the channel chat's old tab copy under it. The binding's nonce does.
+    A channel chat's link is made under its channel key only, so one with a nonce here is
+    a dashboard chat's own and goes with that chat's transcript (one exception: a resume
+    pick that was rolled back re-creates the legacy row it displaced with a nonce). One
+    without goes with the channel chat, or with the last transcript of the two.
+    """
+    stems = set(transcript_stems(key))
+    log = state.conversation_log
+
+    def has_transcript(name: str) -> bool:
+        return log is not None and log.has_log(name)
+
+    links = []
+    for row_key, binding in state.sessions.mirror_rows().items():
+        row_stem = transcript_stem(row_key)
+        channel_stem = _orphan_target_stem(row_stem)
+        if stems.isdisjoint({row_stem, channel_stem}):
+            continue
+        owner = row_key
+        if channel_stem in stems:
+            if binding.get("mirror_nonce") and has_transcript(row_key):
+                continue
+            # The claim's own session first: reading its id can prune the channel row.
+            if session_key and transcript_stem(session_key) == channel_stem:
+                owner = session_key
+            else:
+                owner = state.sessions.channel_key_for_stem(channel_stem) or row_key
+        elif channel_stem and not binding.get("mirror_nonce") and has_transcript(channel_stem):
+            continue
+        links.append((row_key, owner, binding))
+    return links
+
+
+async def _claim_channel_links(
+    state: DashboardState, key: str, claim: _HistoryDeleteClaim
+) -> _HistoryDeleteClaim:
+    """Claim the stored links before unlinking, including after a failed startup read.
+
+    The first async flush can recover the file. A second failed read must refuse the
+    delete, since an empty in-memory map then says nothing about the links on disk.
+    Only the loop reads session generations.
+    """
+    if state.sessions is None:
+        return claim
+    try:
+        try:
+            links = await asyncio.to_thread(_read_channel_links, state, key, claim.session_key)
+        except OSError:
+            await state.sessions.aflush()
+            links = await asyncio.to_thread(_read_channel_links, state, key, claim.session_key)
+        return replace(
+            claim,
+            channel_links=tuple(
+                _ChannelLinkClaim(row, owner, state.sessions.session_generation(owner), binding)
+                for row, owner, binding in links
+            ),
+        )
+    except Exception as exc:
+        logger.warning("History delete: channel links unreadable for %s", key, exc_info=True)
+        raise OSError("channel links unreadable") from exc
 
 
 def _capture_history_delete_claim(state: DashboardState, key: str) -> _HistoryDeleteClaim:
@@ -624,7 +713,9 @@ def _resolve_history_delete_claim(
         return replace(claim, path_match_verified=True)
     # The alias located a slot, but that slot currently resolves to another
     # transcript (for example canonical and legacy Slack files coexist).
-    return _HistoryDeleteClaim(None, None, None, None, 0, True, claim.complete)
+    return _HistoryDeleteClaim(
+        None, None, None, None, 0, True, claim.complete, channel_links=claim.channel_links
+    )
 
 
 def _linkable_stems_for_history_key(key: str) -> set[str]:

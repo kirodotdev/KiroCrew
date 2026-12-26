@@ -15,9 +15,9 @@ Each function here whose first parameter is ``self`` is a ``SessionMap`` method:
 binds it by name, so it reads and writes the map's own state on the instance, and a patch of
 the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_data``, ``_staged_slack_links``, ``_thread_to_session``.
+Instance fields written: ``_data``, ``_pending_deletes``, ``_staged_slack_links``, ``_thread_to_session``.
 
-Instance fields read: none.
+Instance fields read: ``_snapshot_seq``.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import asyncio
 import logging
 import secrets
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
@@ -692,16 +692,9 @@ def mirror_claim_blockers(
     """
     key = canonical_key(key)
     selves = {key, self._mirror_key(key)}
-    rivals = [
-        other
-        for other in self.find_mirror_sessions(link)
-        if other not in selves and canonical_key(other) != key
-    ]
-    if not rivals:
-        return []
-    if accepts_inbound or any(
-        (self._data.get(other) or {}).get("mirror_accepts_inbound") for other in rivals
-    ):
+    matches = _matching_mirror_sessions(self, link)
+    rivals = [other for other in matches if other not in selves and canonical_key(other) != key]
+    if accepts_inbound or any(matches[other] for other in rivals):
         return rivals
     return []
 
@@ -858,6 +851,62 @@ def slack_link_nonce(self: SessionMap, key: str) -> str:
     return str(entry.get("slack_link_nonce") or "")
 
 
+#: The fields that make up one stored mirror binding. ``mirror_paused`` is left out: a
+#: mute does not make it another binding.
+_BINDING_FIELDS = ("mirror", "mirror_nonce", "mirror_accepts_inbound")
+
+
+def _drop_mirror_fields(entry: dict) -> None:
+    for field in (*_BINDING_FIELDS, "mirror_paused"):
+        entry.pop(field, None)
+
+
+def _binding_fields(entry: dict) -> dict[str, Any]:
+    return {field: entry[field] for field in _BINDING_FIELDS if field in entry}
+
+
+@_guarded
+def mirror_rows(self: SessionMap) -> dict[str, dict[str, Any]]:
+    """Every row key that stores an explicit mirror, with the binding it holds.
+
+    The keys as stored, so a binding still on the legacy ``dashboard:`` spelling of a
+    channel conversation is listed under that spelling (see :meth:`_mirror_key`). The
+    binding is what :meth:`clear_mirror_row_if` compares.
+    """
+    if self.writes_refused():
+        raise OSError("the session map has not been read")
+    return {
+        key: _binding_fields(entry)
+        for key, entry in self._data.items()
+        if entry.get("mirror") is not None
+    }
+
+
+@_guarded
+def clear_mirror_row_if(
+    self: SessionMap,
+    key: str,
+    binding: dict[str, Any],
+    *,
+    reason: str = UNBIND_REASON_UNSPECIFIED,
+) -> bool:
+    """Clear the mirror stored under exactly *key* iff it is still *binding*.
+
+    *binding* is the row's value in :meth:`mirror_rows`. The compare covers the inbound
+    flag and the admission, which :func:`binding_token` does not: the same conversation
+    turned from one-way into two-way keeps its nonce, yet is a newer binding. Only this
+    row is touched, never the other spelling of its key. True iff it was cleared.
+    """
+    entry = self._data.get(key)
+    if not entry or entry.get("mirror") is None or _binding_fields(entry) != binding:
+        return False
+    inbound = self._inbound_binding(entry)
+    _drop_mirror_fields(entry)
+    self._pending_deletes.append((self._snapshot_seq + 1, key, inbound, reason))
+    self._save()
+    return True
+
+
 @_guarded
 def find_mirror_sessions(
     self: SessionMap,
@@ -872,19 +921,37 @@ def find_mirror_sessions(
     session. With ``inbound_only=True``, ordinary outbound-only dashboard
     mirrors are excluded.
     """
-    matches: list[str] = []
-    for key, entry in self._data.items():
+    return [
+        key
+        for key, inbound in _matching_mirror_sessions(self, link).items()
+        if not inbound_only or inbound
+    ]
+
+
+def _matching_mirror_sessions(
+    sessions: SessionMap, link: ChannelLink, *, include_pending: bool = True
+) -> dict[str, bool]:
+    """Match routing owners under the caller's map lock, including staged deletes."""
+    matches: dict[str, bool] = {}
+    for key, entry in sessions._data.items():
         raw = entry.get("mirror")
         if not isinstance(raw, dict):
-            continue
-        if inbound_only and not entry.get("mirror_accepts_inbound"):
             continue
         try:
             candidate = ChannelLink.from_dict(raw)
         except (TypeError, ValueError):
             continue
         if candidate == link:
-            matches.append(key)
+            matches[key] = bool(entry.get("mirror_accepts_inbound"))
+    if include_pending:
+        # The writer drains after rename without the map lock. Copy once for a
+        # stable view; failure leaves the original inbound owner in this queue.
+        for _, key, pending_link, _ in sessions._pending_deletes.copy():
+            current = sessions._data.get(key)
+            if current is not None and current.get("mirror") is not None:
+                continue  # An explicit successor binding owns this key now.
+            if pending_link == link:
+                matches[key] = True
     return matches
 
 
@@ -910,15 +977,12 @@ def clear_mirror_links_at(
     """
     cleared: list[str] = []
     lost: list[tuple[str, ChannelLink]] = []
-    for key in self.find_mirror_sessions(link):
+    for key in _matching_mirror_sessions(self, link, include_pending=False):
         entry = self._data.get(key)
         if entry is None:  # pragma: no cover - keys come from _data itself
             continue
         inbound = self._inbound_binding(entry)
-        entry.pop("mirror", None)
-        entry.pop("mirror_nonce", None)
-        entry.pop("mirror_accepts_inbound", None)
-        entry.pop("mirror_paused", None)
+        _drop_mirror_fields(entry)
         cleared.append(key)
         if inbound is not None:
             lost.append((key, inbound))
@@ -966,10 +1030,7 @@ def clear_mirror_link(
         if not entry or entry.get("mirror") is None:
             continue
         inbound = self._inbound_binding(entry)
-        entry.pop("mirror", None)
-        entry.pop("mirror_nonce", None)
-        entry.pop("mirror_accepts_inbound", None)
-        entry.pop("mirror_paused", None)
+        _drop_mirror_fields(entry)
         cleared = True
         if inbound is not None:
             lost.append((row_key, inbound))

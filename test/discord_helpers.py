@@ -590,6 +590,9 @@ class FakeSessions:
     def get_origin_link(self, key: str) -> Any:
         return self.origin_links.get(key)
 
+    def has_mirror_row(self, key: str) -> bool:
+        return key in self.mirror_links
+
     def find_mirror_sessions(self, link: Any, *, inbound_only: bool = False) -> list[str]:
         return [
             key

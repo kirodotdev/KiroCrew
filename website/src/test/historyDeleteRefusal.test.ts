@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 
 import {
   BULK_NAMED_ROWS,
+  CHANNEL_LINK_RELEASE_UNSAVED_CODE,
   CRON_OWNERSHIP_UNKNOWN_CODE,
   CRON_STORE_BUSY_CODE,
   CRON_STORE_UNREADABLE_CODE,
@@ -163,5 +164,34 @@ describe('historyDeleteRefusalMessage for Delete all', () => {
       RETRY,
     ])
     expect(sentence).toContain('cron adopt')
+  })
+})
+
+describe('historyDeleteRefusalMessage when only the channel link was not saved', () => {
+  const LINK = "A deleted session's channel link may come back after a restart. "
+    + 'If it does, send the unlink command in that channel.'
+  const unsaved = (left: number, rows: HistoryDeleteRefusal[], cleared: number) =>
+    historyDeleteRefusalMessage({ ...bulk(left, rows, cleared), code: CHANNEL_LINK_RELEASE_UNSAVED_CODE })
+
+  it('says the session was deleted, never that it could not be', () => {
+    expect(historyDeleteRefusalMessage(refusal(CHANNEL_LINK_RELEASE_UNSAVED_CODE))).toBe(
+      '"Planning notes" was deleted, but its channel link may come back after a restart. '
+      + 'If it does, send the unlink command in that channel.',
+    )
+  })
+
+  it('says how many a Delete all deleted', () => {
+    expect(unsaved(0, [], 1)).toBe(`1 was deleted. ${LINK}`)
+    expect(unsaved(0, [], 4)).toBe(`4 were deleted. ${LINK}`)
+  })
+
+  it('still says what a Delete all left behind', () => {
+    const row = refusal(CRON_STORE_BUSY_CODE)
+    expect(unsaved(2, [row], 3).split('\n')).toEqual([
+      '2 older sessions were not deleted. 3 were deleted.',
+      historyDeleteRefusalMessage(row),
+      RETRY,
+      LINK,
+    ])
   })
 })
