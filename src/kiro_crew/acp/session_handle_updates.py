@@ -405,8 +405,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
     # usage included, which returns before the KAS branch below, and its
     # thinking, which that branch drops), is that sub-agent's activity.
     self.note_kas_subtask_frame(update)
-    if self._runtime.acp_backend == ACP_BACKEND_CODEX:
-        # A retried or late codex error: kept for a bare turn failure.
+    if self._runtime.acp_backend == ACP_BACKEND_CODEX and not msg.fanout_no_owner:
+        # A retried codex error of this session: kept for a bare turn failure.
         _codex_reason = codex_reported_error(update)
         if _codex_reason is not None:
             self._codex_turn_reason = _codex_reason

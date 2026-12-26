@@ -428,10 +428,43 @@ class TestABareTurnFailureKeepsTheReason:
 
     @pytest.mark.asyncio
     async def test_the_last_reason_of_the_turn_wins_and_its_envelope_is_unwrapped(self):
-        frames = [_retry_error("first"), LATE_ERROR, BARE_FAILURE]
+        frames = [_retry_error("first"), _retry_error(_PROVIDER_BODY), BARE_FAILURE]
         _events, exc = await _run(_handle(frames))
 
         assert str(exc) == f"Codex turn failed: {_PROVIDER_MESSAGE} (HTTP 400)"
+
+    @pytest.mark.asyncio
+    async def test_another_turns_error_is_not_this_failures_reason(self):
+        # ``willRetry`` false in this frame: codex-acp sends this turn's own
+        # final error as text, so the frame names another turn.
+        _events, exc = await _run(_handle([LATE_ERROR, BARE_FAILURE]))
+
+        assert isinstance(exc, AcpError)
+        assert _PROVIDER_MESSAGE not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_a_fanned_out_frame_of_another_tenant_is_not_this_failures_reason(self):
+        fanned = _retry_error(_EXPORT_TIMEOUT)
+        fanned.fanout_no_owner = True
+        _events, exc = await _run(_handle([fanned, BARE_FAILURE]))
+
+        assert _EXPORT_TIMEOUT not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_the_reason_changes_the_text_and_not_the_verdict(self):
+        """A retried error reads transient; the bare failure it explains does not."""
+        reason = "stream disconnected before completion: connection reset by peer"
+        _events, bare = await _run(_handle([BARE_FAILURE]))
+        _events, exc = await _run(_handle([_retry_error(reason), BARE_FAILURE]))
+
+        assert isinstance(exc, AcpError) and isinstance(bare, AcpError)
+        assert str(exc) == f"Codex turn failed: {reason}"
+        assert acp_error_is_transient(exc) is acp_error_is_transient(bare) is False
+        assert (exc.rejected_model, exc.auth_required, exc.usage_limit) == (
+            bare.rejected_model,
+            bare.auth_required,
+            bare.usage_limit,
+        )
 
     @pytest.mark.asyncio
     async def test_with_no_reason_the_failure_is_unchanged(self):

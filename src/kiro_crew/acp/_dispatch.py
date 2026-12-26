@@ -697,6 +697,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _service_error_detail,
         codex_reported_error,
         is_unattributed_error_candidate,
+        name_codex_turn_reason,
         parse_background_launch,
         parse_claude_compaction_notice,
         parse_codex_compaction_update,
@@ -704,7 +705,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         prompt_is_adapter_command,
         unattributed_terminal_error,
         unrecognised_background_launch,
-        with_codex_turn_reason,
     )
     from kiro_crew.acp._dispatch_parts.permission_requests import (  # noqa: F401
         _DENY_BEHAVIORS,

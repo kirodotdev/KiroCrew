@@ -38,13 +38,14 @@ from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
     error_is_refusal_terminal,
+    name_codex_turn_reason,
     parse_session_update,
     parse_text_chunk,
     redact_text,
-    with_codex_turn_reason,
 )
 from kiro_crew.acp.client import (
     _COMPACTION_FAILED_TURN_BUDGET,
+    AcpError,
     _is_tool_interrupted_marker,
     _loggable_request_id,
     compaction_failure_detail,
@@ -886,12 +887,18 @@ async def _dispatch_events(
                     # Under KAS machine mode a refused credential is the host token's.
                     from kiro_crew.agent_sdk.kas_machine import raise_turn_error
 
-                    raise_turn_error(
-                        self._runtime,
-                        with_codex_turn_reason(msg.error, self._codex_turn_reason),
-                        self._advertised_model_ids(),
-                        backend=self._runtime.acp_backend,
-                    )
+                    try:
+                        raise_turn_error(
+                            self._runtime,
+                            msg.error,
+                            self._advertised_model_ids(),
+                            backend=self._runtime.acp_backend,
+                        )
+                    except AcpError as exc:
+                        # codex-acp's bare ``Codex turn failed.`` gets the
+                        # reason its retried error gave; text only.
+                        name_codex_turn_reason(exc, msg.error, self._codex_turn_reason)
+                        raise
                 result = msg.result or {}
                 reason = ""
                 if isinstance(result, dict):

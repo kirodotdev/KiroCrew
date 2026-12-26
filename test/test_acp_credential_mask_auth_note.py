@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kiro_crew.acp._dispatch import name_codex_turn_reason
 from kiro_crew.acp.client import AcpAuthRequired, AcpError
 from kiro_crew.acp.runtime import AcpRuntimeError
 from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -318,10 +319,21 @@ async def test_an_aws_auth_failure_at_a_turn_names_the_cookie_store_the_mask_hid
     ],
 )
 async def test_a_failed_credential_export_at_a_turn_names_the_mask_once(reason):
-    # The bare ``Codex turn failed.`` as ``with_codex_turn_reason`` rewrites it,
-    # with the turn's reason: codex runs the export under the same mask.
-    frame = {"code": -32603, "message": "Codex turn failed", "data": reason}
-    error = await _turn_error(_turn_provider(frame, hidden=_COOKIE_MASK))
+    # The bare ``Codex turn failed.``, reworded with the turn's retried reason
+    # as the session handle does: codex runs the export under the same mask.
+    frame = {"code": -32603, "message": "Codex turn failed."}
+    provider = _turn_provider(frame, hidden=_COOKIE_MASK)
+
+    async def prompt(_message: str):
+        try:
+            _raise_acp_error(frame, backend=ACP_BACKEND_CODEX)
+        except AcpError as exc:
+            name_codex_turn_reason(exc, frame, reason)
+            raise
+        yield  # pragma: no cover - makes this an async generator
+
+    provider._handle.prompt = prompt
+    error = await _turn_error(provider)
     text = str(error)
     assert text.startswith(f"Codex turn failed: {reason}")
     assert text.count(_note(hidden=_COOKIE_MASK)) == 1

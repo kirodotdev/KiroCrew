@@ -174,7 +174,7 @@ def _is_transient_resume_lock_error(exc: BaseException) -> bool:
 # provider's ``aws.credential_export`` in ~/.codex/config.toml) fails: it runs
 # under the same mask. A turn that fails on it is answered with the bare
 # ``Codex turn failed.``, so the turn path reads it from the turn's
-# ``_meta.codex.error`` (``with_codex_turn_reason``).
+# ``_meta.codex.error`` (``name_codex_turn_reason``).
 _MASKED_CREDENTIAL_AUTH_RE = re.compile(
     r"failed to load aws credentials|aws credential export command (?:timed out|exited)",
     re.IGNORECASE,

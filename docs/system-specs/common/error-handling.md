@@ -663,12 +663,13 @@ the adapter's tool-call, plan and permission frames to AIR shapes. Members of
 - codex-acp answers a failed turn whose error has no message with the bare
   `-32603 Codex turn failed.` (`getTurnFailure`, 2.15.0). The reason, if codex
   said one, came earlier only as a `session_info_update` with
-  `_meta.codex.error` (an error that will be retried). The handle keeps the
-  last such message of the turn (`codex_reported_error`) and puts it in the bare
-  answer's `data` (`with_codex_turn_reason`, redacted, 2000 chars at most) and
-  drops the message's final period, so the user reads
-  `Codex turn failed: <reason>` and the credential-mask note can
-  match it.
+  `_meta.codex.error` and `willRetry: true`. The handle keeps the last such
+  message of the turn from a frame routed to it (`codex_reported_error`; the
+  same frame with `willRetry: false` is another turn's error and is ignored).
+  After the bare answer is classified as sent, its text is reworded
+  (`name_codex_turn_reason`, redacted, 2000 chars at most), so the user reads
+  `Codex turn failed: <reason>`, the retry verdict and tags stay those of the
+  bare answer, and the credential-mask note can match it.
 
 claude-agent-acp (`ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR`) does it the other way
 round for the same client: it forwards Claude Code's synthetic API-error assistant
