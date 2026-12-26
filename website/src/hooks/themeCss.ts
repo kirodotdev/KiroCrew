@@ -873,7 +873,13 @@ export function scopeOverridesCss(css: string): {
    * `dropped`. */
   droppedRules: string[]
 } {
-  const src = css.replace(/\/\*[\s\S]*?\*\//g, '') // strip comments
+  // Line endings first, as the install check reads the file
+  // (`theme_validate.py`): a CRLF or lone CR is one newline, so a backslash
+  // before it is one escaped newline in every scan below (`_badToken`,
+  // `_skipQuoted`, the unquoted `url()` escape), not a backslash-CR then a bare LF.
+  const src = css
+    .replace(/\r\n?/g, '\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '') // strip comments
   if (_badToken(src)) {
     // Fail closed: the install check refuses such a sheet; one that reached the
     // store another way applies nothing rather than something misread.

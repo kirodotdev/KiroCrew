@@ -153,3 +153,34 @@ describe('scopeOverridesCss CSS Nesting and image-set()', () => {
     expect(r.kept).toBeGreaterThan(0)
   })
 })
+
+// The install check reads a CRLF or lone CR as one newline; the runtime scans
+// read the raw text, so a backslash before CRLF skipped the CR and refused the
+// bare LF after it, dropping the whole sheet. Every ending must scope alike.
+describe('scopeOverridesCss line endings', () => {
+  const endings: [string, string][] = [
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+    ['CR', '\r'],
+  ]
+  const scopeAll = (sheet: (nl: string) => string) =>
+    endings.map(([, nl]) => scopeOverridesCss(sheet(nl)))
+
+  it.each([
+    ['a quoted value continued with a backslash', (nl: string) => `.topbar{color:red}${nl}.topbar::after{content:"a\\${nl}b"}${nl}`],
+    ['an unquoted url() hex escape ended by the newline', (nl: string) => `.topbar{background:url(lo\\67${nl}o.svg)}${nl}`],
+  ])('keeps %s the same under LF, CRLF and CR', (_name, sheet) => {
+    const [lf, crlf, cr] = scopeAll(sheet)
+    expect(lf.dropped).toBe(0)
+    expect(lf.kept).toBeGreaterThan(0)
+    expect(crlf).toEqual(lf)
+    expect(cr).toEqual(lf)
+  })
+
+  it('refuses a string broken by a bare newline the same under LF, CRLF and CR', () => {
+    const [lf, crlf, cr] = scopeAll((nl) => `.topbar{content:"a${nl}b";background:image-set("https://e.example/x.png" 1x)}`)
+    expect(lf.css).toBe('')
+    expect(crlf).toEqual(lf)
+    expect(cr).toEqual(lf)
+  })
+})
