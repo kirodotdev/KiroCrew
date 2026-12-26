@@ -1,0 +1,292 @@
+{
+  "provenance": {
+    "opencode": "2.6.5",
+    "binary_sha256": "fda2c78ce3eeb27fc1fbd8e1f704e49d2867ffee02d72647d6cc9685b4a6aa5a",
+    "asset": "opencode-darwin-arm64.zip",
+    "note": "stdout of the command run in an isolated home with OPENCODE_CONFIG_CONTENT set to seed; the home path is replaced by <root>",
+    "seed": {
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "ask"
+        },
+        {
+          "action": "probe_secret",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "execute",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "automation_create",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "automation_delete",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "automation_list",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "automation_pause",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "automation_resume",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "automation_update",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "classify",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "generate_image",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "generate_video",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_list_mcp_events",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_list_mcp_resources",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_models",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_read_mcp_resource",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_session_create",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_session_interrupt",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_session_move",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_session_prompt",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_session_rename",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_worktree_create",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "opencode_worktree_list",
+          "resource": "*",
+          "effect": "deny"
+        }
+      ],
+      "mcp": {
+        "probe": {
+          "type": "local",
+          "command": [
+            "/usr/bin/python3",
+            "-m",
+            "launcher_module",
+            "0123456789abcdef"
+          ],
+          "codemode": false
+        }
+      }
+    },
+    "command": "opencode debug config --standalone"
+  },
+  "stdout": [
+    {
+      "type": "directory",
+      "path": "<root>/home/.config/opencode"
+    },
+    {
+      "type": "document",
+      "info": {
+        "permissions": [
+          {
+            "action": "*",
+            "resource": "*",
+            "effect": "ask"
+          },
+          {
+            "action": "probe_secret",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "subagent",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "execute",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "automation_create",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "automation_delete",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "automation_list",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "automation_pause",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "automation_resume",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "automation_update",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "classify",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "generate_image",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "generate_video",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_list_mcp_events",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_list_mcp_resources",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_models",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_read_mcp_resource",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_session_create",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_session_interrupt",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_session_move",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_session_prompt",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_session_rename",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_worktree_create",
+            "resource": "*",
+            "effect": "deny"
+          },
+          {
+            "action": "opencode_worktree_list",
+            "resource": "*",
+            "effect": "deny"
+          }
+        ],
+        "mcp": {
+          "servers": {
+            "probe": {
+              "type": "local",
+              "command": [
+                "/usr/bin/python3",
+                "-m",
+                "launcher_module",
+                "0123456789abcdef"
+              ],
+              "codemode": false
+            }
+          }
+        }
+      }
+    }
+  ]
+}

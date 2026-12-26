@@ -518,7 +518,14 @@ class OpenCodeMirror(AgentConfigMirror):
                 "tool_gate.ENFORCED_ROUTINGS -- seeded on OPENCODE_CONFIG_CONTENT "
                 "and READ BACK from the harness's own config resolution before the "
                 "first prompt, so a session that cannot establish the asking "
-                "posture is refused rather than run",
+                "posture is refused rather than run. On opencode 2.x an array "
+                "server is Code Mode only (one `execute` tool, nested names lost), "
+                "so the same projected array is mounted in the inline config "
+                "instead, each entry with codemode false and an empty wire array; "
+                "a stdio entry names only Crew's launcher and a one-use stamp id, "
+                "since that document reaches the harness's shell tool, and every http "
+                "or sse server is withheld until its direct mount is measured on 2.x "
+                "(acp.harness.opencode_v2)",
             ),
             Concern.TOOL_ALLOWLIST: Ruling(
                 _D.TRANSLATED,
