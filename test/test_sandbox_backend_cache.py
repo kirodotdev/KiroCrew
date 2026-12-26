@@ -365,6 +365,9 @@ def test_fail_closed_permanent_message_includes_optout_and_detail(monkeypatch):
     # Seatbelt-confined — green on CI, red on a sandboxed dev machine.
     monkeypatch.setattr(sb, "_macos_sandbox_state", lambda: False)
     monkeypatch.setattr(sb, "kiro_internal_sandbox_enabled", lambda: False)
+    # Pin a read config too: with none on disk, Windows takes the missing-config
+    # refusal, whose remedy is a restart rather than the opt-out.
+    monkeypatch.setattr(sb, "_config_not_read", lambda: "")
     sb._last_unshare_failure = (False, _EPERM_REASON, "")
     with pytest.raises(RuntimeError) as excinfo:
         sb.wrap_argv(["kiro-cli", "acp"], mode="standard")

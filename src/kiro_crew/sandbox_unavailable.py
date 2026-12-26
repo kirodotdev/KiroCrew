@@ -464,10 +464,21 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
         # which is why a refusal here means it was set false or could not be read.
         if not include_optout:
             return "Windows has no OS sandbox backend Kiro Crew can use. "
+        # Name the file whose value a load reads: the config.local.json overlay
+        # wins over config.json, so editing config.json alone would change nothing.
+        try:
+            from kiro_crew.config.loader import (  # circular import: sandbox is a low-level dep
+                unsandboxed_exec_declared_in,
+            )
+
+            declared_in = unsandboxed_exec_declared_in()
+        except Exception:
+            declared_in = ""
+        key_file = data_home_display(declared_in) if declared_in else config_file
         return (
             "Windows has no OS sandbox backend Kiro Crew can use, so "
             "agent.sandbox_allow_unsandboxed_exec is true by default here. Remove a "
-            f"false value for it from {config_file}, or set "
+            f"false value for it from {key_file}, or set "
             "agent.sandbox_allow_unsandboxed_exec=true there, then retry. "
         )
     if sys.platform.startswith("linux") and _apparmor_userns_restricted():

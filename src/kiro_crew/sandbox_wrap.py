@@ -1162,6 +1162,7 @@ def wrap_argv(
             from kiro_crew.config.paths import data_home_display
 
             config_file = data_home_display("config.json")
+            windows_no_backend = False
             if transient and probe_remedy != REMEDY_USERNS_CAP_ZERO:
                 # The ambiguous cap token follows the retry advice rather than
                 # leading it: an ENOSPC whose cap did not read as 0 may be momentary
@@ -1285,6 +1286,7 @@ def wrap_argv(
                 # Ubuntu, or the generic "install a backend" step) -- the floor
                 # forbids unsandboxed exec, not a working sandbox.
                 guidance = _no_backend_guidance(include_optout=not floor_mandates_sandbox)
+                windows_no_backend = sys.platform == "win32"
             # When a mandating floor is what refused, the guidance above may point
             # at a lever the floor makes powerless: agent.sandbox_allow_unsandboxed_exec
             # cannot relax the floor whatever its value, so the config-key options
@@ -1376,6 +1378,10 @@ def wrap_argv(
                         "gateway (`kirocrew restart`), which writes a default "
                         "config.json when none exists. "
                     )
+                    if windows_no_backend:
+                        # Windows guidance says to remove a value from a file that
+                        # does not exist here; the restart above is the remedy.
+                        guidance = ""
                 else:
                     sel_reason = (
                         "No sandbox backend available and allow_unsandboxed_exec is not set"
