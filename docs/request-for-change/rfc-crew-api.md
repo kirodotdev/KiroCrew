@@ -873,6 +873,17 @@ request's arrival and while the gateway has not stopped. After 24 hours the same
 gateway that stops before it keeps the answer can leave an empty chat, and a retry after the restart makes
 another (proposed amendment, 2026-12-23).
 
+On `POST /v1/crew/bots/{bot_id}/wake`, one key wakes the Bot at most once within its 24 hours, a gateway
+restart included: the key is on disk before the turn starts or the ref waits. When the gateway stopped
+before it kept the 202, or could not keep it and then restarted, a retry with the same key is 404
+`idempotency_result_gone` and starts no turn: whether the wake ran is not known. The app checks the state
+of its work, then sends the ref with a new key. A key that cannot be written is 500 `internal_error`:
+nothing started, and the same key can be sent again. When the gateway cannot remove the key of a wake it
+refused or could not record, a retry with that key can be 404 `idempotency_result_gone` too, though no
+turn ran. After a power cut, a key wakes the Bot at most once only where the disk can confirm that the
+key's folder was written (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as
+recorded in https://github.com/kirodotdev/KiroCrew/pull/59433#issuecomment-8084446976).
+
 On the two `POST`s under `/v1/crew/inbound-webhooks` the answer holds a token, so the gateway keeps that
 the key's request ran and never the answer. A retry with the same key within 24 hours changes nothing and is
 404 `idempotency_result_gone`: the caller finds the webhook in the list and rotates it, with a new key. A
