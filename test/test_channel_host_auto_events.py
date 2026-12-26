@@ -312,7 +312,7 @@ async def test_spec_shim_starts_from_now_and_saves_the_page_cursor(tmp_path: Pat
         "gh", "sub", lambda: None, "github.changed", {"target": "a/b"}, store, take
     )
     client = _PollClient([{"events": [_event(1)], "cursor": "c-7", "nextPollMs": 45000}])
-    out = await s._poll(client, s.event_name, s.cursor, 0)
+    out = await s._poll(client, s.event_name, s.cursor)
     assert client.asked[0] == {
         "name": "github.changed",
         "arguments": {"target": "a/b"},
@@ -367,7 +367,7 @@ async def test_a_held_page_resumes_at_the_held_event_without_polling_again(
     page = {"events": [_event(n) for n in range(1, 6)], "cursor": "c-9"}
     assert await s._take(page) is False
     client = _PollClient([])
-    held = await s._poll(client, s.event_name, s.cursor, 0)
+    held = await s._poll(client, s.event_name, s.cursor)
     assert client.asked == [] and [e["eventId"] for e in held["events"]] == ["e3", "e4", "e5"]
     hold.clear()
     assert await s._take(held) is True
@@ -1160,7 +1160,7 @@ async def test_a_failed_checkpoint_write_keeps_the_old_cursor(tmp_path: Path) ->
     assert spec.cursor == "" and took == ["e1"]
     # The page is held with nothing left to deliver, so the next try saves the cursor
     # again instead of polling the old one (which would replay a long page).
-    held = await spec._poll(None, "github.changed", spec.cursor, 0)
+    held = await spec._poll(None, "github.changed", spec.cursor)
     assert held["events"] == [] and held["cursor"] == "c-1"
     fails[0] = False
     assert await spec._take(held) is True
@@ -1367,10 +1367,10 @@ async def test_has_more_with_a_cursor_that_does_not_move_waits(tmp_path: Path) -
         async def request(self, method: str, params: dict[str, Any], timeout: float) -> Any:
             return {"events": [], "cursor": self.cursor, "hasMore": True}
 
-    await spec._poll(_Client("c-2"), "github.changed", "c-1", 0)
+    await spec._poll(_Client("c-2"), "github.changed", "c-1")
     assert spec._wait == 0.0
     spec._wait = 0.0
-    await spec._poll(_Client("c-1"), "github.changed", "c-1", 0)
+    await spec._poll(_Client("c-1"), "github.changed", "c-1")
     assert spec._wait == shim.SPEC_POLL_MIN_SECS
 
 
@@ -1468,7 +1468,7 @@ async def test_an_invalid_next_cursor_is_not_progress(tmp_path: Path) -> None:
         async def request(self, method: str, params: dict[str, Any], timeout: float) -> Any:
             return {"events": [], "cursor": "bad\ncursor", "hasMore": True}
 
-    await spec._poll(_Client(), "github.changed", "c-1", 0)
+    await spec._poll(_Client(), "github.changed", "c-1")
     assert spec._wait == shim.SPEC_POLL_MIN_SECS
 
 
