@@ -491,6 +491,29 @@ def test_the_clean_keeps_a_pod_an_earlier_detach_could_not_stop(tmp_path) -> Non
     assert (units / "kchp-pod@.service").is_file()
 
 
+def test_the_clean_refuses_a_file_where_the_pods_folder_was(tmp_path) -> None:
+    """Something other than a folder at the pods folder's path is not this product's: the
+    clean deletes neither it nor the pod units."""
+    from kiro_crew.cloud import host_pod_scripts as hps
+
+    home = tmp_path / "home"
+    units = home / ".config" / "systemd" / "user"
+    units.mkdir(parents=True)
+    (units / "kchp-pod@.service").write_text("x", encoding="utf-8")
+    (home / "kirocrew-host-pods").write_text("the owner's own", encoding="utf-8")
+    done = subprocess.run(
+        ["sh", "-c", hps.CLEAN_SCRIPT],
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert '"code": "clean_refused"' in done.stdout and done.returncode == 1
+    assert (home / "kirocrew-host-pods").read_text(encoding="utf-8") == "the owner's own"
+    assert (units / "kchp-pod@.service").is_file()
+
+
 def test_the_clean_keeps_the_owners_own_override_beside_the_pods_drop_in(tmp_path) -> None:
     from kiro_crew.cloud import host_pod_scripts as hps
 

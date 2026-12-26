@@ -184,11 +184,11 @@ def test_a_clean_asked_after_its_turn_is_refused(world, lane, monkeypatch) -> No
     late: list[Any] = []
     real = hosts._mark_removed
 
-    async def ending(state: Any, ended: Any) -> Any:
+    async def ending(state: Any, ended: Any, *kept: Any) -> Any:
         with pytest.raises(hosts.AppHostRefused) as refused:
             await ha.detach(state, job, clean=True)
         late.append((refused.value.code, refused.value.detail))
-        return await real(state, ended)
+        return await real(state, ended, *kept)
 
     monkeypatch.setattr(hosts, "_mark_removed", ending)
     updated, info = _run(ha.detach(world.state, job))
@@ -271,6 +271,8 @@ def test_no_pod_is_added_while_a_sign_in_runs_again(world) -> None:
 )
 def test_a_pod_change_keeps_what_another_thread_saves_beside_it(world, monkeypatch, change) -> None:
     job = _with_pod(world)
+    # A host whose last preflight passed, so a reservation is admitted.
+    _run(ha.update_facts(world.state, job.id, {"preflight": {"ok": True, "missing": []}}))
     store = world.state.cloud_launch_store
     read = store._read
     workers: list[threading.Thread] = []

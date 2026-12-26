@@ -10,8 +10,10 @@ answers ``(HTTP status, body)``: the body a route sends, and the result a chat's
 Arguments, as the routes read them from a request:
 
 * ``host.attach``: ``{app, destination, port?, label?, acknowledged, notice_id?, page_app?,
-  install?, asking_install?}``, the two last being the installs of *app* and of the asking
-  app that a chat's question was asked for;
+  install?, asking_install?, remote_user?, hostname?}``, ``install`` and ``asking_install``
+  being the installs of *app* and of the asking app that a chat's question was asked for,
+  and ``remote_user`` and ``hostname`` the account that was shown: one ``ssh -G`` resolves
+  otherwise now is refused ``not_acknowledged`` with the new one;
 * ``host.check``: ``{job_id, app, acknowledged?, notice_id?, page_app?}``;
 * ``host.detach``: ``{job_id, app, clean?, page_app?}``;
 * ``host.forget``: ``{job_id}``;
@@ -42,7 +44,7 @@ import logging
 import time
 from typing import Any
 
-from kiro_crew.apps.hosts_attach import UNKNOWN_APP
+from kiro_crew.apps.hosts_attach import TARGET_NOT_GRANTED, UNKNOWN_APP
 from kiro_crew.owner_actions.model import Actor
 
 logger = logging.getLogger(__name__)
@@ -63,7 +65,6 @@ OWNER_MUST_READ_TEXT = (
     "and answer it themselves."
 )
 NOT_THIS_APP = "not_this_app"
-TARGET_NOT_GRANTED = "target_not_granted"
 
 Answer = tuple[int, dict[str, Any]]
 
@@ -105,8 +106,10 @@ def app_refusal(app: str) -> tuple[str, str]:
     """``(code, sentence)`` when *app* may not be given a host, else ``("", "")``. Blocking."""
     from kiro_crew.apps.hosts_sdk import grant_refusal
     from kiro_crew.apps.manager import get_app_manifest
+    from kiro_crew.apps.manifest_names import is_app_dir_name
 
-    if not app or get_app_manifest(app) is None:
+    # A name that is not one segment (``team/tool``) names no app; the manifest read raises.
+    if not app or not is_app_dir_name(app) or get_app_manifest(app) is None:
         return UNKNOWN_APP, "no app of that name is installed"
     refusal = grant_refusal(app)
     if refusal:
@@ -210,7 +213,7 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
         try:
             # Every later call names this account (``st.pin``): one it cannot name is refused
             # here, before a record is made.
-            st.pin(seen.hostname, seen.user)
+            st.pin(seen.hostname, seen.user, seen.host_key_name)
         except st.DestinationRefused as exc:
             return _refuse(actor, op, resources, exc.code, exc.detail, 400)
         facts = {
@@ -219,20 +222,39 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
             "hostname": seen.hostname,
             "host_key_checked": seen.host_key_checked,
             "via_proxy": seen.via_proxy,
+            "host_key_name": seen.host_key_name,
             "page_app": page_app,
             # The app whose tool asked, as core resolved it (a page's own claim is page_app).
             "asked_by": actor.app,
             "asked_install": asking,
             "install": installed,
+            # Until the first preflight ends: a stop inside it may leave the job's files.
+            ha.PROBE_PENDING: True,
         }
         key_mode = await asyncio.to_thread(pods_use_key)
         told = notice_view(seen.user, key=key_mode)
-        if args.get("acknowledged") is not True:
-            _audit(actor, op, "denied", resources + f" user={seen.user}", NOT_ACKNOWLEDGED)
+        # A page that sends back the account it showed confirms that account alone: one the
+        # owner's ssh configuration resolves to now instead is shown to them first.
+        changed = any(
+            key in args and args.get(key) != now
+            for key, now in (("remote_user", seen.user), ("hostname", seen.hostname))
+        )
+        if args.get("acknowledged") is not True or changed:
+            _audit(
+                actor,
+                op,
+                "denied",
+                resources + f" user={seen.user}" + (" changed=yes" if changed else ""),
+                NOT_ACKNOWLEDGED,
+            )
             return 400, {
                 "ok": False,
                 "code": NOT_ACKNOWLEDGED,
-                "error": "show the owner what attaching means, then send acknowledged: true",
+                "error": (
+                    "the ssh account is not the one shown; show the owner this one"
+                    if changed
+                    else "show the owner what attaching means, then send acknowledged: true"
+                ),
                 "remote_user": seen.user,
                 "hostname": seen.hostname,
                 "host_key_checked": seen.host_key_checked,
@@ -244,7 +266,7 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
                 state, app=app, destination=dest, port=number, label=label, facts=facts
             )
         except ha.AttachRefused as exc:
-            status = 400 if exc.code == UNKNOWN_APP else 409
+            status = {UNKNOWN_APP: 400, TARGET_NOT_GRANTED: 403}.get(exc.code, 409)
             return _refuse(actor, op, resources, exc.code, exc.detail, status)
     asked_key = key_mode and args.get("notice_id") == told["notice_id"]
     key_ack = asked_key and actor.answered_for_this
@@ -312,10 +334,16 @@ async def attached_for_others(state: Any, args: dict[str, Any], actor: Actor) ->
 
 async def launch_jobs(state: Any) -> list[Any]:
     """Every launch record, attached hosts included."""
+    return (await launch_snapshot(state))[0]
+
+
+async def launch_snapshot(state: Any) -> tuple[list[Any], list[str]]:
+    """Every readable launch record, and the ids of the ones that cannot be read."""
     from kiro_crew.dashboard import handlers_cloud as hc
 
     store = await hc._astore(state)
-    return list(await asyncio.to_thread(store.list))
+    jobs, unreadable = await asyncio.to_thread(store.snapshot)
+    return list(jobs), list(unreadable)
 
 
 async def own_attached_host(
@@ -323,12 +351,18 @@ async def own_attached_host(
 ) -> tuple[Any, Answer | None]:
     """``(job, None)`` for a standing host attached for ``args["app"]``, else ``(None, refusal)``."""
     from kiro_crew.apps import hosts_attach as ha
+    from kiro_crew.apps.hosts_sdk import LAUNCH_RECORD_UNREADABLE
 
     job_id = str(args.get("job_id") or "")
     app = _text(args, "app")
     page_app = _text(args, "page_app") or "-"
     resources = f"job={job_id[:32]} for={app or '-'} page={page_app}"
-    job = ha.find(await launch_jobs(state), job_id)
+    jobs, unreadable = await launch_snapshot(state)
+    job = ha.find(jobs, job_id)
+    if job is None and job_id in unreadable:
+        # The record is there and cannot be read: not a host that is gone.
+        sentence = "this host's record cannot be read; fix or remove that file, then try again"
+        return None, _refuse(actor, op, resources, LAUNCH_RECORD_UNREADABLE, sentence, 409)
     if job is None or job.removed_at or job.launched_by == app + ha.UNINSTALLED:
         return None, _refuse(actor, op, resources, "unknown_host", "no such host", 404)
     if job.launched_by != app:
@@ -398,12 +432,16 @@ async def check(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     must_read = asked_key and not key_ack
     removal_error = await hpk.pending_first(state, job)
     facts = {"key_acknowledged": True} if key_ack else {}
+    resources = f"job={job.id} for={job.launched_by} page={_text(args, 'page_app') or '-'}"
     preflight, job = await ha.check_and_record(state, job, facts)
+    if job is None or job.removed_at or job.removal_requested_at:
+        sentence = "the machine was detached, or asked to be, while it was checked"
+        return _refuse(actor, CHECK_OPERATION, resources, "unknown_host", sentence, 409)
     _audit(
         actor,
         CHECK_OPERATION,
         "allowed",
-        f"job={job.id} for={job.launched_by} preflight={preflight['ok']}"
+        f"{resources} preflight={preflight['ok']}"
         + (" key_acknowledged=yes" if key_ack else "")
         + (f" key_acknowledged=no {OWNER_MUST_READ}" if must_read else ""),
     )
@@ -625,6 +663,7 @@ __all__ = [
     "detach",
     "forget",
     "launch_jobs",
+    "launch_snapshot",
     "own_attached_host",
     "resolve_destination",
     "sign_in_code",

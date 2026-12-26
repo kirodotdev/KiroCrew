@@ -274,6 +274,12 @@ def _attach_args(args: dict[str, Any], facts: dict[str, Any], app: str) -> dict[
         "acknowledged": True,
         # The sentence the card showed, by id: the attach checks it is the one that applies.
         "notice_id": attach_notice_id(key=facts.get("key") is True),
+        # And the account it showed: one the ssh configuration resolves to now instead is not.
+        **{
+            k: facts[f]
+            for k, f in (("remote_user", "user"), ("hostname", "hostname"))
+            if f in facts
+        },
     }
 
 

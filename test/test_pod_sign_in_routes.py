@@ -543,3 +543,24 @@ async def test_choosing_host_login_with_the_consent_pinned_on_writes_only_the_mo
     assert _mode(home.path) == "host_login"
     doc = json.loads((home.path / "config.json").read_text(encoding="utf-8"))
     assert "host_login_allowed" not in doc["pods"]
+
+
+@pytest.mark.asyncio
+async def test_the_save_and_the_removal_hold_the_lock_a_terminal_save_takes(home, monkeypatch):
+    from test_key_save_txn import held_elsewhere
+
+    seen = []
+    for name in ("_saved_pods", "_write_pods"):
+
+        def spy(*args, _real=getattr(handler, name), _name=name, **kwargs):
+            seen.append((_name, held_elsewhere(home.path)))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(handler, name, spy)
+    resp = await handler.api_pod_sign_in_save(_Request({"mode": "api_key", "key": _KEY}))
+    assert resp.status == 200, resp.text
+    resp = await handler.api_pod_sign_in_remove(_Request())
+    assert resp.status == 200, resp.text
+    # Each decision's read and its write; an earlier read that decides nothing may come first.
+    assert seen[-4:] == [("_saved_pods", True), ("_write_pods", True)] * 2
+    assert not held_elsewhere(home.path)

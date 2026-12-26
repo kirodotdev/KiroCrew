@@ -17,6 +17,7 @@ Run Command verbs, and the forward is replaced where a test does not run it on l
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import gzip
@@ -506,7 +507,12 @@ def test_the_script_runs_the_fixed_job_with_quoted_arguments() -> None:
     for name, data in packed.items():
         source = gzip.decompress(base64.b64decode(data))
         assert source == Path(job_mod.__file__).with_name(name).read_bytes()
-        assert "import kiro_crew" not in source.decode() and "from kiro_crew" not in source.decode()
+        # No import of the product in the job itself; a probe string it hands to the pod
+        # driver's own Python may name it.
+        nodes = list(ast.walk(ast.parse(source)))
+        imported = [a.name for n in nodes if isinstance(n, ast.Import) for a in n.names]
+        imported += [n.module or "" for n in nodes if isinstance(n, ast.ImportFrom)]
+        assert not [m for m in imported if m.split(".")[0] == "kiro_crew"], name
 
 
 # ── up: the bundle, and no secret in a parameter ──

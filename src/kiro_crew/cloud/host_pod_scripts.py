@@ -114,13 +114,16 @@ _CLEAN_FAILED = '{ echo \'KCHP-RESULT {"ok": false, "code": "clean_failed"}\'; e
 #: The fixed script that cleans an attached host on the owner's detach: it deletes the
 #: pod unit files of :data:`UNIT_FILES` (a drop-in folder only once it is empty, so the
 #: owner's own overrides stay), then the host pods folder, and nothing else. It refuses
-#: when the folder's path is a symlink, and when a pod's record is still in ``pods/`` (a
-#: pod an earlier detach could not stop, which the gateway does not list), and answers
-#: ``clean_failed`` when a removal fails, so a unit file it could not remove keeps the folder.
+#: when the folder's path is a symlink or anything else but a folder, and when a pod's
+#: record is still in ``pods/`` (a pod an earlier detach could not stop, which the gateway
+#: does not list), and answers ``clean_failed`` when a removal fails, so a unit file it
+#: could not remove keeps the folder.
 CLEAN_SCRIPT = (
     "set -u\n"
     'D="$HOME/kirocrew-host-pods"\n'
-    'if [ -L "$D" ]; then echo \'KCHP-RESULT {"ok": false, "code": "clean_refused"}\'; exit 1; fi\n'
+    'if [ -L "$D" ] || { [ -e "$D" ] && [ ! -d "$D" ]; }; then\n'
+    '  echo \'KCHP-RESULT {"ok": false, "code": "clean_refused"}\'; exit 1\n'
+    "fi\n"
     'if [ -n "$(ls -A -- "$D/pods" 2>/dev/null)" ]; then\n'
     '  echo \'KCHP-RESULT {"ok": false, "code": "pods_left"}\'; exit 1\n'
     "fi\n"
@@ -135,7 +138,11 @@ CLEAN_SCRIPT = (
     "  done\n"
     "  command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1\n"
     "fi\n"
-    f'rm -rf -- "$D" || {_CLEAN_FAILED}\n'
+    # Moved aside in one step first: a check that claims the folder while this deletes it
+    # makes a new one (``attach_engine.owner_check``), which stays.
+    'G="$D.gone-$$"\n'
+    f'[ ! -e "$D" ] || mv -- "$D" "$G" || {_CLEAN_FAILED}\n'
+    f'rm -rf -- "$G" || {_CLEAN_FAILED}\n'
     "echo 'KCHP-RESULT {\"ok\": true}'\n"
 )
 
@@ -190,6 +197,27 @@ def _job(files: tuple[str, ...] = JOB_FILES) -> tuple[str, list[tuple[str, str]]
         for name in files
     ]
     return job_digest(files), packed
+
+
+#: With no Python on the fixed ``PATH``: the login ``PATH`` (``host_pod_job_env``), read
+#: from the user's login shell (``$SHELL``, else its passwd entry, else ``/bin/sh``) with no
+#: terminal within 10 seconds, is added after it and the search runs again.
+_LOGIN_PYTHON = (
+    'if [ -z "$KCHO_PY" ]; then\n'
+    '  kchp_sh="${SHELL:-}"\n'
+    '  [ -n "$kchp_sh" ] || kchp_sh="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)"\n'
+    '  case "$kchp_sh" in /*) [ -x "$kchp_sh" ] || kchp_sh=/bin/sh;; *) kchp_sh=/bin/sh;; esac\n'
+    '  kchp_out="$( ( "$kchp_sh" -l -c \'printf "KCHP-PATH:%s\\n" "$PATH"\' </dev/null'
+    " 2>/dev/null & kchp_p=$!; ( sleep 10; kill -9 $kchp_p ) >/dev/null 2>&1 &"
+    ' kchp_k=$!; wait $kchp_p; kill $kchp_k ) 2>/dev/null )"\n'
+    "  kchp_lp=\n"
+    "  while IFS= read -r kchp_ln; do\n"
+    '    case "$kchp_ln" in KCHP-PATH:*) kchp_lp="${kchp_ln#KCHP-PATH:}";; esac\n'
+    "  done <<KCHP_LOGIN\n"
+    "$kchp_out\n"
+    "KCHP_LOGIN\n"
+    '  PATH="$PATH:$kchp_lp"\n'
+)
 
 
 def script(
@@ -262,6 +290,9 @@ def script(
         + 'D="$HOME/kirocrew-host-pods"\n'
         + gone
         + host_python.find_python(host_python.default_launchers(), minimum=JOB_PYTHON)
+        + _LOGIN_PYTHON
+        + host_python.find_python(host_python.default_launchers(), minimum=JOB_PYTHON)
+        + "fi\n"
         + 'if [ -z "$KCHO_PY" ]; then\n'
         f"  echo {shlex.quote(no_python)}\n"
         f"  exit {host_python.NO_PYTHON_EXIT}\n"

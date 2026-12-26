@@ -213,12 +213,12 @@ def open_forward(transport: PodTransport, remote_port: int) -> tuple[PodForward,
     is alive. The caller closes it with :func:`close_forward`.
     """
     local_port = free_loopback_port()
+    # A lane whose forward connects anew (ssh through a slow proxy) may ask for longer.
+    ready = float(getattr(transport, "forward_ready_secs", FORWARD_READY_SECS))
     try:
         forward = bounded(
-            lambda: transport.forward(
-                remote_port, local_port=local_port, ready_secs=FORWARD_READY_SECS
-            ),
-            FORWARD_READY_SECS + FORWARD_GRACE_SECS,
+            lambda: transport.forward(remote_port, local_port=local_port, ready_secs=ready),
+            ready + FORWARD_GRACE_SECS,
             "open the port forward",
             late=close_forward,
         )

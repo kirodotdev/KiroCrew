@@ -94,6 +94,9 @@ from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
 logger = logging.getLogger(__name__)
 
+#: The handle of a sign-in step a restart found done: nothing is started again.
+_SIGNED_IN_BEFORE = _SkippedSignin()
+
 
 def _remove_it(job: "LaunchJob") -> str:
     """How to remove what a launch may have left: an app's host, or the owner's crew."""
@@ -718,8 +721,11 @@ class LaunchJobStore:
                     # the connect step before it sets FAILED -- a restart in that
                     # window lands here. Parking DONE would hide the one failure
                     # whose recovery is an explicit logout, behind a generic
-                    # "interrupted". Keep it failed, with its own words.
-                    job.status = FAILED
+                    # "interrupted". Keep it failed, with its own words. A key
+                    # hand-over that did not land is no refusal: ``run_launch`` ends
+                    # that one DONE with the step's words, and so does this.
+                    key = job.signin_mode == launch_api_key.SIGNIN_API_KEY
+                    job.status = DONE if key else FAILED
                     job.error = clip_words(signin_step.detail, 400) or job.error
                     self.save(job)
                     reaped.append(job.id)
@@ -1445,19 +1451,29 @@ def _run_launch(
 
         # 3) Sign in to Kiro (device code exposed as state while awaiting)
         _check_cancel()
-        s = _activate(STEP_SIGNIN)
+        # Done before a restart (a key handed over, a code approved): not repeated.
+        signed_before = job.step(STEP_SIGNIN).state == STEP_DONE
+        s = job.step(STEP_SIGNIN) if signed_before else _activate(STEP_SIGNIN)
         # Skipped before any login started: nothing is started on the box.
-        skipped_early = job.signin_skipped or skip_signin.is_set()
-        if not skipped_early and job.signin_mode == launch_api_key.SIGNIN_API_KEY:
+        skipped_early = not signed_before and (job.signin_skipped or skip_signin.is_set())
+        if signed_before:
+            _close_skip()
+        elif not skipped_early and job.signin_mode == launch_api_key.SIGNIN_API_KEY:
             # The key goes to the host next: a skip is accepted until here and refused after.
             _close_skip()
             skipped_early = skip_signin.is_set()
         handle: SigninHandle
-        if skipped_early:
+        if signed_before:
+            handle = _SIGNED_IN_BEFORE
+        elif skipped_early:
             handle = _SKIPPED_SIGNIN
         elif job.signin_mode == launch_api_key.SIGNIN_API_KEY:
-            # No device code: the saved key goes to the host, and the step ends here.
-            handle = launch_api_key.ApiKeySignin(engine, job)
+            # No device code: the saved key goes to the host, and the step ends here. Not
+            # to a stack this launch knows by name only (a resume after a restart that
+            # came before the id was kept): it may be one rebuilt while the gateway was down.
+            by_name = not job.stack_id and _accepts_keyword(engine.provision, "on_stack_id")
+            refuse = launch_api_key.BY_NAME_DETAIL if by_name else ""
+            handle = launch_api_key.ApiKeySignin(engine, job, refuse=refuse)
         else:
             handle = _begin_signin_with_target(engine, job)
         started = handle
@@ -1474,7 +1490,9 @@ def _run_launch(
         try:
             if signin_error or handle.already_logged_in or not handle.url:
                 _close_skip()
-            if isinstance(handle, launch_api_key.ApiKeySignin):
+            if handle is _SIGNED_IN_BEFORE:
+                pass
+            elif isinstance(handle, launch_api_key.ApiKeySignin):
                 handle.record(job, s)
                 store.save(job)
             elif handle is _SKIPPED_SIGNIN:

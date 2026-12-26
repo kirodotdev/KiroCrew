@@ -1318,16 +1318,41 @@ def test_a_first_up_stops_no_pod_of_that_name(host, monkeypatch) -> None:
     assert order == ["lock", "fetch", "checkout", "unlock", "up"]
 
 
-def test_a_rebuild_stops_its_pod_then_fetches_and_checks_out_under_one_lock(
+def test_a_rebuild_fetches_then_stops_its_pod_then_checks_out(host, monkeypatch) -> None:
+    """DC3: the target is fetched and checked before the running pod stops."""
+    (Path(job_mod.ROOT) / "wt" / POD).mkdir(parents=True)
+    order: list = []
+    _record_job(monkeypatch, order)
+    stopped = json.dumps({"outcome": "stopped"})
+    host.on(
+        (job_mod.kirocrew(), "pod", "down"), lambda _a: order.append("down") or (0, stopped, "")
+    )
+    job_mod.run_job(_job_args())
+    assert order == ["lock", "fetch", "unlock", "down", "lock", "fetch", "checkout", "unlock", "up"]
+
+
+def _ls_tree(host, listed: str) -> None:
+    host.on((job_mod.git_bin(), "-C", "repo", "ls-tree"), (0, listed, ""))
+
+
+def test_a_rebuild_onto_a_commit_that_cannot_run_detached_leaves_the_pod_running(
     host, monkeypatch
 ) -> None:
+    """DC3: a detached pod's rebuild onto a commit without the detached boot stops nothing."""
+    monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
+    monkeypatch.setattr(job_mod, "pod_runner", lambda: "detached")
     (Path(job_mod.ROOT) / "wt" / POD).mkdir(parents=True)
     order: list = []
     _record_job(monkeypatch, order)
     host.on((job_mod.kirocrew(), "pod", "down"), (0, json.dumps({"outcome": "stopped"}), ""))
+    _ls_tree(host, "")
+    with pytest.raises(job_mod.JobError) as caught:
+        job_mod.run_job(_job_args())
+    assert caught.value.code == "checkout_too_old" and order == ["lock", "fetch", "unlock"]
+    assert not host.ran(job_mod.kirocrew(), "pod", "down")
+    _ls_tree(host, "src/kiro_crew/pod/detached.py\n")
     job_mod.run_job(_job_args())
-    assert host.ran(job_mod.kirocrew(), "pod", "down")
-    assert order == ["lock", "fetch", "checkout", "unlock", "up"]
+    assert host.ran(job_mod.kirocrew(), "pod", "down") and order[-1] == "up"
 
 
 def test_a_kept_commit_still_points_origin_at_this_ups_upstream(tmp_path, monkeypatch) -> None:
@@ -1416,7 +1441,7 @@ def test_a_retry_after_a_failed_first_up_never_stops_the_owners_pod(host, monkey
     host.on((job_mod.kirocrew(), "pod", "down"), _refused_pin("pinned"))
     with pytest.raises(job_mod.JobError) as caught:
         job_mod.run_job(_job_args())
-    assert caught.value.code == "down_failed" and order == []
+    assert caught.value.code == "down_failed" and order == ["lock", "fetch", "unlock"]
     (argv,) = [c for c in host.calls if c[1:3] == ["pod", "down"]]
     assert argv[-2:] == ["--expect-checkout", os.path.join(job_mod.ROOT, "wt", POD)]
 
@@ -1427,7 +1452,7 @@ def test_a_rebuild_whose_pod_is_gone_goes_on(host, monkeypatch) -> None:
     _record_job(monkeypatch, order)
     host.on((job_mod.kirocrew(), "pod", "down"), _refused_pin("absent"))
     job_mod.run_job(_job_args())
-    assert order == ["lock", "fetch", "checkout", "unlock", "up"]
+    assert order == ["lock", "fetch", "unlock", "lock", "fetch", "checkout", "unlock", "up"]
 
 
 def test_a_down_with_no_worktree_still_stops_a_pod_pinned_to_its_path(host) -> None:
@@ -1464,7 +1489,7 @@ def test_a_rebuild_onto_a_name_pinned_elsewhere_still_refuses(host, monkeypatch)
     host.on((job_mod.kirocrew(), "pod", "down"), _refused_pin("pinned"))
     with pytest.raises(job_mod.JobError) as caught:
         job_mod.run_job(_job_args())
-    assert caught.value.code == "down_failed" and order == []
+    assert caught.value.code == "down_failed" and order == ["lock", "fetch", "unlock"]
 
 
 def test_the_job_log_of_a_first_up_that_pinned_nothing_is_still_read(host) -> None:
@@ -1800,6 +1825,17 @@ def test_status_tells_nothing_of_another_checkouts_pod(host) -> None:
     assert job_mod.status(POD)["pod"] == {}
 
 
+def test_status_of_an_up_pod_whose_name_has_no_pod_at_all_reads_failed(host) -> None:
+    """DC4: ``pod down`` by hand removes the pin; the pod is gone, so ``up`` is not told."""
+    job_mod.write_state(POD, phase="up", commit="a" * 40)
+    doc = {"status": "down", "pin": "absent", "checkout": None}
+    host.on(("/home/u/.local/bin/kirocrew", "pod", "status"), (0, json.dumps(doc) + "\n", ""))
+    _unit(host, "inactive", result="success", status="0")
+    seen = job_mod.status(POD)
+    assert seen["phase"] == "failed" and seen["error"].startswith("pod_stopped")
+    assert seen["pod"] == {"status": "down"}
+
+
 def test_a_job_that_wrote_up_and_exited_during_a_status_read_stays_up(host, monkeypatch) -> None:
     """The poll read ``provisioning``; the job then wrote ``up`` and exited."""
     job_mod.write_state(POD, phase="provisioning", commit="a" * 40)
@@ -1868,7 +1904,7 @@ def test_a_rebuild_stops_its_pod_with_the_driver_its_up_chose(host, monkeypatch,
     job_mod.run_job(_job_args())
     assert host.ran(str(chosen), "pod", "down")
     assert not host.ran(job_mod.kirocrew(), "pod", "down")
-    assert order == ["lock", "fetch", "checkout", "unlock", "up"]
+    assert order == ["lock", "fetch", "unlock", "lock", "fetch", "checkout", "unlock", "up"]
 
 
 def test_without_proc_the_start_comes_from_ps(tmp_path, monkeypatch) -> None:

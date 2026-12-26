@@ -921,15 +921,11 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "skip_signin must be true or false", "code": "invalid_body"}, status=400
         )
-    # How the crew signs in (``cloud/launch_api_key.py``): absent, skip_signin decides.
+    # How the crew signs in (``cloud/launch_api_key.py``): "api_key", else skip_signin decides.
     try:
         skip, signin_mode = launch_api_key.sign_in_choice(body.get("sign_in"), skip_signin)
     except ValueError as e:
         return web.json_response({"error": str(e), "code": "invalid_body"}, status=400)
-    if "skip_signin" in body and "sign_in" in body and skip != skip_signin:
-        return web.json_response(
-            {"error": "sign_in and skip_signin disagree", "code": "invalid_body"}, status=400
-        )
     skip_signin = skip
     # The Kiro identity the crew signs in as — validated HERE, at the owner-only
     # HTTP boundary, before anything is persisted or reaches a remote shell.

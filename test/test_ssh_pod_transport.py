@@ -111,6 +111,74 @@ def test_a_pinned_account_goes_before_the_dashes_in_every_argv() -> None:
         )
 
 
+def test_closing_the_shared_connection_never_opens_one(tmp_path) -> None:
+    """An alias that always shares makes ``-O exit`` connect instead of ask: the exit
+    argv turns that off and never prompts. Read back with the real ``ssh -G`` when present."""
+    import shutil
+    import subprocess
+
+    argv = st.exit_argv(DEST, 0, "/run/x/%C")
+    head = argv[: argv.index("--")]
+    assert "ControlMaster=no" in head and "BatchMode=yes" in head  # wokeignore:rule=master
+    if not shutil.which("ssh"):
+        return
+    config = tmp_path / "config"
+    config.write_text(f"Host {DEST}\n  ControlMaster yes\n")  # wokeignore:rule=master
+    seen = subprocess.run(
+        [argv[0], "-F", str(config), "-G", *argv[1:]],
+        capture_output=True,
+        text=True,
+        timeout=default_timeout(),
+    ).stdout.splitlines()
+    assert "controlmaster false" in seen and "batchmode yes" in seen  # wokeignore:rule=master
+
+
+def test_no_ssh_child_may_show_a_password_dialog(monkeypatch) -> None:
+    """``BatchMode`` does not reach the ssh a ``ProxyJump`` starts; it inherits the env."""
+    from kiro_crew.instances import token_mint
+
+    seen: dict[str, Any] = {}
+
+    def spawn(head, env, **_kwargs):
+        seen.update(env)
+        raise OSError("not started")
+
+    monkeypatch.setenv("SSH_ASKPASS", "/usr/bin/some-askpass")
+    monkeypatch.setenv("SSH_ASKPASS_REQUIRE", "force")
+    monkeypatch.setattr(token_mint, "popen_one_shot_ssh", spawn)
+    with pytest.raises(PodTransportError):
+        st._spawn(st.run_argv(DEST, 0, None))
+    assert seen["SSH_ASKPASS_REQUIRE"] == "never"
+
+
+def test_closing_the_shared_connection_names_the_attached_accounts_socket(tmp_path) -> None:
+    """An alias repointed at another account during a detach: the exit names the pinned
+    account, so ``%C`` is the attached account's socket, never the new account's."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("ssh"):
+        pytest.skip("needs ssh")
+
+    def socket(config: str, pinned: Any) -> str:
+        path = tmp_path / "config"
+        path.write_text(f"Host {DEST}\n{config}")
+        argv = st.exit_argv(DEST, 22, "/c/%C", pinned)
+        lines = subprocess.run(
+            [argv[0], "-F", str(path), "-G", *argv[1:]],
+            capture_output=True,
+            text=True,
+            timeout=default_timeout(),
+        ).stdout.splitlines()
+        return next(line for line in lines if line.startswith("controlpath "))
+
+    pinned = st.pin("a.example.test", "ua")
+    attached = socket("  HostName a.example.test\n  User ua\n", None)
+    other = socket("  HostName b.example.test\n  User ub\n", None)
+    assert attached != other
+    assert socket("  HostName b.example.test\n  User ub\n", pinned) == attached
+
+
 def test_the_destination_is_one_element_after_dashes_in_every_argv() -> None:
     for argv in (
         st.run_argv(DEST, 2222, None),
@@ -175,15 +243,138 @@ def test_the_forward_reaches_a_host_over_any_address_family_as_the_preflight_doe
     argv = st.forward_argv(DEST, 0, 50001, 6123)
     options = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
     preflight = st.run_argv(DEST, 0, None)
-    assert not any(o.startswith("AddressFamily=") for o in options)
+    assert [o for o in options if o.startswith("AddressFamily=")] == ["AddressFamily=any"]
     assert not any(w.startswith("AddressFamily=") for w in preflight)
     assert argv[argv.index("-L") + 1].startswith("127.0.0.1:")
     assert argv.count("-o") == len(options)
 
 
+def test_an_ipv6_alias_still_gets_its_loopback_listener(tmp_path) -> None:
+    """ssh binds a ``-L`` listener in the alias's address family, and 127.0.0.1 has no
+    IPv6 form: the forward takes any family. Read back with the real ``ssh -G``."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("ssh"):
+        pytest.skip("needs ssh")
+    config = tmp_path / "config"
+    config.write_text(f"Host {DEST}\n  AddressFamily inet6\n")
+    argv = st.forward_argv(DEST, 0, 50001, 6123)
+    seen = subprocess.run(
+        [argv[0], "-F", str(config), "-G", *argv[1:]],
+        capture_output=True,
+        text=True,
+        timeout=default_timeout(),
+    ).stdout.splitlines()
+    assert "addressfamily any" in seen
+
+
+def test_a_forward_waits_out_the_connect_timeout_a_proxy_may_take(monkeypatch) -> None:
+    """The ``-N`` child connects anew with ``ConnectTimeout``: core waits that long for it,
+    and no longer than the host job keeps a handout (``HANDOUT_SECS``)."""
+    from kiro_crew.cloud import host_pod_job
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    asked: list[float] = []
+
+    class _Forward:
+        local_port = 0
+
+        def alive(self) -> bool:
+            return True
+
+        def close(self) -> None:
+            pass
+
+    def forward(remote_port, *, local_port, ready_secs):
+        asked.append(ready_secs)
+        made = _Forward()
+        made.local_port = local_port
+        return made
+
+    transport = st.SshPodTransport(DEST)
+    monkeypatch.setattr(transport, "forward", forward)
+    opened, _port = tr.open_forward(transport, 6123)
+    opened.close()
+    assert asked == [st.SshPodTransport.forward_ready_secs]
+    assert st.CONNECT_TIMEOUT_SECS < asked[0] < host_pod_job.HANDOUT_SECS
+
+
+def _resolved(argv: list[str], config: Path) -> list[str]:
+    import subprocess
+
+    return subprocess.run(
+        [argv[0], "-F", str(config), "-G", *argv[1:]],
+        capture_output=True,
+        text=True,
+        timeout=default_timeout(),
+    ).stdout.splitlines()
+
+
+def test_an_aliass_session_settings_do_not_reach_a_run_or_a_forward(tmp_path) -> None:
+    """A ``RemoteCommand``, ``StdinNull``, ``SessionType`` or ``ForkAfterAuthentication`` of
+    the alias would refuse the run, take its script or detach a forward from core. Read back
+    with the real ``ssh -G``."""
+    import shutil
+
+    if not shutil.which("ssh") or st.client_version() < (8, 7):
+        pytest.skip("needs OpenSSH 8.7 or later")
+    config = tmp_path / "config"
+    config.write_text(
+        f"Host {DEST}\n  RemoteCommand echo other\n  StdinNull yes\n  SessionType none\n"
+        "  ForkAfterAuthentication yes\n"
+    )
+    run = _resolved(st.run_argv(DEST, 0, None), config)
+    assert not any(line.startswith("remotecommand ") for line in run)
+    assert {"stdinnull no", "sessiontype default", "forkafterauthentication no"} <= set(run)
+    forward = _resolved(st.forward_argv(DEST, 0, 50001, 6123), config)
+    assert not any(line.startswith("remotecommand ") for line in forward)
+    assert {"sessiontype none", "forkafterauthentication no"} <= set(forward)
+
+
+@pytest.mark.parametrize(
+    ("line", "pins"),
+    [
+        ("OpenSSH_7.4p1, OpenSSL 1.0.2k-fips", []),
+        ("OpenSSH_8.2p1 Ubuntu-4ubuntu0.5, OpenSSL 1.1.1f", ["RemoteCommand=none"]),
+        (
+            "OpenSSH_9.9p1, OpenSSL 3.0.0",
+            [
+                "RemoteCommand=none",
+                "ForkAfterAuthentication=no",
+                "StdinNull=no",
+                "SessionType=default",
+            ],
+        ),
+        ("not ssh at all", []),
+    ],
+)
+def test_a_session_pin_goes_only_to_a_client_that_knows_it(fake, monkeypatch, line, pins) -> None:
+    """An older client refuses an option it does not know, so each pin waits for its version."""
+    monkeypatch.setattr(st, "_versions", {})
+    monkeypatch.setenv("FAKE_SSH_V", line)
+    names = ("RemoteCommand=", "ForkAfterAuthentication=", "StdinNull=", "SessionType=")
+    argv = st.run_argv(DEST, 0, None)
+    assert [w for w in argv if w.startswith(names)] == pins
+    forward = [w for w in st.forward_argv(DEST, 0, 50001, 6123) if w.startswith(names)]
+    assert forward == [p for p in pins if not p.startswith(("StdinNull", "SessionType"))]
+
+
 def test_the_control_socket_is_refused_when_its_path_is_too_long(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / ("x" * 80)))
     assert st.control_path() is None
+
+
+def test_a_control_socket_folder_with_a_percent_shares_no_connection(monkeypatch) -> None:
+    """ssh expands ``%`` in a ControlPath, so a data home with one would fail every call."""
+    import shutil
+
+    short = Path("/tmp") / f"kcsp{os.getpid()}%x"  # flake-ok: a socket path must stay short
+    monkeypatch.setenv("KIROCREW_HOME", str(short))
+    try:
+        assert st.control_path() is None
+    finally:
+        shutil.rmtree(short, ignore_errors=True)
 
 
 def test_the_control_socket_leaves_room_for_the_temporary_name(monkeypatch) -> None:
@@ -282,6 +473,26 @@ def test_a_proxy_helper_that_is_not_found_is_named(fake, monkeypatch, stderr) ->
     text = str(caught.value)
     assert text.startswith(st.PROXY_TOOL_MISSING + ": ") and "could not find proxy-helper" in text
     assert getattr(caught.value, "missing_command") == "proxy-helper"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "code"),
+    [
+        ("bash: line 1: /opt/tools/proxy-helper: No such file or directory", st.PROXY_TOOL_MISSING),
+        ("zsh:1: no such file or directory: /opt/tools/proxy-helper", st.PROXY_TOOL_MISSING),
+        ("/bin/bash: /opt/tools/proxy-helper: No such file or directory", st.PROXY_TOOL_MISSING),
+        (
+            "Warning: Identity file /k not accessible: No such file or directory.\n"
+            "ssh: connect to host box port 22: Connection refused",
+            st.CANNOT_REACH,
+        ),
+    ],
+)
+def test_a_proxy_helper_path_that_does_not_exist_is_named_missing(stderr, code) -> None:
+    """A shell names a missing helper given by its path with its own wording; ssh's own
+    warning about a file it lacks is not that."""
+    assert st.classify(stderr + "\nConnection closed by UNKNOWN port 65535") == code
+    assert st.failure(code, stderr).args[0].startswith(code + ": ")
 
 
 def test_a_proxy_failure_naming_no_program_keeps_the_plain_sentence() -> None:
@@ -451,9 +662,47 @@ def test_the_configuration_is_read_without_connecting(fake, monkeypatch) -> None
         "userknownhostsfile /dev/null\nproxycommand helper %h\n",
     )
     seen = st.read_config(DEST, 2200)
-    assert seen == st.SshConfig("deploy", "10.1.2.3", 2200, False, True)
+    assert seen == st.SshConfig("deploy", "10.1.2.3", 2200, False, True, "[10.1.2.3]:2200")
     (argv,) = calls(fake["log"])
     assert argv[:2] == ["-G", "-p"]
+
+
+@pytest.mark.parametrize(
+    ("said", "name"),
+    [
+        ("hostname Box.Example.Test\nport 22\n", "box.example.test"),
+        ("hostname box.example.test\nport 2222\n", "[box.example.test]:2222"),
+        ("hostname 10.0.0.5\nport 22\nhostkeyalias inner-box\n", "inner-box"),
+        ("hostname 10.0.0.5\nport 22\nhostkeyalias a*b\n", ""),
+    ],
+)
+def test_the_name_the_host_key_is_checked_under_is_read(fake, monkeypatch, said, name) -> None:
+    monkeypatch.setenv("FAKE_SSH_G", "user u\n" + said)
+    assert st.read_config(DEST).host_key_name == name
+
+
+def test_an_attachment_checks_the_host_key_under_the_name_it_recorded() -> None:
+    """A route or ``HostKeyAlias`` the owner changes later cannot make another machine's
+    known key pass for the attached one's."""
+    from types import SimpleNamespace
+
+    from kiro_crew.cloud import attach_engine as ae
+
+    seen = {"hostname": "10.0.0.5", "user": "dev", "resolved_port": 2222}
+    for recorded, alias in (({"host_key_name": "[10.0.0.5]:2222"}, "[10.0.0.5]:2222"), ({}, "")):
+        job = SimpleNamespace(profile="box", attach={**seen, **recorded}, id="")
+        transport = ae.AttachEngine(job).pod_transport(
+            instance_id="", tag="", profile="box", region=""
+        )
+        for argv in (
+            st.run_argv("box", 2222, None, transport.pinned),
+            st.forward_argv("box", 2222, 7001, 7002, transport.pinned),
+        ):
+            head = argv[: argv.index("--")]
+            pins = [w for w in head if w.startswith("HostKeyAlias=")]
+            assert pins == ([f"HostKeyAlias={alias}"] if alias else [])
+    with pytest.raises(st.DestinationRefused):
+        st.pin("10.0.0.5", "dev", "a b")
 
 
 def test_a_configuration_that_checks_keys_reads_checked(fake) -> None:

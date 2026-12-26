@@ -33,6 +33,7 @@ are: one per upstream (:func:`clone_dir`), each worktree belonging to one of the
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import json
 import os
@@ -59,6 +60,9 @@ CACHE_NAME = "login-path.json"
 #: The oldest Node.js a pod builds its dashboard with: the gateway's own floor
 #: (``constants.MIN_NODE_VERSION``), written out because this file is stdlib only.
 NODE_MIN = (22, 12, 0)
+#: The oldest Git the job's partial clone and ``fetch --stdin`` work with
+#: (``hosts_attach.MIN_GIT``), written out for the same reason.
+GIT_MIN = (2, 25, 0)
 
 #: Set by the attach lane's transport: the pod writes nothing outside the host pods folder.
 CONFINE_ENV = "KCHP_CONFINE"
@@ -182,7 +186,8 @@ def refresh(folder: str) -> list:
 
 
 def _version(path: str) -> tuple:
-    """The version ``node --version`` prints, as ``(major, minor, patch)``, or ``(-1,)``."""
+    """The version ``--version`` prints (``v22.12.0``, ``git version 2.39.2``), as
+    ``(major, minor, patch)``, or ``(-1,)``."""
     try:
         done = subprocess.run(
             [path, "--version"],
@@ -195,7 +200,7 @@ def _version(path: str) -> tuple:
         )
     except (OSError, subprocess.SubprocessError):
         return (-1,)
-    found = re.match(r"\s*v?(\d+)\.(\d+)\.(\d+)", done.stdout or "")
+    found = re.search(r"(\d+)\.(\d+)\.(\d+)", done.stdout or "")
     if done.returncode != 0 or not found:
         return (-1,)
     return tuple(int(part) for part in found.groups())
@@ -208,7 +213,7 @@ def best_node(folder: str = "") -> str:
     """
     if "node" not in _READ:
         chosen, best = "", (-1,)
-        for path in which_all("node", folder):
+        for path in which_all("node", folder) + manager_nodes():
             version = _version(path)
             if version >= NODE_MIN:
                 chosen = path
@@ -217,6 +222,39 @@ def best_node(folder: str = "") -> str:
                 chosen, best = path, version
         _READ["node"] = chosen
     return str(_READ["node"])
+
+
+def best_git(folder: str = "") -> str:
+    """The Git the job runs: the first of :data:`GIT_MIN` or later, else the first found.
+
+    Read once a process, as :func:`best_node` is; ``""`` when neither ``PATH`` has one.
+    """
+    if "git" not in _READ:
+        found = which_all("git", folder)
+        fit = [path for path in found if _version(path) >= GIT_MIN][:1]
+        _READ["git"] = (fit or found or [""])[0]
+    return str(_READ["git"])
+
+
+#: Where a version manager keeps its Node.js builds, which neither ``PATH`` may name; the
+#: pod's provisioner looks there too (``env.node_bin_dirs``), so Check does as well.
+MANAGER_NODE_GLOBS = (
+    "~/.nvm/versions/node/*/bin/node",
+    "~/.local/share/fnm/node-versions/*/installation/bin/node",
+    "~/.local/share/mise/installs/node/*/bin/node",
+    "~/.asdf/installs/nodejs/*/bin/node",
+    "~/.volta/bin/node",
+)
+
+
+def manager_nodes() -> list:
+    """Every executable ``node`` of :data:`MANAGER_NODE_GLOBS`, after both ``PATH`` ones."""
+    found: list = []
+    for pattern in MANAGER_NODE_GLOBS:
+        for path in sorted(glob.glob(os.path.expanduser(pattern)), reverse=True):
+            if os.access(path, os.X_OK) and path not in found:
+                found.append(path)
+    return found
 
 
 def search_dirs(folder: str = "") -> list:
@@ -304,6 +342,7 @@ def handed_env(folder: str = "") -> dict:
 
 __all__ = [
     "BASE_DIRS",
+    "GIT_MIN",
     "CACHE_NAME",
     "CLONES",
     "CONFINE_ENV",
@@ -316,6 +355,7 @@ __all__ = [
     "POD_UNIT_PREFIX",
     "SIGN_IN_ENV",
     "base_dirs",
+    "best_git",
     "best_node",
     "clone_dir",
     "clones",

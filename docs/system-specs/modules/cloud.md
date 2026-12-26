@@ -1693,7 +1693,7 @@ Decision: [2026-12-20](../../decisions/2026-12-20-an-app-with-a-hosts-grant-laun
 * **Lanes.** A lane that asks the owner to confirm a credential recipient, and
   `kiro_managed_env` (which deletes through its own route), are not offered to apps.
 * **Sign-in.** An app launch skips the Kiro sign-in by default. With
-  `sign_in="device_code"` the owner finishes it on the Remote Crew card; the code never
+  `skip_signin=False` the owner finishes it on the Remote Crew card; the code never
   reaches the app. With `sign_in="api_key"` the host signs in with this computer's saved
   Kiro API key ([Sign-in with this computer's Kiro API key](#sign-in-with-this-computers-kiro-api-key));
   the app names the mode only, and the key never crosses the seam.
@@ -1704,16 +1704,17 @@ A launch can end with the new host signed in with the `KIRO_API_KEY` this comput
 in its data home's `.env` (Settings > Kiro account), with no device code. Decision:
 [2026-12-20](../../decisions/2026-12-20-a-new-host-signs-in-with-this-computers-saved-kiro-api-key.md).
 
-* **Choosing it.** `POST /api/cloud/launch` takes `sign_in`: `device_code`, `api_key` or
-  `skip`; absent, `skip_signin` decides as before, and the two disagreeing is a 400
-  `invalid_body`. `api_key` with a non-default `login_target` is a 400
+* **Choosing it.** `POST /api/cloud/launch` takes `sign_in`, whose only value is
+  `api_key` (anything else is a 400 `invalid_body`), whatever `skip_signin` says; absent,
+  `skip_signin` chooses between a skip and the device code. `api_key` with a non-default `login_target` is a 400
   `invalid_login_target`: a key signs in as its own account. `ctx.hosts.launch` takes the
   same `sign_in`. The job records the mode as `LaunchJob.signin_mode` (`device_code` or
   `api_key`; a job file without it, or with an unknown value, is `device_code`); skipping
   stays `signin_skipped`.
 * **Refused before a job exists** (`dashboard/cloud_launch_start.start_launch`, shared by
   the route and the seam): `no_saved_key` (409) when the `.env` holds no `KIRO_API_KEY`
-  that `kas_api_key.key_problem` accepts, and `api_key_sign_in_unsupported` (400) when
+  that `kas_api_key.key_problem` accepts, or one a container launch wrote
+  (`config/launch_cred_keys.py`), and `api_key_sign_in_unsupported` (400) when
   the lane's engine has no `sign_in_with_api_key`. Only the built-in EC2 engine has one.
   `ctx.hosts` publishes both answers from the same checks: each `providers()` row's
   `api_key_sign_in` is `cloud_launch_start.lane_takes_api_key` (the launch's engine
@@ -1744,7 +1745,7 @@ in its data home's `.env` (Settings > Kiro account), with no device code. Decisi
   read from `.env` and never put in this gateway's environment. Every read and write of
   the pod sign-in goes through `pod_key_seam._pod_sign_in`.
 * **The owner's device code for an app's host.** `ctx.hosts.launch(...,
-  sign_in="device_code")` parks the launch at `awaiting_signin`. The host view then reads
+  skip_signin=False)` parks the launch at `awaiting_signin`. The host view then reads
   `awaiting_owner_signin: true` and `signin_waiting_since` (when the code was shown,
   `SigninPrompt.shown_at`); it never carries the code. The code is read only by the
   owner's own session, from the routes the Remote Crew card uses: `POST
@@ -1921,12 +1922,14 @@ end for a pod whose `down` the host refused: one that ran out of its time waitin
 shared clone's lock, which another pod's fetch can hold for minutes, has stopped the pod. With `clean`, it runs `host_pod_scripts.CLEAN_SCRIPT` only when every
 pod stopped. The script deletes only the pod unit files `UNIT_FILES` names (the template
 and the pod CLI's own drop-in, a drop-in folder only once empty, so the owner's overrides
-stay), then `~/kirocrew-host-pods`; it refuses a symlink and answers `clean_failed` (not
+stay), then `~/kirocrew-host-pods`; it refuses a symlink or any other non-folder there and answers `clean_failed` (not
 cleaned) when any removal fails. Then it ends the shared connection and marks the record
 removed. A pod it could not stop is named in `pods_left`, and `left_behind` gives the
 command that stops it there: the host job's own `down` from the newest
-`~/kirocrew-host-pods/job-*` folder the host has (`hosts_attach.recover_down`; a host the
-detach could not reach may never have received this gateway's job version), not a bare
+`~/kirocrew-host-pods/job-*` folder that holds the job (`hosts_attach.recover_down`; a host the
+detach could not reach may never have received this gateway's job version), run with the
+Python the job wrote beside itself on its first run (`host_pod_job_probe.note_python`), else
+`python3`, not a bare
 `kirocrew pod down`, which reaches the machine user's ordinary pods. It never deletes,
 stops or changes the machine; the answer's `left_behind` says what stays. A host on which
 nothing was ever made (no preflight the host job answered or whose answer was lost after
@@ -2188,8 +2191,8 @@ with systemd whose user manager stops with the last session.
 
 | Route | Body | Answer |
 |---|---|---|
-| `POST /api/hosts/attached` | `{app, destination, port?, label?, acknowledged, notice_id?, page_app?}` | 201 `{job_id, host, preflight, remote_user, notice, notice_id, notice_params, key_acknowledged}` |
-| `GET /api/hosts/attached` | none | `{hosts}`: every standing attached host, each with its `app` |
+| `POST /api/hosts/attached` | `{app, destination, port?, label?, acknowledged, notice_id?, page_app?, remote_user?, hostname?}` | 201 `{job_id, host, preflight, remote_user, notice, notice_id, notice_params, key_acknowledged}` |
+| `GET /api/hosts/attached` | none | `{hosts, unreadable}`: every standing attached host, each with its `app`, and the ids of launch records that cannot be read (a per-host call on one is refused 409 `launch_record_unreadable`) |
 | `POST /api/hosts/attached/{id}/check` | `{app, acknowledged?, notice_id?, page_app?}` | `{host, preflight}`: the preflight again (a pending removal of the pods' key first, `key_remove_error` when it failed); with `acknowledged: true` and the key sentence's id as `notice_id`, `key_acknowledged` too |
 | `POST /api/hosts/attached/{id}/detach` | `{app, clean?, page_app?}` | `hosts_attach.detach`'s answer |
 
@@ -2209,7 +2212,9 @@ see **Sign-in**), with its stable id (`attach_notice` or `attach_key_notice`) as
 owner's language, from its own catalogue under the id; core has no catalogue for
 owner-facing text, and the dashboard's is `components.changeCards.owner_action_notice.<id>`,
 which the `owner.action` card shows) before the owner confirms, and sends the id back as
-`notice_id` for the key to count. `providers()`'s `attach` carries `notice_id` and
+`notice_id` for the key to count. A confirmation that sends back the `remote_user` and
+`hostname` it showed (the owner action card's always does) is refused `not_acknowledged`
+again, with the new account, when `ssh -G` resolves another by then. `providers()`'s `attach` carries `notice_id` and
 `key_notice_id`, and the owner action card's facts carry the id. Other
 refusals: 400 `invalid_destination`, `invalid_port`, `unknown_app`, `ssh_config_unreadable`,
 `unknown_provider` (the attach lane is not among `hosts_sdk.offered_lanes`, as on Windows,

@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import sys
 from typing import Any
 
 #: The module of a checkout whose boot applies ``pod up --sign-in``: a sent commit without
@@ -19,6 +20,19 @@ from typing import Any
 SIGN_IN_MODULE = ("src", "kiro_crew", "pod", "sign_in.py")
 #: The ``kirocrew`` a launchd plist boots (``pod.unit._kirocrew_argv``).
 POD_BIN_ENV = "KIROCREW_POD_BIN"
+#: Whether this kernel lets a process be stopped by identity, as a detached pod's ``down``
+#: needs (``pod.detached.require_backend``).
+#: Whether the driver's pod CLI runs a detached pod here: ``pod.detached.selected``.
+DETACHED_PROBE = "import sys; from kiro_crew.pod import detached; sys.exit(not detached.selected())"
+DETACHED_LACK = "a pod CLI that runs a pod on this systemd host as a unit, not detached"
+#: Whether the driver's pod service is given the data home the CLI uses
+#: (``pod.config.cli_data_home_env``): on an attached host, the one inside the job's folder.
+HOME_PIN_PROBE = (
+    "import sys; from kiro_crew.pod import config as c; "
+    "sys.exit('KIROCREW_HOME' not in c.environment_vars(c.PodConfig.load()))"
+)
+HOME_PIN_LACK = "no KIROCREW_HOME in its pod service's environment"
+PIDFD_PROBE = "import os, signal; signal.pidfd_send_signal(os.pidfd_open(os.getpid()), 0)"
 
 
 def able(j: Any, launcher: str, runner: str) -> str:
@@ -51,7 +65,20 @@ def able(j: Any, launcher: str, runner: str) -> str:
     found = j.run([python, "-c", j._MODULE_PROBE, j.RUNNER_MODULES[runner]], timeout=60)
     if found.returncode != 0:
         return "no %s runner" % runner
+    if runner == "detached" and os.path.isdir(j.SYSTEMD_MARK):
+        # Forced here (``choose_driver``): a pod CLI that reads ``BACKEND_ENV=detached`` as
+        # unknown would run a unit on this systemd boot, not the pod this job tracks.
+        if j.run([python, "-c", DETACHED_PROBE], timeout=60, pod=True).returncode != 0:
+            return DETACHED_LACK
+    if confined and not home_pinned(j, python):
+        return HOME_PIN_LACK
     return ""
+
+
+def home_pinned(j: Any, python: str) -> bool:
+    """Whether the pod CLI that *python* runs pins its data home into a pod's service
+    definition, so the service's boot works in the job's folder, not the default home."""
+    return j.run([python, "-c", HOME_PIN_PROBE], timeout=60, pod=True).returncode == 0
 
 
 def choose_driver(j: Any) -> dict:
@@ -64,7 +91,10 @@ def choose_driver(j: Any) -> dict:
     a pod as a user unit, which stops with the last session. On macOS a pod runs in the
     user's ``gui/<uid>`` launchd domain, which exists only while that user is logged in to
     the desktop, so a host where ``launchctl print gui/<uid>`` fails reads ``none`` with a
-    sentence naming that user (:func:`gui_domain_missing`).
+    sentence naming that user (:func:`gui_domain_missing`). Where ``BACKEND_ENV`` forces
+    ``detached`` on a systemd host, only an installed driver whose pod CLI runs a detached
+    pod there too is used (:func:`able`): a sent checkout's is not asked, so that reads
+    ``none``. A host whose runner cannot run there (:func:`runner_missing`) reads ``none``.
     """
     runner = j.pod_runner()
     if runner == "launchd":
@@ -72,7 +102,8 @@ def choose_driver(j: Any) -> dict:
         if missing:
             return {"driver": "none", "reason": missing, "bin": "", "desktop_session": False}
     forced = os.environ.get(j.BACKEND_ENV, "").strip().lower() == "detached"
-    if runner == "detached" and os.path.isdir(j.SYSTEMD_MARK) and not forced:
+    on_systemd = runner == "detached" and os.path.isdir(j.SYSTEMD_MARK)
+    if on_systemd and not forced:
         return {
             "driver": "none",
             "reason": "this host is booted with systemd, where a pod runs as a user unit, "
@@ -81,12 +112,17 @@ def choose_driver(j: Any) -> dict:
         }
     launcher = j.installed_kirocrew()
     if launcher:
-        try:
-            lack = j.able(launcher, runner)
-            why = "the installed Kiro Crew has %s" % lack
-        except j.JobError as exc:  # a launcher that cannot start, its interpreter gone
-            lack = why = "the installed Kiro Crew cannot run: %s" % exc.detail
-        if not lack:
+        why = _lack(j, launcher, runner)
+        if why:  # a stale first install does not hide a later one that is able
+            first = os.path.realpath(launcher)
+            for other in j.installed_kirocrews():
+                if os.path.realpath(other) != first and not _lack(j, other, runner):
+                    launcher, why = other, ""
+                    break
+        missing = "" if why else runner_missing(j, runner, j.launcher_python(launcher))
+        if missing:
+            return {"driver": "none", "reason": missing, "bin": ""}
+        if not why:
             return {
                 "driver": "installed",
                 "reason": "the installed Kiro Crew has the pod verbs and the %s runner" % runner,
@@ -94,13 +130,19 @@ def choose_driver(j: Any) -> dict:
             }
     else:
         why = "no Kiro Crew is installed for this user"
+    if on_systemd:  # the sent checkout's pod CLI would run a unit here (``able``)
+        return {"driver": "none", "reason": why + ", and %s" % DETACHED_LACK, "bin": ""}
     if runner not in j.CHECKOUT_RUNNERS:
         return {
             "driver": "none",
             "reason": why + ", and no sent checkout has the %s runner" % runner,
             "bin": "",
         }
-    if j.bootstrap_python():
+    python = j.bootstrap_python()
+    if python:
+        missing = runner_missing(j, runner, python)
+        if missing:
+            return {"driver": "none", "reason": missing, "bin": ""}
         return {"driver": "bootstrap", "reason": why + "; the sent checkout is used", "bin": ""}
     return {
         "driver": "none",
@@ -108,6 +150,38 @@ def choose_driver(j: Any) -> dict:
         + ", and there is no Python %d.%d or newer to use the sent checkout" % j.BOOTSTRAP_PYTHON,
         "bin": "",
     }
+
+
+def runner_missing(j: Any, runner: str, python: str) -> str:
+    """``""`` unless this host plainly cannot run a *runner* pod: no ``systemd --user``
+    manager unit, or a kernel on which the driver's *python* cannot stop a detached pod by
+    identity. A probe that cannot run says nothing. (``launchd``: :func:`gui_domain_missing`.)
+    """
+    try:
+        if runner == "systemd":
+            unit = "user@%d.service" % os.getuid()
+            done = j.run(["systemctl", "show", "-p", "LoadState", "--value", unit], timeout=30)
+            if done.returncode == 0 and done.stdout.strip() in ("not-found", "masked"):
+                return "this host has no systemd user manager (%s), where a pod runs" % unit
+        # Detached pods are Linux only; elsewhere the pod CLI refuses them on its own.
+        if runner == "detached" and python and sys.platform.startswith("linux"):
+            if j.run([python, "-c", PIDFD_PROBE], timeout=30).returncode != 0:
+                return (
+                    "this host's kernel cannot stop a detached pod by identity (pidfd), "
+                    "so no pod is started here"
+                )
+    except j.JobError:
+        pass
+    return ""
+
+
+def _lack(j: Any, launcher: str, runner: str) -> str:
+    """``""`` when *launcher* is able (:func:`able`), else why it is not used."""
+    try:
+        lack = j.able(launcher, runner)
+    except j.JobError as exc:  # a launcher that cannot start, its interpreter gone
+        return "the installed Kiro Crew cannot run: %s" % exc.detail
+    return "the installed Kiro Crew has %s" % lack if lack else ""
 
 
 def gui_domain_missing(j: Any) -> str:
@@ -152,20 +226,14 @@ def bootstrap(j: Any, tree: str, deadline: float) -> str:
     mark = os.path.join(venv, j.INSTALLED_MARK)
     project = j._project_hash(tree)
     if project and j._read_mark(mark) == project and os.access(bin_, os.X_OK):
-        return bin_
+        return _pinned_bin(j, bin_, os.path.join(venv, "bin", "python"))
     try:
         os.remove(mark)
     except FileNotFoundError:
         pass
     venv_python = os.path.join(venv, "bin", "python")
     if not os.access(venv_python, os.X_OK):
-        python = j.bootstrap_python()
-        if not python:
-            raise j.JobError(
-                "driver_unsupported", "no Python %d.%d or newer here" % j.BOOTSTRAP_PYTHON
-            )
-        wait = min(900, j.left(deadline, "provisioning"))
-        j.must([python, "-m", "venv", venv], "bootstrap_failed", timeout=wait, pod=True)
+        _make_venv(j, venv, deadline)
     j.must(
         [venv_python, "-m", "pip", "install", "--quiet", "-e", tree],
         "bootstrap_failed",
@@ -175,6 +243,13 @@ def bootstrap(j: Any, tree: str, deadline: float) -> str:
     )
     with open(mark, "w", encoding="utf-8") as fh:
         fh.write(project)
+    return _pinned_bin(j, bin_, venv_python)
+
+
+def _pinned_bin(j: Any, bin_: str, python: str) -> str:
+    """*bin_*, unless an attached host's pod would boot outside the job's folder with it."""
+    if os.environ.get(j.job_env.CONFINE_ENV) == "1" and not home_pinned(j, python):
+        raise j.JobError("driver_unsupported", "the commit sent has %s" % HOME_PIN_LACK)
     return bin_
 
 
@@ -236,6 +311,30 @@ def _bootstrapped(j: Any, tree: str, deadline: float) -> str:
             "driver_unsupported", "the commit sent installs a Kiro Crew with %s" % lack
         )
     return bin_
+
+
+def _make_venv(j: Any, venv: str, deadline: float) -> None:
+    """Make *venv* with the first Python here that can: one whose ``venv`` fails (a
+    relocated or broken install) is passed over for the next (``bootstrap_python``)."""
+    tried: list = []
+    failed: Any = None
+    python = j.bootstrap_python()
+    while python:
+        tried.append(python)
+        # A failed try may leave a half-made venv, so a retry clears it first.
+        argv = [python, "-m", "venv"] + (["--clear"] if len(tried) > 1 else []) + [venv]
+        wait = min(900, j.left(deadline, "provisioning"))
+        try:
+            j.must(argv, "bootstrap_failed", timeout=wait, pod=True)
+            if os.access(os.path.join(venv, "bin", "python"), os.X_OK):
+                return
+            failed = j.JobError("bootstrap_failed", "%s made no venv Python" % python)
+        except j.JobError as exc:
+            failed = exc
+        python = j.bootstrap_python(skip=tuple(tried))
+    if not tried:
+        raise j.JobError("driver_unsupported", "no Python %d.%d or newer here" % j.BOOTSTRAP_PYTHON)
+    raise failed
 
 
 def _pin_boot(j: Any, bin_: str) -> None:

@@ -28,9 +28,9 @@ add and remove such a machine by itself. This seam gives an app that, and only t
   backoff (:func:`removal_backoff_secs`).
 * no credential. The device-code sign-in prompt, AWS's raw error text and the failure
   log never cross; the error line passes the app credential pass. A launch skips the
-  Kiro sign-in unless the app asks for it (``sign_in``, App Kit level 111). With
-  ``sign_in="device_code"`` the owner finishes it on the Remote Crew card; with
-  ``sign_in="api_key"`` the gateway hands the host this computer's saved Kiro API key
+  Kiro sign-in unless the app asks for it. With ``skip_signin=False`` the owner
+  finishes it on the Remote Crew card; with ``sign_in="api_key"`` (App Kit level 111)
+  the gateway hands the host this computer's saved Kiro API key
   (``cloud/launch_api_key.py``). The app names the mode only: the key never reaches it.
 
 A lane whose row asks the operator to confirm a credential recipient
@@ -221,6 +221,8 @@ class _Row:
         #: The owner's profile name a failure on this row must not show the app (a pod
         #: call sets it once it reads the host's profile; ``host_pods_sdk._hidden``).
         self.hide: str = ""
+        #: ``(state, host id)`` of a call ``host_pods_sdk._host`` counts until it ends.
+        self.host_call: Any = None
 
 
 def _audit(app_name: str, row: _Row, source: str = _SOURCE) -> None:
@@ -1041,10 +1043,9 @@ class AppHostsSDK:
         *ttl_hours* is the host's lifetime, at most ``app_hosts.lifetime_hours`` (the
         default). The launch runs in the background: poll :meth:`status`. With
         *skip_signin* False the host waits for the owner to sign it in on the Remote Crew
-        card, and the code is never shown here. *sign_in* (level 111), when given,
-        decides instead of *skip_signin*: ``"skip"``, ``"device_code"`` (as
-        ``skip_signin=False``) or ``"api_key"``, which signs the host in with this
-        computer's saved Kiro API key (refused ``no_saved_key`` without one).
+        card, and the code is never shown here. ``sign_in="api_key"`` (level 111) signs
+        the host in with this computer's saved Kiro API key (refused ``no_saved_key``
+        without one), whatever *skip_signin* says.
         Raises :class:`AppHostRefused` with nothing started.
         """
         row = _Row(_OP_LAUNCH, "provider=<invalid>")
@@ -1069,17 +1070,17 @@ class AppHostsSDK:
             cfg = await asyncio.to_thread(_limits)
             if cfg is None:
                 raise _refuse(row, LIMITS_UNREADABLE, _LIMITS_UNREADABLE_TEXT)
-            hours = _ttl_hours(ttl_hours, cfg.lifetime_hours, row)
-            if size not in cfg.sizes:
-                raise _refuse(row, SIZE_NOT_ALLOWED, f"the owner allows {builtins.list(cfg.sizes)}")
-            if cfg.max_live_per_app <= 0:
-                raise _refuse(row, HOST_LIMIT_REACHED, "the owner allows no app hosts")
             lanes = await asyncio.to_thread(offered_lanes)
             provisioner = next((r for r in lanes if r.id == lane), None)
             if provisioner is None:
                 raise _refuse(row, UNKNOWN_PROVIDER, f"no lane {lane!r} is offered to apps")
             if getattr(provisioner, "attaches", False):
                 raise _refuse(row, ATTACH_ONLY, "the owner attaches this lane's hosts")
+            hours = _ttl_hours(ttl_hours, cfg.lifetime_hours, row)
+            if size not in cfg.sizes:
+                raise _refuse(row, SIZE_NOT_ALLOWED, f"the owner allows {builtins.list(cfg.sizes)}")
+            if cfg.max_live_per_app <= 0:
+                raise _refuse(row, HOST_LIMIT_REACHED, "the owner allows no app hosts")
             _size_on_lane(row, provisioner, size, cfg.sizes)
             name, resolved_region = await asyncio.to_thread(
                 _resolve_profile, wanted_profile, wanted_region, row
@@ -1432,10 +1433,12 @@ async def _update_job(state: Any, job: Any, change: Any) -> Any:
         return fresh
 
 
-async def _mark_removed(state: Any, job: Any) -> Any:
-    """Record that the lane confirmed *job*'s host gone, and forget its pods with it."""
+async def _mark_removed(state: Any, job: Any, attach: Optional[dict] = None) -> Any:
+    """Record that the lane confirmed *job*'s host gone, and forget its pods with it; merge
+    *attach* into an attached host's facts in the same write (its detach's answer)."""
 
     def change(j: Any) -> None:
+        j.attach = {**j.attach, **attach} if attach and j.attach else j.attach
         if not j.removed_at:
             j.removed_at = time.time()
         j.removal_requested_at = j.removal_requested_at or j.removed_at
@@ -1583,8 +1586,8 @@ async def remove_host_facts(
     state: Any, job: Any, row: _Row, *, tell: bool = False
 ) -> tuple[Any, dict[str, Any]]:
     """:func:`remove_host`, plus a detach's facts (``left_behind`` and the rest) for an
-    attached host that was still attached; ``{}`` for every other host. *tell* is
-    :func:`~kiro_crew.apps.hosts_attach.detach`'s."""
+    attached host that was still attached, or the one it kept for one detached already;
+    ``{}`` for every other host. *tell* is :func:`~kiro_crew.apps.hosts_attach.detach`'s."""
     from kiro_crew.cloud.attach_engine import is_attached
 
     if not job.removed_at and is_attached(job):
@@ -1594,7 +1597,7 @@ async def remove_host_facts(
             return await detach(state, job, clean=False, tell=tell)
         except AppHostRefused as exc:
             raise _refuse(row, exc.code, exc.detail) from None
-    return await remove_host(state, job, row), {}
+    return await remove_host(state, job, row), dict((job.attach or {}).get("detached") or {})
 
 
 async def remove_host(state: Any, job: Any, row: _Row) -> Any:

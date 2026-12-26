@@ -26,6 +26,7 @@ from test_cloud_host_pod_job import (  # noqa: F401 - the fixtures are used by n
 
 from kiro_crew.cloud import host_pod_job as job_mod
 from kiro_crew.pod.config import PodConfig
+from kiro_crew.testing.clock import ManualClock
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the host job runs on POSIX")
 
@@ -291,3 +292,56 @@ def test_the_logs_of_a_first_up_that_failed_are_the_jobs_own(
     monkeypatch.setattr(job_mod, "kirocrew", _no_kirocrew)
     host.on(("journalctl",), (0, "pip install failed\n", ""))
     assert job_mod.logs(POD, 50) == {"pod_log": "", "job_log": "pip install failed\n"}
+
+
+def _launch_fails(*_a: object) -> None:
+    raise job_mod.JobError("job_not_started", "kchp-x: no more processes")
+
+
+def _launch_never_listens(*_a: object) -> None:
+    return None
+
+
+def _launch_finds_the_port_taken(*_a: object) -> None:
+    job_mod.write_state(POD, phase="failed", error="port_busy: x")
+
+
+@pytest.mark.parametrize(
+    ("launch", "code"),
+    [
+        (_launch_fails, "job_not_started"),
+        (_launch_never_listens, "job_not_started"),
+        (_launch_finds_the_port_taken, "port_busy"),
+    ],
+)
+def test_a_first_start_that_fails_leaves_no_record_of_the_name(
+    host, monkeypatch, launch, code  # noqa: F811
+) -> None:
+    """The gateway gives the name back after a first start fails: a record left in ``pods/``
+    would make the owner's clean refuse ``pods_left``. A rebuild keeps its pod's record."""
+    monkeypatch.setattr(job_mod, "prepare", lambda: None)
+    monkeypatch.setattr(job_mod, "kept", lambda *_a: [])
+    monkeypatch.setattr(job_mod, "port_free", lambda _p: None)
+    monkeypatch.setattr(job_mod, "installed_kirocrew", lambda: "/k")
+    ManualClock().install(monkeypatch, job_mod)
+    monkeypatch.setattr(job_mod, "launch", launch)
+    args = [POD, "a" * 40, "bundle", "47123", "10", "b" * 64, PUBLIC_URL, "-", "main", "-"]
+    with pytest.raises(job_mod.JobError) as caught:
+        job_mod.start(args)
+    assert caught.value.code == code and not Path(job_mod.pod_dir(POD)).exists()
+    (Path(job_mod.ROOT) / "wt" / POD).mkdir(parents=True)
+    with pytest.raises(job_mod.JobError):
+        job_mod.start(args)
+    assert (Path(job_mod.pod_dir(POD)) / "state.json").is_file()
+
+
+def test_a_file_the_host_cannot_open_fails_the_verb_with_an_answer(
+    host, capsys  # noqa: F811
+) -> None:
+    """No answer reads to the gateway as a host it cannot reach, which skips every later pod
+    of a detach."""
+    (Path(job_mod.ROOT) / (job_mod.LOCK_LEAF % POD)).mkdir(parents=True)
+    assert job_mod.main(["down", POD]) == 1
+    line = capsys.readouterr().out.strip().splitlines()[-1]
+    answer = json.loads(line[len(job_mod.MARK) :])
+    assert answer["ok"] is False and answer["code"] == "lock_failed"

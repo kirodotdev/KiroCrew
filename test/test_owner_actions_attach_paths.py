@@ -129,17 +129,16 @@ async def test_both_paths_attach_for_the_install_they_looked_at(
 async def test_a_machine_detached_while_it_is_checked_is_no_success(
     world, path, end, monkeypatch  # noqa: F811
 ) -> None:
-    """An uninstall only asks for the detach; the sweep does it later."""
-
-    detaching: list[Any] = []
+    """An uninstall only asks for the detach; the sweep does it later. A detach that starts
+    while the check runs waits for it to end."""
+    detaches: list[Any] = []
 
     async def detached_meanwhile(job: Any) -> dict:
         if end == "detached":
-            # The detach waits for this check to end; it is marked before it does.
-            detaching.append(asyncio.ensure_future(ha.detach(world.state, job)))
-            await async_wait_until(
-                lambda: world.state.cloud_launch_store.get(job.id).removal_requested_at
-            )
+            detaches.append(asyncio.ensure_future(ha.detach(world.state, job)))
+            store = world.state.cloud_launch_store
+            await async_wait_until(lambda: store.get(job.id).removal_requested_at)
+            assert not detaches[0].done()
         else:
             ha.ask_to_detach(world.state.cloud_launch_store, APP)
         return {"ok": True, "reached": True}
@@ -152,8 +151,8 @@ async def test_a_machine_detached_while_it_is_checked_is_no_success(
         body.pop("page_app")
         status, answer = await _by_card(world, "host.attach", body)
     assert status == 409 and answer["code"] == "unknown_host"
-    for task in detaching:
-        await asyncio.wait_for(task, FALLBACK_TIMEOUT_SECS)
+    for detach in detaches:
+        assert (await asyncio.wait_for(detach, FALLBACK_TIMEOUT_SECS))[0].removed_at
 
 
 @pytest.mark.asyncio

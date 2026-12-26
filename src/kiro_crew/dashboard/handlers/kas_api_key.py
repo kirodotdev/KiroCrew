@@ -22,7 +22,8 @@ machine owner's alone, as a sign-in is (``kas_login._require_machine_owner``).
 The config is written first and the ``.env`` second, with the config put back
 when the ``.env`` write fails, the order every channel saver uses
 (``handlers.messaging._write_env_or_roll_back``). Both routes hold the shared
-config lock. A launch-provided key prevents either route from writing ``.env``.
+config lock and the cross-process key-save lock the terminal saves take too
+(``key_save_txn``). A launch-provided key prevents either route from writing ``.env``.
 """
 
 from __future__ import annotations
@@ -124,10 +125,6 @@ def _locked(names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE)) -> bool:
     return any(config_path_locked(f"agent.{name}") for name in names)
 
 
-#: The settings a save writes, which a lock or a local override refuses.
-SAVE_SETTING_NAMES = (_SIGN_IN, _FIRST, _BUNDLE, _BACKEND)
-
-
 def settings_refusal_reason(
     names: tuple[str, ...] = (_SIGN_IN, _FIRST, _BUNDLE),
 ) -> tuple[str, str] | None:
@@ -226,9 +223,11 @@ def _restore_agent_settings(before: dict[str, Any]) -> None:
 
 async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> web.Response | None:
     """Write config, then ``.env``; undo config on failure under the shared lock."""
+    from kiro_crew.dashboard.handlers import key_save_txn
     from kiro_crew.dashboard.handlers.messaging import _write_env_or_roll_back
 
     try:
+        await asyncio.to_thread(key_save_txn.begin, "agent", values, env)
         before = await asyncio.to_thread(_write_agent_settings, values)
     except Exception as exc:  # noqa: BLE001 - any failed write is the same answer
         logger.warning("could not save the sign-in settings (%s)", type(exc).__name__)
@@ -238,6 +237,7 @@ async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> 
 
     async def _rollback() -> None:
         await asyncio.to_thread(_restore_agent_settings, before)
+        await asyncio.to_thread(key_save_txn.end)
 
     if env:
         try:
@@ -250,6 +250,7 @@ async def _commit(values: dict[str, bool | str], env: dict[str, str | None]) -> 
             return web.json_response(
                 {"error": "Could not save the key.", "code": "env_write_failed"}, status=500
             )
+        await asyncio.to_thread(key_save_txn.end)
     return None
 
 
@@ -257,7 +258,7 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
     """POST /api/kas-login/api-key {key?, first?} -- sign the engine in with a key."""
     from kiro_crew.agent_sdk.engine_sign_in import engine_sign_in
     from kiro_crew.config.loader import CRED_KIRO_API_KEY
-    from kiro_crew.dashboard.handlers import agents, kas_login
+    from kiro_crew.dashboard.handlers import agents, kas_login, key_save_txn
 
     operation = "kas_api_key_save"
     denied = await kas_login._require_machine_owner(request, operation)
@@ -277,8 +278,10 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
             {"error": "key must be a string", "code": "invalid_key"}, status=400
         )
     key = (raw or "").strip()
-    async with agents._get_config_lock():
-        refusal = await asyncio.to_thread(_settings_refusal, SAVE_SETTING_NAMES)
+    values = sign_in_values(first if isinstance(first, bool) else None)
+    async with agents._get_config_lock(), key_save_txn.held_async():
+        # Only the settings this save writes: a pinned one it leaves alone refuses nothing.
+        refusal = await asyncio.to_thread(_settings_refusal, tuple(values))
         if refusal is not None:
             return refusal
         env: dict[str, str | None] = {}
@@ -301,7 +304,6 @@ async def api_kas_api_key_save(request: web.Request) -> web.Response:
                 {"error": HOST_UNSUPPORTED_TEXT, "code": "host_unsupported"}, status=409
             )
         before = await asyncio.to_thread(engine_sign_in, warn=False)
-        values = sign_in_values(first if isinstance(first, bool) else None)
         failed = await _commit(values, env)
         after = await asyncio.to_thread(engine_sign_in, warn=False)
     if failed is not None:
@@ -328,13 +330,13 @@ async def api_kas_api_key_remove(request: web.Request) -> web.Response:
     """POST /api/kas-login/api-key/remove -- stop signing the engine in with a key."""
     from kiro_crew.agent_sdk.engine_sign_in import engine_sign_in
     from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
-    from kiro_crew.dashboard.handlers import agents, kas_login
+    from kiro_crew.dashboard.handlers import agents, kas_login, key_save_txn
 
     operation = "kas_api_key_remove"
     denied = await kas_login._require_machine_owner(request, operation)
     if denied is not None:
         return denied
-    async with agents._get_config_lock():
+    async with agents._get_config_lock(), key_save_txn.held_async():
         refusal = await asyncio.to_thread(_settings_refusal)
         if refusal is not None:
             return refusal
