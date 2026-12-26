@@ -234,6 +234,7 @@ class ChannelHistory:
         path = self._observe_path(channel_id)
         if path is None:
             return
+        from kiro_crew.atomic_write import append_line
         from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
 
         try:
@@ -251,8 +252,10 @@ class ChannelHistory:
             # Channel messages: 0600 from creation inside the data home (an
             # existing file keeps its mode; the startup sweep tightens one an
             # older version left). A history_dir outside the home is unchanged.
-            with open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path)) as f:
-                f.write(line + "\n")
+            # append_line takes back a failed write and starts the row on a fresh
+            # line after a torn tail; the gateway's one event loop is the only
+            # writer, which the take-back needs.
+            append_line(path, line, opener=owner_only_opener_for(path))
         except OSError:
             logger.warning("Failed to append to history file %s", path, exc_info=True)
 

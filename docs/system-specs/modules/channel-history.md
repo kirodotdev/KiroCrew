@@ -45,7 +45,7 @@ When `thread_ts` is provided, output includes only messages from the current thr
 - **Normal-mode capacity**: 50 entries per channel
 - **Normal-mode TTL**: 5 minutes — stale messages from old topics are evicted
 - **Per-message cap**: `context_for()` shows at most 300 characters of each message and marks a cut one with `…`
-- **Observe mode**: defaults to 200 entries and one week, configured by `slack.observe_max_messages` and `slack.observe_ttl_hours`; entries are appended to owner-local JSONL under `<data-home>/history`, loaded on startup, and compacted lazily
+- **Observe mode**: defaults to 200 entries and one week, configured by `slack.observe_max_messages` and `slack.observe_ttl_hours`; entries are appended to owner-local JSONL under `<data-home>/history`, loaded on startup, and compacted lazily; each append goes through `atomic_write.append_line` (the gateway's one event loop is its only writer), so a failed write leaves the file as it was and a torn last line does not swallow the next entry
 - **Push after gates**: unauthorized, intercepted, activation-off, and channel-governance-denied content is never recorded; observe mode records admitted messages before the mention/active-thread routing decision, while other modes record only messages accepted for processing
 - **Inject on every built message**: `ContextBuilder.build_message()` reads current channel history on both new and follow-up turns and neutralizes structural prompt markers
 
