@@ -1198,7 +1198,7 @@ def _open_browser(url: str) -> bool:
     if not _browser_open_supported():
         return False
     try:
-        return browser_open_with_user_lookup(webbrowser.open, url, new=2)
+        return browser_open_with_user_lookup(webbrowser.open, url, new=2, in_terminal=True)
     except Exception:  # pragma: no cover - headless/no browser
         # Redact any token-like query value before the persisted log ring;
         # the full URL is already printed on the terminal for the user.

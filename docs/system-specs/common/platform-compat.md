@@ -1176,8 +1176,16 @@ browser's `new` after it), no shell and no console window, the target on its std
 never in its argv, so the running process's environment is never changed after startup;
 `-I` keeps a `webbrowser.py` in the working folder off the child's `sys.path`. The
 browser helper returns whether the child's `webbrowser.open` returned true; the
-`os.startfile` helper raises `OSError` with the child's last error line. Everywhere else
-they call the opener they are given in-process. Never start it with `env=None`. The
+`os.startfile` helper raises `OSError` with the child's last error line. Off Windows the
+browser helper always runs that child, and the child points its stderr at the null device
+before the browser starts (its stdout already is): the launcher `webbrowser` starts
+(`gio`, `xdg-open`, `open`) would otherwise write to the gateway's own streams, which go
+to `gateway.log`, and one that cannot open prints the whole URL, sign-in token included.
+The one exception is `in_terminal=True`, which `_open_browser` in `cloud/login.py` and
+`cloud/connect.py` pass: those are CLI commands whose streams are the user's own terminal,
+so off Windows the browser opener runs in-process there and a console browser
+(`BROWSER=w3m`) still gets the terminal. `startfile_with_user_lookup` calls the opener it
+is given in-process off Windows. Never start it with `env=None`. The
 sites that follow it today: the user's editor (`kirocrew config edit`,
 `cli_config._run_editor`), `kirocrew open` starting the desktop app
 (`cli_open.open_url`), the browser Kiro Crew opens (the

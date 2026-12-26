@@ -1127,7 +1127,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # fixed flags and a validated numeric port, no shell/user command.
         "platform_compat_ports.py::_macos_tcp_peer_pids",
         "platform_compat_runtime.py::find_python_interpreter",
-        # Windows opener child for os.startfile / webbrowser.open. Fixed argv:
+        # Opener child for os.startfile (Windows) / webbrowser.open. Fixed argv:
         # `sys.executable -I -c` plus a module constant (and an int for `new`); the
         # target travels over stdin, no shell, and the env is the user's own
         # os.environ. Not agent-influenced: the target is Kiro Crew's own dashboard,
