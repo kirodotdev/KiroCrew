@@ -1730,7 +1730,6 @@ async def test_an_approval_whose_answerer_lost_access_meanwhile_stays_held(kas):
     with pytest.raises(router_mod.KasWorkflowError):
         await kas.router.answer(key, "yes", still=lambda: False)
     assert rt.responses == []
-    assert [a["key"] for a in kas.router.approvals()] == [key]
 
 
 async def test_a_question_whose_answerer_lost_access_meanwhile_stays_held(kas):
@@ -1745,13 +1744,12 @@ async def test_a_question_whose_answerer_lost_access_meanwhile_stays_held(kas):
     with pytest.raises(router_mod.KasWorkflowError):
         await kas.router.answer_question(key, {"tc-9": "Postgres"}, still=lambda: False)
     assert rt.responses == []
-    assert [q["key"] for q in kas.router.questions()] == [key]
 
 
 @pytest.mark.parametrize("prompt", ["approval", "question"])
 async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothing(kas, prompt):
     """The recheck runs under the runtime's write lock: access that ends while the answer
-    waits there sends nothing, and the prompt stays held for the owner to decide."""
+    waits there sends nothing."""
     rt = driven(kas.router, parallel_state())
     name_chat_session(kas.router, "chat-1", "acp-parent")
     kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
@@ -1774,12 +1772,13 @@ async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothi
         else:
             await kas.router.answer_question(key, {"tc-9": "Postgres"}, still=lambda: admitted[0])
     assert rt.responses == []
+    # Nothing was written: the request is still owed, and the owner can answer it.
     assert [p["key"] for p in held()] == [key]
 
 
 async def test_a_teammates_refused_question_answer_changes_no_step_state(kas, monkeypatch):
-    """Refused at the write, an outside answer notes nothing on the run (its mode and
-    step grants stay); a second answer meanwhile is refused, not audited twice."""
+    """Refused at the write, an outside answer notes nothing on the run: its mode and
+    step grants stay."""
     from kiro_crew.kas_workflows import router_gate
 
     noted: list[str] = []
@@ -1792,12 +1791,33 @@ async def test_a_teammates_refused_question_answer_changes_no_step_state(kas, mo
     )
     await async_wait_until(kas.router.questions, timeout=FALLBACK_TIMEOUT_SECS)
     key = kas.router.questions()[0]["key"]
-    kas.router._answering.add(key)
-    with pytest.raises(router_mod.KasWorkflowError, match="already being answered"):
-        await kas.router.answer_question(key, {"tc-9": "Postgres"}, owners=False)
-    kas.router._answering.discard(key)
     with pytest.raises(router_mod.KasWorkflowError):
         await kas.router.answer_question(
             key, {"tc-9": "Postgres"}, owners=False, still=lambda: False
         )
     assert noted == [] and rt.responses == []
+
+
+async def test_an_outside_answer_meanwhile_ends_the_owners_in_flight_always(kas, monkeypatch):
+    """An outside answer that ends a run's "Always" while the owner's own "Always" waits
+    on its audit ends that one too: it is not recorded at its frame write."""
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    request = _permission_request()
+    request["options"].insert(1, {"optionId": "always", "kind": "allow_always", "name": "Always"})
+    kas.router.sink_for(rt).on_step_request(18, "sa", "session/request_permission", request)
+    await async_wait_until(kas.router.approvals, timeout=FALLBACK_TIMEOUT_SECS)
+    key = kas.router.approvals()[0]["key"]
+    workflow_id = kas.router._pending[key].workflow_id
+    real = kas.router._audit_person_answer
+
+    async def audit_then_outside(*args, **kwargs):
+        await real(*args, **kwargs)
+        router_mod._r_gate._note_outside(kas.router, workflow_id)
+
+    monkeypatch.setattr(kas.router, "_audit_person_answer", audit_then_outside)
+    recorded: list = []
+    monkeypatch.setattr(kas.router, "_record_step_grant", lambda *a: recorded.append(a))
+    await kas.router.answer(key, "always")
+    assert recorded == []

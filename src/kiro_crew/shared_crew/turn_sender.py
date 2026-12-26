@@ -417,15 +417,9 @@ RUN_STEER_NOT_DELIVERED = (
 def run_steered(info: Any, senders: object, *, stops_following: bool = False) -> object:
     """A text *senders* asked for is being steered into the sub-agent run *info*: the run
     rests on them too from now, as soon as the text may reach it, and it stops following
-    the chat's mode when the asker does not keep it (*stops_following*). Such a steer
-    also ends every yes to a call the run asked for before it, even where the run stopped
-    following already (``LateApprovals.note_redirected``). Returns the steer's token for
-    :func:`run_steer_refused` or :func:`run_steer_settled`."""
+    the chat's mode when the asker does not keep it (*stops_following*). Returns the
+    steer's token for :func:`run_steer_refused` or :func:`run_steer_settled`."""
     senders = merge(senders)
-    if stops_following:
-        late = getattr(info, "_late_approvals", None)
-        if late is not None:
-            late.note_redirected()
     holds = _holds(info, "_steer_holds")
     current = merge(getattr(info, "_spawn_senders", ()))
     if not holds:

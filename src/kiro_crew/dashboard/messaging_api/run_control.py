@@ -496,8 +496,16 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
             # it: it follows the chat's mode only while each teammate is admitted, and
             # not at all for an asker who does not keep it.
             token = turn_sender.run_steered(steered, asking, stops_following=not keeps_following)
+        late = getattr(steered, "_late_approvals", None) if not keeps_following else None
         try:
-            ok, detail = await state.subagents.steer_run(agent_id, message)
+            # A steer that does not keep authority ends every earlier yes to a call the
+            # run asked for, right before its text is handed over: a refusal before that
+            # leaves the run, and its yeses, as they were.
+            ok, detail = await (
+                state.subagents.steer_run(agent_id, message, before_delivery=late.note_redirected)
+                if late is not None
+                else state.subagents.steer_run(agent_id, message)
+            )
         except BaseException:
             if token is not None:
                 turn_sender.run_steer_settled(steered, token)  # may have reached it

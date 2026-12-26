@@ -1002,13 +1002,9 @@ confirm card and Approve-for-me as the owner's does; a teammate's steer into suc
 turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks the
 job wake, while any other steer that is not the owner's (a cron's `ctx.notify(steer=True)`
 included) ends them for the rest of the turn, as it ends the owner's. A teammate's Trust or YOLO pick in a session is owner-set
-(`slot_approval._teammate_outside_session`), the All chats route admits a teammate
-from a session (while their access is live) and reaches exactly the chats the owner's
-press does (`mode_scope.all_chats_plan`, one plan whoever pressed: the maintainer's
-ruling that a teammate's press is the owner's): every open chat the owner drives, never
-a Bot's own chat (its Profile sets it), a session a Bot opened (it follows its creator,
-`_posture_inherited`), or an app, scheduled, channel or Slack chat
-(`test_all_chats_press_reach_kinds`, `test_a_teammates_all_chats_press_reaches_exactly_the_owners_chats`).
+(`slot_approval._teammate_outside_session`). The All chats press and the new-chat
+default stay the machine owner's, as on main (a follow-up aligns them with the owner-only
+table, #59945).
 A session a Bot opened loses that mark once a person picks its mode by hand (Trust,
 Trust reads or Normal from its own pane, or a card's Trust: `slot_approval`,
 `slot_approve`, `permission_prompt` among others), and from then on both presses reach it as they
@@ -1073,25 +1069,23 @@ saved, ahead of a failed save; a target the route refuses anyway (a missing or f
 run, a run nobody here knows, a Kiro Workflows run the router does not hold at all
 (`holds_run`), an answered question, a rerun of a run that is gone) is refused
 as the route refuses it, noting nobody, and a route rechecks what its own wait could
-change before the effect (a Kiro Workflows start: the chat still open, no Pause all). Every write a teammate causes after a lock or an await (the All chats press, the
-new-chat default save, a chat's own pick and Approve for me, the one tool-grant writer a
-card's "Always allow this tool" and the Settings list share, a card's answer, a new chat's
-seed, the Kiro Workflows router's answer to an approval or a question) asks
-`deny_override.teammate_still_acting` at the write, under the writer's own lock (the
-config file's for a grant and the new-chat default, the old-YOLO move's for its drop,
-the runtime's write lock for a Kiro Workflows answer, whose prompt stays held until the
-answer is written and whose non-delivery is logged against the same request; a save
-refused after it dropped the old-YOLO move puts the move back under the All chats lock,
-unless something changed it since, `yolo_migration.restore`): their
-access is live and the session they act from is still open and one; a pick asks it in
-its own fence (`mode_scope.begin_pick`'s `still`), and a teammate's pick outside a
-session asks their admission there. A committed new-chat default or All chats press is
-audited by the worker that wrote it, so a cancel after the write keeps the record. A
-saved participants entry, dropped id or dropped count that cannot be read counts as one
-more dropped person, which the next save keeps. A retry saves its note before it admits
-the child it starts. A steer into a run is noted on, and delivered to, the run the route
-reads once the note is saved (409 `run_changed` if another holds the id by then), and a
-steer that does not keep authority ends every earlier yes to a call the run asked for. A sender with no entry in the list is added by the principal id
+change before the effect (a Kiro Workflows start: the chat still open, no Pause all). Every write a teammate causes after a lock or an await (a chat's own pick and Approve
+for me, the one tool-grant writer a card's "Always allow this tool" and the Settings list
+share, a card's answer, a new chat's seed, the Kiro Workflows router's answer to an
+approval or a question) asks `deny_override.teammate_still_acting` at the write: the
+config file's lock for a grant, the runtime's write lock right before a Kiro Workflows
+answer's frame is written (an outside answer's change of the run's origin and a
+teammate's step grants are made there too, before the step can act on it). Their access
+is live and the session they act from is still open and one. A pick asks it before it
+takes its place in the pick order and again at the grant write (`apply_approval_mode`'s
+`admitted`, the YOLO arm included). A saved participants entry, dropped id or dropped
+count that cannot be read counts as one more dropped person, which the next save keeps.
+A retry saves its note before it admits the child it starts. A steer into a run is noted
+on, and delivered to, the run the route reads once the note is saved (409 `run_changed`
+if another holds the id by then), and a steer that does not keep authority ends every
+earlier yes to a call the run asked for right before its text is handed to the provider
+(`steer_run`'s `before_delivery`). An ancestor whose run record cannot be read refuses a
+teammate's words as `teammate_note_unsaved`. A sender with no entry in the list is added by the principal id
 `turn_sender.sender_of`'s `provider:subject` keys (`turn_sender.note_senders`), which the
 byline counts in its "+N"; past the list's 32 entries and 256 kept ids
 (`participants.MAX_PARTICIPANTS`, `MAX_DROPPED_IDS`) a sender adds to its plain count,
@@ -1116,29 +1110,16 @@ mode after a restart.
 | workflow run, channel run | `router_gate._run_origin` (`HeldOrigin`) | next step | no record: a channel's, as for every run |
 | dynamic workflow run | `RunLaunch.follows_now` | next call | follows nothing |
 | job wake | `wake_withholds_grants` | never had rights | never had rights |
-| saved default | `teammate_default_writer` | stays the owner's setting | stays |
 
 Each kind of work keeps its own Stop. A removal outside Crew is not in the table: nothing
 in memory sees it (#57644, below).
 
-`/api/auth/me`'s `owner_only_actions` (the owner-only table, `shared_crew.teammate_rules`,
-which names no approval-mode action) tells the shared approval-mode gate
-(`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
-them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
-Default Approval Mode row with that session named (`?session=`). That row works as the
-owner's: a pick saves the new-chat default at once (`PUT /api/dashboard/config`,
-`default_approval_mode`, naming the session as `slot`), and turning on "Apply to open
-chats" is an All chats press from that session (`POST /api/chat/all-chats-mode` with
-the key), also for an unchanged default, which applies the mode to every open plain
-session, the owner's and other teammates' too. The gateway takes a teammate's save only
-when the named chat is a session and the teammate still has access
-(`dashboard/default_mode_writer`), and audits it under their own name
-(`dashboard:default_approval_mode:<subject>`); otherwise 403
-`default_approval_mode_owner_only`. Decided by Bolin Chen (maintainer) on 2026-12-23
-in Slack, relayed by an agent: a teammate's pick saves the default as the owner's
-does, replacing the narrower reading that kept the default-only save the owner's,
-since the press already does more and the row should work the same for everyone.
-Settings opened any other way shows a teammate no row.
+`/api/auth/me`'s `teammate_admitted` (the owner gate's own test,
+`teammate_access.is_shared_crew_teammate`) tells the chat menu to offer a teammate in a
+session the chat's own YOLO row (`useChatYoloGate`). The "Change default mode" link,
+Settings' Default Approval Mode row and the All chats pills stay the owner's
+(`useCanSetApprovalModes`): a teammate sees none of them, and the gateway refuses their
+save and press as on main.
 A teammate's turn names who sent it (`_turn_teammate_who`, `turn_sender.Senders`),
 carried through the queue, steers, retries, the drain, a Continue and a Regenerate beside
 the mark (a row's senders are kept in memory by its `mid`, `_ChatSlot._row_senders`; the

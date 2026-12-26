@@ -121,26 +121,20 @@ export function useViewerIsNotOwner(client?: QueryClient, enabled = true) {
   }
 }
 
-/** Whether this tab holds a session's approval controls: the owner, or a Shared
- *  Crew teammate, as the gateway's owner-only table answers for them
- *  (`/api/auth/me`'s `owner_only_actions`, the cache `useOwnerOnlyAction` reads). False
- *  until the gateway says so, and on a failed read. A Bot's chat keeps them the
- *  owner's (the decision record on teammates in a session);
- *  the caller decides that. */
-export function useViewerClearsOwnerGate(client?: QueryClient, enabled = true) {
+/** Whether the gateway admits this tab's viewer as a Shared Crew teammate now
+ *  (`/api/auth/me`'s `teammate_admitted`). False until the gateway says so, and on a
+ *  failed read; `failed` is a read that failed with no answer yet. */
+export function useViewerIsAdmittedTeammate(client?: QueryClient, enabled = true) {
   const query = useQuery({
-    queryKey: [...sharedCrewKeys.viewer, 'owner-only-actions'],
-    queryFn: context => readQueryAfterRenewal(context, () => api.viewerOwnerOnlyActions()),
+    queryKey: [...sharedCrewKeys.viewer, 'teammate-admitted'],
+    queryFn: context => readQueryAfterRenewal(context, () => api.viewerTeammateAdmitted()),
     staleTime: 60_000,
     retry: false,
     // `false` reads only the cached answer and sends no request.
     enabled,
   }, client)
-  // `failed` and `retry` as on `useViewerIsNotOwner`: a read that failed with no
-  // answer yet keeps the controls hidden and is said, with a way to read again.
   return {
-    // No row of the table names a session's approval controls: an answer is a yes.
-    clears: Array.isArray(query.data),
+    admitted: query.data === true,
     // Held through a re-read that is still running, so a notice does not flicker off.
     failed: query.data === undefined && (!!query.error || query.errorUpdateCount > 0),
     retry: query.refetch,

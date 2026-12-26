@@ -8,7 +8,7 @@ import { useAppDispatch, useAppSelector } from '../store'
 import { changeApprovalMode } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { APPROVAL_SESSION_PARAM, useApprovalModeGate } from './approvalModeGate'
+import { useCanSetApprovalModes, useChatYoloGate } from './approvalModeGate'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -230,13 +230,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     && (!remote || mode !== 'yolo') && (!isModeBlocked(k) || k === mode)
   // The "Change default mode" link and the per-chat YOLO row: the same gate as
   // the Default Approval Mode setting (`useCanSetApprovalModes`).
-  // A Shared Crew teammate in a session passes it too, for this chat (`sessionKey`).
-  const gate = useApprovalModeGate(!!remote, { sessionKey: slotKey })
-  const ownerControls = gate.can
+  const ownerControls = useCanSetApprovalModes(!!remote)
+  // A Shared Crew teammate in a session gets this chat's own YOLO row too.
+  const gate = useChatYoloGate(!!remote, slotKey)
   const gateCheckFailedId = useId()
   // Whole-gateway YOLO holds every chat until Settings turns it off.
   const gatewayLocked = !remote && yoloScope === 'gateway'
-  const chatYoloOffered = ownerControls && yoloScope === 'chat' && !isModeBlocked('yolo')
+  const chatYoloOffered = gate.can && yoloScope === 'chat' && !isModeBlocked('yolo')
   // Absent outside a QueryClientProvider (a bare picker in a test): nothing to refresh.
   const queryClient = useContext(QueryClientContext)
   // Set when the gateway refuses a pick with 403 `mode_disabled_by_policy`.
@@ -293,8 +293,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   const scopedTooltip = scopedTrust ? i18nT('components.approvalModePicker.trust_scope_tooltip') : ''
 
   // Settings > Chat > Sessions, its Default Approval Mode row highlighted.
-  // The chat it came from rides along: a teammate sets the default from a session.
-  const openDefaultMode = () => { navigate(settingsPath({ tab: 'chat', sub: 'sessions', params: { [APPROVAL_SESSION_PARAM]: slotKey }, highlight: 'key:dashboard.default_approval_mode' })) }
+  const openDefaultMode = () => { navigate(settingsPath({ tab: 'chat', sub: 'sessions', highlight: 'key:dashboard.default_approval_mode' })) }
 
   const onOpenChange = (o: boolean) => {
     setOpen(o)

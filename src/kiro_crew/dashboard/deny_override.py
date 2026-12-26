@@ -1165,7 +1165,7 @@ def _chats_of_run(agents: Any, run_id: str) -> set[str]:
 def _record_present(run_id: str) -> bool:
     """Whether run *run_id*'s ``state.json`` is on disk (True when that cannot be told).
     BLOCKING."""
-    from kiro_crew.subagent_persistence_state import _agent_dir
+    from kiro_crew.subagent_persistence import _agent_dir
 
     try:
         return (_agent_dir(run_id) / "state.json").exists()
@@ -1296,7 +1296,13 @@ async def note_asking(
     pending = list(also)
     for _ in range(_MAX_RUN_HOPS):
         for run in runs:
-            pending += await asyncio.to_thread(chats_of_run, state, run)
+            try:
+                pending += await asyncio.to_thread(chats_of_run, state, run)
+            except LookupError:
+                # An ancestor's record cannot be read: no chat to note the words in, so
+                # they are refused as any words noted nowhere are.
+                logger.warning("could not read the spawn tree of %s", run, exc_info=True)
+                return False
         runs = []
         for key in pending:
             # A sub-agent's session, or a workflow step's, is noted in the chat its

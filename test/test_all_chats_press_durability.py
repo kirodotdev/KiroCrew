@@ -49,7 +49,7 @@ def press(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _read(request):
         return request.body, None
 
-    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
+    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
     monkeypatch.setattr(chat_handlers, "read_bounded_json", _read)
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
     monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: True)
@@ -58,8 +58,6 @@ def press(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _write_default(mode, **kw):
         seen.defaults.append(mode)
         seen.expected = kw.get("expected")
-        if seen.written is not None and kw.get("audit") is not None:
-            kw["audit"]()
         return seen.written
 
     monkeypatch.setattr(mode_scope, "_write_default", _write_default)
@@ -289,7 +287,7 @@ async def test_the_pressed_chats_pick_count_is_read_before_the_overlay_read(
 
     seen: list[int | None] = []
 
-    async def _press(_state, _mode, _pressed, pressed_seen, *_rest, **_kw):
+    async def _press(_state, _mode, _pressed, pressed_seen, *_rest):
         seen.append(pressed_seen)
         return web.json_response({"ok": True})
 

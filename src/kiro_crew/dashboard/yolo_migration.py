@@ -35,7 +35,6 @@ import asyncio
 import contextlib
 import logging
 import threading
-from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import kept_grants
@@ -54,9 +53,6 @@ _pressed = False
 #: A cancel whose drop the disk refused: the record may still name the move, so
 #: every later cancel tries the drop again instead of reading this process's state.
 _drop_unsaved = False
-#: Bumped by every change of the record or of :data:`_pressed`: :func:`restore` puts a
-#: dropped move back only while nothing changed since its drop.
-_generation = 0
 _STATE_ATTR = "_yolo_migration_lock"
 
 
@@ -91,8 +87,7 @@ def _write_held(apply: bool, notice: bool, normal: bool = False) -> bool:
     again, whatever the disk kept, since a run now would overwrite a newer pick.
     Only a restart reads the old record, and the caller says so (not saved).
     """
-    global _cached, _drop_unsaved, _generation
-    _generation += 1
+    global _cached, _drop_unsaved
     previous = _cached
     body = {"apply": apply, "notice": notice, "normal": normal}
 
@@ -214,52 +209,21 @@ def notice_kept_normal() -> bool:
     return bool(held and held.get("notice") and held.get("normal"))
 
 
-def cancel(still: Callable[[], bool] | None = None, undo: list[Any] | None = None) -> bool | None:
+def cancel() -> bool:
     """The owner pressed All chats or turned YOLO off: no old-YOLO move runs, now or later.
 
     The press or the Off is newer, so a move recorded and not applied yet is dropped
     with its banner, and one a later boot step would mark is never marked
     (:func:`mark`). Returns False when the drop could not be saved, so the press
     says a restart may bring the move back. Called under the All chats lock.
-    *still*, a teammate's press's recheck, is asked under this module's lock first:
-    False answers None and drops nothing. *undo*, when given, receives what the drop
-    changed, for :func:`restore` to put back if the save it was for is refused.
     MAY BLOCK (one read, one unlink).
     """
-    global _pressed, _generation
-    prior = _read()
+    global _pressed
     with _lock:
-        if still is not None and not still():
-            return None
-        was_pressed, _pressed = _pressed, True
-        _generation += 1
-        if not (prior["apply"] or _drop_unsaved):
-            if undo is not None:
-                undo.append((was_pressed, None, _generation))
-            return True
-        dropped = _write_held(False, False)
-        if undo is not None:
-            undo.append((was_pressed, prior if dropped else None, _generation))
-        return dropped
-
-
-def restore(undo: list[Any]) -> bool:
-    """Put back what :func:`cancel` dropped into *undo*, for a save that was refused after
-    it: the move, its banner and the unpressed state, under the same lock. Only while
-    nothing changed since (another press, a mark, a dismiss, the move run): a newer
-    change stands. Returns whether it is back as it was. MAY BLOCK (one write)."""
-    global _pressed, _generation
-    if not undo:
-        return True
-    was_pressed, prior, generation = undo.pop()
-    with _lock:
-        if _generation != generation:
-            return False
-        if prior is not None and not _write_held(prior["apply"], prior["notice"], prior["normal"]):
-            return False
-        _pressed = was_pressed
-        _generation += 1
-        return True
+        _pressed = True
+    if _read()["apply"] or _drop_unsaved:
+        return _write(False, False)
+    return True
 
 
 def dismiss() -> bool:
@@ -379,9 +343,8 @@ def _not_saved(state: Any) -> None:
 
 
 def _reset_for_tests() -> None:
-    global _cached, _pressed, _drop_unsaved, _generation
+    global _cached, _pressed, _drop_unsaved
     with _lock:
         _cached = None
         _pressed = False
         _drop_unsaved = False
-        _generation = 0

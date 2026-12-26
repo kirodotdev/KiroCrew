@@ -406,8 +406,9 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     # Before this pick's first write: an All chats press in flight yields to it.
     from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
 
-    # A teammate's pick ends at its next fence once their access ends, whatever chat it
-    # is in; one made in a session also ends once the chat closes or stops being one.
+    # A teammate's admission, apart from the pick order: asked before the pick takes its
+    # place, and once more at the grant write (``apply_approval_mode``'s *admitted*). One
+    # made in a session also ends once the chat closes or stops being one.
     still: Callable[[], bool] | None = None
     if _shared_crew_teammate(request):
         from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
@@ -417,7 +418,9 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             if owner_set
             else (lambda: still_admitted(sender_of(request)))
         )
-    undo_pick = mode_scope.begin_pick(state, slot, own=owner_set, still=still)
+    if still is not None and not still():
+        return teammate_access_ended()
+    undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
     answer = await mode_scope.before_pick(
         state,
         mode,
@@ -425,7 +428,7 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         owner_set=owner_set,
         audit_caller=audit_caller,
         pick=undo_pick,
-        teammate_pick=_shared_crew_teammate(request),
+        admitted=still,
     )
     if answer is not None:
         if answer.status != 200:
@@ -445,6 +448,7 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             owner_set=owner_set,
             still_live=mode_scope.apply_fence(undo_pick, slot, mode),
             clears_wake_mark=wake_since,
+            admitted=still,
         )
     except BaseException:
         undo_pick()
@@ -471,6 +475,7 @@ async def apply_approval_mode(
     cascade_may_raise: bool = True,
     owner_set: bool = False,
     clears_wake_mark: int | None = None,
+    admitted: Callable[[], bool] | None = None,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -494,10 +499,16 @@ async def apply_approval_mode(
     *owner_set* marks ``_trust_owner_set`` for the machine owner's request or a
     teammate's pick in a session. It does not grant permission to clear wake marks.
 
+    *admitted*, a teammate's admission, is asked with *still_live* at each grant write
+    and in the worker that arms YOLO: False changes nothing and answers 403.
+
     *clears_wake_mark* is set only for the owner's own pick on this one chat, to the
     chat's foreign-write count when the pick began: a ``trust`` that took effect also
     clears *slot*'s job-wake mark, unless a foreign write came since.
     """
+    if admitted is not None:
+        fence, admitted_now = still_live, admitted
+        still_live = lambda: admitted_now() and (fence is None or fence())  # noqa: E731
     # Every caller reaches the mutation through here, so the session-mode policy is
     # checked here too, not only in ``api_chat_mode``.
     if mode in ("trust", "trust_reads") and not session_mode_permitted(mode):
@@ -586,9 +597,15 @@ async def apply_approval_mode(
 
         def _read_stops_then_arm() -> tuple[Callable[..., str], Any]:
             stops = _deny_scope.rule_stops_now()
+            if admitted is not None and not admitted():
+                return stops, None
             return stops, safety_override().activate("dashboard")
 
         _stop_of, result = await asyncio.to_thread(_read_stops_then_arm)
+        if result is None:
+            from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+            return teammate_access_ended()
         if not result.active:
             # Arming can be refused for two reasons and the client needs to tell
             # them apart: an ``approval_modes`` deny of ``yolo`` is a permanent

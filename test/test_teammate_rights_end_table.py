@@ -181,24 +181,6 @@ def test_a_revoke_ends_the_rights_at_the_holders_next_read(row: str, ending: str
     assert holds() is False
 
 
-@pytest.mark.parametrize("ending", list(_SENDERS))
-def test_a_revoke_ends_a_teammates_save_of_the_new_chat_default(ending: str, monkeypatch) -> None:
-    """The default they saved stays the owner's setting; they save no more."""
-    from kiro_crew.dashboard.default_mode_writer import teammate_default_writer
-
-    sender, revoke = _SENDERS[ending]
-    slot = SimpleNamespace(key="s1")
-    request = SimpleNamespace(
-        get=lambda key, default=None: {"user": sender}.get(key, default),
-        app={"state": SimpleNamespace(_slots={"s1": slot})},
-    )
-    monkeypatch.setattr(turn_sender, "sender_of", lambda _r: (sender,))
-    monkeypatch.setattr(deny_override, "teammate_in_session", lambda _r, s: s is slot)
-    assert teammate_default_writer(request, {"slot": "s1"}) == sender
-    revoke()
-    assert teammate_default_writer(request, {"slot": "s1"}) == ""
-
-
 def test_a_restart_keeps_no_teammates_rights_in_memory() -> None:
     """What each in-memory holder reads as after a gateway restart."""
     from kiro_crew.dashboard.workflow_step_mode import RunLaunches

@@ -92,16 +92,14 @@ def route(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _read(request):
         return request.body, None
 
-    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
+    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
     monkeypatch.setattr(chat_handlers, "read_bounded_json", _read)
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
     monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: True)
     seen = SimpleNamespace(defaults=[], applied=[])
 
-    async def _write_default(mode, audit=None, **_kw):
+    async def _write_default(mode):
         seen.defaults.append(mode)
-        if audit is not None:
-            audit()  # the press's record, made by the writer once the file is replaced
         return True
 
     async def _apply(state, mode, pressed=None, pressed_seen=None, *, plan=None, **_kw):
@@ -275,10 +273,8 @@ class TestARefusedDirectorySyncIsNotAFailedSave:
     async def test_the_all_chats_default_says_not_saved_and_goes_on(
         self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        async def _landed_unsynced(mode, audit=None, **_kw):
+        async def _landed_unsynced(mode):
             route.defaults.append(mode)
-            if audit is not None:
-                audit()
             return False
 
         monkeypatch.setattr(mode_scope, "_write_default", _landed_unsynced)
@@ -780,7 +776,7 @@ class TestTheMigrationBanner:
     async def test_dismiss_closes_it_for_the_owner(self, monkeypatch: pytest.MonkeyPatch) -> None:
         dismissed: list[int] = []
         pushed: list[int] = []
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
         monkeypatch.setattr(yolo_migration, "dismiss", lambda: dismissed.append(1) or True)
         state = SimpleNamespace(push_slots_update=lambda: pushed.append(1))
         resp = await mode_scope.api_yolo_migration_notice_dismiss(_Req(state))
@@ -1248,7 +1244,7 @@ class TestTheOldYoloMove:
         yolo_migration._write(False, True)  # the move ran; the banner is owed
         monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
         monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
-        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
+        monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
         request = SimpleNamespace(app={"state": SimpleNamespace(push_slots_update=lambda: None)})
         resp = await mode_scope.api_yolo_migration_notice_dismiss(request)
         assert resp.status == 500 and _body(resp)["code"] == "dismiss_not_saved"
@@ -1450,8 +1446,7 @@ class TestTheOldYoloMove:
         disk_ok = True
         answer = await mode_scope._press_off(state, None)
         assert answer.status == 200
-        mode_scope._write_default.assert_awaited_once()
-        assert mode_scope._write_default.await_args.args == ("off",)
+        mode_scope._write_default.assert_awaited_once_with("off")
 
     @pytest.mark.asyncio
     async def test_an_off_after_boot_failed_to_drop_the_move_retries_the_drop(

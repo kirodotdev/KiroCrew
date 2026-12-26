@@ -1094,13 +1094,13 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         loading = mode_scope.refuse_while_restoring(state)
         if loading is not None:
             return loading
+        # A teammate's admission, apart from the pick order: asked before the pick takes
+        # its place and once more at the write.
+        admitted = (lambda: teammate_still_acting(request)) if subject else None
+        if admitted is not None and not admitted():
+            return teammate_access_ended()
         # Before this pick's first write: an All chats press in flight yields to it.
-        undo_pick = mode_scope.begin_pick(
-            state,
-            slot,
-            own=enabled,
-            still=(lambda: teammate_still_acting(request)) if subject else None,
-        )
+        undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:
@@ -1140,6 +1140,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
                 cron_creator="",
                 audit_caller=named,
                 still_live=undo_pick.is_newest,
+                admitted=admitted,
             )
             if answer.status != 200:
                 undo_pick()
@@ -1150,6 +1151,9 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a newer pick decides", "code": "pick_superseded"}, status=409
             )
+        if admitted is not None and not admitted():
+            undo_pick()
+            return teammate_access_ended()
         if enabled:
             keys.add(session_key)
         else:

@@ -525,7 +525,13 @@ async def test_an_ssm_guest_sets_a_sessions_approval_mode(
 
 
 @pytest.mark.asyncio
-async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log, monkeypatch) -> None:
+async def test_an_ssm_guest_turns_yolo_on_and_off(
+    state, sel_log, monkeypatch, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the pick asks it at the grant write.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
     # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     from kiro_crew.safety_override import safety_override

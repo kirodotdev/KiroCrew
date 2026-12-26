@@ -301,32 +301,6 @@ async def _audit_person_answer(
         logger.warning("workflow step rejection not logged", exc_info=True)
 
 
-async def _audit_not_sent(
-    self: KasWorkflowRouter,
-    claim: _r_answers.AnswerClaim | None,
-    workflow_id: str,
-    node_id: str | None,
-    reason: str,
-) -> None:
-    """One security-log row saying a person's logged answer to the request *claim* holds
-    was not sent, and why (*reason*: their access ended at the write, the session is
-    gone). *node_id* is already redacted (``router.py`` redacts it). Best effort."""
-    try:
-        await asyncio.to_thread(
-            self._audit,
-            session_key=self.slot_of(workflow_id) or "kas-workflow",
-            agent="kas-workflow",
-            source="dashboard",
-            tool_name="workflow_answer",
-            tool_kind="workflow_step",
-            outcome="not_sent",
-            request_id=_r_answers.log_id(claim.request_id) if claim else None,
-            metadata={"reason": reason, "workflowId": workflow_id, "nodeId": node_id},
-        )
-    except Exception:  # noqa: BLE001 -- nothing was sent either way
-        logger.warning("workflow answer non-delivery not logged", exc_info=True)
-
-
 async def _command_refusal(
     self: KasWorkflowRouter, workflow_id: str, command: str, event: Any
 ) -> str | None:

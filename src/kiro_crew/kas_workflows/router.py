@@ -854,7 +854,6 @@ class KasWorkflowRouter:
     _step_refusal = _r_gate._step_refusal
     _recheck_refusal = _r_gate._recheck_refusal
     _audit_person_answer = _r_gate._audit_person_answer
-    _audit_not_sent = _r_gate._audit_not_sent
     _current_mode = _r_gate._current_mode
     _record_step_grant = _r_gate._record_step_grant
     _withdraw_session_asks = _r_answers._withdraw_session_asks
@@ -1011,8 +1010,8 @@ class KasWorkflowRouter:
         """Answer a held approval with one of the options it offered. A held limit's yes is
         kept for the chat's session (``router_gate._remember_limits``) only from a press that
         may give a *standing* answer (``session_approvals.owners_press``). *still*, a
-        teammate's press's recheck, is asked under the runtime's write lock: False sends
-        nothing and leaves the approval held, logged as not sent."""
+        teammate's press's admission, is asked under the runtime's write lock, right before
+        the frame is written."""
         if key in self._answering:
             raise KasWorkflowError("That approval is already being answered.")
         self._answering.add(key)
@@ -1036,6 +1035,9 @@ class KasWorkflowRouter:
         kind = next((o.get("kind") for o in approval.options if o["optionId"] == option_id), None)
         allowed = kind in ("allow_once", "allow_always")
         limits: tuple[str, ...] = ()
+        # Read before this answer's waits: an outside answer meanwhile ends its grants.
+        wf = approval.workflow_id
+        outside_before = self._run_origins.get(wf) == RunOrigin.OUTSIDE
         if allowed:
             # A person's allow meets every admission check again, as the sweep
             # does: a rule added while the step waited still refuses it.
@@ -1085,31 +1087,30 @@ class KasWorkflowRouter:
             raise KasWorkflowError("The answer could not be logged, so it was not sent.") from exc
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
+
+        def _grants() -> None:
+            if not outside_before and self._run_origins.get(wf) == RunOrigin.OUTSIDE:
+                return  # an outside answer since ended the run's "Always": this one too
+            if kind == "allow_always" and not approval.is_plan and approval.grant_key:
+                self._record_step_grant(approval.session_id, approval.grant_key)
+            _r_gate._remember_limits(self, approval, limits)
+
+        self._pending.pop(key, None)
+        self._decided_under.pop(key, None)
+        self.revision += 1
+        self._retire(key)
         try:
+            # The answer's grants are kept at the frame write, after the admission check.
             sent = await self._send(
                 approval.claim,
                 {"outcome": {"outcome": "selected", "optionId": sent_id}},
                 still=still,
+                on_write=_grants,
             )
         except _r_answers.AccessEnded:
-            # Held as it was, its notice included; the row above is followed by this one.
-            await self._audit_not_sent(
-                approval.claim, approval.workflow_id, _rid(approval.node_id), "access_ended"
-            )
-            raise KasWorkflowError(ACCESS_ENDED) from None
-        if not sent:
-            await self._audit_not_sent(
-                approval.claim, approval.workflow_id, _rid(approval.node_id), "session_gone"
-            )
-        if sent and kind == "allow_always" and not approval.is_plan and approval.grant_key:
-            self._record_step_grant(approval.session_id, approval.grant_key)
-        if sent:
-            _r_gate._remember_limits(self, approval, limits)
-        if self._pending.get(key) is approval:
-            self._pending.pop(key, None)
-            self._decided_under.pop(key, None)
+            self._pending.setdefault(key, approval)  # unwritten: still the owner's to answer
             self.revision += 1
-            self._retire(key)
+            raise KasWorkflowError(ACCESS_ENDED) from None
         if not sent:
             raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
 

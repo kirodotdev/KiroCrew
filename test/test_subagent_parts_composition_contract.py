@@ -1044,7 +1044,11 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "(self, task: 'str', **kwargs: 'Any') -> 'SubagentInfo | None'",
     ),
     "start_reaper": ("method", "(self) -> 'None'"),
-    "steer_run": ("async method", "(self, agent_id: 'str', message: 'str') -> 'tuple[bool, str]'"),
+    "steer_run": (
+        "async method",
+        "(self, agent_id: 'str', message: 'str', before_delivery: 'Callable[[], None] | None'"
+        " = None) -> 'tuple[bool, str]'",
+    ),
     "suppress_retired_delivery": (
         "method",
         "(self, info: 'SubagentInfo', members: 'Iterable[str]' = ()) -> 'bool'",

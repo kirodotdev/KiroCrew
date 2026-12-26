@@ -1420,69 +1420,6 @@ async def test_a_tool_grant_revoked_while_it_waits_for_the_file_lock_writes_noth
     assert "@srv/tool" not in path.read_text(encoding="utf-8")
 
 
-def _a_pending_move(monkeypatch) -> list[dict]:
-    """The old-YOLO move recorded and not run yet; returns what the disk is given."""
-    from kiro_crew import kept_grants
-    from kiro_crew.dashboard import yolo_migration
-
-    disk: list[dict] = []
-
-    def commit(_rec, _kind, body, **kw):
-        disk.append(body() or {})
-        kw["publish"]()
-        return True
-
-    monkeypatch.setattr(kept_grants, "boot_verdict", lambda: "")
-    monkeypatch.setattr(kept_grants, "read_record", lambda *_a: {"apply": True, "notice": False})
-    monkeypatch.setattr(kept_grants, "commit_then_publish", commit)
-    for name, value in (("_cached", None), ("_pressed", False), ("_drop_unsaved", False)):
-        monkeypatch.setattr(yolo_migration, name, value)
-    return disk
-
-
-@pytest.mark.parametrize("refused", [True, False], ids=["refused", "saved"])
-def test_a_save_refused_after_the_drop_puts_the_old_yolo_move_back(monkeypatch, refused) -> None:
-    """A teammate's save refused after it dropped the move leaves the move as it was;
-    a save that landed keeps it dropped."""
-    from kiro_crew.dashboard import yolo_migration
-
-    _a_pending_move(monkeypatch)
-    undo: list = []
-    assert yolo_migration.cancel(still=lambda: True, undo=undo) is True
-    assert yolo_migration.pending() is False
-    if refused:
-        assert yolo_migration.restore(undo) is True
-    assert yolo_migration.pending() is refused
-    assert yolo_migration._pressed is not refused
-
-
-def test_a_dropped_move_changed_since_is_not_put_back(monkeypatch) -> None:
-    """Another press (or a mark, a dismiss) after the drop is newer: it stands."""
-    from kiro_crew.dashboard import yolo_migration
-
-    _a_pending_move(monkeypatch)
-    undo: list = []
-    assert yolo_migration.cancel(still=lambda: True, undo=undo) is True
-    assert yolo_migration.cancel() is True  # the owner's own press meanwhile
-    assert yolo_migration.restore(undo) is False
-    assert yolo_migration.pending() is False
-
-
-def test_a_refused_press_drops_no_old_yolo_move(monkeypatch) -> None:
-    """The old-YOLO move's drop asks a teammate's recheck under its own lock: a press
-    refused there leaves the move as it was."""
-    from kiro_crew.dashboard import yolo_migration
-
-    wrote: list[bool] = []
-    monkeypatch.setattr(yolo_migration, "_read", lambda: {"apply": True, "notice": True})
-    monkeypatch.setattr(yolo_migration, "_write_held", lambda *a: wrote.append(a) or True)
-    monkeypatch.setattr(yolo_migration, "_pressed", False)
-    assert yolo_migration.cancel(still=lambda: False) is None
-    assert wrote == [] and yolo_migration._pressed is False
-    assert yolo_migration.cancel(still=lambda: True) is True
-    assert wrote == [(False, False)]
-
-
 @pytest.mark.asyncio
 @pytest.mark.timeout(60)
 async def test_a_retry_cancelled_while_noting_its_sender_admits_no_child(
@@ -1512,19 +1449,6 @@ async def test_a_retry_cancelled_while_noting_its_sender_admits_no_child(
     with pytest.raises(asyncio.CancelledError):
         await api_spawn_retry(_teammates_request(world, run.id))
     assert admitted == []
-
-
-def test_a_steer_that_does_not_keep_authority_ends_earlier_yeses_even_off_the_mode() -> None:
-    """A run that already stopped following its chat still has its earlier one-time yeses
-    ended by a teammate's steer, so a redirected run asks for the same call again."""
-    from unittest.mock import MagicMock
-
-    late = MagicMock()
-    run = SimpleNamespace(_deny_follows_chat_mode=False, _late_approvals=late)
-    turn_sender.run_steered(run, (TEAMMATE_SENDER,), stops_following=True)
-    late.note_redirected.assert_called_once_with()
-    turn_sender.run_steered(run, (), stops_following=False)
-    late.note_redirected.assert_called_once_with()  # the owner's own steer keeps them
 
 
 def test_settled_steers_fold_into_the_runs_state_and_leave_no_record() -> None:
@@ -1754,3 +1678,46 @@ async def test_a_retry_whose_access_ends_during_admission_starts_nothing(
     monkeypatch.setattr(deny_override, "note_or_refusal", _no_refusal)
     resp = await api_spawn_retry(_teammates_request(world, run.id))
     assert resp.status == 403 and abandoned == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("delivered", [True, False], ids=["handed-over", "refused-first"])
+async def test_a_steer_ends_earlier_yeses_only_when_its_text_is_handed_over(
+    world, monkeypatch, delivered  # noqa: F811
+) -> None:
+    """A teammate's steer ends the run's earlier one-time yeses right before its text
+    goes to the provider; one refused before that (no steer support) leaves them."""
+    from unittest.mock import MagicMock
+
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+
+    _owners_chat(world)
+    run = await _spawn(world)
+    run.done = False
+    run._late_approvals = MagicMock()
+
+    async def steer(_agent_id: str, _message: str, before_delivery: Any = None) -> Any:
+        if not delivered:
+            return False, "steer_unsupported: no mid-turn steer"
+        before_delivery()
+        return True, ""
+
+    monkeypatch.setattr(world.subagents, "steer_run", steer)
+    await api_spawn_steer(_teammates_request(world, run.id, message="x", mode="interrupt"))
+    assert run._late_approvals.note_redirected.called is delivered
+
+
+@pytest.mark.asyncio
+async def test_words_for_a_run_whose_ancestor_cannot_be_read_are_refused(monkeypatch) -> None:
+    """An unreadable record on the way to the chat is no chat: the words are refused as
+    words noted nowhere are, never an internal error."""
+
+    def unreadable(*_a: Any) -> Any:
+        raise LookupError("run record gone1 cannot be read")
+
+    monkeypatch.setattr(deny_override, "chats_of_run", unreadable)
+    state = _state()
+    req = _Req(state)
+    publish_teammate(req)
+    assert await deny_override.note_asking(state, req, "gone1", KEY) is False

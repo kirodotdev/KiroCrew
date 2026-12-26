@@ -246,6 +246,7 @@ async def _send(
     *,
     cancel: bool = False,
     still: Callable[[], bool] | None = None,
+    on_write: Callable[[], None] | None = None,
 ) -> bool:
     """Write *claim*'s one answer; True when it was written.
 
@@ -254,7 +255,8 @@ async def _send(
     non-cancel answer for a withdrawn claim (or one whose step is stopped, which
     latches it withdrawn) is never written. No claim, no write. *still*, a teammate's
     answer's recheck, is asked there too: False raises :class:`AccessEnded`, the claim
-    left owed.
+    left owed. *on_write* runs there once the claim is taken, before the frame is written
+    and drained: what the answer changes holds before the step can act on it.
     """
     from kiro_crew.kas_workflows.router_base import _alive
 
@@ -278,6 +280,8 @@ async def _send(
             raise AccessEnded
         owed.answered = True
         _forget(self, owed)
+        if on_write is not None:
+            on_write()
 
     try:
         await live.send_response(owed.request_id, result, withdrawal_check=withdrawal_check)

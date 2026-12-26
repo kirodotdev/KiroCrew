@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from .. import subagent_persistence as persistence
 from ._component import ManagerComponent
@@ -1277,7 +1277,9 @@ class ContinuationCoordinator(ManagerComponent):
             CONTEXT_GROUP_PROJECT in groups,
         )
 
-    async def steer_run_impl(self, agent_id: str, message: str) -> tuple[bool, str]:
+    async def steer_run_impl(
+        self, agent_id: str, message: str, before_delivery: Callable[[], None] | None = None
+    ) -> tuple[bool, str]:
         """Inject *message* into the RUNNING turn of run *agent_id*.
 
         Returns ``(ok, detail)``. Typed detail values on refusal:
@@ -1331,6 +1333,8 @@ class ContinuationCoordinator(ManagerComponent):
                 "steer_unsupported: this run's backend cannot guarantee a mid-turn "
                 "steer — use mode='follow_up'"
             )
+        if before_delivery is not None:
+            before_delivery()  # every refusal that leaves the run untouched is past
         try:
             ok = await provider.steer(message)
         except Exception as exc:  # pragma: no cover - provider-specific
