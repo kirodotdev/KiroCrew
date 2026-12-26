@@ -15,8 +15,6 @@ Two parts, one job each:
 
 The same occurrence always gives the same event, and the chat's row carries that event's
 id, so a crash, a restart or a store that hands it over again never starts a second turn.
-Adapted from the draft #59436 (``wake_me``): the conversation, the rights, the reader and
-the closed-chat rules are its; the time lives in cron instead of the inbox store.
 """
 
 from __future__ import annotations
@@ -27,6 +25,7 @@ import functools
 import json
 import logging
 import secrets
+import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -190,18 +189,38 @@ class ChatWakes:
         self._lock = asyncio.Lock()
         self._stopping = False
         self._find: asyncio.Task[None] | None = None
+        self._port: Port | None = None
+        self._port_lock = threading.Lock()
 
     def _open(self) -> Port:
-        return inbox_worker._open(self._entry)
+        """The inbox store. A file is opened once: two first opens of a new file at the
+        same time could each read it half made. A service is opened anew each time, as the
+        inbox worker does, so a replaced credential is read again after a refusal."""
+        if "url" in self._entry:
+            return inbox_worker._open(self._entry)
+        if self._port is None:
+            with self._port_lock:
+                if self._port is None:
+                    self._port = inbox_worker._open(self._entry)
+        return self._port
 
     async def start(self) -> None:
         from kiro_crew.cron import CronService
 
         directory = store_dir()
         await asyncio.to_thread(functools.partial(directory.mkdir, parents=True, exist_ok=True))
-        self.cron = await CronService.create(
-            base_dir=directory, on_job=self._fire, quarantine_unreadable=True
+        # Built off the loop: the constructor reads settings and probes the store's path.
+        cron = await asyncio.to_thread(
+            functools.partial(
+                CronService, base_dir=directory, on_job=self._fire, _defer_initial_load=True
+            )
         )
+        cron._loop = asyncio.get_running_loop()
+        await asyncio.to_thread(cron._load)
+        if cron._load_failed:
+            cron.quarantined_store = await asyncio.to_thread(cron._quarantine_unreadable_locked)
+        await asyncio.to_thread(cron._history.prepare)
+        self.cron = cron
         self._find = asyncio.create_task(self._find_waiting(), name="chat-wakes-find")
         await self.cron.start()
 
@@ -225,8 +244,12 @@ class ChatWakes:
             job.name,
             [job.message, time_rule(job)],
         )
-        # A fire whose event no turn took yet waits for that one; it sends no second.
-        event_id = self._pending.get(job.id) or f"sch_{job.id}_{occurrence(job, time.time())}"
+        # A fire whose event no turn took yet waits for that one; it sends no second. Once
+        # the chat took it, the next fire stands for its own occurrence again.
+        event_id = self._pending.get(job.id, "")
+        if not event_id or event_id in self._done:
+            self._pending.pop(job.id, None)
+            event_id = f"sch_{job.id}_{occurrence(job, time.time())}"
         if event_id in self._done:
             return None  # This occurrence ran already: the chat holds its row.
         waiter = self._waiter(event_id)
@@ -237,7 +260,16 @@ class ChatWakes:
         event = await asyncio.to_thread(
             wake_rights.wake_event, chat.inbox, event_id, due, job.message, follows=follows
         )
-        await self.send(chat, event)
+        try:
+            await self.send(chat, event)
+        except Fault:
+            # Maybe not stored: the fire never started, so a one-shot stays due and is tried
+            # again. The store may have taken it all the same, so the next fire tries this
+            # occurrence again before it makes a new one.
+            self._pending[job.id] = event_id
+            job.run_never_started = True
+            job.last_status, job.last_error = "error", "the inbox did not take the wake-up"
+            return None
         self._pending[job.id] = event_id
         budget = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
         try:
@@ -260,35 +292,15 @@ class ChatWakes:
             self._waiters[event_id] = waiter
         return waiter
 
-    # ── For senders: the stable calls ──
-
-    async def address_of(self, chat: Conversation) -> str:
-        """The inbox address of *chat*, made when it has none. Blocking work runs off the
-        loop. A sender holds it, never parses it."""
-        port = await asyncio.to_thread(self._open)
-        box = await asyncio.to_thread(port.ensure, key=chat.inbox)
-        return str(box["address"])
-
-    async def wait_end(self, event_id: str, timeout: float) -> dict[str, Any] | None:
-        """Wait until the chat took *event_id* and the turn it started ended: ``{}``, or
-        ``{"error": ...}``. None when *timeout* passed first; the event still comes. Call it
-        before or after :meth:`send`: an event taken before the call answers at once."""
-        if event_id in self._done:
-            return {}
-        try:
-            return await asyncio.wait_for(asyncio.shield(self._waiter(event_id)), timeout)
-        except asyncio.TimeoutError:
-            return None
-
     async def send(self, chat: Conversation, event: dict[str, Any]) -> None:
-        """Store *event* in *chat*'s inbox and make sure a reader takes it.
+        """Store *event* in *chat*'s inbox and make sure a reader takes it. Raises ``Fault``
+        when the store did not take it.
 
         *event* is ``wake_rights.signed_event(...)``: a pure function of what it stands for,
-        so sending it again after a crash is the same delivery. Any ``kiro.*`` type."""
+        so sending it again after a crash is the same delivery."""
 
-        def store(port: Port) -> str:
-            address = port.ensure(key=chat.inbox)["address"]
-            for _ in range(2):
+        def store(port: Port, address: str) -> str:
+            for tried in range(2):
                 try:
                     port.send(address=address, event=event)
                     return address
@@ -298,14 +310,19 @@ class ChatWakes:
                         # function of the occurrence this is a bug: what is stored stands.
                         logger.warning("chat wakes: event %s is stored already", event["id"])
                         return address
-                    if exc.code != "unavailable":
+                    if exc.code != "unavailable" or tried:
                         raise
                     # The answer was lost, and the same event again is the same delivery.
-            return address
+            raise Fault("unavailable")
 
         async with self._lock:
-            address = await asyncio.to_thread(lambda: store(self._open()))
-            self._watch(chat, address)
+            port = await asyncio.to_thread(self._open)
+            address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            try:
+                await asyncio.to_thread(store, port, address)
+            finally:
+                # Also when the answer was lost: the store may have taken it.
+                self._watch(chat, address)
 
     # ── Into the chat: the readers ──
 
@@ -384,11 +401,12 @@ class ChatWakes:
     ) -> NotNow | None:
         state = self._orch.dashboard_state
         signed = await asyncio.to_thread(wake_rights.event_follows, chat.inbox, message.event)
-        # Only the setter's own text runs as the chat's own turn. Any other kiro.* event
-        # carries what a third party wrote (an MCP event, a webhook), so it stays untrusted
-        # whatever its grant says; its signature still names its turn and skips the
-        # outside-inbox policy.
-        crew = signed is True and message.event.get("type") == wake_rights.WAKE_TYPE
+        # Only an event whose whole text is the setter's own runs as the chat's own turn.
+        # One that carries what a third party wrote stays untrusted whatever its grant
+        # says; its signature still names its turn and skips the outside-inbox policy.
+        crew = signed is True and await asyncio.to_thread(
+            wake_rights.runs_in_chat_mode, chat.inbox, message.event
+        )
         if signed is not None:
             # A signed event's id names its turn: a store that hands the same event over
             # under another delivery id, or after its own window, starts no second one.
@@ -450,7 +468,11 @@ class ChatWakes:
         self._done[event_id] = None
         while len(self._done) > _DONE_MAX:
             self._done.pop(next(iter(self._done)))
-        waiter = self._waiters.get(event_id)
+        # Settled here, whether or not a fire still waits: a late turn retires its job's
+        # pending occurrence and its waiter, so neither outlives it.
+        for job_id in [job for job, pending in self._pending.items() if pending == event_id]:
+            del self._pending[job_id]
+        waiter = self._waiters.pop(event_id, None)
         if waiter is not None and not waiter.done():
             waiter.set_result(outcome)
 
@@ -478,6 +500,10 @@ class ChatWakes:
         # The store may be a service of somebody else.
         safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
         name = _NAME_PREFIX + secrets.token_hex(6)
+        # The chat's inbox exists before the schedule is confirmed: a store that is full or
+        # cannot be reached refuses it now, not at the first fire.
+        port = await asyncio.to_thread(self._open)
+        await asyncio.to_thread(port.ensure, key=chat.inbox)
         async with self._lock:
             if len(self._jobs_of(chat)) >= WAKES_MAX:
                 raise ValueError(f"This chat has {WAKES_MAX} schedules already. Cancel one first.")
@@ -492,6 +518,8 @@ class ChatWakes:
                 delete_after_run=at_ts is not None,
                 target_session_key=chat.inbox,
                 hide_in_chat=True,
+                # On its minute: a wake-up names the time it is due, with no jitter.
+                strict_schedule=True,
             )
             header = await asyncio.to_thread(
                 wake_rights.sign_grant, chat.inbox, name, [safe, time_rule(job)], follows=follows
@@ -505,16 +533,22 @@ class ChatWakes:
 
         if self.cron is None:
             raise Fault("unavailable")
-        rows = [
-            {
-                "id": job.id,
-                "next": compute_next_run_ts(job),
-                "when": format_schedule(job.schedule, job.timezone),
-                "text": job.message,
-            }
-            for job in self._jobs_of(chat)
-        ]
-        return sorted(rows, key=lambda row: row["next"] or float("inf"))
+        jobs = self._jobs_of(chat)
+
+        def rows() -> list[dict[str, Any]]:
+            # Off the loop: describing a cron line may read a locale file.
+            return [
+                {
+                    "id": job.id,
+                    "next": compute_next_run_ts(job),
+                    "when": format_schedule(job.schedule, job.timezone),
+                    "text": job.message,
+                }
+                for job in jobs
+            ]
+
+        found = await asyncio.to_thread(rows)
+        return sorted(found, key=lambda row: row["next"] or float("inf"))
 
     async def cancel(self, chat: Conversation, job_id: str) -> bool:
         """Whether *job_id* was a schedule of *chat*, and is gone now. An event its last fire
@@ -573,35 +607,64 @@ def _was_deleted(state: Any, history: str) -> bool:
         return False
 
 
-def entry_error(entry: dict[str, Any]) -> str:
+def entry_error(entry: object) -> str:
     """Why this build cannot use ``channel_servers.wakes``, naming no value. "" when it can:
-    then the gateway starts the schedules, and the tools are listed."""
+    then the gateway starts the schedules, and the tools are listed. Never raises: any value
+    a person can type, however broken, only switches schedules off."""
     from kiro_crew.edition_locks import locked_off
 
     if locked_off():
         return "ignored in this build"
-    if set(entry) not in (_LOCAL, _REMOTE):
+    try:
+        return _entry_problem(entry)
+    except Exception:  # noqa: BLE001 - a setting that cannot be read is a setting that is off
+        return "the setting cannot be read"
+
+
+def _entry_problem(entry: object) -> str:
+    from urllib.parse import urlsplit
+
+    if not isinstance(entry, dict) or set(entry) not in (_LOCAL, _REMOTE):
         return "needs path and account, or url and token"
     if not all(isinstance(value, str) and value.strip() for value in entry.values()):
         return "every value must be text"
     if "token" in entry and not entry["token"].startswith("secret://"):
         return "token must be a secret:// reference"
+    if "url" in entry:
+        url = urlsplit(entry["url"])
+        _ = url.port  # raises on a port that is not a number
+        loopback = url.hostname in ("127.0.0.1", "localhost", "::1")
+        if not (url.scheme == "https" or (url.scheme == "http" and loopback)):
+            return "url must be https, or http on this computer"
+        # The same rule the inbox client applies when it opens.
+        if not url.hostname or url.username is not None or url.query or url.fragment:
+            return "url must name a host, with no user, query or fragment"
     return ""
 
 
 async def start_chat_wakes(orch: Any, entry: dict[str, Any]) -> None:
-    """Start *orch*'s schedules and their readers, and let its chats set them."""
+    """Start *orch*'s schedules and their readers, and let its chats set them. A setting that
+    is wrong, or a start that fails, switches schedules off and nothing else."""
     problem = entry_error(entry)
     if problem:
-        logger.warning("channel_servers.wakes: %s", problem)
+        # The reason only, never the value: it may hold a URL or a secret reference.
+        logger.warning("channel_servers.wakes: %s; schedules are off", problem)
         return
     if orch.dashboard_state is None:
         return
-    wakes = ChatWakes(orch, entry)
+    try:
+        wakes = ChatWakes(orch, entry)
+    except Exception:  # noqa: BLE001 - one feature must not stop the gateway's start
+        logger.warning("chat wakes: could not start; schedules are off until a restart")
+        return
     try:
         await wakes.start()
-    except Exception:  # noqa: BLE001 - one feature must not stop the gateway's start
-        logger.exception("chat wakes: could not start; the schedule tool is off until a restart")
+    except Exception as exc:  # noqa: BLE001 - one feature must not stop the gateway's start
+        # The kind only: a message may quote the setting.
+        logger.warning(
+            "chat wakes: could not start (%s); schedules are off until a restart",
+            type(exc).__name__,
+        )
         await wakes.stop()
         return
     orch._wakes = wakes

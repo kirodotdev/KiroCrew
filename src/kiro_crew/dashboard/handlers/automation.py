@@ -8,8 +8,7 @@ schedule is for; a body cannot name another (``to`` is ``self`` or absent). Boun
 
 Whether the wake-up may follow the chat's mode is read here from the turn that calls,
 however the call was approved: a tool the agent's own spec pre-allows raises no card, and an
-outside turn that calls it still sets only an untrusted wake-up. Adapted from the draft
-#59436's ``handlers/wakes.py``.
+outside turn that calls it still sets only an untrusted wake-up.
 """
 
 from __future__ import annotations
@@ -43,7 +42,7 @@ _UNCLEAR = (
     "The store gave no clear answer ({}), so this may have worked. In a minute, list the "
     "schedules, and call again only if it is still needed."
 )
-_TIMES = ("at", "in_seconds", "every_seconds", "cron")
+_TIMES = ("at", "in_seconds", "cron")
 
 
 def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
@@ -52,16 +51,11 @@ def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
 
     given = [name for name in _TIMES if body.get(name) is not None]
     if len(given) != 1:
-        return "Give one of at, in_seconds, every_seconds or cron."
+        return "Give one of at, in_seconds or cron."
     zone = body.get("timezone")
     if zone is not None and not isinstance(zone, str):
         return "timezone must be an IANA name such as Europe/Berlin."
     kind = given[0]
-    if kind == "every_seconds":
-        every = body["every_seconds"]
-        if type(every) is not int or every < 60:
-            return "every_seconds must be a whole number of at least 60."
-        return {"every_secs": every}
     if kind == "cron":
         expr = body["cron"]
         if not isinstance(expr, str) or not expr.strip():
@@ -95,11 +89,13 @@ def _line(row: dict[str, Any]) -> str:
 
 
 async def _answer(
-    wakes: ChatWakes, chat: Conversation | None, follows: bool, body: dict[str, Any]
+    wakes: ChatWakes, chat: Conversation | None, follows: bool, op: object, args: dict[str, Any]
 ) -> str:
+    """What *op* answers, acting on *args*: the one copy of the call's arguments whose open
+    call was checked."""
     from kiro_crew.scheduling.chat_wakes import TEXT_MAX, utc
 
-    op = body.get("op")
+    body = args
     if op == "schedule":
         if body.get("to") not in (None, "self"):
             return "to may only be self: a schedule wakes the chat that sets it."
@@ -159,7 +155,7 @@ async def _is_its_call(state: Any, session_key: str, tool: str, args: dict[str, 
     from kiro_crew.agent_sdk.open_calls import take_open_call
 
     for _ in range(_OPEN_CALL_LOOKS):
-        if take_open_call(state.sessions.get_provider(session_key), tool, args):
+        if take_open_call(state.sessions.get_provider(session_key), tool, args, exact=True):
             return True
         await asyncio.sleep(_OPEN_CALL_LOOK_SECS)
     logger.info("automation: no open call of the running turn matches, so the wake-up will ask")
@@ -194,20 +190,19 @@ async def api_automation(request: web.Request) -> web.Response:
         return error
     body = body or {}
     wakes = getattr(state, "_wakes", None)
-    tool, args = body.get("tool"), body.get("args")
-    if (
-        follows
-        and wakes is not None
-        and body.get("op") == "schedule"
-        and isinstance(tool, str)
-        and isinstance(args, dict)
-    ):
-        follows = await _is_its_call(state, session_key, tool, args)
-    else:
-        follows = False if body.get("op") == "schedule" else follows
+    op, given = body.get("op"), body.get("args")
+    args: dict[str, Any] = given if isinstance(given, dict) else {}
+    if op == "schedule":
+        # The open call is matched on the same copy that is acted on below.
+        follows = (
+            follows
+            and wakes is not None
+            and body.get("tool") == "schedule"
+            and await _is_its_call(state, session_key, "schedule", args)
+        )
     chat = None
     if slot is not None and wakes is not None:
-        chat = await _conversation(state, slot, body.get("op"))
+        chat = await _conversation(state, slot, op)
     if wakes is None:
         text = _OFF
     elif (
@@ -221,7 +216,9 @@ async def api_automation(request: web.Request) -> web.Response:
         text = _NO_CHAT
     else:
         try:
-            text = await _answer(wakes, chat, follows and wake_rights.setter_follows(slot), body)
+            text = await _answer(
+                wakes, chat, follows and wake_rights.setter_follows(slot), op, args
+            )
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("automation: a call of %s failed: %s", slot.key, code)

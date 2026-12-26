@@ -960,9 +960,9 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "indented into the turn.",
     ),
     (
-        "Wakes a chat sets for itself",
-        "channel_host/wakes.py",
-        "The text of a `wake_me` call passes the URL and credential redactors before it is "
-        "signed and stored, since the store may be a service on another machine.",
+        "Schedules a chat sets for itself",
+        "scheduling/chat_wakes.py",
+        "The text of a `schedule` call passes the URL and credential redactors before it is "
+        "signed and stored, since the inbox may be a service on another machine.",
     ),
 )

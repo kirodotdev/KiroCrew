@@ -492,7 +492,7 @@ resource_subscribe resource_subscriptions resource_unsubscribe route_crew
 schedule search_chat_history section_marker select_crew send_message send_notification session_ledger_read
 session_ledger_record skill_discover skill_fetch skill_search spawn_continue spawn_list
 spawn_release spawn_run spawn_status spawn_steer spawn_stop spawn_sub_agents suggest_followup
-update_message wait wake_me webhook_connection workflow_author workflow_cancel workflow_library_list workflow_list
+update_message wait webhook_connection workflow_author workflow_cancel workflow_library_list workflow_list
 workflow_result workflow_status request_server propose_hook
 """.split())
 
