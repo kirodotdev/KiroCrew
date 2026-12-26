@@ -1309,19 +1309,20 @@ def test_run_aws_passes_the_widened_spawn_env_to_the_child(monkeypatch, tmp_path
     list-profiles`` spawn the CLI through this chokepoint, and a desktop-app
     gateway's PATH is the minimal launchd one, so the child needs
     ``aws_spawn_env(argv[0])``, the env ``cloud.aws.run_aws`` builds on too.
-    ``run_limited`` forwards kwargs untouched to ``subprocess.run`` and sets no
+    ``popen_limited`` forwards kwargs untouched to ``subprocess.Popen`` and sets no
     PATH of its own, so the env captured here is the one the child gets.
     """
     captured: dict[str, object] = {}
 
-    def fake_run_limited(argv, **kwargs):  # noqa: ANN001
+    def fake_popen_limited(argv, **kwargs):  # noqa: ANN001
         captured["argv"] = argv
         captured["env"] = kwargs.get("env")
 
         class _P:
             returncode = 0
-            stdout = "{}"
-            stderr = ""
+
+            def communicate(self, timeout):
+                return "{}", ""
 
         return _P()
 
@@ -1329,7 +1330,7 @@ def test_run_aws_passes_the_widened_spawn_env_to_the_child(monkeypatch, tmp_path
     # so the test asserts only the env threading, like the cloud/aws test does.
     monkeypatch.setattr(engine, "wrap_argv", lambda argv, **kw: (list(argv), None))
     monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: argv)
-    monkeypatch.setattr(engine, "run_limited", fake_run_limited)
+    monkeypatch.setattr(engine, "popen_limited", fake_popen_limited)
     # Resolve aws to an absolute head so aws_spawn_env is allowed to widen.
     pkg = tmp_path / "pkg"
     pkg.mkdir()
@@ -1361,13 +1362,14 @@ def test_run_aws_child_gets_no_python_interpreter_settings(monkeypatch):
     """
     captured: dict[str, object] = {}
 
-    def fake_run_limited(argv, **kwargs):  # noqa: ANN001
+    def fake_popen_limited(argv, **kwargs):  # noqa: ANN001
         captured["env"] = kwargs.get("env")
 
         class _P:
             returncode = 0
-            stdout = "{}"
-            stderr = ""
+
+            def communicate(self, timeout):
+                return "{}", ""
 
         return _P()
 
@@ -1379,12 +1381,14 @@ def test_run_aws_child_gets_no_python_interpreter_settings(monkeypatch):
     }
     monkeypatch.setattr(engine, "wrap_argv", lambda argv, **kw: (list(argv), None))
     monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: argv)
-    monkeypatch.setattr(engine, "run_limited", fake_run_limited)
+    monkeypatch.setattr(engine, "popen_limited", fake_popen_limited)
     monkeypatch.setattr(engine, "aws_spawn_env", lambda head: dict(spawn_env))
 
     engine.run_aws(["sts", "get-caller-identity"], "kauai")
 
-    assert captured["env"] == {"PATH": "<widened>", "AWS_PROFILE": "k"}
+    env = captured["env"]
+    assert env.pop("KIROCREW_AWS_CALL"), "the mark a stop finds the call's processes by"
+    assert env == {"PATH": "<widened>", "AWS_PROFILE": "k"}
 
 
 def test_random_bucket_name_format():

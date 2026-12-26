@@ -38,15 +38,15 @@ def _as_windows(monkeypatch: pytest.MonkeyPatch) -> None:
 def _spawned(monkeypatch: pytest.MonkeyPatch, head: str) -> object:
     seen: dict[str, object] = {}
 
-    def fake_run_limited(argv: object, **kwargs: object) -> SimpleNamespace:
+    def fake_popen_limited(argv: object, **kwargs: object) -> SimpleNamespace:
         seen["argv"] = argv
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, communicate=lambda timeout: ("", ""))
 
     _as_windows(monkeypatch)
     monkeypatch.setattr(engine, "resolve_aws_bin", lambda: head)
     monkeypatch.setattr(engine, "wrap_argv", lambda argv, **kw: (list(argv), None))
     monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: list(argv))
-    monkeypatch.setattr(engine, "run_limited", fake_run_limited)
+    monkeypatch.setattr(engine, "popen_limited", fake_popen_limited)
     engine.run_aws(_ARGS, "p")
     return seen["argv"]
 

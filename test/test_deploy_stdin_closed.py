@@ -14,27 +14,27 @@ from types import SimpleNamespace
 from kiro_crew.deploy import engine
 
 
-def _capture_run_limited(monkeypatch):
+def _capture_popen_limited(monkeypatch):
     seen: dict[str, object] = {}
 
-    def fake_run_limited(argv, **kwargs):
+    def fake_popen_limited(argv, **kwargs):
         seen["kwargs"] = kwargs
-        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        return SimpleNamespace(returncode=0, communicate=lambda timeout: ("{}", ""))
 
     monkeypatch.setattr(engine, "wrap_argv", lambda argv, **kw: (list(argv), None))
     monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: list(argv))
-    monkeypatch.setattr(engine, "run_limited", fake_run_limited)
+    monkeypatch.setattr(engine, "popen_limited", fake_popen_limited)
     return seen
 
 
 def test_stdin_is_devnull_when_no_body_descriptor(monkeypatch):
-    seen = _capture_run_limited(monkeypatch)
+    seen = _capture_popen_limited(monkeypatch)
     engine.run_aws(["s3api", "list-buckets"], "prof")
     assert seen["kwargs"]["stdin"] is subprocess.DEVNULL
 
 
 def test_stdin_is_the_body_descriptor_when_passed(monkeypatch):
-    seen = _capture_run_limited(monkeypatch)
+    seen = _capture_popen_limited(monkeypatch)
     engine.run_aws(["s3api", "put-object"], "prof", stdin_fd=7)
     # The caller's descriptor becomes the child's stdin, never DEVNULL.
     assert seen["kwargs"]["stdin"] == 7

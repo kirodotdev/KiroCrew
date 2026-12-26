@@ -26,8 +26,16 @@ from typing import Any, Optional
 from kiro_crew import sandbox as _sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
-from kiro_crew.deploy.engine import aws_spawn_command, aws_spawn_env, resolve_aws_bin
-from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
+from kiro_crew.deploy.engine import (
+    aws_spawn_command,
+    aws_spawn_env,
+    end_aws_tree,
+    hold_interrupt,
+    mark_aws_call,
+    remember_aws_call,
+    resolve_aws_bin,
+)
+from kiro_crew.platform_compat import CREATE_SUSPENDED, IS_POSIX
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     launch_refused_pipe,
@@ -294,25 +302,18 @@ def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
     return cmd
 
 
-# Bound on the drain after a timed-out CLI is killed. On POSIX only the CLI is killed,
-# and a process it started that inherited the piped stdout/stderr keeps their write
-# ends open, so a drain with no bound lasts until that process exits.
+# Bound on the drain after a timed-out call's tree is ended: a process that left the
+# tree before then can still hold the piped stdout/stderr open until it exits.
 _POST_KILL_DRAIN_SECS = 5
 
 
 def _drain_killed_call(proc: "subprocess.Popen[str]") -> str:
     """Collect a killed CLI's stdout, waiting at most :data:`_POST_KILL_DRAIN_SECS`.
 
-    Returns "" when the bound expires. On POSIX a process the CLI started still
-    holds the pipes then, and it is not signalled: it runs until it exits. Reaching
-    it would need the CLI in a group of its own, and neither form is safe here. A new
-    session has no controlling terminal, so a prompt on ``/dev/tty`` cannot open it.
-    A new group in the terminal's session is a background group, which the terminal
-    stops when it reads (``SIGTTIN``), so the prompt would wait out the timeout
-    instead. On Windows the caller ends the CLI's whole tree first (``taskkill /T``
-    walks it by parent pid, so no group is needed), so a ``credential_process``
-    helper ends with the CLI; the bound still returns the call when a process that
-    left the tree before the kill holds a pipe.
+    Returns "" when the bound expires. The caller ends the call's whole tree first
+    (:func:`~kiro_crew.deploy.engine.end_aws_tree`), so a ``credential_process`` helper
+    ends with the CLI; the bound still returns the call when a process that left the
+    tree before the kill holds a pipe. That process is not signalled.
 
     On POSIX our read ends are closed when the bound expires, so the descriptors do
     not stay open for that process. On Windows ``communicate`` leaves a reader thread
@@ -407,10 +408,13 @@ def _run_aws_once(
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
     # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
     env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
+    call_mark = mark_aws_call(env)
     proc: Optional[subprocess.Popen[str]] = None
+    stopped = False
     mark: int | None = None
     try:
         mark, fds = launch_refused_pipe(env, cleanup)
+        release = hold_interrupt()
         try:
             proc = popen_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
                 aws_spawn_command(sandboxed),
@@ -428,7 +432,9 @@ def _run_aws_once(
                 # would make it import the gateway's packages instead.
                 env=env,
                 pass_fds=fds,
+                creationflags=CREATE_SUSPENDED,  # remember_aws_call resumes it
             )
+            remember_aws_call(proc, call_mark)
             if proc_sink is not None:
                 try:
                     proc_sink(proc)
@@ -450,22 +456,25 @@ def _run_aws_once(
         finally:
             for fd in fds:
                 os.close(fd)
+            release()
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if IS_POSIX:
-                proc.kill()
-            else:
-                kill_popen_tree(proc)
+            release = hold_interrupt()  # a Ctrl+C meanwhile must not start a second stop
+            try:
+                end_aws_tree(proc)
+                stopped = True
+            finally:
+                release()
             out = _drain_killed_call(proc)
             return (124, out, f"aws call timed out after {timeout}s: {' '.join(args[:2])}"), False
         refused = proc.returncode > 0 and refused_by_config_save(err or "", seen, mark)
         return (proc.returncode or 0, out or "", err or ""), refused
     except KeyboardInterrupt:
-        if proc is not None and proc.poll() is None:
+        # Also once it has exited: the CLI may outlive its launcher.
+        if proc is not None and not stopped:
             try:
-                proc.terminate()
-                proc.wait(timeout=5)
+                end_aws_tree(proc)
             except Exception:
                 try:
                     proc.kill()

@@ -18,27 +18,40 @@ re-deriving it.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from typing import Any, NamedTuple, Optional
 
 from kiro_crew.name_grant_tables import _COMSPEC_SCRIPT_EXTENSIONS
-from kiro_crew.platform_compat import IS_WINDOWS, trusted_system_bin
+from kiro_crew.platform_compat import (
+    CREATE_SUSPENDED,
+    IS_WINDOWS,
+    REAP_TIMEOUT_SECS,
+    get_process_start_id,
+    kill_popen_tree,
+    start_in_tree_job,
+    terminate_popen_tree_pinned,
+    trusted_system_bin,
+)
+from kiro_crew.platform_compat_env import processes_with_env, terminate_paused
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     launch_refused_pipe,
+    popen_limited,
     published_config_files,
     refused_by_config_save,
-    run_limited,
     scrub_agent_denied_env,
     without_python_env,
     wrap_argv,
@@ -633,6 +646,115 @@ def aws_spawn_command(sandboxed: list[str]) -> list[str] | WindowsCommandLine:
     return sandboxed
 
 
+#: Set to a value of its own in each ``aws`` call's environment, which every process of the
+#: call inherits: it still names the call once the launcher above them has exited.
+_AWS_CALL_ENV = "KIROCREW_AWS_CALL"
+
+
+def mark_aws_call(env: dict[str, str]) -> str:
+    """Mark *env* as one ``aws`` call's, before its start; returns the mark."""
+    env[_AWS_CALL_ENV] = mark = secrets.token_hex(16)
+    return mark
+
+
+def remember_aws_call(proc: subprocess.Popen[Any], mark: str) -> None:
+    """Keep *mark* and *proc*'s start identity with it, for :func:`end_aws_tree`.
+
+    Before *proc* is handed to anyone else: another thread may reap it, and its pid may
+    then name a stranger. *proc* is started with ``CREATE_SUSPENDED``, and this lets it run:
+    on Windows in a Job, by which the stop reaches a helper whose parent has exited.
+    """
+    start_in_tree_job(proc)
+    pid = getattr(proc, "pid", 0)  # a test's stand-in may have none: no identity, no pause
+    start_id = get_process_start_id(pid) or ""
+    proc._kirocrew_aws_call = mark, start_id  # type: ignore[attr-defined]
+
+
+def end_aws_tree(proc: subprocess.Popen[Any]) -> None:
+    """End a started ``aws`` call: *proc* and every process under it.
+
+    On Linux *proc* is the sandbox launcher, which forks the CLI and only waits for it,
+    so a signal to *proc* alone leaves the CLI running. A terminal's Ctrl+C can end the
+    launcher first, so processes are also found by the call's mark. The tree is ended by
+    pid, never as a group: a ``credential_process`` prompt can read the terminal only while
+    the CLI stays in the terminal's foreground group. A Ctrl+C meanwhile is delivered once
+    the last signal is sent.
+    """
+    release = hold_interrupt()
+    try:
+        mark, start_id = getattr(proc, "_kirocrew_aws_call", ("", ""))
+        if IS_WINDOWS:
+            kill_popen_tree(proc, start_id=start_id)
+        else:
+            found = terminate_paused(proc.pid, start_id) if start_id else []
+            found += processes_with_env(_AWS_CALL_ENV, mark) if mark else []
+            # Bounded, as a Ctrl+C waits for it.
+            stop = partial(
+                terminate_popen_tree_pinned, proc, start_id=start_id, reap_secs=REAP_TIMEOUT_SECS
+            )
+            stop(also=found)
+            for _ in range(2 if mark else 0):  # what the CLI started after that look
+                marked = processes_with_env(_AWS_CALL_ENV, mark)
+                if all(pid == proc.pid for pid, _start_id in marked):  # it may be unkillable
+                    break
+                stop(also=marked, grace_secs=1)
+    finally:
+        release()
+
+
+def hold_interrupt() -> Callable[[], None]:
+    """Keep a Ctrl+C back until the returned function is called, which then delivers it.
+
+    Held around a spawn, where it would lose the handle of a started child, and around a
+    stop, where it would skip the SIGKILL.
+    Only the main thread takes a Ctrl+C, so nothing is held on another one.
+    """
+    handler: Any = signal.getsignal(signal.SIGINT)
+    if threading.current_thread() is not threading.main_thread() or not callable(handler):
+        return lambda: None
+    held: list[tuple[Any, ...]] = []
+    signal.signal(signal.SIGINT, lambda *args: held.append(args))
+
+    def release() -> None:
+        signal.signal(signal.SIGINT, handler)
+        if held:
+            handler(*held[0])
+
+    return release
+
+
+def finish_aws_call(
+    timeout: float, env: dict[str, str], spawn: Callable[[], subprocess.Popen[Any]]
+) -> tuple[int, str, str]:
+    """Run the ``aws`` call *spawn* starts with *env*: its exit code, stdout and stderr.
+
+    *env* is marked first. A timeout or an interrupt ends the call's whole tree before it
+    is raised.
+    """
+    mark = mark_aws_call(env)
+    proc: subprocess.Popen[Any] | None = None
+    try:
+        release = hold_interrupt()
+        try:
+            proc = spawn()
+            remember_aws_call(proc, mark)
+        finally:
+            release()
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException as exc:
+        if proc is not None:
+            end_aws_tree(proc)
+            if not IS_WINDOWS:
+                for pipe in filter(None, (proc.stdout, proc.stderr)):
+                    pipe.close()
+            elif isinstance(exc, subprocess.TimeoutExpired):
+                # What the call wrote is in Popen's reader threads until they are joined.
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    exc.stdout, exc.stderr = proc.communicate(timeout=5)
+        raise
+    return proc.returncode, out, err
+
+
 def run_aws(
     args: list[str],
     profile: str,
@@ -724,18 +846,18 @@ def _run_aws_once(
     fds: tuple[int, ...] = ()
     try:
         mark, fds = launch_refused_pipe(env, cleanup)
-        proc = run_limited(  # noqa: S603 — fixed argv, sandbox-wrapped (aws_spawn_command)
+        spawn = lambda: popen_limited(  # noqa: E731, S603 — fixed argv, sandbox-wrapped
             aws_spawn_command(sandboxed),
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             # The CLI writes UTF-8 because it inherits the PYTHONUTF8=1 that
             # ensure_utf8_console publishes, which aws-cli v1 and v2 honour.
             # A locale decode would read that as the Windows ANSI code page.
             **UTF8_TEXT,
-            timeout=timeout,
             stdin=stdin_arg,
             # The CLI finds a profile's ``credential_process`` helper by NAME on
             # the CHILD's PATH, and a desktop-app gateway hands the child the
-            # minimal launchd PATH. ``run_limited`` forwards this ``env`` untouched
+            # minimal launchd PATH. ``popen_limited`` forwards this ``env`` untouched
             # and sets no PATH of its own, so the child gets the env
             # ``cloud.aws.run_aws`` builds on too. ``aws_spawn_env`` APPENDS
             # :data:`_AWS_BIN_DIRS`, the dirs the ``aws`` head itself is resolved
@@ -749,7 +871,10 @@ def _run_aws_once(
             # gateway's packages instead.
             env=env,
             pass_fds=fds,
+            creationflags=CREATE_SUSPENDED,  # remember_aws_call resumes it
         )
+        rc, out, err = finish_aws_call(timeout, env, spawn)
+        proc = subprocess.CompletedProcess(argv, rc, out, err)
         refused = proc.returncode > 0 and refused_by_config_save(proc.stderr or "", seen, mark)
     finally:
         for fd in fds:

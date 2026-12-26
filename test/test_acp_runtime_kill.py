@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ctypes
 import os
 import signal
 import sys
@@ -20,6 +19,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from spawn_test_helpers import set_child_subreaper
 
 from kiro_crew import _process_group_supervisor
 from kiro_crew import agent_scratch as sc
@@ -780,20 +780,6 @@ _LAUNCHER_ROOT = (
     "os.waitpid(pid, 0)\n"
 )
 
-#: ``prctl`` option that makes a process the reaper of the orphans in its subtree.
-_PR_SET_CHILD_SUBREAPER = 36
-
-
-def _set_child_subreaper(on: bool) -> None:
-    """Make this process the reaper of its subtree's orphans (Linux), or stop being it.
-
-    The test that sets it reaps the one orphan its own tree leaves, so the group it
-    waits on empties without help from whatever init the host runs.
-    """
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(_PR_SET_CHILD_SUBREAPER, int(on), 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
-
 
 def _reap_group(pgid: int) -> None:
     """Reap each child of this process left in process group *pgid*, until none is left."""
@@ -828,7 +814,7 @@ async def test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves(monkeypa
     subreaper = False
     gate_w = -1
     try:
-        _set_child_subreaper(True)
+        set_child_subreaper(True)
         subreaper = True
         gate_r, gate_w = os.pipe()
         try:
@@ -902,7 +888,7 @@ async def test_kill_waits_for_the_group_a_root_that_dies_at_once_leaves(monkeypa
                 await asyncio.wait_for(asyncio.to_thread(_reap_group, proc.pid), timeout=60)
         finally:
             if subreaper:
-                _set_child_subreaper(False)
+                set_child_subreaper(False)
 
 
 #: A runtime root whose shell job outlived its shell: the middle process starts a

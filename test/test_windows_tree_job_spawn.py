@@ -5,9 +5,9 @@ parent below the root exited first is out of their reach. ``start_in_tree_job``
 puts a ``CREATE_SUSPENDED`` child in a Job before it runs, and ``kill_process_tree``
 and ``kill_process_tree_pinned`` end that Job too. The spawn sites that stop their
 child with a tree kill (a script cron's run, the frontend's ``npm`` build and
-install) start it that way, and a cancel of a script cron whose script has exited
-still ends its tree. The fakes run on every OS; the last test drives a real build
-tree on Windows, under a Python root and under a Node one.
+install, a captured ``aws`` call) start it that way, and a cancel of a script cron
+whose script has exited still ends its tree. The fakes run on every OS; the last test
+drives a real build tree on Windows, under a Python root and under a Node one.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,9 @@ from platform_compat_helpers import _fake_windows_bins
 
 from kiro_crew import cron_script, frontend
 from kiro_crew import platform_compat as pc
+from kiro_crew import sandbox
+from kiro_crew.cloud import aws
+from kiro_crew.deploy import engine
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -287,6 +291,31 @@ def test_a_script_cron_child_starts_suspended_in_its_tree_job(started):
 
     assert result == {"status": "ok"}
     assert seen.get("creationflags") == _GROUP | _SUSPENDED
+    assert started == [proc]
+
+
+@pytest.mark.parametrize("caller", ["engine", "aws", "attach_backend.py", "detach_backend.py"])
+def test_an_aws_call_starts_suspended_in_its_tree_job(monkeypatch, started, caller):
+    proc = types.SimpleNamespace(returncode=0, communicate=lambda timeout: ("out", ""))
+    spawn = MagicMock(return_value=proc)
+    monkeypatch.setattr(engine, "start_in_tree_job", started.append)
+    monkeypatch.setattr(aws, "assert_chokepoint_allowed", lambda args: None)
+    for module in (engine, aws):
+        monkeypatch.setattr(module, "CREATE_SUSPENDED", _SUSPENDED)
+        monkeypatch.setattr(module, "resolve_aws_bin", lambda: "aws")
+        monkeypatch.setattr(module, "wrap_argv", lambda argv, **kw: (argv, None))
+        monkeypatch.setattr(module, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", lambda cmd: (cmd, {}, None))
+    for module in (engine, aws, sandbox):
+        monkeypatch.setattr(module, "popen_limited", spawn)
+
+    if caller.endswith(".py"):
+        scripts = Path(engine.__file__).parent / "skills" / "artifact-deploy" / "scripts"
+        assert runpy.run_path(str(scripts / caller))["aws"]("", "us-west-2", "sts") == "out"
+    else:
+        assert {"engine": engine, "aws": aws}[caller].run_aws(["sts"], "") == (0, "out", "")
+
+    assert spawn.call_args.kwargs.get("creationflags") == _SUSPENDED
     assert started == [proc]
 
 

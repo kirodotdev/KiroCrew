@@ -143,7 +143,7 @@ class TestAwsSpawnFlow:
     is unlinked on EVERY outcome, a hung AWS CLI is bounded by the timeout, and a
     nonzero CLI exit propagates as the script's own exit code with stderr shown.
 
-    ``run_limited`` / ``sandboxed_spawn_argv`` are imported function-locally from
+    ``popen_limited`` / ``sandboxed_spawn_argv`` are imported function-locally from
     ``kiro_crew.sandbox`` (the fail-closed import), so the patch point is the
     sandbox module itself, not the script module.
     """
@@ -158,45 +158,52 @@ class TestAwsSpawnFlow:
         p.write_text("(version 1)", encoding="utf-8")
         return p
 
-    def _patch(self, monkeypatch, profile_file, run):
+    def _patch(self, monkeypatch, profile_file, communicate, returncode=0):
         import kiro_crew.sandbox as sandbox
 
+        proc = SimpleNamespace(
+            returncode=returncode, communicate=communicate, stdout=None, stderr=None
+        )
         monkeypatch.setattr(
             sandbox, "sandboxed_spawn_argv", lambda cmd: (list(cmd), {}, str(profile_file))
         )
-        monkeypatch.setattr(sandbox, "run_limited", run)
+        monkeypatch.setattr(sandbox, "popen_limited", lambda argv, **kw: proc)
+        return proc
 
     def test_success_returns_stdout_and_cleans_up(self, mod, monkeypatch, profile_file):
         seen = {}
 
-        def _run(argv, **kw):
-            seen.update(kw)
-            return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        def _communicate(timeout):
+            seen["timeout"] = timeout
+            return "{}", ""
 
-        self._patch(monkeypatch, profile_file, _run)
+        self._patch(monkeypatch, profile_file, _communicate)
         assert mod.aws("", "us-west-2", "cloudfront", "list-distributions") == "{}"
         # The unbounded-spawn fix: a stalled endpoint cannot hang the script.
         assert seen["timeout"] == 300
         assert not profile_file.exists(), "temp sandbox profile must be unlinked on success"
 
     def test_timeout_exits_1_and_cleans_up(self, mod, monkeypatch, profile_file, capsys):
-        def _run(argv, **kw):
-            raise subprocess.TimeoutExpired(cmd=list(argv), timeout=kw["timeout"])
+        from kiro_crew.deploy import engine
 
-        self._patch(monkeypatch, profile_file, _run)
+        ended = []
+
+        def _communicate(timeout):
+            raise subprocess.TimeoutExpired(cmd=["aws"], timeout=timeout)
+
+        proc = self._patch(monkeypatch, profile_file, _communicate)
+        monkeypatch.setattr(engine, "end_aws_tree", ended.append)
         with pytest.raises(SystemExit) as exc:
             mod.aws("", "us-west-2", "cloudfront", "get-distribution")
         assert exc.value.code == 1
+        assert ended == [proc], "the CLI under the sandbox launcher must be ended too"
         assert "timed out" in capsys.readouterr().err
         assert not profile_file.exists(), "temp sandbox profile must be unlinked on timeout"
 
     def test_cli_failure_propagates_exit_code_and_cleans_up(
         self, mod, monkeypatch, profile_file, capsys
     ):
-        def _run(argv, **kw):
-            return SimpleNamespace(returncode=7, stdout="", stderr="AccessDenied\n")
-
-        self._patch(monkeypatch, profile_file, _run)
+        self._patch(monkeypatch, profile_file, lambda timeout: ("", "AccessDenied\n"), 7)
         with pytest.raises(SystemExit) as exc:
             mod.aws("", "us-west-2", "cloudfront", "get-distribution")
         assert exc.value.code == 7
@@ -236,13 +243,13 @@ class TestAwsHelperResolvesAbsolutely:
             seen["cmd"] = list(cmd)
             return list(cmd), {}, None
 
-        def fake_run_limited(argv, **kwargs):
-            return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        def fake_popen_limited(argv, **kwargs):
+            return SimpleNamespace(returncode=0, communicate=lambda timeout: ("{}", ""))
 
         # The helper imports these lazily from kiro_crew.sandbox at call time,
         # so patching the sandbox module attributes intercepts the spawn.
         monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", fake_spawn_argv)
-        monkeypatch.setattr(sandbox, "run_limited", fake_run_limited)
+        monkeypatch.setattr(sandbox, "popen_limited", fake_popen_limited)
 
         out = mod.aws("dev", "us-west-2", "sts", "get-caller-identity")
         assert out == "{}"

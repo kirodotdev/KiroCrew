@@ -16,7 +16,6 @@ bare name.
 from __future__ import annotations
 
 import os
-import subprocess
 
 import pytest
 from voice_reply_helpers import _no_argv_prefixers  # noqa: F401
@@ -76,14 +75,14 @@ def test_cloud_run_aws_hands_its_child_no_gateway_credential(_seeded, monkeypatc
 def test_deploy_engine_run_aws_hands_its_child_no_gateway_credential(_seeded, monkeypatch):
     seen: dict = {}
 
-    def fake_run_limited(argv, **kwargs):  # noqa: ANN001
+    def fake_popen(argv, **kwargs):  # noqa: ANN001
         seen["env"] = kwargs["env"]
-        return subprocess.CompletedProcess(argv, 0, "{}", "")
+        return _DoneProc()
 
     monkeypatch.setattr(engine, "resolve_aws_bin", lambda: "aws")
     monkeypatch.setattr(engine, "wrap_argv", lambda argv, **kw: (list(argv), None))
     monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: argv)
-    monkeypatch.setattr(engine, "run_limited", fake_run_limited)
+    monkeypatch.setattr(engine, "popen_limited", fake_popen)
 
     assert engine.run_aws(["sts", "get-caller-identity"], "kc-test")[0] == 0
     _assert_child_env(seen["env"])

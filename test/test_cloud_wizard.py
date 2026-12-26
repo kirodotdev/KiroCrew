@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -1287,6 +1289,7 @@ class TestDeployProgressInterrupt:
 
         monkeypatch.setattr(wizard.ec2, "deploy", fake_deploy)
         monkeypatch.setattr(wizard, "_stream_progress", fake_stream)
+        monkeypatch.setattr(wizard, "end_aws_tree", lambda p: p.terminate())
         import pytest
 
         with pytest.raises(KeyboardInterrupt):
@@ -1332,6 +1335,7 @@ class TestDeployProgressInterrupt:
 
         monkeypatch.setattr(wizard.ec2, "deploy", fake_deploy)
         monkeypatch.setattr(wizard, "_stream_progress", fake_stream)
+        monkeypatch.setattr(wizard, "end_aws_tree", lambda p: p.terminate())
         import pytest
 
         with pytest.raises(RuntimeError, match="transient poll failure"):
@@ -1339,6 +1343,53 @@ class TestDeployProgressInterrupt:
                 tag="kc-1", tier=wizard.sizes.default_tier(), profile="dev", region="us-east-1"
             )
         assert proc.terminated is True
+
+    @pytest.mark.parametrize("ended_call_first", [False, True])
+    def test_a_deploy_that_starts_during_the_abort_is_stopped(self, monkeypatch, ended_call_first):
+        ready, abort_waits = threading.Event(), threading.Event()
+        ended = SimpleNamespace(name="ended", poll=lambda: 0)
+        late = SimpleNamespace(name="late", poll=lambda: None)
+        workers, stops, answers = [], [], []
+
+        class Worker(threading.Thread):
+            def join(self, timeout=None):
+                abort_waits.set()
+                super().join(timeout)
+
+        def fake_deploy(*, proc_sink, cancelled=lambda: None, **_kw):
+            if ended_call_first:
+                proc_sink(ended)
+            ready.set()
+            assert abort_waits.wait(timeout=10)
+            proc_sink(late)
+            answers.append(cancelled())
+
+        def fake_stream(worker, *_a):
+            workers.append(worker)
+            assert ready.wait(timeout=5)
+            raise KeyboardInterrupt()
+
+        def fake_end(proc):
+            by = "sink" if threading.current_thread() in workers else "abort"
+            stops.append((by, proc.name))
+
+        monkeypatch.setattr(
+            wizard, "threading", SimpleNamespace(Event=threading.Event, Thread=Worker)
+        )
+        monkeypatch.setattr(wizard.ec2, "deploy", fake_deploy)
+        monkeypatch.setattr(wizard, "_stream_progress", fake_stream)
+        monkeypatch.setattr(wizard, "end_aws_tree", fake_end)
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                wizard._deploy_with_progress(
+                    tag="kc-1", tier=wizard.sizes.default_tier(), profile="dev", region="us-east-1"
+                )
+            before = [("abort", "ended")] if ended_call_first else []
+            assert stops == [*before, ("sink", "late"), ("abort", "late")]
+            assert answers == [True]
+        finally:
+            for worker in workers:
+                worker.join(timeout=10)
 
     def test_ctrl_c_during_a_launch_names_the_stack_it_may_leave(
         self, tmp_path, monkeypatch, capsys

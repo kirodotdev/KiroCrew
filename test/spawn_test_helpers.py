@@ -10,6 +10,7 @@ rather than hard-coding the prefix, which varies with the resource profile.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import shutil
 import signal
 import sys
@@ -98,6 +99,21 @@ def kill_leftovers(pids: Sequence[int]) -> None:
         with contextlib.suppress(OSError, ValueError):
             if pid_exists(pid) and not pid_is_zombie(pid):
                 kill_pid(pid, SIGKILL)
+
+
+#: ``prctl`` option that makes a process the reaper of the orphans in its subtree.
+_PR_SET_CHILD_SUBREAPER = 36
+
+
+def set_child_subreaper(on: bool) -> None:
+    """Make this process the reaper of its subtree's orphans (Linux), or stop being it.
+
+    The test that sets it reaps every orphan its own tree leaves, so none stays a
+    zombie, whatever init the host runs.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(_PR_SET_CHILD_SUBREAPER, int(on), 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
 
 
 def plain_sleeper_argv(seconds: int) -> list[str]:

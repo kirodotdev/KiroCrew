@@ -27,6 +27,7 @@ from kiro_crew.cloud.config import DEFAULT_REGION
 from kiro_crew.cloud.launch_job_model import new_tag as _new_tag
 from kiro_crew.cloud.launch_state import LaunchState
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
+from kiro_crew.deploy.engine import end_aws_tree
 from kiro_crew.validation import ValidationError
 
 _TOTAL_STEPS = 6
@@ -35,6 +36,9 @@ _TOTAL_STEPS = 6
 _PROGRESS_POLL_SECS = 8
 # A launch quiet for this long prints the elapsed time, so the wait never looks hung.
 _HEARTBEAT_SECS = 30
+# How long an abort waits for a deploy that is just starting: its handle comes within
+# milliseconds, or within the about 4 s in which ``popen_limited`` retries a start.
+_LATE_START_SECS = 5
 # Indirections so tests can stub the poll sleep and the clock.
 _sleep = time.sleep
 _now = time.monotonic
@@ -67,6 +71,14 @@ def _deploy_with_progress(
     # thread whose run_aws KeyboardInterrupt handler never fires (the signal hits
     # the main thread), leaving the child (up to 1800s) orphaned.
     deploy_proc: dict[str, object] = {}
+    cancelled = threading.Event()
+
+    def _keep_proc(proc: object) -> None:
+        # No lock: this side and the abort each write first and look then, so one sees the
+        # other. Both may; two stops of one call do no harm.
+        deploy_proc["proc"] = proc
+        if cancelled.is_set():
+            _terminate_deploy(proc)
 
     def _run() -> None:
         try:
@@ -80,7 +92,8 @@ def _deploy_with_progress(
                 ami_id=ami_id,
                 extra_packages=extra_packages,
                 ssm_kms_key_arn=ssm_kms_key_arn,
-                proc_sink=lambda p: deploy_proc.__setitem__("proc", p),
+                proc_sink=_keep_proc,
+                cancelled=cancelled.is_set,
                 on_network_fallback=ui.info,
                 on_main_fallback=ui.warn,
             )
@@ -103,9 +116,16 @@ def _deploy_with_progress(
         # deploy` child (~1800s). Terminate that child before propagating, so no
         # failure path leaves it running. Re-raise so handle_cloud renders the
         # abort/error message.
+        cancelled.set()
         proc = deploy_proc.get("proc")
+        starting = proc is None or proc.poll() is not None  # type: ignore[attr-defined]
         if proc is not None:
             _terminate_deploy(proc)
+        if starting:  # no call was running, so one may be about to
+            worker.join(_LATE_START_SECS)
+            late = deploy_proc.get("proc")
+            if late is not None and late is not proc:
+                _terminate_deploy(late)
         raise
 
     worker.join()
@@ -128,11 +148,10 @@ def _wait_for_creating_stack(tag: str, profile: str, region: str) -> None:
 
 
 def _terminate_deploy(proc: object) -> None:
-    """Best-effort SIGTERM→SIGKILL of an interrupted deploy child."""
+    """Best-effort SIGTERM→SIGKILL of an interrupted deploy child and the CLI under it."""
     try:
-        if proc.poll() is None:  # type: ignore[attr-defined]
-            proc.terminate()  # type: ignore[attr-defined]
-            proc.wait(timeout=5)  # type: ignore[attr-defined]
+        # Also once it has exited: the CLI may outlive its launcher.
+        end_aws_tree(proc)  # type: ignore[arg-type]
     except Exception:  # pragma: no cover - best effort on interrupt
         try:
             proc.kill()  # type: ignore[attr-defined]

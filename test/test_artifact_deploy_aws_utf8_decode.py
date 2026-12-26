@@ -5,12 +5,13 @@ through their own ``aws()`` helper. The child inherits ``PYTHONUTF8=1`` from
 ``ensure_utf8_console`` and writes UTF-8, so a text-mode spawn without
 ``encoding=`` would decode with the locale code page (the ANSI code page on
 Windows) and turn non-ASCII names or localized errors into mojibake. Pinned
-where it matters: the keyword arguments each helper hands ``run_limited``.
+where it matters: the keyword arguments each helper hands ``popen_limited``.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -38,13 +39,13 @@ def test_aws_helper_decodes_child_output_as_utf8(
 ) -> None:
     seen: dict[str, object] = {}
 
-    def fake_run_limited(argv: list[str], **kwargs: object) -> SimpleNamespace:
+    def fake_popen_limited(argv: list[str], **kwargs: object) -> SimpleNamespace:
         seen.update(kwargs)
-        return SimpleNamespace(returncode=0, stdout="caf\u00e9", stderr="")
+        return SimpleNamespace(returncode=0, communicate=lambda timeout: ("caf\u00e9", ""))
 
     monkeypatch.setattr(engine, "resolve_aws_bin", lambda: "aws")
     monkeypatch.setattr(sandbox, "sandboxed_spawn_argv", lambda cmd: (list(cmd), {}, None))
-    monkeypatch.setattr(sandbox, "run_limited", fake_run_limited)
+    monkeypatch.setattr(sandbox, "popen_limited", fake_popen_limited)
 
     out = _load(script).aws("prof", "us-east-1", "sts", "get-caller-identity")
 
@@ -52,5 +53,4 @@ def test_aws_helper_decodes_child_output_as_utf8(
     assert seen.get("text") is True
     assert seen.get("encoding") == "utf-8"
     assert seen.get("errors") == "replace"
-    assert seen.get("capture_output") is True
-    assert seen.get("timeout") == 300
+    assert seen.get("stdout") is subprocess.PIPE and seen.get("stderr") is subprocess.PIPE

@@ -778,7 +778,7 @@ def _shares_own_process_group(pid: int) -> bool:
         return False
 
 
-def kill_popen_tree(proc: subprocess.Popen[Any]) -> None:
+def kill_popen_tree(proc: subprocess.Popen[Any], *, start_id: str = "") -> None:
     """Kill a ``Popen`` child and its descendants; never raises.
 
     The synchronous counterpart of :func:`kill_and_reap`'s kill step, for a child
@@ -790,7 +790,15 @@ def kill_popen_tree(proc: subprocess.Popen[Any]) -> None:
     first (``Popen.send_signal``), so it may reap a child that already exited:
     the caller collects through ``Popen.wait()``/``poll()`` (which then report the
     status) and must tolerate ``ChildProcessError`` from any lower-level wait.
+
+    *start_id*, the child's start identity read at its spawn, is for Windows: the tree is
+    then stopped through :func:`kill_process_tree_pinned`, which reaches the descendants of
+    a child that has already exited too. Where that fails, the steps above run.
     """
+    if IS_WINDOWS and start_id:
+        with contextlib.suppress(OSError):
+            if kill_process_tree_pinned(proc.pid, start_id):
+                return
     if proc.returncode is None:
         if IS_POSIX:
             with contextlib.suppress(OSError, ValueError):
@@ -817,7 +825,14 @@ def _signal_pinned_pid(pid: int, start_id: str, sig: int) -> None:
         kill_pid(pid, sig)
 
 
-def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: float = 5) -> None:
+def terminate_popen_tree_pinned(
+    proc: subprocess.Popen[Any],
+    *,
+    grace_secs: float = 5,
+    also: Sequence[tuple[int, str]] = (),
+    start_id: str = "",
+    reap_secs: float | None = None,
+) -> None:
     """SIGTERM a POSIX ``Popen`` child and the descendants it has now; SIGKILL the survivors.
 
     For a child that shares the caller's process group, where :func:`kill_popen_tree`'s
@@ -833,14 +848,22 @@ def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: floa
     by pid right after its start id is re-read. A child already reaped is not inspected because
     its pid may now name an unrelated process. A descendant read that fails or
     raises stops the direct child alone, as a plain ``terminate()``/``kill()``
-    would. Raises what ``Popen.wait`` raises. POSIX only; a Windows caller uses
-    :func:`kill_popen_tree`.
+    would. *also* names ``(pid, start id)`` processes to stop with the descendants, for
+    a caller that knows some whose parent has exited. *start_id* is the child's own, for a
+    caller whose other thread may reap it: descendants read once the pid names another
+    process are dropped. *reap_secs* bounds the wait after ``kill()``, for a caller that
+    holds an interrupt back; a child that outlasts it is left unreaped. POSIX only; a
+    Windows caller uses :func:`kill_popen_tree`.
     """
     poll_secs = 0.05  # how often the grace re-reads the descendants' start ids
     try:
         descendants = None if proc.returncode is not None else pinned_descendants(proc.pid)
+        if start_id and get_process_start_id(proc.pid) != start_id:
+            descendants = None
     except Exception:  # noqa: BLE001 - introspection must never break a kill path
         descendants = None
+    descendants = descendants or []
+    descendants += [t for t in also if t[0] != proc.pid and t not in descendants]
     deadline = time.monotonic() + grace_secs
     wait_secs = grace_secs
     proc.terminate()
@@ -851,13 +874,18 @@ def terminate_popen_tree_pinned(proc: subprocess.Popen[Any], *, grace_secs: floa
         wait_secs = max(0.0, deadline - time.monotonic())
         # Whatever it could not pin (no pidfd, or one it could not open) still matches.
         descendants = [(p, s) for p, s in descendants if get_process_start_id(p) == s]
-    for pid, start_id in descendants or ():
+    for pid, start_id in descendants:
         _signal_pinned_pid(pid, start_id, SIGTERM)
     try:
         proc.wait(timeout=wait_secs)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait()
+        if reap_secs is None:
+            proc.wait()
+        else:
+            # A child held in uninterruptible I/O exits only when the kernel lets it.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=reap_secs)
     if not descendants:
         return
     while time.monotonic() < deadline and any(

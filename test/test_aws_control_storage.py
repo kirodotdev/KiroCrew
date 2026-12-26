@@ -1470,12 +1470,13 @@ class TestGetObjectHeadBytes:
 
         class _Proc:
             returncode = 0
-            stdout = ""
-            stderr = ""
+
+            def communicate(self, timeout):
+                return "", ""
 
         monkeypatch.setattr(engine, "wrap_argv", fake_wrap)
         monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: argv)
-        monkeypatch.setattr(engine, "run_limited", lambda *a, **k: _Proc())
+        monkeypatch.setattr(engine, "popen_limited", lambda *a, **k: _Proc())
         engine.run_aws(["s3api", "get-object"], "p", timeout=5, extra_visible_dirs=(str(tmp_path),))
         assert seen["mode"] == "standard"
         assert seen["kw"]["extra_visible_dirs"] == (str(tmp_path),)

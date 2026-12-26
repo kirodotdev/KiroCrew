@@ -22,8 +22,9 @@ def aws(profile, region, *args):
     # package venv (pip install -e / the skill's documented invocation), never
     # bare python3 without kiro_crew on sys.path.
     try:
-        from kiro_crew.deploy.engine import resolve_aws_bin
-        from kiro_crew.sandbox import run_limited, sandboxed_spawn_argv
+        from kiro_crew.deploy.engine import finish_aws_call, resolve_aws_bin
+        from kiro_crew.platform_compat import CREATE_SUSPENDED
+        from kiro_crew.sandbox import popen_limited, sandboxed_spawn_argv
         from kiro_crew.subprocess_utf8 import UTF8_TEXT
     except ImportError:
         sys.stderr.write(
@@ -41,7 +42,7 @@ def aws(profile, region, *args):
     )
     wrapped_argv, env, cleanup = sandboxed_spawn_argv(cmd)
     # Kernel RLIMIT ceiling on the child (fork bomb / FD / mem / CPU) — the
-    # spawn-audit rule requires this on every sandbox-routed spawn; run_limited
+    # spawn-audit rule requires this on every sandbox-routed spawn; popen_limited
     # delivers it after exec via the spawn shim rather than in a fork child.
     # The timeout bounds an otherwise-unbounded synchronous AWS CLI call so a
     # stalled endpoint cannot hang the cleanup indefinitely.
@@ -49,8 +50,17 @@ def aws(profile, region, *args):
     # ensure_utf8_console publishes; a locale decode would read that as the
     # Windows ANSI code page.
     try:
-        r = run_limited(  # noqa: S603
-            wrapped_argv, capture_output=True, env=env, timeout=300, **UTF8_TEXT
+        rc, out, err = finish_aws_call(
+            300,
+            env,
+            lambda: popen_limited(  # noqa: S603
+                wrapped_argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                creationflags=CREATE_SUSPENDED,  # finish_aws_call resumes it
+                **UTF8_TEXT,
+            ),
         )
     except subprocess.TimeoutExpired:
         sys.stderr.write(f"error: aws command timed out after 300s: {' '.join(cmd)}\n")
@@ -61,10 +71,10 @@ def aws(profile, region, *args):
                 os.unlink(cleanup)
             except OSError:
                 pass
-    if r.returncode != 0:
-        sys.stderr.write(r.stderr)
-        sys.exit(r.returncode)
-    return r.stdout
+    if rc != 0:
+        sys.stderr.write(err)
+        sys.exit(rc)
+    return out
 
 
 def _validate_args(profile: str, region: str, dist_id: str, slug: str) -> None:

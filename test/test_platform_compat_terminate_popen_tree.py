@@ -89,6 +89,28 @@ def test_an_already_reaped_child_never_reads_or_signals_descendants(monkeypatch)
     proc.wait.assert_called_once()
 
 
+def test_the_processes_the_caller_names_are_stopped_once_the_child_is_reaped(monkeypatch):
+    tree = _tree(monkeypatch, [(HELPER, "s3")])
+    ManualClock().install(monkeypatch, platform_compat_kill)
+    proc = _proc()
+    proc.returncode = 0
+
+    platform_compat.terminate_popen_tree_pinned(proc, also=[(ROOT, "s0"), (HELPER, "s3")])
+
+    assert tree.reads == []
+    assert tree.signals == [(HELPER, SIGTERM), (HELPER, SIGKILL)], "and never the child's own pid"
+
+
+def test_the_children_of_a_process_that_took_the_reaped_childs_pid_are_not_signalled(monkeypatch):
+    tree = _tree(monkeypatch, [(SERVER, "s2")])
+    ManualClock().install(monkeypatch, platform_compat_kill)
+    tree.alive[ROOT] = "s0-recycled"
+
+    platform_compat.terminate_popen_tree_pinned(_proc(), start_id="s0")
+
+    assert (tree.reads, tree.signals) == ([ROOT], [])
+
+
 def test_the_child_and_its_descendants_get_sigterm_then_the_survivors_sigkill(monkeypatch):
     tree = _tree(
         monkeypatch,
@@ -199,16 +221,23 @@ def test_on_linux_descendants_already_gone_are_not_signalled_by_pid(monkeypatch)
     assert clock.sleeps == ()
 
 
-def test_a_child_that_ignores_sigterm_is_killed_and_its_descendants_follow(monkeypatch):
+@pytest.mark.parametrize("reaped", [True, False])
+def test_a_child_that_ignores_sigterm_is_killed_and_its_descendants_follow(monkeypatch, reaped):
     tree = _tree(monkeypatch, [(SERVER, "s2")])
     clock = ManualClock()
     clock.install(monkeypatch, platform_compat_kill)
     proc = _proc(wait_times_out=True)
+    if not reaped:  # the kernel holds the killed child in I/O
+        proc.wait.side_effect = lambda timeout: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired("server", timeout)
+        )
 
-    platform_compat.terminate_popen_tree_pinned(proc)
+    reap_secs = None if reaped else 7
+    platform_compat.terminate_popen_tree_pinned(proc, reap_secs=reap_secs)
 
     proc.kill.assert_called_once_with()
     assert proc.wait.call_count == 2
+    assert proc.wait.call_args.kwargs == ({} if reaped else {"timeout": reap_secs})
     assert tree.signals == [(SERVER, SIGTERM), (SERVER, SIGKILL)]
 
 
