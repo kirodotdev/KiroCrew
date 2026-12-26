@@ -215,11 +215,11 @@ KIRO_CLI_TESTED_RANGE = ((2, 27, 0), (4, 0, 0))
 
 #: The dsh release the same lane pins (``@deepseek-ai/dsh``), which the install command
 #: (``agent_sdk/backends_launch.py``) installs. Its releases are 0.x, where each minor
-#: line can break, so the range is 0.2.x. Read from dsh's own npm manifest at spawn
+#: line can break, so the range is 0.3.x. Read from dsh's own npm manifest at spawn
 #: (:data:`TESTED_VERSION_READ_AT_SPAWN`), because dsh-acp's handshake reports
 #: ``agentInfo.version`` 0.0.1 on every release.
-DEEPSEEK_DSH_TESTED_VERSION = "0.2.2-rc.5"
-DEEPSEEK_DSH_TESTED_RANGE = ((0, 2, 0), (0, 3, 0))
+DEEPSEEK_DSH_TESTED_VERSION = "0.3.0-rc.2"
+DEEPSEEK_DSH_TESTED_RANGE = ((0, 3, 0), (0, 4, 0))
 
 #: Per backend: the tested range and the command that installs the tested release.
 #: Opt-in by membership, as :data:`_STEER_MIN_VERSIONS`.
