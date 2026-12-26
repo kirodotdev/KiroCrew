@@ -1,4 +1,4 @@
-"""An install or update of a self-managed App leaves its source and its record agreeing.
+"""An install or update of an App leaves its source and its record agreeing.
 
 A self-managed App runs from its checkout under ``app-sources``, and ``installed.json``
 names the version Kiro Crew granted. An update that is refused, fails or is cancelled
@@ -18,6 +18,7 @@ import os
 import shutil
 import threading
 from collections.abc import Callable, Coroutine
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -84,9 +85,10 @@ class _World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         self._monkeypatch, self._tmp_path = monkeypatch, tmp_path
         self._homes = 0
+        self._registering = False
         self.version = _OLD
         self.failing = ""
-        row = {"name": "demo", "repo": _URL, "branch": "main", "resources": "app"}
+        self.row = {"name": "demo", "repo": _URL, "branch": "main", "resources": "app"}
         real_build = registry._run_app_build
 
         async def nothing(*_args: Any, **_kwargs: Any) -> None:
@@ -115,8 +117,10 @@ class _World:
                 "name": "demo",
                 "version": self.version,
                 "displayName": "Demo",
-                "resources": "app",
+                "description": "A demo",
             }
+            if not self.managed:
+                manifest["resources"] = "app"
             if self.failing == "script":
                 manifest["setup"] = {"onInstall": "false"}
             (dest / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -129,8 +133,8 @@ class _World:
             return await real_build(*args, **kwargs)
 
         for name, double in {
-            "get_registry_app": lambda _name: row,
-            "_resolve_install_entry": lambda _name: (row, ""),
+            "get_registry_app": lambda _name: self.row,
+            "_resolve_install_entry": lambda _name: (self.row, ""),
             "_entry_git_url": lambda _entry: _URL,
             # No git on the host is needed: every spawn is the double below.
             "git_unavailable_refusal": lambda _name: None,
@@ -150,17 +154,43 @@ class _World:
             monkeypatch.setattr(registry, name, double)
         self._real_register = manager.register_external_app
         monkeypatch.setattr(manager, "register_external_app", self._register)
+        real_data_dir = manager.app_data_dir
+
+        def data_dir(name: str) -> Path:
+            # The registration asks for it again right after its record is written.
+            if self._registering and self.record().get("version") == self.version:
+                self._registering = False
+                if self.failing == "raises after the write":
+                    raise RuntimeError("raised late")
+            return real_data_dir(name)
+
+        monkeypatch.setattr(manager, "app_data_dir", data_dir)
+
+    @property
+    def managed(self) -> bool:
+        """Kiro Crew copies the App in, instead of running it from its checkout."""
+        return self.row.get("resources") != "app"
+
+    def manage(self) -> None:
+        del self.row["resources"]
+
+    @staticmethod
+    def record() -> dict[str, Any]:
+        path = manager.app_dir("demo") / "installed.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
     def _register(self, **kwargs: Any) -> AppResult:
         if self.failing == "refused":
             return AppResult(ok=False, name="demo", error="refused")
         if self.failing == "raises":
             raise OSError("raised")
-        result = self._real_register(**kwargs)
+        self._registering = True
+        try:
+            result = self._real_register(**kwargs)
+        finally:
+            self._registering = False
         if self.failing == "refused after the write":
-            return AppResult(ok=False, name="demo", error="refused late")
-        if self.failing == "raises after the write":
-            raise OSError("raised late")
+            return replace(result, ok=False, error="refused late")
         return result
 
     def home(self, copy_of: Path | None = None) -> Path:
@@ -305,7 +335,11 @@ def test_a_cancelled_update_waits_for_its_registration(
     assert refreshed == ([] if failing else [True])
 
 
-def test_a_cancel_held_by_the_registration_outlives_a_failed_provenance_write(
+def _no_space(*_args: Any, **_kwargs: Any) -> None:
+    raise OSError("no space left")
+
+
+def test_a_cancel_held_by_the_registration_outlives_a_failed_step_after_it(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.starting_home(True)
@@ -317,11 +351,8 @@ def test_a_cancel_held_by_the_registration_outlives_a_failed_provenance_write(
         tasks[0].get_loop().call_soon_threadsafe(tasks[0].cancel)
         return world._register(**kwargs)
 
-    def no_space(*_args: Any, **_kwargs: Any) -> bool:
-        raise OSError("no space left")
-
     monkeypatch.setattr(manager, "register_external_app", register)
-    monkeypatch.setattr(registry, "set_app_provenance", no_space)
+    monkeypatch.setattr(manager, "refresh_app_config_keys", _no_space)
 
     async def main() -> None:
         tasks.append(asyncio.create_task(registry.install_from_registry("demo")))
@@ -333,20 +364,278 @@ def test_a_cancel_held_by_the_registration_outlives_a_failed_provenance_write(
     assert world.versions() == (_NEW, _NEW)
 
 
-def test_a_late_refusal_is_the_error_shown_when_its_provenance_write_fails_too(
+def test_a_late_refusal_is_the_error_shown_when_the_step_after_it_fails_too(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.starting_home(True)
     world.failing = "refused after the write"
-
-    def no_space(*_args: Any, **_kwargs: Any) -> bool:
-        raise OSError("no space left")
-
-    monkeypatch.setattr(registry, "set_app_provenance", no_space)
+    monkeypatch.setattr(manager, "refresh_app_config_keys", _no_space)
     result, _waits = world.install()
 
     assert result is not None and result["error"] == "refused late"
     assert world.versions() == (_NEW, _NEW)
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["install", "update"])
+@pytest.mark.parametrize("failing", ["refused after the write", "raises after the write"])
+def test_a_late_failure_keeps_the_new_version_when_its_record_cannot_be_read_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch, installed: bool, failing: str
+) -> None:
+    """The registration says that its record is written; nothing has to read it to know."""
+    world.starting_home(installed)
+    world.failing = failing
+    record = manager.app_dir("demo") / "installed.json"
+    real_stat, real_register = os.stat, manager.register_external_app
+
+    def unreadable(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if path == record:
+            raise PermissionError("not now")
+        return real_stat(path, *args, **kwargs)
+
+    def register(**kwargs: Any) -> AppResult:
+        try:
+            return real_register(**kwargs)
+        finally:
+            monkeypatch.setattr(os, "stat", unreadable)
+
+    monkeypatch.setattr(manager, "register_external_app", register)
+    result, _waits = world.install()
+    monkeypatch.setattr(os, "stat", real_stat)
+
+    assert result is not None and not result["ok"]
+    assert "late" in result["error"]
+    assert result["version_landed"] is True
+    assert world.versions() == (_NEW, _NEW)
+
+
+@pytest.mark.parametrize("failing", list(_ENDS), ids=lambda f: f.replace(" ", "-") or "nothing")
+def test_the_result_says_when_the_new_version_landed_though_it_failed(
+    world: _World, failing: str
+) -> None:
+    world.starting_home(True)
+    world.failing = failing
+    result, _waits = world.install()
+
+    assert result is not None
+    assert result.get("version_landed", False) is failing.endswith("after the write")
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["self-managed", "managed"])
+@pytest.mark.parametrize("installed", [False, True], ids=["install", "update"])
+def test_the_write_that_names_the_version_names_where_it_came_from(
+    world: _World, monkeypatch: pytest.MonkeyPatch, installed: bool, managed: bool
+) -> None:
+    """One write: there is no moment, and no failure, that leaves only half of it."""
+    if managed:
+        world.manage()
+    world.starting_home(installed)
+    first_seen: list[dict[str, Any]] = []
+    real_write = manager.atomic_write
+
+    def write(path: Path, *args: Any, **kwargs: Any) -> None:
+        real_write(path, *args, **kwargs)
+        if Path(path).name == "installed.json" and world.record().get("version") == _NEW:
+            first_seen.append(world.record())
+
+    monkeypatch.setattr(manager, "atomic_write", write)
+    result, _waits = world.install()
+
+    assert result is not None and result["ok"], result
+    seen = first_seen[0]
+    assert (seen["source"], seen["sourceUrl"], seen["sourceCommit"]) == (
+        "registry:demo",
+        _URL,
+        _COMMITS[_NEW],
+    )
+
+
+def test_a_managed_app_cancelled_while_it_is_copied_ends_on_one_version(world: _World) -> None:
+    """The copy cannot be stopped, so the cancel waits for it, wherever it lands."""
+    world.manage()
+    start = world.starting_home(True)
+    world.home(start)
+    result, waits = world.install()
+    assert result is not None and result["ok"], result
+    assert world.versions() == (_NEW, _NEW)
+
+    apart = []
+    for at in range(waits):
+        for cancel_at in ((at,), (at, at + 1)):
+            world.home(start)
+            world.install(*cancel_at)
+            source, record = world.versions()
+            if source != record:
+                apart.append((cancel_at, (source, record)))
+    assert not apart, "(cancelled at, (source, record))"
+
+
+@pytest.mark.parametrize("cancelled", [False, True], ids=["fails", "cancelled"])
+@pytest.mark.parametrize("installed", [False, True], ids=["install", "update"])
+def test_a_managed_app_that_fails_after_its_record_keeps_the_new_version(
+    world: _World, monkeypatch: pytest.MonkeyPatch, installed: bool, cancelled: bool
+) -> None:
+    world.manage()
+    world.starting_home(installed)
+    tasks: list[asyncio.Task] = []
+
+    def late() -> None:
+        assert world.record()["version"] == _NEW
+        if cancelled:
+            tasks[0].get_loop().call_soon_threadsafe(tasks[0].cancel)
+        raise OSError("no space left")
+
+    monkeypatch.setattr(manager, "refresh_app_config_keys", late)
+
+    async def main() -> None:
+        tasks.append(asyncio.create_task(registry.install_from_registry("demo")))
+        await asyncio.wait(tasks, timeout=_WAIT)
+        assert tasks[0].done()
+
+    asyncio.run(main())
+    assert world.versions() == (_NEW, _NEW)
+    assert tasks[0].cancelled() is cancelled
+    if not cancelled:
+        result = tasks[0].result()
+        assert not result["ok"] and "no space left" in result["error"]
+        assert result["version_landed"] is True
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["install", "update"])
+def test_a_managed_app_whose_record_was_put_back_did_not_land(
+    world: _World, monkeypatch: pytest.MonkeyPatch, installed: bool
+) -> None:
+    from kiro_crew.apps import hidden_sessions
+
+    world.manage()
+    world.starting_home(installed)
+    failed: list[bool] = []
+
+    def once_written() -> None:
+        # The last step of the record's own write.
+        if world.record().get("version") == _NEW and not failed:
+            failed.append(True)
+            raise OSError("no space left")
+
+    monkeypatch.setattr(hidden_sessions, "request_hiding_refresh", once_written)
+    result, _waits = world.install()
+
+    assert failed and result is not None and not result["ok"]
+    assert "version_landed" not in result
+    assert world.versions()[1] == (_OLD if installed else None)
+    if installed:
+        # The old files are back too, not only the record.
+        manifest = json.loads((manager.app_dir("demo") / "app.json").read_text(encoding="utf-8"))
+        assert manifest["version"] == _OLD
+
+
+def test_a_managed_update_whose_old_files_cannot_come_back_does_not_claim_its_record(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The new record left with the new files before the put-back failed."""
+    from kiro_crew.apps import hidden_sessions
+
+    world.manage()
+    world.starting_home(True)
+    renames: list[bool] = []
+    real_rename = manager._rename_pinned
+
+    def late() -> None:
+        if world.record().get("version") == _NEW:
+            raise OSError("no space left")
+
+    def rename(*args: Any) -> None:
+        renames.append(True)
+        if len(renames) == 2:  # the first retired the old files, this one takes them back
+            raise OSError("in use")
+        real_rename(*args)
+
+    monkeypatch.setattr(hidden_sessions, "request_hiding_refresh", late)
+    monkeypatch.setattr(manager, "_rename_pinned", rename)
+    result, _waits = world.install()
+
+    assert result is not None and "rollback failed: in use" in result["error"]
+    assert world.record() == {}
+    assert "version_landed" not in result
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["install", "update"])
+def test_a_cancelled_managed_copy_is_not_passed_on_before_it_ends(
+    world: _World, monkeypatch: pytest.MonkeyPatch, installed: bool
+) -> None:
+    """The caller stops the turns of an ended grant once the cancel reaches it."""
+    world.manage()
+    world.starting_home(installed)
+    release = threading.Event()
+    step = "update_app" if installed else "install_app"
+    real_copy = getattr(registry, step)
+
+    async def main() -> None:
+        loop, entered = asyncio.get_running_loop(), asyncio.Event()
+
+        def copy(*args: Any, **kwargs: Any) -> AppResult:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(_WAIT)
+            return real_copy(*args, **kwargs)
+
+        monkeypatch.setattr(registry, step, copy)
+        task = asyncio.create_task(registry.install_from_registry("demo"))
+        arrived = asyncio.create_task(entered.wait())
+        try:
+            await asyncio.wait({task, arrived}, timeout=_WAIT, return_when="FIRST_COMPLETED")
+            assert entered.is_set() and not task.done()
+            for _ in range(2):
+                task.cancel()
+                # The cancel reaches the install, which has every chance to end on it.
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                assert not task.done()
+        finally:
+            arrived.cancel()
+            release.set()
+        await asyncio.wait({task}, timeout=_WAIT)
+        assert task.cancelled()
+        assert world.versions() == (_NEW, _NEW)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["self-managed", "managed"])
+def test_a_held_cancel_still_puts_back_a_checkout_updated_in_place(
+    world: _World, monkeypatch: pytest.MonkeyPatch, managed: bool
+) -> None:
+    """No moved-aside checkout holds the old source then, so only the rollback can."""
+    if managed:
+        world.manage()
+    world.starting_home(True)
+    tasks: list[asyncio.Task] = []
+    rolled_back: list[str] = []
+    real_build = registry._clone_build_app
+
+    async def pulled(*args: Any, **kwargs: Any) -> dict:
+        return {**await real_build(*args, **kwargs), "_checkout_preexisted": True}
+
+    async def roll_back(name: str, *_args: Any, **_kwargs: Any) -> None:
+        await asyncio.sleep(0)
+        rolled_back.append(name)
+
+    def refused(*_args: Any, **_kwargs: Any) -> AppResult:
+        tasks[0].get_loop().call_soon_threadsafe(tasks[0].cancel)
+        return AppResult(ok=False, name="demo", error="refused")
+
+    monkeypatch.setattr(registry, "_clone_build_app", pulled)
+    monkeypatch.setattr(registry, "_roll_back_post_script_refusal", roll_back)
+    if managed:
+        monkeypatch.setattr(registry, "update_app", refused)
+    else:
+        monkeypatch.setattr(manager, "register_external_app", refused)
+
+    async def main() -> None:
+        tasks.append(asyncio.create_task(registry.install_from_registry("demo")))
+        await asyncio.wait(tasks, timeout=_WAIT)
+        assert tasks[0].cancelled()
+
+    asyncio.run(main())
+    assert rolled_back == ["demo"]
 
 
 @pytest.mark.parametrize("empty_folder", [False, True])
@@ -409,9 +698,7 @@ def test_a_checkout_put_back_stays_when_the_first_look_at_it_failed(
     assert world.versions() == (_OLD, _OLD)
 
 
-def test_a_record_that_is_not_a_file_is_refused_without_being_opened(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_record_that_is_not_a_file_is_refused_without_being_opened(world: _World) -> None:
     """Opening a FIFO waits for a writer, and a cancel would wait for that."""
     world.home()
     record = manager.app_dir("demo") / "installed.json"
@@ -420,50 +707,22 @@ def test_a_record_that_is_not_a_file_is_refused_without_being_opened(
         os.mkfifo(record)
     else:
         record.mkdir()
-    opened: list[Path] = []
-
-    def read(path: Path) -> bytes:
-        opened.append(path)
-        raise OSError("opened")
-
-    monkeypatch.setattr(registry, "read_bytes_with_retry", read)
     result, _waits = world.install()
 
     assert result is not None and "is not a regular file" in result["error"]
-    assert not opened
 
 
-def test_a_change_made_while_the_registration_waits_is_not_taken_for_its_own(
+def test_a_registration_that_was_rolled_back_puts_the_old_source_back(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another writer that lets the record lock go must not make a refusal look written."""
-    world.starting_home(True)
-    world.failing = "refused"
-    record = manager.app_dir("demo") / "installed.json"
-    real_lock = registry.app_record_lock
-
-    def after_another_writer(name: str, **kwargs: Any):
-        record.write_text(record.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-        return real_lock(name, **kwargs)
-
-    monkeypatch.setattr(registry, "app_record_lock", after_another_writer)
-    world.install()
-
-    assert world.versions() == (_OLD, _OLD)
-
-
-def test_a_rolled_back_record_written_with_other_bytes_is_not_taken_for_the_new_one(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+    """Its record was written and put back, so the bytes can differ from the old ones."""
     world.starting_home(True)
     record = manager.app_dir("demo") / "installed.json"
     ran_in: list[threading.Thread] = []
 
     def register(**_kwargs: Any) -> AppResult:
         ran_in.append(threading.current_thread())
-        record.write_text(
-            json.dumps(json.loads(record.read_text(encoding="utf-8")), indent=7), encoding="utf-8"
-        )
+        record.write_text(json.dumps(world.record(), indent=7), encoding="utf-8")
         return AppResult(ok=False, name="demo", error="rolled back")
 
     monkeypatch.setattr(manager, "register_external_app", register)

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -948,6 +950,142 @@ async def test_registry_reinstall_stops_only_a_committed_ended_grant(
             else:
                 assert running.stops == []
                 assert (await running.release())["status"] == "completed"
+    finally:
+        real.turn.release.set()
+        await asyncio.gather(running.asking, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["late-failure", "cancelled"])
+@pytest.mark.parametrize("entry", ["install", "stream", "update", "auto-update", "register"])
+async def test_a_version_that_landed_stops_the_turns_of_the_grant_it_ended(
+    real, store, monkeypatch, tmp_path, entry, ending
+):
+    """The new version is in place and asks for no Crew API scope. The turn that runs on
+    the old grant stops although the update then failed or was cancelled, and the
+    failure is still the answer."""
+    from aiohttp.test_utils import make_mocked_request
+    from app_manager_helpers import _make_app_source
+    from test_crew_api_response_cancel import _running
+
+    from kiro_crew.apps import auto_update, manager, permissions_waiting_note, routes
+
+    config = crew_api_grant_turn.KiroCrewConfig()
+    config.agent.apps_allow_third_party = True
+    monkeypatch.setattr(crew_api_grant_turn.KiroCrewConfig, "load", lambda: config)
+    monkeypatch.setattr(crew_api_grant, "_store", lambda: store)
+    monkeypatch.setattr(la, "gateway_local_authorization", lambda: store)
+    source = _make_app_source(tmp_path / "v1", name=APP, permissions={"crewApi": ALL})
+    assert manager.install_app(source).ok
+    assert manager.enable_app(APP).ok
+    grant_id = crew_api_grant.installed_grant_id(APP)
+    token = _tok(store)
+    replacement = _make_app_source(
+        tmp_path / "v2", name=APP, version="1.1.0", permissions={"crewApi": []}
+    )
+
+    async def landed(*_args, **_kwargs):
+        assert (await asyncio.to_thread(manager.update_app, replacement)).ok
+        if ending == "cancelled":
+            raise asyncio.CancelledError()
+        return {"ok": False, "name": APP, "error": "failed late", "version_landed": True}
+
+    async def landed_update(*_args, **_kwargs):
+        return 400, await landed()
+
+    calling: list[asyncio.Task] = []
+    loop = asyncio.get_running_loop()
+    register = routes.register_external_app
+
+    def landed_registration(**kwargs):
+        if ending == "cancelled":
+            # It lands while this worker runs, and the worker goes on.
+            sent = threading.Event()
+            loop.call_soon_threadsafe(lambda: (calling[0].cancel(), sent.set()))
+            assert sent.wait(30)
+        result = register(**kwargs)
+        assert result.record_written, result.error
+        return replace(result, ok=False, error="failed late")
+
+    refreshed = Mock()
+    monkeypatch.setattr(routes, "refresh_app_config_keys", refreshed)
+    monkeypatch.setattr(routes, "register_external_app", landed_registration)
+    monkeypatch.setattr(routes, "_reinstall_from_registry", landed)
+    monkeypatch.setattr(routes, "apply_app_update", landed_update)
+    monkeypatch.setattr(permissions_waiting_note, "snapshot", AsyncMock(return_value=None))
+    monkeypatch.setattr(permissions_waiting_note, "publish", AsyncMock())
+    monkeypatch.setattr("kiro_crew.bot_chat_app_tools.after_app_change", AsyncMock())
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers._shared.require_owner_dashboard_request",
+        AsyncMock(return_value=None),
+    )
+    for name in ("stop_reason", "restart_hold_reason"):
+        monkeypatch.setattr(auto_update, name, lambda: "")
+    monkeypatch.setattr(auto_update, "memory_consent_reason", lambda name: "")
+    monkeypatch.setattr(auto_update, "idle_reason", AsyncMock(return_value=""))
+    monkeypatch.setattr(auto_update, "record", Mock())
+    monkeypatch.setattr(auto_update, "read_ledger", lambda: {})
+    monkeypatch.setattr(auto_update, "deliver", Mock())
+    response = SimpleNamespace(
+        status=200, prepare=AsyncMock(), write=AsyncMock(), write_eof=AsyncMock()
+    )
+    if entry == "stream":
+        monkeypatch.setattr(
+            routes,
+            "web",
+            SimpleNamespace(
+                StreamResponse=lambda **kwargs: response, json_response=web.json_response
+            ),
+        )
+
+    async def ask(client):
+        response = await client.post(
+            "/v1/responses", headers=_bearer(token), json={"model": "alpha", "input": "Wait"}
+        )
+        return response, await response.json()
+
+    running = await _running(real, ask)
+    request = make_mocked_request("POST", "/", app=real.app, match_info={"name": APP})
+    body = {} if entry == "update" else {"name": APP}
+    if entry == "register":
+        manifest = json.loads((replacement / "app.json").read_text(encoding="utf-8"))
+        body |= {"version": "1.1.0", "displayName": "Notes", "manifest": manifest}
+    request.json = AsyncMock(return_value=body)
+
+    async def call():
+        if entry == "auto-update":
+            candidate = auto_update.Candidate(APP, "1.0.0", "1.1.0")
+            return await auto_update.update_one(real.state, candidate)
+        handler = {
+            "install": routes.handle_registry_install,
+            "stream": routes.handle_registry_install_stream,
+            "update": routes.handle_update_app,
+            "register": routes.handle_register_external,
+        }[entry]
+        return await handler(request)
+
+    try:
+        if ending == "cancelled":
+            # The stream runs its install in a task and ends its own response.
+            calling.append(asyncio.create_task(call()))
+            (answer,) = await asyncio.gather(*calling, return_exceptions=True)
+            assert entry == "stream" or isinstance(answer, asyncio.CancelledError)
+        else:
+            answer = await call()
+            if entry == "auto-update":
+                assert answer == auto_update.OUTCOME_UPDATED
+            elif entry == "stream":
+                sent = b"".join(c.args[0] for c in response.write.await_args_list)
+                assert b"failed late" in sent
+            else:
+                assert answer.status == 400
+                assert "failed late" in json.loads(answer.text)["error"]
+        if entry == "register":
+            # What reads the new manifest follows it, after a cancel too.
+            refreshed.assert_called_once_with()
+        assert not store.works_now(grant_id)
+        assert len(running.stops) == 1
+        assert (await running.answer())["status"] == "cancelled"
     finally:
         real.turn.release.set()
         await asyncio.gather(running.asking, return_exceptions=True)

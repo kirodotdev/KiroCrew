@@ -627,13 +627,16 @@ async def _apply_verified(
         commit=pin.commit,
         baseline=baseline,
     )
-    if not result.ok:
+    if not result.ok and not result.record_written:
         await _rollback(name, pin, written)
         audit(name, pin.commit, "apply_failed", path=kind, code=result.error_code or "")
         if result.error_code == "adoption_would_widen":
             return await _block(ledger, pin, "permission_widening", kind)
         logger.warning("Adoption of %s failed; the built-in keeps running: %s", name, result.error)
         return "apply_failed"
+    if not result.ok:
+        # The adopted record is in place, and the grant is what lets it run.
+        logger.warning("Adopted %s, but a later step failed: %s", name, result.error)
     await finalize_marker(name, pin)
     await asyncio.to_thread(_set_ledger, ledger, "adopted")
     audit(name, pin.commit, "applied", path=kind)

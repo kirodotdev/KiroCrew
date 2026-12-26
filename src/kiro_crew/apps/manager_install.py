@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 from kiro_crew.apps import (
     agent_readonly_dirs,
@@ -113,21 +113,26 @@ _LIFECYCLE_LOCKS: dict[str, LoopBoundLock] = {}
 # Registry installs call ``install_app(source)`` / ``update_app(source)`` with one
 # positional argument. Keep that internal callable contract (tests and
 # downstream integrations replace these functions), while carrying the server-
-# resolved repository through ``asyncio.to_thread`` without putting it in the
-# app-controlled manifest. Context variables are copied into to_thread workers
+# resolved provenance (record fields by name) through ``asyncio.to_thread`` without
+# putting it in the app-controlled manifest. Context variables are copied into to_thread workers
 # and remain task-local when two registry installs run concurrently.
-_REGISTRY_SOURCE_REPOSITORY: ContextVar[str | None] = ContextVar(
+_REGISTRY_SOURCE_REPOSITORY: ContextVar[dict[str, Any] | None] = ContextVar(
     "kirocrew_registry_source_repository", default=None
 )
 
 
 @contextmanager
-def registry_source_repository(repository: str) -> Iterator[None]:
-    """Scope a sanitized registry coordinate to one manager operation."""
+def registry_source_repository(repository: str, **provenance: str) -> Iterator[None]:
+    """Scope a sanitized registry coordinate to one manager operation.
+
+    *provenance* is the rest of where the app came from, as ``InstalledApp`` fields
+    (``source``, ``sourceRegistry``, ``sourceCommit``, ``sourceSigner``), so the record
+    write that names the version names them too.
+    """
     coordinate = repository.strip()
     if not coordinate:
         raise ValueError("registry source repository is required")
-    token = _REGISTRY_SOURCE_REPOSITORY.set(coordinate)
+    token = _REGISTRY_SOURCE_REPOSITORY.set({**provenance, "sourceUrl": coordinate})
     try:
         yield
     finally:
@@ -137,7 +142,7 @@ def registry_source_repository(repository: str) -> Iterator[None]:
 def _effective_source_repository(explicit: str) -> str:
     """Resolve an explicit/local source against the scoped registry source."""
     contextual = _REGISTRY_SOURCE_REPOSITORY.get()
-    return contextual if contextual is not None else explicit.strip()
+    return str(contextual["sourceUrl"]) if contextual is not None else explicit.strip()
 
 
 def app_lifecycle_lock(name: str) -> LoopBoundLock:
@@ -566,13 +571,11 @@ def install_app(
         # Only a registry install scopes a repository; a folder or marketplace
         # install is local.
         origin="registry" if source_repository else "local",
-        # Persist the server-resolved repository at the first durable metadata
-        # write.  The registry's richer set_app_provenance bookkeeping happens
-        # later and may fail after the copied app is already the live occupant;
-        # runtime admission must still remain bound to what was installed.
         sourceUrl=source_repository.strip(),
         sourceCommit=source_commit if market_source else "",
     )
+    # A registry install names its whole source in this one record write.
+    meta = replace(meta, **(_REGISTRY_SOURCE_REPOSITORY.get() or {}))
     # Installing is the consent moment for everything the manifest declares.
     # Written before the record, so no record ever sits beside a missing set.
     #
@@ -595,6 +598,12 @@ def install_app(
             error=f"could not read the approved permissions or startup approval of {name!r}: {exc}",
             error_code="app_install_approvals_unreadable",
         )
+    record_written = False
+
+    def _record_landed() -> None:
+        nonlocal record_written
+        record_written = True
+
     try:
         declared = grant_source(manifest)
         grants = _consented_grant_entries(declared, held_consent)
@@ -619,7 +628,7 @@ def install_app(
         _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
-        _write_installed(name, meta)
+        _write_installed(name, meta, on_written=_record_landed)
 
         # Generate and write app secret for token-based auth (App Kit §5.1)
         # circular import: token_auth -> dashboard -> bridges -> manager
@@ -629,6 +638,7 @@ def install_app(
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
+            record_written = False
             protected_app_state.restore_owner_held(name, prior_held_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
@@ -645,40 +655,51 @@ def install_app(
             resources=f"name={name!r}",
             error=f"install record: {exc}",
         )
-        return AppResult(ok=False, name=name, error=f"failed to record the install: {exc}")
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"failed to record the install: {exc}",
+            record_written=record_written,
+        )
 
-    # Audit successful install for all callers (CLI, registry, dashboard)
-    sel().log_api_access(
-        caller="app_install",
-        operation="install",
-        outcome="success",
-        resources=f"name={name!r} version={manifest.version}",
-    )
+    def _finish() -> AppResult:
+        # Audit successful install for all callers (CLI, registry, dashboard)
+        sel().log_api_access(
+            caller="app_install",
+            operation="install",
+            outcome="success",
+            resources=f"name={name!r} version={manifest.version}",
+        )
 
-    from kiro_crew.apps.startup_modules import withdrawal_notice
+        from kiro_crew.apps.startup_modules import withdrawal_notice
 
-    startup_notice = (
-        withdrawal_notice(name, "install")
-        if prior_startup_text is not None and not manifest.ui.startup
-        else ""
-    )
-    refresh_app_config_keys()
-    logger.info("Installed app %s v%s from %s", name, manifest.version, source)
-    # Deferred: an MCP helper's boot path imports this module, not the redaction one.
-    from kiro_crew.apps.app_redaction import unknown_permissions_warnings  # noqa: PLC0415
-    from kiro_crew.apps.builtin_shadow import shadowed_builtin_notice
+        startup_notice = (
+            withdrawal_notice(name, "install")
+            if prior_startup_text is not None and not manifest.ui.startup
+            else ""
+        )
+        refresh_app_config_keys()
+        logger.info("Installed app %s v%s from %s", name, manifest.version, source)
+        # Deferred: an MCP helper's boot path imports this module, not the redaction one.
+        from kiro_crew.apps.app_redaction import unknown_permissions_warnings  # noqa: PLC0415
+        from kiro_crew.apps.builtin_shadow import shadowed_builtin_notice
 
-    shadow_notice = shadowed_builtin_notice(name, meta)
-    ignored = unknown_permissions_warnings(manifest.permissions.unknown_keys)
-    return AppResult(
-        ok=True,
-        name=name,
-        message=f"installed {name} v{manifest.version}"
-        + startup_notice
-        + (f"; {shadow_notice}" if shadow_notice else "")
-        + "".join(f"; {line}" for line in ignored),
-        notice=("session_approval_reconsent" if manifest.permissions.sessionApproval else ""),
-    )
+        shadow_notice = shadowed_builtin_notice(name, meta)
+        ignored = unknown_permissions_warnings(manifest.permissions.unknown_keys)
+        return AppResult(
+            ok=True,
+            name=name,
+            message=f"installed {name} v{manifest.version}"
+            + startup_notice
+            + (f"; {shadow_notice}" if shadow_notice else "")
+            + "".join(f"; {line}" for line in ignored),
+            notice=("session_approval_reconsent" if manifest.permissions.sessionApproval else ""),
+        )
+
+    # Function-local, so this facade owner gains no module name.
+    from kiro_crew.apps.recorded_outcome import finish_recorded  # noqa: PLC0415
+
+    return finish_recorded(name, manifest.version, _finish)
 
 
 # ---------------------------------------------------------------------------
@@ -991,6 +1012,8 @@ def update_app(
         sourceSigner="",
         approvedGrantsStored=True,
     )
+    # A registry update names its whole source in this one record write.
+    meta = replace(meta, **(_REGISTRY_SOURCE_REPOSITORY.get() or {}))
     if _adoption is not None:
         meta = replace(
             meta,
@@ -1144,6 +1167,12 @@ def update_app(
     out_pin: _PinnedDir | None = None
     pins = contextlib.ExitStack()
     pins.callback(dest_pin.close)
+    record_written = False
+
+    def _record_landed() -> None:
+        nonlocal record_written
+        record_written = True
+
     with pins, _tree_swap(name), update_marker:
         previous_ui: Path | None = None
         ui_recorded = False
@@ -1189,12 +1218,18 @@ def update_app(
             _write_approved_grants(name, approved_grants)
             if not manifest.ui.startup:
                 protected_app_state.write_startup_text(name, None)
-            _write_installed(name, meta)
+            _write_installed(name, meta, on_written=_record_landed)
         except (OSError, shutil.Error, ValueError, InstalledTreeRefused) as exc:
             rollback_error = ""
+            if record_written:
+                # The new record leaves with the new files, or it holds the old one's name;
+                # first, so it never stands beside a part of them.
+                moved_in.insert(0, INSTALLED_META_FILENAME)
             try:
                 if not _restore_old_entries(name, trees, moved_in, dest_pin, out_pin, new_pin):
                     raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dest))
+                # The old record came back with the old entries.
+                record_written = False
                 _restore_approved_grants(name, prior_grants_text)
                 protected_app_state.write_startup_text(name, prior_startup_text)
                 protected_app_state.set_owner_disabled(name, prior_owner_disabled)
@@ -1202,8 +1237,14 @@ def update_app(
                 _write_installed(name, existing)
             except (OSError, shutil.Error, ValueError) as rollback_exc:
                 rollback_error = f"; rollback failed: {rollback_exc}"
+                if record_written and new_pin is not None:
+                    # It may have left before the step that failed.
+                    with contextlib.suppress(OSError):
+                        record_written = _lstat_pinned(new_pin, INSTALLED_META_FILENAME) is None
                 logger.error("Failed to restore app %s after update error", name, exc_info=True)
-            if ui_recorded:
+            if ui_recorded and record_written:
+                protected_app_ui.discard(previous_ui)  # the new version stands
+            elif ui_recorded:
                 # Its own step, after the tree: a failure here never stops the tree
                 # and the record going back.
                 try:
@@ -1215,6 +1256,7 @@ def update_app(
                 ok=False,
                 name=name,
                 error=f"failed to update app files: {exc}{rollback_error}",
+                record_written=record_written,
             )
 
         assert out_pin is not None and new_pin is not None  # bound by the swap above
@@ -1222,82 +1264,88 @@ def update_app(
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
-    # The record write inside the swap left the Crew API grant alone (the approved
-    # set reads as empty while the swap is open); narrow it now, on the live manifest.
-    # Deferred: keeps the Crew API grant code off the facade's import path.
-    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+    def _finish() -> AppResult:
+        # The record write inside the swap left the Crew API grant alone (the approved
+        # set reads as empty while the swap is open); narrow it now, on the live manifest.
+        # Deferred: keeps the Crew API grant code off the facade's import path.
+        from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
 
-    crew_api_grant.after_record_write(name, meta.enabled)
-    # Ensure data directory exists
-    app_data_dir(name)
-    # An adoption runs on the boot path before ``register_builtin_apps``, which
-    # publishes every record's config keys before the dashboard serves.
-    if _adoption is None:
-        refresh_app_config_keys()
-        # Before the route announces app_reload, so the reloaded dashboard is
-        # served the updated manifest's frame origins.
-        # Deferred: frame_sources stays off an MCP server's pre-list import budget.
-        from kiro_crew.apps.frame_sources import refresh_frame_sources  # noqa: PLC0415
+        crew_api_grant.after_record_write(name, meta.enabled)
+        # Ensure data directory exists
+        app_data_dir(name)
+        # An adoption runs on the boot path before ``register_builtin_apps``, which
+        # publishes every record's config keys before the dashboard serves.
+        if _adoption is None:
+            refresh_app_config_keys()
+            # Before the route announces app_reload, so the reloaded dashboard is
+            # served the updated manifest's frame origins.
+            # Deferred: frame_sources stays off an MCP server's pre-list import budget.
+            from kiro_crew.apps.frame_sources import refresh_frame_sources  # noqa: PLC0415
 
-        refresh_frame_sources()
+            refresh_frame_sources()
 
-    logger.info(
-        "Updated app %s: v%s -> v%s from %s",
-        name,
-        old_version,
-        manifest.version,
-        source,
-    )
-    # Deferred: an MCP helper's boot path imports this module, not the redaction one.
-    from kiro_crew.apps.app_redaction import unknown_permissions_warnings  # noqa: PLC0415
-    from kiro_crew.apps.startup_modules import withdrawal_notice
-
-    startup_notice = (
-        withdrawal_notice(name, "update")
-        if prior_startup_text is not None and not manifest.ui.startup
-        else ""
-    )
-    warnings = unknown_permissions_warnings(manifest.permissions.unknown_keys)
-    if session_control_widening is not None:
-        sel().log_api_access(
-            caller="app_update",
-            operation="session_approval_widened",
-            outcome="disabled",
-            resources=f"name={name!r}",
-            error=f"update added {session_control_widening.keys}; re-enable to consent",
+        logger.info(
+            "Updated app %s: v%s -> v%s from %s",
+            name,
+            old_version,
+            manifest.version,
+            source,
         )
+        # Deferred: an MCP helper's boot path imports this module, not the redaction one.
+        from kiro_crew.apps.app_redaction import unknown_permissions_warnings  # noqa: PLC0415
+        from kiro_crew.apps.startup_modules import withdrawal_notice
+
+        startup_notice = (
+            withdrawal_notice(name, "update")
+            if prior_startup_text is not None and not manifest.ui.startup
+            else ""
+        )
+        warnings = unknown_permissions_warnings(manifest.permissions.unknown_keys)
+        if session_control_widening is not None:
+            sel().log_api_access(
+                caller="app_update",
+                operation="session_approval_widened",
+                outcome="disabled",
+                resources=f"name={name!r}",
+                error=f"update added {session_control_widening.keys}; re-enable to consent",
+            )
+            return AppResult(
+                ok=True,
+                name=name,
+                message=(
+                    f"updated {name} v{old_version} -> v{manifest.version}; "
+                    f"disabled because this version newly requests {session_control_widening.words}"
+                    " -- review it on the app page and enable again" + startup_notice
+                ),
+                notice="session_approval_reconsent",
+                warnings=warnings,
+            )
+        if widened_grants:
+            sel().log_api_access(
+                caller="app_update",
+                operation="grants_widened",
+                outcome="staged",
+                resources=f"name={name!r}",
+                error="update added permissions.api/events entries; approve to grant them",
+            )
+            return AppResult(
+                ok=True,
+                name=name,
+                message=(
+                    f"updated {name} v{old_version} -> v{manifest.version}; "
+                    "this version requests new permissions, which stay off until you "
+                    "approve them on the app page" + startup_notice
+                ),
+                warnings=warnings,
+            )
         return AppResult(
             ok=True,
             name=name,
-            message=(
-                f"updated {name} v{old_version} -> v{manifest.version}; "
-                f"disabled because this version newly requests {session_control_widening.words}"
-                " -- review it on the app page and enable again" + startup_notice
-            ),
-            notice="session_approval_reconsent",
+            message=f"updated {name} v{old_version} -> v{manifest.version}" + startup_notice,
             warnings=warnings,
         )
-    if widened_grants:
-        sel().log_api_access(
-            caller="app_update",
-            operation="grants_widened",
-            outcome="staged",
-            resources=f"name={name!r}",
-            error="update added permissions.api/events entries; approve to grant them",
-        )
-        return AppResult(
-            ok=True,
-            name=name,
-            message=(
-                f"updated {name} v{old_version} -> v{manifest.version}; "
-                "this version requests new permissions, which stay off until you "
-                "approve them on the app page" + startup_notice
-            ),
-            warnings=warnings,
-        )
-    return AppResult(
-        ok=True,
-        name=name,
-        message=f"updated {name} v{old_version} -> v{manifest.version}" + startup_notice,
-        warnings=warnings,
-    )
+
+    # Function-local, so this facade owner gains no module name.
+    from kiro_crew.apps.recorded_outcome import finish_recorded  # noqa: PLC0415
+
+    return finish_recorded(name, manifest.version, _finish)

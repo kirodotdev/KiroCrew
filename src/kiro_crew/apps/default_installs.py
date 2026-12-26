@@ -389,8 +389,8 @@ async def _install_one(name: str, reg: Any, fresh: dict[str, Any], *, enabled: b
             # Withdraw the grant only when nothing landed. A landed record keeps
             # the grant the build vouched for; the next boot hands it off without
             # changing its enabled state.
-            if added_grant and await asyncio.to_thread(get_app, name) is None:
-                await _undo_grant()
+            if added_grant and not result.get("version_landed"):
+                await _undo_grant_unless_landed()
             _audit(name, "failed", "install_failed")
             return "install_failed"
 
