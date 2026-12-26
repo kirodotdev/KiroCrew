@@ -427,6 +427,8 @@ class _CliEntry:
     expires_at: Optional[datetime]
     #: Which kind of sign-in the row's key holds (a ``KIND_*`` value).
     kind: str = ""
+    #: The ``auth_kv`` key the row was read from.
+    key: str = ""
 
     def live(self, now: datetime) -> bool:
         if not self.token or self.expires_at is None:
@@ -514,9 +516,15 @@ def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
                 ),
                 expires_at=_expiry(blob.get("expires_at") or blob.get("expiresAt")),
                 kind=_CLI_KIND_BY_KEY_SUFFIX.get(key.rsplit(":", 2)[-2], KIND_AWS),
+                key=key,
             )
         )
     return entries
+
+
+def selected_kiro_cli_entry(entries: list[_CliEntry], now: datetime) -> _CliEntry:
+    """The row kiro-cli signs in with: the first live one, else the first stored."""
+    return next((entry for entry in entries if entry.live(now)), entries[0])
 
 
 #: Inside :func:`one_kiro_cli_store_read`: the answer of the first read of kiro-cli's
@@ -627,7 +635,7 @@ def _read_kiro_cli_entry() -> Optional[_CliEntry]:
         hooks.emit_internal_read_audit(KIRO_CLI_STORE_READ_ID, "no_token")
         return None
     now = datetime.now(timezone.utc)
-    chosen = next((entry for entry in entries if entry.live(now)), entries[0])
+    chosen = selected_kiro_cli_entry(entries, now)
     if not hooks.emit_internal_read_audit(KIRO_CLI_STORE_READ_ID, "success"):
         logger.debug("kiro-cli sign-in read denied: audit unavailable")
         raise _kiro_cli_unusable("could not be read")

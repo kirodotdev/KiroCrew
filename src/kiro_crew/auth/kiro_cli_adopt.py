@@ -235,7 +235,9 @@ def _store_path() -> Path:
 def read_kiro_cli_sign_in() -> Optional[KasToken]:
     """kiro-cli's renewable AWS sign-in as a vault entry, or ``None``. Never raises.
 
-    ``None`` when kiro-cli stores none, when it cannot renew (no refresh token, no
+    Only the row kiro-cli signs in with counts (``selected_kiro_cli_entry``, the
+    LTS reader's choice). ``None`` when kiro-cli stores none, when that row is a
+    social or External IdP sign-in, when it cannot renew (no refresh token, no
     client registration of its flow, a lapsed client secret, a company sign-in with
     no profile), and when the store cannot be read or the read cannot be audited.
     Blocking file IO.
@@ -243,6 +245,7 @@ def read_kiro_cli_sign_in() -> Optional[KasToken]:
     from kiro_crew import hooks
     from kiro_crew.agent_sdk.kas_bundle import kiro_cli_identity_store_is_relocated
     from kiro_crew.kiro_prerequisite import _open_identity_db_readonly
+    from kiro_crew.lts_sign_in import _kiro_cli_rows, selected_kiro_cli_entry
 
     try:
         # A relocated kiro-cli keeps its live sign-in elsewhere; one left at the
@@ -266,10 +269,13 @@ def read_kiro_cli_sign_in() -> Optional[KasToken]:
             # come from the same state of the store, never across an account switch.
             con.execute("BEGIN")
             found = None
-            for prefix in KEY_PREFIXES:
+            entries = _kiro_cli_rows(con)
+            # Only the account kiro-cli signs in with is copied: when that is a
+            # kind Crew cannot renew, an older sign-in beside it is never taken.
+            chosen = selected_kiro_cli_entry(entries, now).key if entries else ""
+            prefix = chosen.split(":", 1)[0]
+            if prefix in KEY_PREFIXES and chosen == f"{prefix}:odic:token":
                 found = _token_from(con, prefix, now)
-                if found is not None:
-                    break
     except Exception as exc:  # noqa: BLE001 - a damaged store offers nothing
         logger.debug("kiro-cli's sign-in could not be read (%s)", type(exc).__name__)
         hooks.emit_internal_read_audit(READ_ID, "unreadable")

@@ -365,6 +365,17 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/pods/sign-in/**",),
         held_in="kiro_crew.dashboard.handlers.pod_sign_in",
     ),
+    # Closing a notice about which Kiro account the machine signs in with closes it
+    # for every browser; the handler also refuses a pane the relay forwards.
+    OwnerRule(
+        "kiro_notices.dismiss",
+        Reason.SECURITY,
+        (
+            "/api/kas-bundle/kiro-cli-notice/dismiss",
+            "/api/kas-bundle/kiro-cli-copied/dismiss",
+        ),
+        held_in="kiro_crew.dashboard.handlers.kas_bundle",
+    ),
     # -- gone for good -----------------------------------------------------------
     OwnerRule(
         "session.delete",

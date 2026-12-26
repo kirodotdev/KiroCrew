@@ -73,6 +73,8 @@ def kiro_cli_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         secret_expires: str = "2099-01-01T00:00:00Z",
         scopes: list[str] | None = None,
         region: str = "us-east-1",
+        expires_in: timedelta = timedelta(hours=1),
+        live_social: bool = False,
     ) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
@@ -83,7 +85,7 @@ def kiro_cli_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             con.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)")
             token = {
                 "access_token": "cli-access",
-                "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+                "expires_at": (datetime.now(timezone.utc) + expires_in).isoformat(),
                 "region": region,
                 "start_url": start_url,
                 "oauth_flow": "device_code",
@@ -110,6 +112,16 @@ def kiro_cli_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                             }
                         ),
                     ),
+                )
+            if live_social:
+                social = {
+                    "access_token": "cli-social-access",
+                    "refresh_token": "cli-social-refresh",
+                    "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+                }
+                con.execute(
+                    "INSERT INTO auth_kv VALUES (?, ?)",
+                    ("kirocli:social:token", json.dumps(social)),
                 )
             if profile_arn:
                 con.execute(
@@ -233,6 +245,21 @@ def test_a_builder_id_sign_in_needs_no_profile(vault, kiro_cli) -> None:
 
 def test_amazon_q_cli_key_names_are_read(vault, kiro_cli) -> None:
     kiro_cli(prefix="codewhisperer")
+
+    assert adopt.copy_at_start(vault) == adopt.COPIED
+
+
+def test_an_older_sign_in_beside_the_live_one_is_never_copied(vault, kiro_cli) -> None:
+    # kiro-cli signs in with the live social row; the expired company row it kept
+    # can still renew, and is still not the account kiro-cli uses.
+    kiro_cli(expires_in=timedelta(hours=-1), live_social=True)
+
+    assert adopt.copy_at_start(vault) == adopt.NOTHING
+    assert vault.load("identity_center") is None
+
+
+def test_the_expired_row_is_copied_when_no_other_row_is_live(vault, kiro_cli) -> None:
+    kiro_cli(expires_in=timedelta(hours=-1))
 
     assert adopt.copy_at_start(vault) == adopt.COPIED
 
@@ -567,6 +594,18 @@ def test_the_dismiss_route_is_labelled_and_never_relayed() -> None:
     route = ("POST", "/api/kas-bundle/kiro-cli-copied/dismiss")
     assert ROUTES[route].action == "kas_bundle.kiro_cli_copied.dismiss"
     assert route not in PANE_ALLOW_ROUTES
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/kas-bundle/kiro-cli-copied/dismiss", "/api/kas-bundle/kiro-cli-notice/dismiss"]
+)
+def test_closing_a_kiro_notice_is_a_row_of_the_owner_table(path) -> None:
+    from kiro_crew.dashboard.handlers import kas_bundle
+    from kiro_crew.shared_crew.teammate_rules import owner_rule_for
+
+    rule = owner_rule_for("POST", path)
+    assert rule is not None and rule.action == "kiro_notices.dismiss"
+    assert rule.held_in == kas_bundle.__name__
 
 
 def test_the_old_press_route_is_gone() -> None:
