@@ -199,16 +199,48 @@ def credential_mask_auth_note(backend: str, hidden: tuple) -> str:
     )
 
 
+# What codex writes when its own ``credential_export`` command (the provider's
+# ``aws.credential_export`` in ~/.codex/config.toml) fails. The command runs
+# under the same mask. A turn that fails on it is answered with the bare
+# ``Codex turn failed.``, so the turn path reads it from the turn's
+# ``_meta.codex.error`` (``name_codex_turn_reason``).
+_MASKED_CREDENTIAL_EXPORT_RE = re.compile(
+    r"aws credential export command (?:timed out|exited)", re.IGNORECASE
+)
+
+
+def credential_mask_export_note(backend: str, hidden: tuple) -> str:
+    """The note naming the credential mask when *backend*'s credential export fails.
+
+    The stores are named as :func:`credential_mask_auth_note` names them. The
+    step it gives is the one the dashboard has: Settings, Agent Harness, where
+    another harness is put in use.
+    """
+    home = os.path.expanduser("~")
+    stores = sorted({os.path.basename(p) for p in hidden if os.path.dirname(p) == home})
+    label = label_for(backend)
+    named = ", ".join(
+        f"~/{name} (all but ~/.aws/config)" if name == ".aws" else f"~/{name}" for name in stores
+    )
+    return (
+        f"Kiro Crew hides {named} from {label} and from its credential export command. "
+        "An export that reads a sign-in kept there cannot work here: pick another "
+        "harness in Settings \u2192 Agent Harness."
+    )
+
+
 def _with_credential_mask_note(
     runtime: object, message: str, cause: BaseException, *, read_stderr: bool = True
 ) -> str:
-    """*message*, plus :func:`credential_mask_auth_note` when the mask explains *cause*.
+    """*message*, plus the mask note when the mask explains *cause*.
 
     Added only when all three hold: this spawn ran under a credential mask, that
     mask re-exposes ``~/.aws/config`` (so ``~/.aws`` itself is hidden), and the
     failure or the child's stderr says the AWS SDK could not load a credential.
-    Never added twice. ``read_stderr=False`` matches *cause* alone: the stderr
-    tail lives as long as the runtime, so a turn must not inherit an old line.
+    A failed credential export gets :func:`credential_mask_export_note`, any
+    other such failure :func:`credential_mask_auth_note`. Never added twice.
+    ``read_stderr=False`` matches *cause* alone: the stderr tail lives as long
+    as the runtime, so a turn must not inherit an old line.
     """
     backend = getattr(runtime, "acp_backend", None)
     hidden = getattr(runtime, "sandbox_hidden_dirs", None)
@@ -220,9 +252,12 @@ def _with_credential_mask_note(
     tail_reader = getattr(runtime, "redacted_stderr_tail", None) if read_stderr else None
     tail = tail_reader() if callable(tail_reader) else ""
     haystack = f"{cause}\n{tail if isinstance(tail, str) else ''}"
-    if not _MASKED_CREDENTIAL_AUTH_RE.search(haystack):
+    if _MASKED_CREDENTIAL_EXPORT_RE.search(haystack):
+        note = credential_mask_export_note(backend, hidden)
+    elif _MASKED_CREDENTIAL_AUTH_RE.search(haystack):
+        note = credential_mask_auth_note(backend, hidden)
+    else:
         return message
-    note = credential_mask_auth_note(backend, hidden)
     return message if note in message else f"{message} {note}"
 
 

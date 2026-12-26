@@ -15,7 +15,7 @@ Instance fields written: ``_awaiting_permission``, ``_cancel_unacked``,
 ``_tool_dispatched``, ``active_agent``, ``last_compaction_transient``.
 
 Instance fields read: ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``,
-``_cancelled``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
+``_cancelled``, ``_codex_turn_reason``, ``chat_shared``, ``_engine_fallback``, ``_ingress_seq``, ``_kas_compact_turn``,
 ``_keepalive_parked``, ``_keepalive_ts``, ``_own_ingress_seq``, ``_parked_total``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_session_key``, ``_skill_reads``, ``_steers_proven``,
 ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``,
@@ -38,12 +38,14 @@ from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
     error_is_refusal_terminal,
+    name_codex_turn_reason,
     parse_session_update,
     parse_text_chunk,
     redact_text,
 )
 from kiro_crew.acp.client import (
     _COMPACTION_FAILED_TURN_BUDGET,
+    AcpError,
     _is_tool_interrupted_marker,
     _loggable_request_id,
     compaction_failure_detail,
@@ -885,12 +887,18 @@ async def _dispatch_events(
                     # Under KAS machine mode a refused credential is the host token's.
                     from kiro_crew.agent_sdk.kas_machine import raise_turn_error
 
-                    raise_turn_error(
-                        self._runtime,
-                        msg.error,
-                        self._advertised_model_ids(),
-                        backend=self._runtime.acp_backend,
-                    )
+                    try:
+                        raise_turn_error(
+                            self._runtime,
+                            msg.error,
+                            self._advertised_model_ids(),
+                            backend=self._runtime.acp_backend,
+                        )
+                    except AcpError as exc:
+                        # codex-acp's bare ``Codex turn failed.`` gets the
+                        # reason its retried error gave; text only.
+                        name_codex_turn_reason(exc, msg.error, self._codex_turn_reason)
+                        raise
                 result = msg.result or {}
                 reason = ""
                 if isinstance(result, dict):

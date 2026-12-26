@@ -404,6 +404,155 @@ class TestNothingElseIsReclassified:
         assert _texts(events) == [f"{_PROVIDER_MESSAGE}\n\n"]
 
 
+#: codex-acp 2.15.0 ``getTurnFailure`` for a failed turn whose error has no message.
+BARE_FAILURE = JsonRpcMessage(id=_REQ_ID, error={"code": -32603, "message": "Codex turn failed."})
+_EXPORT_TIMEOUT = "failed to load AWS credentials: AWS credential export command timed out"
+
+
+def _retry_error(message: str) -> JsonRpcMessage:
+    """A retried error of this turn: ``createCodexSessionInfoUpdate``, ``willRetry`` true."""
+    frame = json.loads(json.dumps(LATE_ERROR.params))
+    frame["update"]["_meta"]["codex"]["error"].update(message=message, willRetry=True)
+    return JsonRpcMessage(method="session/update", params=frame)
+
+
+class TestABareTurnFailureKeepsTheReason:
+    """codex-acp drops the reason from its answer; the turn's retry error kept it."""
+
+    @pytest.mark.asyncio
+    async def test_the_retry_errors_message_is_the_failures_reason(self):
+        _events, exc = await _run(_handle([_retry_error(_EXPORT_TIMEOUT), BARE_FAILURE]))
+
+        assert isinstance(exc, AcpError)
+        assert str(exc) == f"Codex turn failed: {_EXPORT_TIMEOUT}"
+
+    @pytest.mark.asyncio
+    async def test_the_last_reason_of_the_turn_wins_and_its_envelope_is_unwrapped(self):
+        frames = [_retry_error("first"), _retry_error(_PROVIDER_BODY), BARE_FAILURE]
+        _events, exc = await _run(_handle(frames))
+
+        assert str(exc) == f"Codex turn failed: {_PROVIDER_MESSAGE} (HTTP 400)"
+
+    @pytest.mark.asyncio
+    async def test_another_turns_error_is_not_this_failures_reason(self):
+        # ``willRetry`` false in this frame: codex-acp sends this turn's own
+        # final error as text, so the frame names another turn.
+        _events, exc = await _run(_handle([LATE_ERROR, BARE_FAILURE]))
+
+        assert isinstance(exc, AcpError)
+        assert _PROVIDER_MESSAGE not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_a_fanned_out_frame_of_another_tenant_is_not_this_failures_reason(self):
+        fanned = _retry_error(_EXPORT_TIMEOUT)
+        fanned.fanout_no_owner = True
+        _events, exc = await _run(_handle([fanned, BARE_FAILURE]))
+
+        assert _EXPORT_TIMEOUT not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_the_reason_changes_the_text_and_not_the_verdict(self):
+        """A retried error reads transient; the bare failure it explains does not."""
+        reason = "stream disconnected before completion: connection reset by peer"
+        _events, bare = await _run(_handle([BARE_FAILURE]))
+        _events, exc = await _run(_handle([_retry_error(reason), BARE_FAILURE]))
+
+        assert isinstance(exc, AcpError) and isinstance(bare, AcpError)
+        assert str(exc) == f"Codex turn failed: {reason}"
+        assert acp_error_is_transient(exc) is acp_error_is_transient(bare) is False
+        assert (exc.rejected_model, exc.auth_required, exc.usage_limit) == (
+            bare.rejected_model,
+            bare.auth_required,
+            bare.usage_limit,
+        )
+
+    @pytest.mark.asyncio
+    async def test_with_no_reason_the_failure_is_unchanged(self):
+        _events, exc = await _run(_handle([BARE_FAILURE]))
+
+        assert "Codex turn failed." in str(exc)
+        assert "credential" not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_a_reason_from_an_earlier_turn_is_not_carried_over(self):
+        handle = _handle([_retry_error(_EXPORT_TIMEOUT), _chunk("ok", "msg_1"), END_TURN])
+        _events, first = await _run(handle)
+        assert first is None
+        handle._runtime._frames = [BARE_FAILURE]
+
+        _events, exc = await _run(handle)
+
+        assert isinstance(exc, AcpError)
+        assert _EXPORT_TIMEOUT not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_an_error_with_its_own_text_is_not_rewritten(self):
+        own = JsonRpcMessage(id=_REQ_ID, error={"code": -32603, "message": "model overloaded"})
+        _events, exc = await _run(_handle([_retry_error(_EXPORT_TIMEOUT), own]))
+
+        assert _EXPORT_TIMEOUT not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_other_harnesses_do_not_read_the_codex_meta(self):
+        frames = [_retry_error(_EXPORT_TIMEOUT), BARE_FAILURE]
+        _events, exc = await _run(_handle(frames, backend=ACP_BACKEND_CLAUDE))
+
+        assert _EXPORT_TIMEOUT not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_a_credential_across_the_length_cut_is_redacted_whole(self):
+        secret = "Zq8Rk2Lm9Nv4Bx7CtW"
+        url = f"https://user:{secret}@host/x"
+        # The cut at 2000 characters falls inside the password.
+        reason = "x" * (2000 - len("https://user:") - 8) + " " + url
+        _events, exc = await _run(_handle([_retry_error(reason), BARE_FAILURE]))
+
+        assert str(exc).startswith("Codex turn failed: xxx")
+        assert secret[:6] not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_an_oversized_retry_message_is_not_kept(self):
+        handle = _handle([_retry_error("y" * 20_000), BARE_FAILURE])
+        _events, exc = await _run(handle)
+
+        assert handle._codex_turn_reason is None
+        assert isinstance(exc, AcpError)
+        assert "yyyy" not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_an_oversized_retry_message_clears_an_earlier_reason(self):
+        frames = [_retry_error(_EXPORT_TIMEOUT), _retry_error("y" * 20_000), BARE_FAILURE]
+        _events, exc = await _run(_handle(frames))
+
+        assert isinstance(exc, AcpError)
+        assert _EXPORT_TIMEOUT not in str(exc)
+        assert "yyyy" not in str(exc)
+
+    @pytest.mark.asyncio
+    async def test_a_kept_reason_is_already_bounded(self):
+        handle = _handle([_retry_error("z" * 5_000), _chunk("ok", "msg_1"), END_TURN])
+        _events, exc = await _run(handle)
+
+        assert exc is None
+        assert handle._codex_turn_reason == "z" * 2000
+
+    @pytest.mark.asyncio
+    async def test_a_decoder_recursion_error_still_raises_the_turns_failure(self, monkeypatch):
+        # JSON nested deeper than the decoder's stack raises RecursionError, not
+        # ValueError; the reason is then kept as the plain text it is.
+        from kiro_crew.acp._dispatch_parts import adapter_signals
+
+        def too_deep(_text: str) -> object:
+            raise RecursionError("maximum recursion depth exceeded")
+
+        frames = [_retry_error('{"a": [[["deep"]]]}'), BARE_FAILURE]
+        monkeypatch.setattr(adapter_signals.json, "loads", too_deep)
+        _events, exc = await _run(_handle(frames))
+
+        assert isinstance(exc, AcpError)
+        assert str(exc) == 'Codex turn failed: {"a": [[["deep"]]]}'
+
+
 class TestTheVocabulary:
     def test_codex_is_the_only_member(self):
         assert ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR == frozenset({ACP_BACKEND_CODEX})

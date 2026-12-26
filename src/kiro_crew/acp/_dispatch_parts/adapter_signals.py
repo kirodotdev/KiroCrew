@@ -152,7 +152,8 @@ def _service_error_detail(text: str) -> str:
     """
     try:
         value = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: JSON nested deeper than the decoder's stack.
         return text
     if not isinstance(value, dict) or value.get("type") != "error":
         return text
@@ -185,6 +186,74 @@ def unattributed_terminal_error(texts: list[str]) -> dict[str, Any] | None:
         return None
     distinct = list(dict.fromkeys(_service_error_detail(t.strip()) for t in texts))
     return {"code": -32603, "message": "Internal error", "data": "; ".join(distinct)}
+
+
+#: codex-acp's answer to a failed turn whose error carries no message
+#: (``getTurnFailure``, 2.15.0): ``-32603`` with this text and no ``data``.
+CODEX_BARE_TURN_FAILURE = "Codex turn failed."
+
+#: The longest reason carried from a ``_meta.codex.error`` onto a bare failure.
+_CODEX_TURN_REASON_MAX = 2000
+
+#: A retried error message longer than this is not kept at all: it is neither
+#: parsed nor redacted, so a huge provider body costs the event loop nothing.
+_CODEX_TURN_REASON_INPUT_MAX = 16_384
+
+
+def codex_reported_error(update: dict[str, Any]) -> str | None:
+    """The shown reason of a retried codex error, from its ``session_info_update``.
+
+    codex-acp sends an error it will retry this way
+    (``createCodexSessionInfoUpdate``, ``willRetry`` true), never as the
+    prompt's answer. When the turn then fails with no message of its own, this
+    frame is the only place the reason was said. The same frame with
+    ``willRetry`` false is always another turn's error (this turn's own comes
+    as text), so it is ``None``, as is any other frame.
+
+    The message is prepared here, where it is kept: codex's JSON envelope is
+    unwrapped, the text is redacted and then cut to
+    :data:`_CODEX_TURN_REASON_MAX` (redacting first keeps a credential whole
+    for the redactor). A retried error with no message of use (empty, not
+    text, or over :data:`_CODEX_TURN_REASON_INPUT_MAX`) is ``""``: it is still
+    the turn's newest error, so it clears an earlier reason rather than leave
+    that one standing for it.
+
+    shortcut: a retried error of another turn (an error codex buffered between
+    turns, a legacy sub-agent's) is not told apart; pin to the turn's id if
+    such a reason shows up on the wrong failure.
+    """
+    meta = update.get("_meta")
+    codex = meta.get("codex") if isinstance(meta, dict) else None
+    error = codex.get("error") if isinstance(codex, dict) else None
+    if not isinstance(error, dict) or error.get("willRetry") is not True:
+        return None
+    message = error.get("message")
+    if not isinstance(message, str) or len(message) > _CODEX_TURN_REASON_INPUT_MAX:
+        return ""
+    message = message.strip()
+    if not message:
+        return ""
+    return redact_text(_service_error_detail(message))[:_CODEX_TURN_REASON_MAX]
+
+
+def name_codex_turn_reason(exc: BaseException, error: object, reason: str | None) -> None:
+    """Reword *exc* as ``Codex turn failed: <reason>`` when *error* is the bare failure.
+
+    *error* is the prompt's JSON-RPC error that *exc* was raised from. Only
+    codex-acp's bare answer is reworded, and only the text: the error was
+    classified (retry verdict, model and sign-in tags) from the frame as
+    codex-acp sent it, so a retried error's wording cannot make the failure
+    look transient. *reason* is already prepared by
+    :func:`codex_reported_error`; the credential-mask note then matches it.
+    """
+    if (
+        not reason
+        or not isinstance(error, dict)
+        or error.get("message") != CODEX_BARE_TURN_FAILURE
+        or error.get("data")
+    ):
+        return
+    exc.args = (f"{CODEX_BARE_TURN_FAILURE.rstrip('.')}: {reason}",)
 
 
 #: How many launch labels one session's record keeps for the recycle notice. A
