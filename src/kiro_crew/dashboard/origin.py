@@ -57,8 +57,8 @@ from kiro_crew.dashboard.urls import (  # noqa: F401
     origin_permitted,
     parse_dashboard_url,
     resolve_dashboard_host,
+    served_pod_link_tag,
     should_canonicalize_host,
-    untagged_pod_link_origin,
 )
 from kiro_crew.shared_crew import access
 from kiro_crew.shared_crew.contracts import SSM_GUEST_REQUEST_KEY, SSM_REQUEST_KEY, SsmGuest
@@ -165,6 +165,25 @@ def is_direct_local_request(request: web.Request) -> bool:
     if not is_loopback(request.remote or ""):
         return False
     return not any(h in request.headers for h in _PROXY_FORWARD_HEADERS)
+
+
+def names_its_own_port(request: web.Request) -> bool:
+    """Whether *request*'s ``Host`` names the port its TCP connection arrived on.
+
+    A browser writes in ``Host`` the port it connected to (none for HTTP's 80). A relay
+    from another computer to this one (``kirocrew cloud connect``, an ``ssh -L`` from
+    another port) delivers the browser's own port instead, so the two differ. A relay
+    that keeps the port number reads as this machine still, as
+    :func:`is_direct_local_request` documents.
+    """
+    transport = request.transport
+    sockname = transport.get_extra_info("sockname") if transport is not None else None
+    if not isinstance(sockname, tuple) or len(sockname) < 2:
+        return False
+    parts = _split_authority(request.headers.get("Host", ""))
+    if parts is None or not parts[0]:
+        return False
+    return (parts[1][1:] or "80") == str(sockname[1])
 
 
 def is_host_forwarded_request(request: web.Request) -> bool:
@@ -519,6 +538,12 @@ def _ssm_origins_for(request: web.Request) -> set[str]:
     return ssm_gate.origins(gate.port)
 
 
+def _own_pod_link_tag(request: web.Request, origin: str) -> bool:
+    """Whether *origin* is a tag of the pod link this gateway serves (``urls.served_pod_link_tag``)."""
+    port = request.app.get("served_port") or request.app.get("port")
+    return isinstance(port, int) and served_pod_link_tag(origin, port)
+
+
 def check_origin(
     request: web.Request,
     *,
@@ -554,8 +579,7 @@ def check_origin(
     origin_base = "/".join(origin.split("/")[:3]) if "://" in origin else ""
     if origin_base in allowed:
         return True
-    if untagged_pod_link_origin(origin_base) in allowed:
-        # A tag of this pod's own link (``urls.untagged_pod_link_origin``).
+    if _own_pod_link_tag(request, origin_base):
         return True
     # Same-origin loopback fallback: allow a loopback Origin when it
     # matches the request's own Host, i.e. a genuine same-origin request. This
@@ -677,10 +701,8 @@ def check_host(request: web.Request) -> bool:
     if not host:
         return False
     allowed = {_canonical_host(h) for h in build_allowed_hosts(allowed_origins)}
-    # A tag of this pod's own link names its port too (``urls.untagged_pod_link_origin``).
-    return (
-        host in allowed or untagged_pod_link_origin(f"http://{host}{parts[1]}") in allowed_origins
-    )
+    # A tag of this pod's own link names its port too.
+    return host in allowed or _own_pod_link_tag(request, f"http://{host}{parts[1]}")
 
 
 def withdraw_refused_origins(app: web.Application, loop: asyncio.AbstractEventLoop) -> None:

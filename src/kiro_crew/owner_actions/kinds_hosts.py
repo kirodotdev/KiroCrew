@@ -249,11 +249,8 @@ async def attach(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     asked_key = key_mode and args.get("notice_id") == told["notice_id"]
     key_ack = asked_key and actor.answered_for_this
     must_read = asked_key and actor.answered_here and not key_ack
-    preflight = await ha.preflight(job)
-    job = await ha.update_facts(
-        state,
-        job.id,
-        {**ha.preflight_facts(preflight), "acknowledged": True, "key_acknowledged": key_ack},
+    preflight, job = await ha.check_and_record(
+        state, job, {"acknowledged": True, "key_acknowledged": key_ack}
     )
     if job is None or job.removed_at or job.removal_requested_at:
         sentence = "the machine was detached, or asked to be, while it was checked"
@@ -400,9 +397,8 @@ async def check(state: Any, args: dict[str, Any], actor: Actor) -> Answer:
     key_ack = asked_key and actor.answered_for_this
     must_read = asked_key and not key_ack
     removal_error = await hpk.pending_first(state, job)
-    preflight = await ha.preflight(job)
-    facts = {**ha.preflight_facts(preflight), **({"key_acknowledged": True} if key_ack else {})}
-    job = await ha.update_facts(state, job.id, facts)
+    facts = {"key_acknowledged": True} if key_ack else {}
+    preflight, job = await ha.check_and_record(state, job, facts)
     _audit(
         actor,
         CHECK_OPERATION,

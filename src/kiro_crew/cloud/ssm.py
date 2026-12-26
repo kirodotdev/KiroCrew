@@ -143,13 +143,16 @@ def run_command(
     run_as: str = "ec2-user",
     total_wait: int = _CMD_TOTAL_WAIT,
     poll_secs: float = _CMD_POLL_INTERVAL,
+    start_within: int = 0,
 ) -> CommandResult:
     """Run a shell ``command`` on the instance via SSM and return its output.
 
     Uses ``AWS-RunShellScript``; wraps the command in ``sudo -u <run_as> -i`` so
     it runs as the KiroCrew user with a login shell (PATH, home). Blocks until
     the invocation completes or ``total_wait`` elapses, reading the invocation every
-    *poll_secs* (at least one second).
+    *poll_secs* (at least one second). With *start_within* (at least 30), SSM drops a
+    command that has not started running that many seconds after it was sent
+    (``--timeout-seconds``), so a command the caller stopped waiting for never runs late.
 
     ``run_as`` is charset-validated (Unix username shape) even though every
     caller uses the default today — this is the SSM command chokepoint, so the
@@ -158,7 +161,7 @@ def run_command(
     if not _USERNAME_RE.match(run_as):
         raise aws.AWSError(f"invalid run_as user: {run_as!r}", action="ssm:SendCommand")
     wrapped = _wrap_remote_command(command, run_as)
-    send = _send_command(instance_id, wrapped, profile, region)
+    send = _send_command(instance_id, wrapped, profile, region, start_within)
     command_id = ""
     if isinstance(send, dict):
         command_id = send.get("Command", {}).get("CommandId", "")
@@ -1571,9 +1574,11 @@ INLINE_PARAMETERS_MAX = 8000
 SHORT_COMMAND_LINE = os.name == "nt"
 
 
-def _send_command(instance_id: str, wrapped: str, profile: str, region: str) -> Any:
+def _send_command(
+    instance_id: str, wrapped: str, profile: str, region: str, start_within: int = 0
+) -> Any:
     """``ssm send-command`` of *wrapped*, its parameters inline or, when too long for a
-    Windows command line, from a file.
+    Windows command line, from a file; with *start_within*, its ``--timeout-seconds``.
 
     The file is this user's alone (``mkstemp`` in a folder of its own), shown to the
     sandboxed CLI and deleted once the call returns.
@@ -1585,6 +1590,7 @@ def _send_command(instance_id: str, wrapped: str, profile: str, region: str) -> 
         instance_id,
         "--document-name",
         "AWS-RunShellScript",
+        *(["--timeout-seconds", str(max(30, int(start_within)))] if start_within else []),
         "--parameters",
     ]
     inline = f"commands={_json_str_list([wrapped])}"

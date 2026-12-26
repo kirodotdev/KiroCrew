@@ -29,6 +29,10 @@ def able(j: Any, launcher: str, runner: str) -> str:
     confined = os.environ.get(j.job_env.CONFINE_ENV) == "1"
     wanted = j.UP_OPTIONS + (j.CONFINED_UP_OPTIONS if confined else ())
     lacking = [o for o in wanted if o not in text]
+    if lacking and up.returncode != 0:
+        # A CLI that fails before it prints its help is broken, not old. Its output stays
+        # off the reason, which reaches the script's output.
+        raise j.JobError("cli_failed", "its pod up --help exited %d" % up.returncode)
     if lacking:
         return "no %s on pod up" % ", ".join(lacking)
     verbs = j.run([launcher, "pod", "--help"], timeout=60, pod=True)
@@ -174,6 +178,66 @@ def bootstrap(j: Any, tree: str, deadline: float) -> str:
     return bin_
 
 
+def serving(j: Any, name: str) -> tuple:
+    """``(pod, commit)``: the status of this job's pod and its worktree's ``HEAD`` while it
+    is up with no job of its own running, else ``({}, "")``.
+
+    The live pod decides, never the state: the state names the latest attempt, and a failed
+    ``up`` of another commit leaves the pod it did not replace running. The pod counts
+    when it is up and pinned to this job's worktree. A ``pod status`` or a ``HEAD`` that
+    cannot be read raises ``status_failed``: a start launched then would stop a pod that
+    may be the one serving the commit asked for.
+    """
+    tree = os.path.join(j.ROOT, "wt", name)
+    if j.unit_active(name) or not os.path.isdir(tree):
+        return {}, ""
+    try:
+        bin_ = j.stopping_bin(name)
+        pod = j.own_pod(bin_, name) if bin_ else {}
+    except j.JobError as exc:
+        if exc.code != j.NOT_OWN_POD:
+            raise
+        return {}, ""
+    if pod.get("status") != "up":
+        return {}, ""
+    head = j.tree_head(tree)
+    if not head:
+        raise j.JobError("status_failed", "git could not read the commit the pod's worktree has")
+    return pod, head
+
+
+def listening(j: Any, name: str, port: str) -> str:
+    """The phase pod *name*'s new job wrote once it left ``starting``, read every half
+    second for 30 s, the last read after the last wait. A job that failed takes no bundle:
+    ``port_busy`` as itself, any other code as ``job_not_started`` naming it."""
+    for tries in range(61):
+        seen = j.read_state(name)
+        phase = seen.get("phase", "")
+        if phase == "failed":
+            code = str(seen.get("error", "")).split(":", 1)[0]
+            if code == "port_busy":
+                raise j.JobError("port_busy", port)
+            raise j.JobError("job_not_started", "the job failed before it listened: %s" % code)
+        if phase != "starting":
+            return phase
+        if tries < 60:
+            j.time.sleep(0.5)
+    raise j.JobError("job_not_started", "the job did not start listening")
+
+
+def _bootstrapped(j: Any, tree: str, deadline: float) -> str:
+    """:func:`bootstrap`'s ``kirocrew``, refused ``driver_unsupported`` unless it has all the
+    installed one must have (:func:`able`): a commit sent from before ``--expect-checkout``
+    would start a pod that no read, restart or ``down`` here could then act on."""
+    bin_ = j.bootstrap(tree, deadline)
+    lack = j.able(bin_, j.pod_runner())
+    if lack:
+        raise j.JobError(
+            "driver_unsupported", "the commit sent installs a Kiro Crew with %s" % lack
+        )
+    return bin_
+
+
 def _pin_boot(j: Any, bin_: str) -> None:
     """On macOS, make *bin_* the ``kirocrew`` the pod's plist boots."""
     if j.pod_runner() == "launchd":
@@ -203,7 +267,7 @@ def up_pod(j: Any, name: str, tree: str, deadline: float, *, key: bool = False) 
             "driver_unsupported",
             "the commit sent cannot boot a pod signed out, which this host needs",
         )
-    bin_ = choice["bin"] if choice["driver"] == "installed" else j.bootstrap(tree, deadline)
+    bin_ = choice["bin"] if choice["driver"] == "installed" else _bootstrapped(j, tree, deadline)
     j.write_state(name, driver=choice["driver"], driver_reason=choice["reason"], driver_bin=bin_)
     if key:
         python = j.job_key.driver_python(j, choice["driver"], bin_)
@@ -237,7 +301,7 @@ def _up_with(
             "the installed Kiro Crew could not run this pod (%s); the sent checkout is used"
             % incapable.group(0)
         )
-        bin_ = j.bootstrap(tree, deadline)
+        bin_ = _bootstrapped(j, tree, deadline)
         j.write_state(name, driver="bootstrap", driver_reason=reason, driver_bin=bin_)
         _pin_boot(j, bin_)
         return j.must(
@@ -250,4 +314,4 @@ def _up_with(
     raise j.JobError("pod_up_failed", text[-j.TAIL :], quoted=True)
 
 
-__all__ = ["able", "bootstrap", "choose_driver", "up_pod"]
+__all__ = ["able", "bootstrap", "choose_driver", "listening", "serving", "up_pod"]

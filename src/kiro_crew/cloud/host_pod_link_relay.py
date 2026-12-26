@@ -6,12 +6,20 @@ still open on an earlier host's link (``kc-pod-<port>-<old job>.localhost:<port>
 otherwise send that host's pod cookie to whichever host's pod the port reaches now. So
 :class:`LinkRelay` listens at the pod's port on ``127.0.0.1`` and ``[::1]``, reads each
 connection's first request head, and connects it to the lane's forward only when that head
-carries exactly one ``Host`` and it is the link name the forward was opened for. Any other
-connection is closed before a byte of it goes upstream.
+carries exactly one ``Host`` and it is the link name the forward was opened for (on port 80
+also without its port, as a browser sends HTTP's default port). Any other connection is
+closed before a byte of it goes upstream.
+
+The pod's sign-in token never goes into the link itself (:meth:`LinkRelay.hand_over`). The
+link carries a one-time hand-over target, and the relay answers a request for it with a
+redirect to the token's URL. A browser on another computer, whose link reaches that
+computer's own loopback, then sends that computer only the hand-over target, which is
+worth nothing anywhere but here.
 """
 
 from __future__ import annotations
 
+import secrets
 import socket
 import sys
 import threading
@@ -25,6 +33,61 @@ HEAD_SECS = 10.0
 #: How often an accept loop looks whether its relay was closed.
 _ACCEPT_POLL_SECS = 0.5
 _LOOPBACK = "127.0.0.1"
+#: The query parameter a hand-over target carries.
+HAND_OVER_PARAM = "kc_open"
+
+
+def request_target(head: bytes) -> bytes:
+    """The target of request *head*'s ``GET`` line, or ``b""`` for any other method."""
+    parts = head.split(b"\r\n", 1)[0].split(b" ")
+    return parts[1] if len(parts) == 3 and parts[0] == b"GET" else b""
+
+
+#: The most bytes of a pod's answer :func:`admitted_name` reads.
+_PROBE_BYTES = 4096
+#: What a pod's gateway answers a ``Host`` it does not serve.
+_HOST_REFUSED = b"Host header not allowed"
+
+
+def admitted_name(upstream_port: int, host: str) -> str:
+    """*host*, or its untagged name when the pod behind *upstream_port* refuses the tag.
+
+    A pod of a commit before tagged links existed serves only ``kc-pod-<port>.localhost``
+    and answers a tagged ``Host`` ``403 Host header not allowed``, so its link would never
+    open. Asked once, through the forward, before the relay is made. Any other answer, or
+    none within :data:`HEAD_SECS`, keeps the tag.
+    """
+    from kiro_crew.dashboard.urls import untagged_pod_link_origin
+
+    untagged = untagged_pod_link_origin(f"http://{host}")
+    if not untagged:
+        return host
+    got = b""
+    try:
+        with socket.create_connection((_LOOPBACK, upstream_port), HEAD_SECS) as sock:
+            sock.settimeout(HEAD_SECS)
+            sock.sendall(
+                f"GET /api/version HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode(
+                    "ascii"
+                )
+            )
+            while len(got) < _PROBE_BYTES:
+                chunk = sock.recv(_PROBE_BYTES - len(got))
+                if not chunk:
+                    break
+                got += chunk
+    except OSError:
+        pass
+    if got.split(b" ", 2)[1:2] == [b"403"] and _HOST_REFUSED in got:
+        return untagged.split("://", 1)[1]
+    return host
+
+
+def _redirect(location: bytes) -> bytes:
+    return (
+        b"HTTP/1.1 303 See Other\r\nLocation: " + location + b"\r\nCache-Control: no-store\r\n"
+        b"Referrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
 
 
 def request_host(head: bytes) -> Optional[bytes]:
@@ -90,10 +153,12 @@ class LinkRelay:
     def __init__(self, listeners: Iterable[socket.socket], upstream_port: int, host: str):
         self._listeners = list(listeners)
         self._upstream_port = upstream_port
-        self._host = host.lower().encode("ascii")
+        name = host.lower().encode("ascii")
+        self._hosts = {name, name[: -len(b":80")]} if name.endswith(b":80") else {name}
         self._closed = threading.Event()
         self._lock = threading.Lock()
         self._open: set[socket.socket] = set()
+        self._hand_over: Optional[tuple[bytes, bytes]] = None
         for sock in self._listeners:
             sock.settimeout(_ACCEPT_POLL_SECS)
             threading.Thread(target=self._accept, args=(sock,), daemon=True).start()
@@ -110,6 +175,17 @@ class LinkRelay:
             self._listeners, self._open = [], set()
         for sock in socks:
             _end(sock)
+
+    def hand_over(self, location: str) -> str:
+        """Arm a new hand-over target and return it; a ``GET`` of it is sent to *location*.
+
+        *location* is a path on the link (the pod's sign-in URL). The target replaces any
+        earlier one and works for the relay's life, as the token's URL would.
+        """
+        target = f"/?{HAND_OVER_PARAM}={secrets.token_urlsafe(32)}"
+        with self._lock:
+            self._hand_over = (target.encode("ascii"), location.encode("ascii"))
+        return target
 
     def _track(self, sock: socket.socket) -> bool:
         with self._lock:
@@ -140,7 +216,11 @@ class LinkRelay:
                 if not chunk:
                     return
                 head += chunk
-            if request_host(head) != self._host:
+            if request_host(head) not in self._hosts:
+                return
+            armed = self._hand_over
+            if armed is not None and secrets.compare_digest(request_target(head), armed[0]):
+                conn.sendall(_redirect(armed[1]))
                 return
             upstream = socket.create_connection((_LOOPBACK, self._upstream_port), HEAD_SECS)
             if not self._track(upstream):
@@ -162,4 +242,13 @@ class LinkRelay:
                     _end(sock)
 
 
-__all__ = ["HEAD_BYTES", "HEAD_SECS", "LinkRelay", "listen", "request_host"]
+__all__ = [
+    "HAND_OVER_PARAM",
+    "admitted_name",
+    "HEAD_BYTES",
+    "HEAD_SECS",
+    "LinkRelay",
+    "listen",
+    "request_host",
+    "request_target",
+]

@@ -18,6 +18,7 @@ from test_cloud_host_pod_job import (  # noqa: F401 - the fixtures are used by n
     POD,
     PUBLIC_URL,
     _Commands,
+    _job_worktree,
     _record_job,
     _systemd_host,
     host,
@@ -41,7 +42,7 @@ def _serving_pod(host: _Commands, monkeypatch: pytest.MonkeyPatch, head: str) ->
     host.on((job_mod.kirocrew(), "pod", "status"), (0, json.dumps(pod), ""))
     launched: list = []
     monkeypatch.setattr(job_mod, "launch", lambda *a: launched.append(a))
-    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
+    monkeypatch.setattr(job_mod, "kept", lambda *_a: [])
     return launched
 
 
@@ -81,6 +82,17 @@ def test_a_worktree_on_another_commit_is_not_already_running(
     assert answer["outcome"] == "rebuilding" and len(launched) == 1
 
 
+def test_a_worktree_moved_off_the_recorded_commit_is_not_already_running(
+    host, monkeypatch  # noqa: F811
+) -> None:
+    """The record and the ask agree, but the worktree was checked out elsewhere by hand."""
+    monkeypatch.setattr(job_mod, "prepare", lambda: None)
+    launched = _serving_pod(host, monkeypatch, "d" * 40)
+    job_mod.write_state(POD, phase="up", commit="a" * 40)
+    answer = job_mod.start([POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
+    assert answer["outcome"] == "rebuilding" and len(launched) == 1
+
+
 def test_a_rebuilds_stop_runs_inside_the_fetching_phase(host, monkeypatch) -> None:  # noqa: F811
     """A status poll during the old pod's stop judges it by the fetching budget."""
     (Path(job_mod.ROOT) / "wt" / POD).mkdir(parents=True)
@@ -96,9 +108,9 @@ def test_a_rebuilds_stop_runs_inside_the_fetching_phase(host, monkeypatch) -> No
 
 def test_claimed_bases_are_checked_once_each(monkeypatch) -> None:
     calls: list = []
-    monkeypatch.setattr(job_mod, "mode_present", lambda _g, _r, c: calls.append(c) or True)
+    monkeypatch.setattr(job_mod, "mode_present", lambda _g, _r, c, _t: calls.append(c) or True)
     commits = [f"{i:040x}" for i in range(1, 9)]
-    assert job_mod.claimed_missing(",".join(commits)) == ([], [])
+    assert job_mod.claimed_missing(",".join(commits), PUBLIC_URL) == ([], [])
     assert sorted(calls) == commits
 
 
@@ -126,7 +138,7 @@ def test_a_host_without_a_pod_driver_refuses_before_a_job_starts(
     monkeypatch.setattr(job_mod, "bootstrap_python", lambda: "")
     monkeypatch.setattr(job_mod, "prepare", lambda: None)
     monkeypatch.setattr(job_mod, "launch", lambda *a: launched.append(a))
-    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
+    monkeypatch.setattr(job_mod, "kept", lambda *_a: [])
     with pytest.raises(job_mod.JobError) as caught:
         job_mod.start([POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
     assert caught.value.code == "driver_unsupported" and launched == []
@@ -140,8 +152,7 @@ def test_a_first_bootstrap_that_failed_can_be_retried_and_downed(
     host, monkeypatch  # noqa: F811
 ) -> None:
     """No ``pod up`` ran (no ``driver_bin``): nothing to stop, so up and down go on."""
-    tree = Path(job_mod.ROOT) / "wt" / POD
-    tree.mkdir(parents=True)
+    tree = _job_worktree(Path(job_mod.ROOT) / "wt" / POD)
     job_mod.write_state(
         POD, phase="failed", commit="a" * 40, error="bootstrap_failed: x", pod_up_ran=False
     )
@@ -151,7 +162,7 @@ def test_a_first_bootstrap_that_failed_can_be_retried_and_downed(
 
     monkeypatch.setattr(job_mod, "kirocrew", _none)
     assert job_mod.stopping_bin(POD) == ""
-    assert job_mod.already_running(POD, "a" * 40) == {}
+    assert job_mod.job_up.serving(job_mod, POD) == ({}, "")
     job_mod.down(POD)
     assert not tree.exists()
     # Once a driver was recorded, a missing one still refuses: a pod may run.
@@ -214,7 +225,7 @@ def test_start_marks_a_new_name_and_pod_up_clears_it(host, monkeypatch) -> None:
 
     monkeypatch.setattr(job_mod, "prepare", lambda: None)
     monkeypatch.setattr(job_mod, "launch", lambda *a: None)
-    monkeypatch.setattr(job_mod, "kept", lambda _c: [])
+    monkeypatch.setattr(job_mod, "kept", lambda *_a: [])
     monkeypatch.setattr(job_mod, "installed_kirocrew", lambda: "/k")
     job_mod.start([POD, "a" * 40, "github", "0", "0", "-", PUBLIC_URL, "-", "main", "-"])
     assert job_mod.read_state(POD)["pod_up_ran"] is False
@@ -249,8 +260,7 @@ def test_a_rebuild_whose_bootstrap_fails_after_the_stop_needs_no_driver_to_down(
 ) -> None:
     """The old pod reported stopped and the venv holding its driver went with the failed
     install: nothing runs, so a ``down`` goes on without one."""
-    tree = Path(job_mod.ROOT) / "wt" / POD
-    tree.mkdir(parents=True)
+    tree = _job_worktree(Path(job_mod.ROOT) / "wt" / POD)
     venv = tmp_path / "venv"
     chosen = venv / "bin" / "kirocrew"
     chosen.parent.mkdir(parents=True)

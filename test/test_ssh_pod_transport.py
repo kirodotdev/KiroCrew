@@ -312,6 +312,24 @@ def test_a_run_past_its_time_is_killed_and_reads_timed_out(fake) -> None:
     assert result.timed_out and result.exit_code == -1
 
 
+def test_a_run_that_prints_more_than_core_reads_is_ended_there(fake) -> None:
+    """Core reads the first ``OUTPUT_KEPT`` characters of a run: the rest is never held,
+    and a run that keeps printing does not wait for its timeout."""
+    from kiro_crew.cloud.host_pod_transport import OUTPUT_KEPT
+
+    script = "head -c 3000000 /dev/zero | tr '\\0' x\nexec sleep 600\n"
+    result = st.SshPodTransport(DEST).run(script, timeout_secs=default_timeout())
+    assert not result.timed_out
+    assert OUTPUT_KEPT <= len(result.stdout) <= 4 * OUTPUT_KEPT
+
+
+def test_a_runs_stderr_is_kept_with_a_bound(fake) -> None:
+    script = 'head -c 3000000 /dev/zero | tr "\\0" x >&2\necho "KCHP-RESULT {}"\n'
+    result = st.SshPodTransport(DEST).run(script, timeout_secs=default_timeout())
+    assert result.exit_code == 0 and "KCHP-RESULT {}" in result.stdout
+    assert len(result.stderr) == st.RUN_STDERR_BYTES
+
+
 def test_a_wedged_shared_connection_is_closed_and_the_run_made_once_without(
     fake, monkeypatch
 ) -> None:

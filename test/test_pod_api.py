@@ -1186,6 +1186,28 @@ class TestPodApiAuditAndCli:
         assert "pod.api" in rendered
         assert "token=" not in rendered
 
+    def test_a_path_on_stdin_keeps_its_query_off_argv_and_the_audit_row(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import io
+
+        asked: list[str] = []
+        events: list[tuple[object, ...]] = []
+
+        def _api(_cfg: object, _name: str, _method: str, path: str, **_k: object) -> tuple:
+            asked.append(path)
+            return 200, "{}"
+
+        monkeypatch.setattr(rt, "pod_api", _api)
+        monkeypatch.setattr(pod_cli, "_audit", lambda *args, **kwargs: events.append(args))
+        monkeypatch.setattr(sys, "stdin", io.StringIO("search?q=private-words\n"))
+        args = self._args("-")
+        args.path_stdin = True
+        pod_cli._api(PodConfig.load(), args)
+        assert asked == ["/api/search?q=private-words"]
+        assert json.loads(capsys.readouterr().out)["path"] == "/api/search?q=private-words"
+        assert "private-words" not in repr(events) and "path=/api/search " in repr(events)
+
     def test_non_2xx_prints_the_same_shape_and_exits_one(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
