@@ -142,6 +142,18 @@ key. It ships as its own small PR if accepted.
 | 2 | Chip section | One choice or none per chat; the change applies on the next turn; a child conductor gets its parent's set |
 | S | The separate settings proposal, if accepted | An owner's edit of `agent.crew_mode_agent` moves no open chat; a shipped-default change with the key unset still moves chats on the old default |
 
+## Alternatives considered
+
+**A goal-scoped section in shared `conductor.md`, picked by the conductor.** This
+option needs no picker and no new write route, but it does not keep the goals
+apart. `conductor_rules_section` appends `conductor.md` to every conductor mode chat
+in the workspace, so a docs chat would still receive the release checklist. The
+conductor would decide which section applies from its own reading of the goal, and
+nothing would record that choice for the owner to see or correct. Under this
+proposal the owner chooses a named set, and the ledger header stores it as
+`conductor_rules`. A child conductor inherits it, and no other named set reaches
+the chat.
+
 ## Interaction with recorded decisions
 
 - `docs/decisions/2026-11-04-conductors-stay-simple-and-new-abilities-go-to-workers.md`:
