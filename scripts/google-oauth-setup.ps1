@@ -28,11 +28,12 @@ $account = (& gcloud config get-value account 2>$null) -as [string]
 if (-not $account) {
   Invoke-Gcloud auth login
   $account = (& gcloud config get-value account 2>$null) -as [string]
+  if ($LASTEXITCODE -ne 0) { throw 'gcloud config get-value account failed' }
 }
 
 $project = $ProjectId
 if (-not $project) {
-  $project = (& gcloud projects list '--filter=name="Kiro Crew"' '--format=value(projectId)' --limit=1) -as [string]
+  $project = (Invoke-Gcloud projects list '--filter=name=''Kiro Crew''' '--format=value(projectId)' --limit=1) -as [string]
 }
 if (-not $project) {
   $project = 'kiro-crew-' + (-join ((1..6) | ForEach-Object { '0123456789abcdef'[(Get-Random -Maximum 16)] }))
@@ -54,8 +55,8 @@ if ($LASTEXITCODE -ne 0) {
   $mcpNote = '  The MCP APIs did not enable yet. Run this script again after Google accepts step 1.'
 }
 
-$number = (& gcloud projects describe $project '--format=value(projectNumber)') -as [string]
-$parent = (& gcloud projects describe $project '--format=value(parent.type)') -as [string]
+$number = (Invoke-Gcloud projects describe $project '--format=value(projectNumber)') -as [string]
+$parent = (Invoke-Gcloud projects describe $project '--format=value(parent.type)') -as [string]
 $console = 'https://console.cloud.google.com'
 
 Write-Host ''
