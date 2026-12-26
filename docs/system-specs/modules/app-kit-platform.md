@@ -15494,8 +15494,8 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   109, `providers()` rows carry `pods` and each host view `pods_offered`
   (`host_pods_sdk.pods_offered`: `False`, or `{"send", "open"}`). A row is
   `hosts_sdk.lane_row`: plain descriptor data an app draws a one-step launch dialog from,
-  `{"id", "kind", "label", "short_label", "pods", "carries_pods", "bills", "sizes",
-  "default_size", "attach", "removal"}`, from `RemoteProvisioner.short_label`,
+  `{"id", "kind", "label", "short_label", "pods", "bills", "sizes", "attach",
+  "removal"}`, with no key that restates another one, from `RemoteProvisioner.short_label`,
   `pod_transport`, `billed_to_owner` (`False` when a lane does not say) and `attaches`, and
   the owner's `app_hosts.sizes` (the first is the default; none on a lane that attaches; on a lane that declares `size_shapes`, only its own keys: `hosts_sdk.lane_sizes`, which `launch` also admits, refusing any other key `size_not_on_lane` before anything is created).
   Since level 110, `attach` is `False` or `{"notice": attach_engine.ATTACH_NOTICE}` and
