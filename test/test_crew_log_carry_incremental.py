@@ -273,7 +273,7 @@ def test_an_open_unit_no_carry_names_is_never_treated_as_settled(carrying, monke
     )
     assert_drained()
 
-    settled, _retry, _cap = emit._settled_units("o3", SLOT, ("o1", "o2"))  # before any carry ran
+    settled = emit._settled_units("o3", SLOT, ("o1", "o2"))[0]  # before any carry ran
     assert not settled, "an open unit was treated as settled"
     jobs.pop(0)()
     assert_drained()
@@ -839,6 +839,19 @@ def test_a_turn_the_new_unit_runs_during_the_fold_still_lands_the_carry_streamed
         return real_advance(checkpoint, entries, **kwargs)
 
     monkeypatch.setattr(projection, "advance", counting_advance)
+    resumes: list = []
+    real_iter = CrewLog.iter_from
+
+    def noting_iter(self, seq=1, *args, **kwargs):
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_name == "_write_carries":
+                resumes.append((seq, kwargs.get("resume")))
+                break
+            frame = frame.f_back
+        return real_iter(self, seq, *args, **kwargs)
+
+    monkeypatch.setattr(CrewLog, "iter_from", noting_iter)
     unit_id, job = held.pop()
     real_hand_over(unit_id, job)
     assert_drained()
@@ -847,6 +860,8 @@ def test_a_turn_the_new_unit_runs_during_the_fold_still_lands_the_carry_streamed
     assert _carried_folds(f"{slot}-next")
     # Three entries landed: each lagging fold is advanced (and its state copied) once, not per entry.
     assert calls and len(calls) == len(set(calls)), calls
+    # The writer's catch-up opens the new unit at the point the fold found, not at its top.
+    assert resumes and all(r is not None and r.seq <= s for s, r in resumes), resumes
 
 
 def test_a_carry_that_stands_down_reads_no_close(carrying, monkeypatch):
@@ -894,7 +909,8 @@ def test_candidates_over_the_cap_hold_the_watermark_back(carrying, monkeypatch):
     slot = "chat-over-cap-candidates"
     previous = _long_slot(slot, 5)
     monkeypatch.setattr(emit, "_OPEN_UNITS_MAX", 2)
-    monkeypatch.setattr(emit, "_settled_units", lambda *args: (frozenset(), [], ""))  # all pending
+    none: frozenset[str] = frozenset()
+    monkeypatch.setattr(emit, "_settled_units", lambda *args: (none, [], "", none, none))
     _open_next(slot, f"{slot}-next", previous)
 
     named = [e for e in _entries_of(f"{slot}-next") if e["type"] == "session/carried"]
@@ -1144,3 +1160,107 @@ def test_a_unit_that_cannot_be_read_for_uncarried_entries_is_asked_again(carryin
     broken["on"] = False
     _open_next(slot, f"{slot}-after", f"{slot}-next")
     assert _closed_by(target, f"{slot}-after"), "the next carry did not ask again"
+
+
+def test_a_record_a_deferred_unit_gains_while_the_carry_folds_folds_it_again(carrying, monkeypatch):
+    """Fail-before: a unit past the batch was not tail-checked, so the carry replaced its record."""
+    slot = "chat-deferred-write"
+    previous = _long_slot(slot, 12, closed=False)
+    monkeypatch.setattr(emit, "_EXAMINED_MAX", 4)
+    jobs: list = []
+    monkeypatch.setattr(emit, "_submit_carry_fold", jobs.append)
+    _open_next(slot, f"{slot}-next", previous)
+    held: list = []
+    real_hand_over = emit._hand_over
+
+    def hold_the_first_commit(unit_id, job):
+        if not held:
+            held.append((unit_id, job))
+            return None
+        return real_hand_over(unit_id, job)
+
+    monkeypatch.setattr(emit, "_hand_over", hold_the_first_commit)
+    jobs.pop(0)()  # the fold; its commit is held
+    deferred = f"{slot}-s8"  # past the batch of 4 and not the predecessor
+    CrewLog.open(lg.KIND_SESSION, deferred).append(
+        "ledger/recorded",
+        {"slot": slot, "goal": "ship it", "phase": "build", "event": "late-in-deferred"},
+        src="gateway",
+    )
+    unit_id, job = held.pop()
+    real_hand_over(unit_id, job)
+    assert_drained()
+
+    assert jobs, "the carry was written over a record its deferred unit gained"
+
+
+def test_a_late_carry_is_found_where_its_successors_close_says(carrying, monkeypatch):
+    """Fail-before: the head search stopped before the group, so every unit was examined again."""
+    slot = "chat-late-carry"
+    previous = ""
+    for number in range(1, 5):
+        unit = f"{slot}-s{number}"
+        log = CrewLog.create(lg.KIND_SESSION, unit, owner="default", agent="kirocrew", slot=slot)
+        opened: dict = {
+            "agent": "kirocrew",
+            "slot": slot,
+            "model": "",
+            "cwd": "",
+            "owner": "default",
+            "resumed": False,
+        }
+        if previous:
+            opened["previous"] = {"sid": previous}
+        log.append("session/opened", opened, src="gateway")
+        if previous and number < 4:
+            CrewLog.open(lg.KIND_SESSION, previous).append(
+                "session/closed", {"reason": "superseded", "successor": unit}, src="gateway"
+            )
+        previous = unit
+    newest = CrewLog.open(lg.KIND_SESSION, previous)
+    for number in range(projection.CARRY_HEAD_RECORDS + 10):  # the group lands past the head
+        newest.append(
+            "dashboard/goal_recorded",
+            {"goals": [{"text": f"g{number}"}], "milestones": []},
+            src="gateway",
+        )
+    lists = projection.carried_fold_units(slot, previous)
+    states, blank = {}, []
+    for name, units in lists.items():
+        folded = projection.fold_slot_checkpoints((name,), units, slot=slot)[name].state
+        empty = projection.fold_slot_checkpoints((name,), (), slot=slot)[name].state
+        if folded == empty:
+            blank.append(name)
+        else:
+            states[name] = folded
+    _group(previous, slot, states, sorted(blank))
+    _set_group_field(previous, "open_units", [])
+    _set_group_field(previous, "watermark", f"{slot}-s3")
+    CrewLog.open(lg.KIND_SESSION, f"{slot}-s3").append(
+        "session/closed",
+        {"reason": "superseded", "successor": previous, "carried_at": _first_carry_seq(previous)},
+        src="gateway",
+    )
+    reads = _count_in("_newest_close", monkeypatch, "_settled_units")
+    _open_next(slot, f"{slot}-next", previous)
+
+    assert _carried_folds(f"{slot}-next")
+    assert len(reads) <= 2, f"{len(reads)} closes read: the late group was not found"
+
+
+def test_units_closed_destroyed_are_neither_closed_again_nor_retried(carrying):
+    """Fail-before: destroyed units stayed in ``open_units`` and held the watermark back."""
+    slot = "chat-destroyed-batch"
+    previous = _long_slot(slot, 6, closed=False)
+    gone = [f"{slot}-s1", f"{slot}-s2"]
+    for unit in gone:
+        CrewLog.open(lg.KIND_SESSION, unit).append(
+            "session/closed", {"reason": "destroyed"}, src="gateway"
+        )
+    _open_next(slot, f"{slot}-next", previous)
+
+    named = [e for e in _entries_of(f"{slot}-next") if e["type"] == "session/carried"]
+    assert named
+    for entry in named:
+        assert not set(gone) & set(entry["data"]["open_units"]), entry["data"]["open_units"]
+    assert _closed_by(f"{slot}-s3", f"{slot}-next")

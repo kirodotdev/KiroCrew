@@ -1249,9 +1249,15 @@ def _fold_held(session_id: str, slot: str) -> "tuple[Any, ...] | None":
     }
     quiet = {name: (states[name], blank[name].state) for name in states if name not in carried}
     # Only now, when the carry will be written: nothing above has read a close.
-    settled, retry, cap = _settled_units(session_id, slot, older)
+    settled, retry, cap, deferred, terminal = _settled_units(session_id, slot, older)
     # A settled unit is never closed again, so whether it holds an uncarried entry decides nothing.
-    keep, unread = _uncarried_holders(tuple(unit for unit in older if unit not in settled))
+    keep, unread = _uncarried_holders(
+        tuple(unit for unit in older if unit not in settled and unit not in terminal)
+    )
+    lowest = min(
+        (cp.last_seq for cp in (*carried.values(), *(cp for cp, _empty in quiet.values()))),
+        default=0,
+    )
     extra = {
         "tail": tail_before,
         "primed": primed,
@@ -1259,8 +1265,40 @@ def _fold_held(session_id: str, slot: str) -> "tuple[Any, ...] | None":
         "retry": [*retry, *unread],
         "watermark": _durable_previous(session_id),
         "watermark_cap": cap,
+        # A deferred unit is not closed, but one the fold read is still tail-checked: an entry it
+        # gains before the write would be replaced by this carry.
+        "recheck": deferred & set(read),
+        # Where the writer's catch-up starts reading the new unit, found here, off the writer.
+        "resume": _resume_point(session_id, lowest),
     }
+    keep = keep | terminal
     return older, carried, tails, keep, settled, quiet, extra
+
+
+def _resume_point(unit_id: str, seq: int) -> "Any":
+    """A resume point at *unit_id*'s entry *seq*, for the writer's catch-up read; ``None`` if none.
+
+    Read here, off the writer, so the writer's read of what the unit gained since the fold opens
+    the file at that entry instead of decoding every record below it
+    (``CrewLog.iter_from(resume=...)``, which ignores a point it cannot confirm).
+    """
+    if seq < 1:
+        return None
+    from kiro_crew.crew_log.projection_session_log import open_session_log
+    from kiro_crew.crew_log.store_results import ReadCursor
+
+    try:
+        log = open_session_log(unit_id)
+        if log is None:
+            return None
+        cursor = ReadCursor()
+        for entry in log.iter_from(1, known=None, cursor=cursor):
+            if entry.seq >= seq:
+                break
+        point = cursor.at
+        return point if point is not None and point.seq <= seq else None
+    except Exception:
+        return None
 
 
 def _older_turn_runs(session_id: str, slot: str, older: "tuple[str, ...]") -> bool:
@@ -1405,8 +1443,8 @@ def _uncarried_holders(older: "tuple[str, ...]") -> "tuple[frozenset[str], tuple
 
 def _settled_units(
     session_id: str, slot: str, older: "tuple[str, ...]"
-) -> "tuple[frozenset[str], list[str], str]":
-    """``(settled, retry, cap)``: the units of *older* a carry neither closes nor re-checks.
+) -> "tuple[frozenset[str], list[str], str, frozenset[str], frozenset[str]]":
+    """``(settled, retry, cap, deferred, terminal)``: what a carry does with each unit of *older*.
 
     Only the units after the previous carry's watermark are looked at, at most
     :data:`_EXAMINED_MAX` of them, oldest first, beside the ones its ``previous`` links reach back
@@ -1415,11 +1453,16 @@ def _settled_units(
     is not read again. With no watermark in reach (a carry written before it, or a watermark unit
     retention removed) every older unit counts as after it, so a slot that retains thousands is
     worked through one batch per carry, and only when the carry will be written. The units past
-    the batch are returned as settled for this carry: not read, not re-checked, not closed.
-    A unit counts as settled only when its ``superseded`` close was read, the watermark covers
-    it, or it is past the batch. ``(settled, retry, cap)``: *retry* are the examined units whose
-    close could not be read; *cap* is the batch's newest unit when units were left past it (the
-    watermark this carry writes goes no further), else ``""``. A ``destroyed`` unit is not settled.
+    the batch are *deferred*: their close is not read and they are not closed this time.
+    *settled* are the units neither closed nor tail-checked: a ``superseded`` close was read, the
+    watermark covers it, or it is deferred (the writer still tail-checks a deferred unit the fold
+    read, :func:`_fold_held`). *retry* are the examined units whose close could not be read;
+    *cap* is the batch's newest unit when units were deferred (the watermark this carry writes goes
+    no further), else ``""``. *terminal* are examined units closed ``destroyed``: never closed
+    again nor retried, but not settled either, since that close does not say a carry holds them.
+
+    The previous carry's group is found where its successor's close says it landed
+    (``carried_at``), so a group written after a long run of records is still found.
     """
     from kiro_crew.crew_log import projection
     from kiro_crew.crew_log.entry_types import SUPERSEDED_CLOSE_REASON
@@ -1433,10 +1476,12 @@ def _settled_units(
         if not cursor:
             break
         chain.append(cursor)
-        group = projection._carry_group(cursor, slot, 0)
+        before = _durable_previous(cursor)
+        at = projection._carried_at((before, cursor), 1) if before else 0
+        group = projection._carry_group(cursor, slot, at)
         if group is not None:
             break
-        cursor = _durable_previous(cursor)
+        cursor = before
     mark = group[4] if group is not None else None
     # Every unit after the watermark (older is in succession order), or every older unit with no
     # watermark in reach, and what that carry left pending: a close it queued and a process
@@ -1446,8 +1491,11 @@ def _settled_units(
     # the watermark this carry writes stops at the batch's newest, so the next carry takes the next.
     cap = after[_EXAMINED_MAX - 1] if len(after) > _EXAMINED_MAX else ""
     examined = {*chain, *after[:_EXAMINED_MAX], *((group[3] or ()) if group else ())} & set(older)
+    behind = set(older[: older.index(mark) + 1]) if mark is not None and mark in older else set()
+    deferred = {unit for unit in older if unit not in examined and unit not in behind}
     settled = {unit for unit in older if unit not in examined}
     retry: list[str] = []
+    terminal: set[str] = set()
     for unit in sorted(examined):
         try:
             directory = unit_dir_for(KIND_SESSION, unit)
@@ -1455,9 +1503,12 @@ def _settled_units(
         except OSError:
             retry.append(unit)
             continue
-        if closed is not None and closed.data.get("reason") == SUPERSEDED_CLOSE_REASON:
+        reason = closed.data.get("reason") if closed is not None else None
+        if reason == SUPERSEDED_CLOSE_REASON:
             settled.add(unit)
-    return frozenset(settled), retry, cap
+        elif reason == _DESTROYED_CLOSE_REASON:
+            terminal.add(unit)
+    return frozenset(settled), retry, cap, frozenset(deferred), frozenset(terminal)
 
 
 #: ``(data home, slot, fold)`` cells a prime ran for and the carry still found no state, so a later
@@ -1469,6 +1520,8 @@ _PRIME_DECLINED_MAX = 1024
 _OPEN_UNITS_MAX = 32
 #: Most units after the watermark one carry reads the close of (:func:`_settled_units`).
 _EXAMINED_MAX = 32
+#: A unit closed for this reason is gone for good: no carry closes it again or asks again.
+_DESTROYED_CLOSE_REASON = "destroyed"
 #: Longest the folds of one prime may keep going; checked between folds.
 _CARRY_PRIME_SECONDS = 60.0
 
@@ -1678,10 +1731,11 @@ def _write_carries(
                 return
             if _deleted_since_the_fold(slot, tails, listing):
                 return
+            recheck = (extra or {}).get("recheck", frozenset())
             moved = [
                 unit
                 for unit, tail in tails.items()
-                if unit not in settled and _tail_moved(unit, tail)
+                if (unit not in settled or unit in recheck) and _tail_moved(unit, tail)
             ]
             # A settled unit is not re-checked, so a tree record appended to one since the fold
             # started is found by the slot's stamp instead.
@@ -1750,7 +1804,10 @@ def _write_carries(
         lowest = min((cp.last_seq for cp in current.values()), default=0)
         tail = (extra or {}).get("tail")
         if tail is None or _tail_moved(session_id, tail):
-            gained = list(log.iter_from(lowest + 1, known=projection.KNOWN_TYPES))
+            # Opened at the point the fold found (:func:`_resume_point`), so only what the unit
+            # gained is decoded; a point the store cannot confirm reads from the top instead.
+            resume = (extra or {}).get("resume")
+            gained = list(log.iter_from(lowest + 1, known=projection.KNOWN_TYPES, resume=resume))
             for name, checkpoint in current.items():
                 above = [entry for entry in gained if entry.seq > checkpoint.last_seq]
                 if above:
