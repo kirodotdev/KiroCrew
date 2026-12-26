@@ -440,3 +440,41 @@ def test_a_hold_taken_on_a_loop_that_closed_holds_nothing() -> None:
 
 async def _held() -> bool:
     return restart_pending.held()
+
+
+@pytest.mark.asyncio
+async def test_a_restore_waiting_on_a_restart_refuses_every_in_place_restart(
+    monkeypatch,
+) -> None:
+    """Every in-place restart execs this process's own image, which a restore left on a
+    worktree's interpreter, so the shared preflight refuses it with a code and says how
+    to finish; a re-pinned pointer lifts the refusal."""
+    monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", True)
+    launcher, exe, refusal = await updates_apply._resolve_restart_target(lambda: "/py")
+    assert (launcher, exe) == (None, None)
+    assert refusal is not None and refusal[0] == "restore_pending"
+    assert "installed build" in refusal[1]
+    monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", False)
+    monkeypatch.setattr(updates_apply, "resolve_restart_launcher", lambda: None)
+    monkeypatch.setattr(updates_apply.platform_compat, "execv_target_available", lambda _exe: True)
+    assert (await updates_apply._resolve_restart_target(lambda: "/py"))[2] is None
+
+
+@pytest.mark.asyncio
+async def test_a_restore_finished_while_the_restart_awaits_its_target_refuses_it(
+    audit, restart_calls, monkeypatch
+) -> None:
+    """The flag is read again after the restart's last await, so a restore that set it
+    meanwhile, with the cutover lock already released, is seen before the 200."""
+
+    async def resolve(*_a: Any, **_k: Any) -> tuple[None, str, None]:
+        monkeypatch.setattr(cutover, "_RESTORE_RESTART_PENDING", True)
+        return None, "/py", None
+
+    monkeypatch.setattr(updates_apply, "_resolve_restart_target", resolve)
+    state = _state()
+    async with _gateway(state) as client:
+        status, body = await _restart(client)
+    assert (status, body["code"]) == (409, "restore_pending")
+    assert state._gateway_restart_task is None
+    restart_calls.run.assert_not_awaited()

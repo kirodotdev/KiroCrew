@@ -19,8 +19,11 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 #: Why a poll failed. ``auth`` needs the owner (a sign-in, a permission); ``unavailable``
-#: and ``rate_limited`` pass by themselves.
-ERROR_CODES = frozenset({"auth", "not_found", "rate_limited", "unavailable", "invalid"})
+#: and ``rate_limited`` pass by themselves. ``webhooks_off`` answers only a check the owner
+#: asks for while the switch is off.
+ERROR_CODES = frozenset(
+    {"auth", "not_found", "rate_limited", "unavailable", "invalid", "webhooks_off"}
+)
 
 #: Governance reads the caller from this key: a poll is an unattended run, as a cron is.
 SESSION_KEY = "cron:event-watch"
@@ -58,6 +61,9 @@ class PollResult:
     items: tuple[WatchItem, ...]
     #: Opaque to the engine, stored per watch and given back on the next poll.
     cursor: str = ""
+    #: A first poll that could not record all there is, so the first change to an item it
+    #: left out is recorded and wakes nobody.
+    partial: bool = False
 
 
 class WatchError(Exception):

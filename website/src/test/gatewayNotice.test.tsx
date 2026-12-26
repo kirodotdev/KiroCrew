@@ -688,6 +688,17 @@ describe('the status rows composed outside the dashboard', () => {
   })
 })
 
+describe('the row for a webhook message that waits', () => {
+  const WAITING = "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: WAITING }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'webhook_message_waiting' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: WAITING }), [], 0)).toEqual(drawn)
+  })
+})
+
 describe('the row for a program wake that is not run again', () => {
   const FAILED = "This bot failed your program's request (ref: msg_1) and won't retry. Check what it already did, then have your program send it again."
   const row = (role: string, notice: string) => msg(role, { content: `fallback prose for ${notice}`, meta: { notice, notice_args: { ref: 'msg_1' } } } as Partial<ChatMessage>)

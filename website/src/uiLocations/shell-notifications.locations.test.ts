@@ -86,6 +86,10 @@ const EXPECTED: Record<string, Expect> = {
     kind: 'list', labelKey: 'components.notifications.notificationInbox.title', source: INBOX_SRC, en: 'Waiting on you', zh: '等你回应',
     placements: [shell('content', ['shell.notifications'], [cond('smart_notification_on')])],
   },
+  'notifications.inbox.clear-all': {
+    kind: 'button', labelKey: 'components.notifications.notificationInbox.clear_list', source: INBOX_SRC, en: 'Remove all from list', zh: '全部移出列表',
+    placements: [shell('menu', ['shell.notifications'], [cond('smart_notification_on')]), page('toolbar', [cond('smart_notification_on')])],
+  },
   'notifications.mark-all-read': {
     kind: 'button', labelKey: 'components.notifications.notificationFeed.mark_all_as_read', source: FEED_SRC, en: 'Mark all as read', zh: '全部标为已读',
     placements: [shell('menu', ['shell.notifications'], [cond('has_unread_notifications')])],

@@ -342,7 +342,8 @@ answered `queued` is then written to disk first, and runs after the restart. The
 chat shows one waiting webhook message at a time; the others wait on disk, in order.
 Cancelling the card, or a hard Stop of the chat, drops them for good. A message is
 also dropped when its connection is removed, paused or expired before its turn, or
-when you turn webhooks off.
+when you turn webhooks off. If the webhook settings cannot be read at that moment, it
+waits, the chat says so, and it runs once they can be read.
 
 ### Errors and what to do
 

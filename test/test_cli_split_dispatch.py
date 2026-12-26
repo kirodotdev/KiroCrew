@@ -514,19 +514,6 @@ def test_an_internal_mcp_command_starts_its_server(
     assert booted == ["hold_running_tree_lock", "ensure_data_home", "logging", "boot_platform"]
 
 
-def test_a_builtin_app_mcp_command_runs_that_apps_server(
-    booted: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    name = "sample_app"  # no shipped app registers code in this process
-    monkeypatch.setattr(cli, "_BUILTIN_NAMES", [name])
-    calls: list[Call] = []
-    monkeypatch.setattr(cli, "_builtin_mcp_server_available", lambda candidate: True)
-    commands = importlib.import_module("kiro_crew.cli_commands")
-    monkeypatch.setattr(commands, "_run_app_mcp_server", _recorder(calls))
-    _run(monkeypatch, f"mcp-{name}")
-    assert calls == [((name,), {})]
-
-
 def test_no_command_prints_the_banner_and_the_help(
     booted: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

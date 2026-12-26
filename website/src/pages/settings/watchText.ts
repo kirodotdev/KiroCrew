@@ -117,13 +117,26 @@ export function intervalText(seconds: number): string {
   return fmtUnit(seconds, 'second', style)
 }
 
-/** Why a watch is off, when the owner did not pause it; empty when they did. */
-export function pauseText(reason: string): string {
-  switch (reason) {
-    case '':
-    case 'owner': return ''
+/** What is wrong with a watch, by its code. The gateway's own words, in English, go below. */
+export function failureText(code: string): string {
+  switch (code) {
     case 'auth': return i18nT('pages.settings.watchesSection.paused_needs_access')
     case 'target_unavailable': return i18nT('pages.settings.watchesSection.paused_target_gone')
-    default: return i18nT('pages.settings.watchesSection.paused_kept_failing')
+    case 'not_found': return i18nT('pages.settings.watchesSection.failed_not_found')
+    case 'invalid': return i18nT('pages.settings.watchesSection.failed_invalid')
+    case 'rate_limited': return i18nT('pages.settings.watchesSection.failed_rate_limited')
+    case 'webhooks_off': return i18nT('pages.settings.watchesSection.switched_off')
+    default: return i18nT('pages.settings.watchesSection.last_check_failed')
   }
+}
+
+/** Who turned a watch off: a person, or the watch after its checks failed. */
+export function pausedText(reason: string): string {
+  return pausedByHand(reason)
+    ? i18nT('pages.settings.watchesSection.paused_by_hand')
+    : i18nT('pages.settings.watchesSection.paused_after_failures')
+}
+
+export function pausedByHand(reason: string): boolean {
+  return reason === '' || reason === 'owner'
 }

@@ -82,6 +82,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # host.
         "pinned_memory.py",
         "chat_names.py",  # judges the name of a new chat; it emits nothing
+        # The Event service's resource source redacts a server's update text before it
+        # stores the owed window on disk; the wake it sends is built by the registered
+        # `dashboard/resource_wakes.py` sink, so this module emits nothing of its own.
+        "events/resource_source.py",
         # The cron MCP-check note reads a text as the bell will store it, to choose
         # which jobs to name; it keeps and emits none of it.
         "notifications/cron_mcp_check_note.py",
@@ -591,9 +595,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/routes_lifecycle.py",
         "apps/routes_listing.py",
         "apps/routes_registry.py",
-        # Same partition: scrubs the skipped built-in's reason that
-        # apps/routes_listing.py returns on GET /api/apps.
-        "apps/builtin_unavailable.py",
         # Redacts an automatic update's error text before it becomes a bell note,
         # the same scrub routes_registry applies to a manual registry install's
         # error. The note then goes through the notification coordinator, which
@@ -1487,6 +1488,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "service/gateway_backends.py",
         "gateway_cutover/cutover.py",
         "gateway_cutover/target.py",
+        # Restore redacts a failed write, reload or restart, and the launcher record's
+        # read error, in the refusal it returns.
+        "gateway_cutover/restore_installed.py",
         # Gate-side log hygiene, same shape as update_provider: the tailnet
         # probe and mise activation redact a failed CLI's stderr before its
         # bounded tail is written to the gateway debug log; an auth-key or

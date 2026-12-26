@@ -175,7 +175,41 @@ async def test_an_old_pull_request_that_is_open_again_is_news(
         github.open = [_pull(n) for n in range(100, 200)]
     first = await GitHubSource().poll(params, "")
     github.pulls = [_pull(4)]
-    assert _new(await GitHubSource().poll(params, first.cursor), first) == news
+    second = await GitHubSource().poll(params, first.cursor)
+    assert _new(second, first) == news
+    assert (first.partial, second.partial) == (not all_seen, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pages", [1, 2])
+async def test_a_first_poll_says_when_it_read_only_some_merge_requests(
+    gitlab, monkeypatch, pages: int
+) -> None:
+    monkeypatch.setattr(forges, "_PAGES_MAX", pages)
+    rows = [
+        {
+            "iid": n,
+            "title": "T",
+            "state": "opened",
+            "sha": "a",
+            "created_at": "2020-01-01T00:00:00Z",
+        }
+        for n in range(1, 101)
+    ]
+    api = gitlab_merge_request.read_gitlab_api
+    monkeypatch.setattr(
+        gitlab_merge_request,
+        "read_gitlab_api",
+        lambda host, path: (
+            rows[:1] if "&page=2" in path else [] if "&page=" in path else api(host, path)
+        ),
+    )
+    gitlab.opened = rows
+    params = GitLabSource().validate(
+        {"project": "https://gl.test/git/g/p", "events": "pull_requests"}
+    )
+    first = await GitLabSource().poll(params, "")
+    assert first.partial is (pages == 1)
 
 
 def test_a_full_memory_drops_closed_requests_first(monkeypatch) -> None:

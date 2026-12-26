@@ -223,6 +223,45 @@ class ChatWakes:
         self.cron = cron
         self._find = asyncio.create_task(self._find_waiting(), name="chat-wakes-find")
         await self.cron.start()
+        try:
+            await self.reclaim()
+        except Exception:  # noqa: BLE001 - tried again when an inbox is refused as full
+            logger.warning("chat wakes: could not reclaim the inboxes of gone chats", exc_info=True)
+
+    async def reclaim(self) -> int:
+        """Remove the inboxes of chats that are gone for good, so they stop counting toward
+        the account's inboxes: only one with nothing waiting in it, no schedule and no
+        subscription. The store refuses one in which a row waits. How many went."""
+        state = self._orch.dashboard_state
+        if state is None or self.cron is None:
+            return 0
+        source = getattr(state, "_resource_events", None)
+        kept = await source.addresses() if source is not None else set()
+        port = await asyncio.to_thread(self._open)
+        gone, after = 0, None
+        while True:
+            page = await asyncio.to_thread(port.backlog, after=after)
+            for box in page["inboxes"]:
+                chat = conversation_in(box.get("key", ""))
+                if chat is None or _holds(box) or chat.inbox in kept or self._jobs_of(chat):
+                    continue
+                if chat in self._tasks or not await asyncio.to_thread(
+                    _is_gone, state, chat, _GONE_SECS
+                ):
+                    continue
+                try:
+                    await asyncio.to_thread(port.forget, address=box["address"])
+                except Fault as exc:
+                    if exc.code != "busy":
+                        raise
+                    continue
+                gone += 1
+            after = page["next"]
+            if after is None:
+                break
+        if gone:
+            logger.info("chat wakes: removed %d inbox(es) of gone chats", gone)
+        return gone
 
     # ── When: the cron engine's fire ──
 
@@ -317,7 +356,13 @@ class ChatWakes:
 
         async with self._lock:
             port = await asyncio.to_thread(self._open)
-            address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            try:
+                address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            except Fault as exc:
+                if exc.code != "full" or not await self.reclaim():
+                    raise
+                # The inboxes of gone chats went: once more.
+                address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
             try:
                 await asyncio.to_thread(store, port, address)
             finally:

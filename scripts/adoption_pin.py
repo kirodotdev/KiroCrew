@@ -140,7 +140,7 @@ _CONTEXT_SEAMS = {
     "source": 97,
     "hosts": 105,
     "webhook_connections": 112,
-    "connection_call": 117,
+    "connection_call": 118,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -151,6 +151,7 @@ _HOST_ROUTE_NAMESPACE = "/api/gateway"
 _HOST_ROUTE_LEVELS = {
     gateway_cutover.POINTER_PATH: 34,
     gateway_cutover.CUTOVER_PATH: 34,
+    gateway_cutover.RESTORE_PATH: 117,
     gateway_cutover.LEASE_PATH: 34,
 }
 
@@ -405,7 +406,7 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     if permissions.get("hosts") is True:
         uses["app.json permissions.hosts"] = 105
     if permissions.get("connectionCalls"):
-        uses["app.json permissions.connectionCalls"] = 117
+        uses["app.json permissions.connectionCalls"] = 118
     if permissions.get("webhookConnections") is True:
         uses["app.json permissions.webhookConnections"] = 112
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):

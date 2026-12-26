@@ -383,10 +383,9 @@ def _builtin_identifiers() -> set[str]:
 
     The pinned names keep the census whole once a wheel copy is deleted and its pin row kept.
     """
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
     from kiro_crew.apps.execution import _shipped_builtin_apps
 
-    names = set(BUILTIN_NAMES)
+    names: set[str] = set()
     for root, name in _shipped_builtin_apps():
         names |= {name, root.name}
     document = json.loads((_SRC / "apps" / "adoption-pins.json").read_text(encoding="utf-8"))
@@ -732,7 +731,7 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         (
             {"permissions": {"connectionCalls": {"atlassian": ["getJiraIssue"]}}},
             {},
-            {"app.json permissions.connectionCalls": 117},
+            {"app.json permissions.connectionCalls": 118},
         ),
         ({"permissions": {"connectionCalls": {}}}, {}, {}),
         (
@@ -740,7 +739,7 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {
                 "backend/_host.py": "async def f(ctx):\n    return await ctx.connection_call('atlassian', 'getJiraIssue', {})\n"
             },
-            {"ctx.connection_call": 117},
+            {"ctx.connection_call": 118},
         ),
         (
             {"permissions": {"webhookConnections": True}},
