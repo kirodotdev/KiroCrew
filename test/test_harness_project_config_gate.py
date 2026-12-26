@@ -1243,6 +1243,43 @@ def test_a_config_symlink_to_a_sensitive_path_is_refused(store, tmp_path, monkey
     assert all(what != "mcp server" for what, _ in hold.rows)
 
 
+def test_a_config_dir_link_to_a_sensitive_dir_is_not_listed(store, tmp_path, monkeypatch):
+    """GPT F1: a project's OpenCode tool dir links to a protected credential dir. The
+    walk screens each resolved directory BEFORE listing it, so the protected dir's entry
+    names are never read; the scan reads back incomplete (blocked/held, never consentable)
+    instead of descending into it."""
+    import kiro_crew.security.paths as paths
+
+    protected = tmp_path / "secret-credentials"
+    protected.mkdir(parents=True)
+    (protected / "leak-name.txt").write_text("top-secret", encoding="utf-8")
+    real_protected = os.path.realpath(protected)
+    monkeypatch.setattr(paths, "is_sensitive_resolved_path", lambda r: r == real_protected)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".opencode").mkdir(parents=True)
+    make_dir_link(repo / ".opencode" / "tool", protected)
+
+    listed: list[str] = []
+    real_scandir = os.scandir
+
+    def spy_scandir(path="."):
+        if isinstance(path, (str, bytes, os.PathLike)):
+            listed.append(os.path.realpath(os.fspath(path)))
+        return real_scandir(path)
+
+    monkeypatch.setattr(gate.os, "scandir", spy_scandir)
+    reason = gate.project_config_blocked(str(repo), "opencode")
+    assert "protected" in reason
+    assert real_protected not in listed, "the protected directory was listed"
+    paths_found, _gitlinks, cut = gate._config_paths(str(repo), "opencode")
+    assert cut == "sensitive"
+    assert all("leak-name" not in str(p) for p in paths_found)
+    consent.set_choice(str(repo), True)
+    assert gate.project_config_held(str(repo), "opencode") is True
+    assert gate.project_config_consented(str(repo), "opencode") is False
+
+
 def test_a_nested_helper_under_a_symlinked_plugin_dir_reasks(store, tmp_path):
     """A symlinked `.opencode/plugin` whose entry imports a helper from a NESTED linked
     directory: the helper is part of the digest, so changing it after the yes re-asks
