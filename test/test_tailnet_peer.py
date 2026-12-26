@@ -20,7 +20,7 @@ from multidict import CIMultiDict
 
 import kiro_crew.config.loader as loader
 from kiro_crew.config.loader import _tailscale_config_from
-from kiro_crew.dashboard import tailnet
+from kiro_crew.dashboard import tailnet, tailnet_localapi
 from kiro_crew.dashboard.tailnet import (
     PIN_SCOPE_LOGIN,
     PIN_SCOPE_NODE,
@@ -31,6 +31,7 @@ from kiro_crew.dashboard.tailnet import (
     peer_pin_key,
     resolve_forwarded_peer,
 )
+from kiro_crew.dashboard.tailnet_localapi import Answer
 
 TRUST = TailnetTrust(
     trust_identity=True,
@@ -60,6 +61,7 @@ def _patch_whois(monkeypatch, result: dict | None) -> MagicMock:
     """Mock the CLI at the ``_run_json_detail`` seam (result, transient=False)."""
     mock = MagicMock(return_value=(result, False))
     monkeypatch.setattr(tailnet, "_run_json_detail", mock)
+    monkeypatch.setattr(tailnet, "_cli_path", lambda: "/usr/bin/tailscale")
     # The loopback client stands in for the daemon behind ``tailscale serve``.
     monkeypatch.setattr(tailnet, "loopback_client_is_daemon", lambda *_a: True)
     return mock
@@ -227,12 +229,67 @@ class TestDaemonFailureModes:
     @pytest.mark.asyncio
     async def test_daemon_absent_is_none(self, monkeypatch) -> None:
         monkeypatch.setattr(tailnet, "_cli_path", lambda: None)
+        monkeypatch.setattr(tailnet_localapi, "whois_unix", lambda _a: Answer(None, "none"))
         assert (
             await resolve_forwarded_peer(
                 _req("127.0.0.1", {"X-Forwarded-For": "100.64.0.5"}), TRUST
             )
             is None
         )
+
+    @pytest.mark.asyncio
+    async def test_without_a_trusted_cli_the_daemon_socket_names_the_peer(
+        self, monkeypatch
+    ) -> None:
+        """Homebrew on macOS: the CLI is refused, the root-owned socket answers."""
+        asked: list[str] = []
+
+        def socket_answer(path: str) -> Answer:
+            asked.append(path)
+            return Answer(_whois_json(), "localapi_unix")
+
+        monkeypatch.setattr(tailnet, "_cli_path", lambda: None)
+        monkeypatch.setattr(tailnet_localapi, "_localapi_unix", socket_answer)
+        # Holds with the Shared Crew preview on (the proof runs) or off.
+        monkeypatch.setattr(tailnet, "loopback_client_is_daemon", lambda *_a: True)
+        peer = await resolve_forwarded_peer(
+            _req("127.0.0.1", {"X-Forwarded-For": "100.64.0.5"}), TRUST
+        )
+        assert peer == ForwardedPeer(
+            login="you@example.com", node="phone.tail.ts.net", address="100.64.0.5"
+        )
+        assert asked == ["/localapi/v0/whois?addr=100.64.0.5"]
+
+    @pytest.mark.asyncio
+    async def test_a_forwarded_scope_that_is_not_utf8_is_an_unverified_peer(
+        self, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(tailnet, "_cli_path", lambda: None)
+        monkeypatch.setattr(tailnet_localapi, "_localapi_unix", lambda _p: pytest.fail("asked"))
+        monkeypatch.setattr(tailnet, "loopback_client_is_daemon", lambda *_a: True)
+        req = _req("127.0.0.1", {"X-Forwarded-For": "fd7a:115c:a1e0::5%\udcff"})
+        assert tailnet._forwarded_peer_candidate(req, TRUST) is not None
+        assert await resolve_forwarded_peer(req, TRUST) is None
+
+    def test_a_trusted_cli_that_fails_does_not_ask_the_socket(self, monkeypatch) -> None:
+        proc = SimpleNamespace(returncode=1, stdout="", stderr="no such peer")
+        monkeypatch.setattr(tailnet.subprocess, "run", lambda *a, **k: proc)
+        monkeypatch.setattr(tailnet_localapi, "whois_unix", lambda _a: pytest.fail("socket asked"))
+        assert tailnet._whois_node("100.64.0.5") == (None, False)
+
+    def test_the_fallback_never_asks_the_loopback_port(self, monkeypatch) -> None:
+        """Another process may listen on the port the standalone app left behind."""
+        asked: list[str] = []
+
+        def loopback_answer(path: str) -> Answer:
+            asked.append(path)
+            return Answer(_whois_json(), "localapi_macsys")
+
+        monkeypatch.setattr(tailnet, "_cli_path", lambda: None)
+        monkeypatch.setattr(tailnet_localapi, "_localapi_unix", lambda _p: None)
+        monkeypatch.setattr(tailnet_localapi, "_localapi_macsys", loopback_answer)
+        assert tailnet._whois_node("100.64.0.5") == (None, False)
+        assert asked == []
 
     @pytest.mark.asyncio
     async def test_non_zero_exit_is_none(self, monkeypatch) -> None:
@@ -466,6 +523,22 @@ class TestTransientFailureCaching:
         import time as _time
 
         assert expiry - _time.monotonic() <= tailnet._WHOIS_TRANSIENT_TTL_SECS + 0.5
+
+    def test_a_lookup_longer_than_the_short_ttl_is_still_cached(self, monkeypatch) -> None:
+        """Requests waiting on the lock share one timed-out lookup."""
+        clock = [100.0]
+        asked: list[str] = []
+
+        def slow_timeout(addr: str) -> tuple[None, bool]:
+            asked.append(addr)
+            clock[0] += tailnet._WHOIS_TRANSIENT_TTL_SECS + 1
+            return None, True
+
+        monkeypatch.setattr(tailnet, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(tailnet, "_whois_node", slow_timeout)
+        assert tailnet._whois_cached("100.64.0.7") is None
+        assert tailnet._whois_cached("100.64.0.7") is None
+        assert asked == ["100.64.0.7"]
 
     def test_definitive_negative_keeps_the_full_ttl(self, monkeypatch) -> None:
         """The daemon answered 'no such peer' — that is worth the full TTL."""

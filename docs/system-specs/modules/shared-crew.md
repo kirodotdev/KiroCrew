@@ -245,7 +245,13 @@ Unattributed fallback on this listener.
 
 The daemon is reached with `tailnet_localapi`, LocalAPI first, then the CLI. Every
 location is one the gateway user cannot write: a socket or token file must be
-root-owned in a root-owned directory, and a CLI found on `PATH` is used only when
+root-owned, not a symlink, in a root-owned directory that is not world-writable.
+That directory may be group-writable only for the macOS daemon socket, when its
+group is `daemon` (stock macOS `/var/run` is `root:daemon` `0775`), the gateway
+user cannot write it and the gateway does not run as root. Every other socket and
+the macOS token file refuse a group-writable directory, and this LocalAPI
+exception does not extend to the CLI, which refuses any group-writable binary or
+directory. A CLI found on `PATH` is used only when
 it resolves to a vetted install location (`tailnet._CLI_CANDIDATE_PATHS`). Nothing
 is installed. The method used is reported in the capabilities
 (`tailnet_direct.method`). The CLI fallback spawns through `tailnet.run_cli_json`,
@@ -277,7 +283,11 @@ The serve and widened-bind rows require the existing identity-trust opt-in
 (`dashboard.tailscale.trust_identity` with a non-empty `allowed_logins`, i.e.
 `TailnetTrust.enforces_identity`). Without it no daemon lookup runs on those paths
 and tailnet callers are Unknown. The serve row reuses the middleware's existing
-resolution, allowlist deny and pin unchanged. The widened-bind row is attribution
+resolution, allowlist deny and pin unchanged. Both rows ask the vetted CLI; a host
+with no CLI the gateway may run (Homebrew on macOS) asks the daemon's vetted
+unix socket instead (`tailnet_localapi.whois_unix`), never the standalone app's
+loopback port, whose listener proves nothing about itself; with no answer there the
+peer stays unverified. The widened-bind row is attribution
 only: its lookup runs after the auth decision, shares the whois cache and executor,
 and is read by neither the pin (a direct peer stays `ip:`-pinned) nor the
 allowlist, so it cannot admit or refuse a request.

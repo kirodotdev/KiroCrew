@@ -1193,8 +1193,18 @@ def _whois_node(addr: str) -> tuple[tuple[str, str] | None, bool]:
     JSON, unexpected schema) is ``None`` — the module's "nothing here raises"
     invariant. The second element reports whether the failure was TRANSIENT
     (could not run / timed out) so the cache can retry it sooner.
+
+    A host with no CLI this module may run (Homebrew's is user-writable, so it
+    is refused) asks the daemon's vetted unix socket instead
+    (:func:`tailnet_localapi.whois_unix`), and nothing else.
     """
     data, transient = _run_json_detail(["whois", "--json", addr])
+    if data is None and _cli_path() is None:
+        # Imported on use: the boot path loads this module but not that one.
+        from kiro_crew.dashboard import tailnet_localapi
+
+        answer = tailnet_localapi.whois_unix(addr)
+        data, transient = answer.data, answer.transient
     if not isinstance(data, dict):
         return None, transient
     identity = whois_identity(data)
@@ -1242,7 +1252,8 @@ def _whois_cached(addr: str) -> tuple[str, str] | None:
             return hit[1]
         result, transient = _whois_node(addr)
         ttl = _WHOIS_TRANSIENT_TTL_SECS if transient else _WHOIS_CACHE_TTL_SECS
-        _whois_cache[addr] = (now + ttl, result)
+        # From now, not from before the lookup: a timeout outlasts the short TTL.
+        _whois_cache[addr] = (time.monotonic() + ttl, result)
         _whois_cache.move_to_end(addr)
         while len(_whois_cache) > _WHOIS_CACHE_MAX_ENTRIES:
             _whois_cache.popitem(last=False)
