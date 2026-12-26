@@ -352,7 +352,7 @@ def _jpeg_encoder_clsid(gdiplus: Any) -> "windows_ffi.GUID | None":
 
 
 def ensure_shots_dir() -> str:
-    """Create the screenshot directory owner-only, tightening its ACL ONCE.
+    """Create the screenshot directory owner-only, tightening it only when needed.
 
     ``platform_compat.make_owner_only_dir`` rather than a bare ``makedirs``: the
     mode argument is inert on Windows, where access comes from the DACL, and it is
@@ -360,22 +360,31 @@ def ensure_shots_dir() -> str:
     nothing. That helper applies the mode AND the DACL, and it is the primitive
     every other owner-only directory in the tree uses.
 
-    Tightening runs at most once per process (guarded by ``_dir_ready``) because
-    ``restrict_to_owner`` rewrites a DACL on Windows, and doing that per
-    screenshot would block the pooled worker that also serves chat. A failure is
-    logged and tolerated, the posture ``capture_macos`` takes: the files still land
-    under a per-user ``%TEMP%``.
+    Tightening is skipped while ``_dir_ready`` is set and the directory still
+    exists, so a screenshot costs one ``stat`` here and no DACL work on the pooled
+    worker that also serves chat. The flag is set only after a tighten that
+    worked: a directory that is missing, or whose tighten failed, is created and
+    tightened on the next capture. The helper's tighten is best-effort and
+    returns nothing, so the fail-loud ``restrict_dir_to_owner`` runs after it to
+    learn the result. A failure is tolerated, the posture ``capture_macos``
+    takes: the files still land under a per-user ``%TEMP%``.
     """
     global _dir_ready
     path = shots_dir()
     with _dir_lock:
-        if _dir_ready:
-            os.makedirs(path, exist_ok=True)
+        if _dir_ready and os.path.isdir(path):
             return path
         # Creates with the mode and applies the DACL; best-effort on the tightening
         # half, which it logs itself.
         platform_compat.make_owner_only_dir(path)
-        _dir_ready = True
+        try:
+            platform_compat.restrict_dir_to_owner(path)
+        except OSError:
+            # Not ready: the next capture retries. The helper logs its own
+            # failed tighten; a failure of this call alone is not logged.
+            _dir_ready = False
+        else:
+            _dir_ready = True
     return path
 
 

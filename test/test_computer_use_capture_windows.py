@@ -475,17 +475,90 @@ class TestEnsureShotsDir:
         assert C.ensure_shots_dir() == str(target)
         assert made == [str(target)]
 
-    def test_the_tighten_runs_ONCE_per_process(self, monkeypatch, tmp_path) -> None:
-        """``restrict_to_owner`` rewrites a DACL on Windows; once per screenshot
-        would put that on the capture path."""
-        calls: list = []
-        monkeypatch.setattr(C, "shots_dir", lambda: str(tmp_path / "s"))
+    @staticmethod
+    def _spy_on_the_folder(monkeypatch, target, *, failures: int = 0):
+        """Stub both tighteners for *target*: the helper makes the folder, the twin
+        raises ``OSError`` for its first *failures* calls. Returns the two call lists.
+
+        Calls for any other path go to the real functions and are not counted: the
+        SEL writer thread tightens its own folder while a test runs.
+        """
+        made: list = []
+        tightened: list = []
+        real_make = C.platform_compat.make_owner_only_dir
+        real_tighten = C.platform_compat.restrict_dir_to_owner
+
+        def make(p):
+            if str(p) != str(target):
+                return real_make(p)
+            made.append(str(p))
+            pathlib.Path(p).mkdir(parents=True, exist_ok=True)
+
+        def tighten(p):
+            if str(p) != str(target):
+                return real_tighten(p)
+            tightened.append(str(p))
+            if len(tightened) <= failures:
+                raise OSError("owner-only ACL unavailable")
+
+        monkeypatch.setattr(C, "shots_dir", lambda: str(target))
         monkeypatch.setattr(C, "_dir_ready", False)
-        monkeypatch.setattr(C.platform_compat, "make_owner_only_dir", lambda p: calls.append(1))
+        monkeypatch.setattr(C.platform_compat, "make_owner_only_dir", make)
+        monkeypatch.setattr(C.platform_compat, "restrict_dir_to_owner", tighten)
+        return made, tightened
+
+    def test_the_tighten_runs_ONCE_while_the_folder_stays(self, monkeypatch, tmp_path) -> None:
+        """The tighten is DACL work on Windows; once per screenshot would put that
+        on the capture path."""
+        made, tightened = self._spy_on_the_folder(monkeypatch, tmp_path / "s")
         C.ensure_shots_dir()
         C.ensure_shots_dir()
         C.ensure_shots_dir()
-        assert calls == [1]
+        assert made == [str(tmp_path / "s")]
+        assert tightened == [str(tmp_path / "s")]
+
+    def test_a_folder_that_was_removed_is_tightened_again(self, monkeypatch, tmp_path) -> None:
+        """A cleanup tool can remove the folder while the process runs. Made again
+        with a bare ``makedirs`` it would carry its parent's access list."""
+        target = tmp_path / "s"
+        made, tightened = self._spy_on_the_folder(monkeypatch, target)
+        assert C.ensure_shots_dir() == str(target)
+        target.rmdir()
+        assert C.ensure_shots_dir() == str(target)
+        assert target.is_dir()
+        assert made == [str(target)] * 2
+        assert tightened == [str(target)] * 2
+        # Tightened again, so the folder is ready and the next capture skips it.
+        assert C.ensure_shots_dir() == str(target)
+        assert tightened == [str(target)] * 2
+
+    def test_a_failed_tighten_is_tried_again_on_the_next_capture(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """The flag means "tightened", not "tried": a first tighten that failed must
+        not stop a later one."""
+        target = tmp_path / "s"
+        made, tightened = self._spy_on_the_folder(monkeypatch, target, failures=2)
+        assert C.ensure_shots_dir() == str(target)
+        assert C._dir_ready is False
+        assert C.ensure_shots_dir() == str(target)
+        assert C._dir_ready is False
+        assert C.ensure_shots_dir() == str(target)
+        assert C._dir_ready is True
+        assert len(made) == 3 and len(tightened) == 3
+        C.ensure_shots_dir()
+        assert len(made) == 3 and len(tightened) == 3
+
+    def test_a_failed_folder_tighten_KEEPS_the_frame(self, monkeypatch, tmp_path) -> None:
+        """The folder's access list is the second layer; a capture is never refused
+        over it, on the first try or on a retry."""
+        target = tmp_path / "s"
+        self._spy_on_the_folder(monkeypatch, target, failures=10)
+        monkeypatch.setattr(C, "trim_shots_dir", lambda: None)
+        for _ in range(3):
+            path = C.persist_jpeg(b"JPEGBYTES")
+            assert pathlib.Path(path).parent == target
+            assert pathlib.Path(path).read_bytes() == b"JPEGBYTES"
 
 
 class TestReadStream:
