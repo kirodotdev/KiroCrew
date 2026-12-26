@@ -109,7 +109,7 @@ def test_the_stderr_tail_spells_out_control_characters_before_its_bound() -> Non
 
     cap = readback.READBACK_ERROR_MAX_CHARS
     tail = readback.stderr_tail(b"\x1b" * cap + b"END\n")
-    assert tail == ("\\u001B" * cap + "END")[-cap:]
+    assert tail == "\\u001B" * ((cap - 3) // 6) + "END"
 
 
 def test_the_session_new_error_spells_out_control_characters_before_its_bound() -> None:
@@ -121,7 +121,9 @@ def test_the_session_new_error_spells_out_control_characters_before_its_bound() 
 
     cap = readback.READBACK_ERROR_MAX_CHARS
     long_error = _answer(_SESSION_ID, {"message": "\x1b" * cap + "END"})
-    assert readback.session_new_error(long_error, _SESSION_ID) == ("\\u001B" * cap + "END")[-cap:]
+    assert (
+        readback.session_new_error(long_error, _SESSION_ID) == "\\u001B" * ((cap - 3) // 6) + "END"
+    )
 
 
 def test_a_capture_keeps_a_bounded_head_or_a_tail_starting_on_a_whole_line() -> None:

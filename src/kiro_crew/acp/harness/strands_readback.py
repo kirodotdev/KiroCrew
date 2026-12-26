@@ -211,15 +211,20 @@ def session_new_error(stdout: bytes, request_id: int) -> str:
 
 
 def _spelled_out(text: str) -> str:
-    spelled = "".join(
-        (
-            ch
-            if ch.isprintable()
+    kept: list[str] = []
+    size = 0
+    for ch in reversed(text):
+        marked = escape_hidden_characters(ch)
+        token = (
+            marked
+            if marked != ch or ch.isprintable()
             else f"\\u{ord(ch):04X}" if ord(ch) <= 0xFFFF else f"\\U{ord(ch):08X}"
         )
-        for ch in escape_hidden_characters(text)
-    )
-    return spelled[-READBACK_ERROR_MAX_CHARS:]
+        if size + len(token) > READBACK_ERROR_MAX_CHARS:
+            break
+        kept.append(token)
+        size += len(token)
+    return "".join(reversed(kept))
 
 
 def stderr_tail(stderr: bytes, redact: Callable[[str], str] | None = None) -> str:
