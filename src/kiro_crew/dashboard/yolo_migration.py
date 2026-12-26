@@ -53,23 +53,34 @@ _pressed = False
 #: A cancel whose drop the disk refused: the record may still name the move, so
 #: every later cancel tries the drop again instead of reading this process's state.
 _drop_unsaved = False
+#: Moves on with every change of the record or of :data:`_pressed`: :func:`restore`
+#: puts a dropped move back only while nothing changed since its drop.
+_generation = 0
+#: The source of a boot :func:`mark` that a press turned away, for :func:`restore` to
+#: record when that press's write never landed.
+_skipped_mark: str | None = None
 _STATE_ATTR = "_yolo_migration_lock"
 
 
 def _read() -> dict[str, Any]:
-    global _cached
     with _lock:
-        if _cached is None:
-            # After a stop the user chose no move runs, whether or not the boot
-            # verdict could delete the record (decided once per process).
-            stopped = kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
-            body = {} if stopped else (kept_grants.read_record(RECORD, _KIND) or {})
-            _cached = {
-                "apply": body.get("apply") is True,
-                "notice": body.get("notice") is True,
-                "normal": body.get("normal") is True,
-            }
-        return dict(_cached)
+        return _read_held()
+
+
+def _read_held() -> dict[str, Any]:
+    """:func:`_read` with :data:`_lock` held."""
+    global _cached
+    if _cached is None:
+        # After a stop the user chose no move runs, whether or not the boot
+        # verdict could delete the record (decided once per process).
+        stopped = kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
+        body = {} if stopped else (kept_grants.read_record(RECORD, _KIND) or {})
+        _cached = {
+            "apply": body.get("apply") is True,
+            "notice": body.get("notice") is True,
+            "normal": body.get("normal") is True,
+        }
+    return dict(_cached)
 
 
 def _write(apply: bool, notice: bool, normal: bool = False) -> bool:
@@ -87,7 +98,8 @@ def _write_held(apply: bool, notice: bool, normal: bool = False) -> bool:
     again, whatever the disk kept, since a run now would overwrite a newer pick.
     Only a restart reads the old record, and the caller says so (not saved).
     """
-    global _cached, _drop_unsaved
+    global _cached, _drop_unsaved, _generation
+    _generation += 1
     previous = _cached
     body = {"apply": apply, "notice": notice, "normal": normal}
 
@@ -151,26 +163,34 @@ def mark(source: str) -> bool:
     Returns whether the move is on disk: a refused write leaves no move, so the old
     YOLO is not put back and Trust is not set (fewer grants, never more).
     """
+    global _skipped_mark
     try:
         with _lock:
             # Checked and written in one step, so a press cannot slip between.
             if _pressed:
+                # Kept, so a drop whose write never landed (:func:`restore`) records it.
+                _skipped_mark = source
                 return False
             # No banner yet: it is shown only with the move's outcome (:func:`apply_pending`).
             if not _write_held(True, False):
                 return False
-        from kiro_crew.safety_override import sel
-
-        sel().log_api_access(
-            caller="dashboard:yolo_migration",
-            operation="mode_change:yolo",
-            outcome="disabled",
-            resources=f"migrated_to_trust_all_chats, source:{source}",
-        )
+        _audit_mark(source)
     except Exception:
         logger.warning("Could not record the YOLO move to Trust on all chats", exc_info=True)
         return False
     return True
+
+
+def _audit_mark(source: str) -> None:
+    """The audit row of a recorded move. MAY RAISE (the SEL write)."""
+    from kiro_crew.safety_override import sel
+
+    sel().log_api_access(
+        caller="dashboard:yolo_migration",
+        operation="mode_change:yolo",
+        outcome="disabled",
+        resources=f"migrated_to_trust_all_chats, source:{source}",
+    )
 
 
 def pending() -> bool:
@@ -209,20 +229,57 @@ def notice_kept_normal() -> bool:
     return bool(held and held.get("notice") and held.get("normal"))
 
 
-def cancel() -> bool:
+def cancel(undo: list[Any] | None = None) -> bool:
     """The owner pressed All chats or turned YOLO off: no old-YOLO move runs, now or later.
 
     The press or the Off is newer, so a move recorded and not applied yet is dropped
     with its banner, and one a later boot step would mark is never marked
     (:func:`mark`). Returns False when the drop could not be saved, so the press
-    says a restart may bring the move back. Called under the All chats lock.
-    MAY BLOCK (one read, one unlink).
+    says a restart may bring the move back. Called under the All chats lock. Read,
+    marked and dropped in one hold of :data:`_lock`, so a boot :func:`mark` cannot land
+    between the read and the drop. *undo*, when given, receives what the drop changed,
+    for :func:`restore`. MAY BLOCK (one read, one unlink).
     """
-    global _pressed
+    global _pressed, _generation
     with _lock:
-        _pressed = True
-    if _read()["apply"] or _drop_unsaved:
-        return _write(False, False)
+        was_pressed, _pressed = _pressed, True
+        _generation += 1
+        prior = _read_held()
+        attempted = prior["apply"] or _drop_unsaved
+        dropped = _write_held(False, False) if attempted else True
+        if undo is not None:
+            # Kept even when the disk refused the drop: the record may then hold either.
+            undo.append((was_pressed, prior if attempted else None, _generation))
+        return dropped
+
+
+def restore(undo: list[Any]) -> bool | None:
+    """Put back what :func:`cancel` dropped into *undo*, for a write it was made for that
+    did not land: the move, its banner and the unpressed state. Only while nothing
+    changed since (a mark, a dismiss, the move run, another drop): a newer change
+    stands. Returns True when it is back as it was, None when a newer change stood, and
+    False when the disk refused it. Called under the All chats lock. MAY BLOCK (one write)."""
+    global _pressed, _generation, _skipped_mark
+    if not undo:
+        return True
+    was_pressed, prior, generation = undo.pop()
+    with _lock:
+        if _generation != generation:
+            return None
+        if prior is not None and not _write_held(prior["apply"], prior["notice"], prior["normal"]):
+            return False
+        _pressed = was_pressed
+        _generation += 1
+        replay, _skipped_mark = (None if was_pressed else _skipped_mark), None
+        if replay is None:
+            return True
+        # A boot mark the drop turned away while it stood is recorded now.
+        if not _write_held(True, False):
+            return False
+    try:
+        _audit_mark(replay)
+    except Exception:  # noqa: BLE001 -- the move is recorded; the audit failure is logged
+        logger.warning("Could not audit the YOLO move to Trust on all chats", exc_info=True)
     return True
 
 
@@ -343,8 +400,10 @@ def _not_saved(state: Any) -> None:
 
 
 def _reset_for_tests() -> None:
-    global _cached, _pressed, _drop_unsaved
+    global _cached, _pressed, _drop_unsaved, _generation, _skipped_mark
     with _lock:
         _cached = None
         _pressed = False
         _drop_unsaved = False
+        _generation = 0
+        _skipped_mark = None

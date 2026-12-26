@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from aiohttp import web
 
@@ -22,10 +22,12 @@ if TYPE_CHECKING:
         _sel,
         all_chats_choice,
         all_chats_stored,
+        audit_teammate_default,
         body_int,
         bytes_to_mb_figure,
         dashboard_replacing_non_object,
         default_session_folder_choosable,
+        drained_to_thread,
         fsync_dir,
         knowledge_ceiling_bytes,
         link_pattern_url_ok,
@@ -33,6 +35,8 @@ if TYPE_CHECKING:
         read_bounded_json,
         relayed_by_pane,
         ring_for_refused_save,
+        teammate_access_ended,
+        teammate_admission,
         validate_session_folder_root,
     )
 
@@ -154,6 +158,8 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             )
             return web.json_response({"error": f"Unknown fields: {unknown}"}, status=400)
         updates: dict[str, object] = {}
+        # An admitted Shared Crew teammate's recheck when they save the new-chat default.
+        default_writer: "Callable[[], bool] | None" = None
         hidden_model_add: list[str] | None = None
         hidden_model_remove: list[str] | None = None
 
@@ -268,11 +274,17 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 is_host_owner_dashboard_request,
             )
 
-            # The start mode of the machine owner's own new chats, Trust included,
-            # is theirs to set: a Shared Crew teammate passes the owner gate above
-            # but may not choose it for them, and a relayed pane (which the relay
-            # already refuses this route) gives no standing grant.
-            if not is_host_owner_dashboard_request(request) or relayed_by_pane(request):
+            # The start mode of new chats, Trust included: the machine owner's, and an
+            # admitted Shared Crew teammate's (the owner-only table has no row for it),
+            # rechecked under the config lock and audited under their own name. A
+            # relayed pane (which the relay already refuses this route) gives no
+            # standing grant.
+            default_writer = (
+                None if is_host_owner_dashboard_request(request) else teammate_admission(request)
+            )
+            if not (
+                is_host_owner_dashboard_request(request) or default_writer is not None
+            ) or relayed_by_pane(request):
                 _sel().log_tool_invocation(
                     session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
                 )
@@ -729,15 +741,48 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        # What the drop of an old-YOLO move changed: put back if the default never lands.
+        # The All chats lock is held from the drop to that decision (released below).
+        move_undo: list = []
+        move_lock = None
         if "default_approval_mode" in updates:
             # Newer than an old-YOLO move still waiting for the chats: dropped under
             # the All chats lock the move runs under, so the move either finished
             # before this save or never runs. A drop the disk refused writes nothing.
             from kiro_crew.dashboard import mode_scope, yolo_migration
 
-            async with mode_scope._all_chats_lock(request.app["state"]):
-                move_dropped = await asyncio.to_thread(yolo_migration.cancel)
+            move_lock = mode_scope._all_chats_lock(request.app["state"])
+            try:
+                await move_lock.acquire()
+            except asyncio.CancelledError:
+                # Cancelled while it queued behind a press: nothing was changed.
+                _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    tool_name="dashboard_config_write",
+                    outcome="failure",
+                    error="request_cancelled",
+                )
+                raise
+            try:
+                move_dropped = await drained_to_thread(yolo_migration.cancel, move_undo)
+            except BaseException as exc:
+                if isinstance(exc, asyncio.CancelledError):
+                    _sel().log_tool_invocation(
+                        session_key="dashboard",
+                        tool_name="dashboard_config_write",
+                        outcome="failure",
+                        error="request_cancelled",
+                    )
+                try:
+                    await mode_scope._restore_move(request.app["state"], move_undo)
+                finally:
+                    move_lock.release()
+                raise
             if not move_dropped:
+                try:
+                    await mode_scope._restore_move(request.app["state"], move_undo)
+                finally:
+                    move_lock.release()
                 _sel().log_tool_invocation(
                     session_key="dashboard",
                     tool_name="dashboard_config_write",
@@ -768,7 +813,15 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             _get_config_lock,
         )
 
-        def _apply_dashboard_updates(data: dict) -> dict:
+        ended_at_write = False
+        committed = False
+
+        def _apply_dashboard_updates(data: dict) -> dict | None:
+            nonlocal ended_at_write
+            if default_writer is not None and not default_writer():
+                # Under both config locks: a teammate whose access ended writes nothing.
+                ended_at_write = True
+                return None
             # `dashboard` is normally a dict; tolerate a missing or malformed
             # (non-dict, e.g. a hand-edited/corrupt `[]`) section by replacing it
             # with a fresh dict rather than raising TypeError mid-write. The prior
@@ -807,25 +860,32 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         # False once a refused directory sync leaves the replaced file's survival
         # across a power loss unconfirmed.
         synced = True
+        durable = "default_approval_mode" in updates
+
+        def _write_and_audit() -> None:
+            nonlocal committed, synced
+            update_config_locked(mutate=_apply_dashboard_updates, fsync=durable)
+            committed = not ended_at_write
+            if committed and durable and default_writer is not None:
+                # In the worker, with the write: the record of a teammate's committed
+                # change does not depend on the HTTP wait.
+                audit_teammate_default(request, str(updates["default_approval_mode"]))
+            if committed and durable:
+                try:
+                    fsync_dir(_lock_target(config_path()).parent)
+                except OSError:
+                    # The file is already replaced and the config cache invalidated,
+                    # so the new default is in effect: answered as saved but
+                    # unconfirmed, as the All chats press answers.
+                    logger.warning("Could not sync the new-chat default's directory", exc_info=True)
+                    synced = False
+
         try:
             async with _get_config_lock():
-                durable = "default_approval_mode" in updates
-                await asyncio.to_thread(
-                    update_config_locked, mutate=_apply_dashboard_updates, fsync=durable
-                )
-                if durable:
-                    try:
-                        await asyncio.to_thread(
-                            lambda: fsync_dir(_lock_target(config_path()).parent)
-                        )
-                    except OSError:
-                        # The file is already replaced and the config cache
-                        # invalidated, so the new default is in effect: answered
-                        # as saved but unconfirmed, as the All chats press answers.
-                        logger.warning(
-                            "Could not sync the new-chat default's directory", exc_info=True
-                        )
-                        synced = False
+                # Waited out on a cancel, so what landed is known below.
+                await drained_to_thread(_write_and_audit)
+                if ended_at_write:
+                    return teammate_access_ended()
         except asyncio.CancelledError:
             # Cancellation (client disconnect / gateway shutdown) during the
             # off-thread write does NOT hit the `except Exception` below
@@ -833,12 +893,17 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # the write -- so the authorized attempt would vanish from the SEL
             # chain. Log a failure outcome, then re-raise so cancellation still
             # propagates. Mirrors the load guard above; both satisfy the
-            # backend-security-controls audit contract.
+            # backend-security-controls audit contract. The worker was waited out, so
+            # a file it replaced is logged as a change in force.
             _sel().log_tool_invocation(
                 session_key="dashboard",
                 tool_name="dashboard_config_write",
-                outcome="failure",
-                error="request_cancelled",
+                outcome="success" if committed else "failure",
+                error=(
+                    "request_cancelled_sync_unconfirmed"
+                    if committed and not synced
+                    else "request_cancelled"
+                ),
             )
             raise
         except PendingEditBlocksSave:
@@ -883,6 +948,16 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=500,
             )
+        finally:
+            if move_lock is not None:
+                try:
+                    if not committed:
+                        from kiro_crew.dashboard import mode_scope
+
+                        await mode_scope._restore_move(request.app["state"], move_undo)
+                finally:
+                    # Released even when a cancel lands in the restore.
+                    move_lock.release()
         if synced:
             _sel().log_tool_invocation(
                 session_key="dashboard", tool_name="dashboard_config_write", outcome="success"

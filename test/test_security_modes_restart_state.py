@@ -587,7 +587,7 @@ class TestAWideningPickIsSavedBeforeItTakesEffect:
         try:
             slot = state.get_slot(KEY)
 
-            async def _default_then_newer_pick(_mode):
+            async def _default_then_newer_pick(_mode, **_kw):
                 mode_scope.begin_pick(state, None)  # Normal for every chat, meanwhile
 
             monkeypatch.setattr(mode_scope, "_write_default", _default_then_newer_pick)
