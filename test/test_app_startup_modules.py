@@ -1307,11 +1307,11 @@ def test_update_dropping_startup_forgets_approval_or_restores_on_failure(
     )
     write_record = manager._write_installed
 
-    def fail_new_record(name, meta):
+    def fail_new_record(name, meta, **kwargs):
         if meta.version == "1.0.1":
             assert protected_app_state.read_startup_text(name) is None
             raise OSError("cannot write new record")
-        return write_record(name, meta)
+        return write_record(name, meta, **kwargs)
 
     if fails:
         monkeypatch.setattr(manager, "_write_installed", fail_new_record)

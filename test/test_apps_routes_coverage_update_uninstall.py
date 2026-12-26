@@ -401,8 +401,8 @@ class TestUpdateApp:
     async def test_local_update_failure_leaves_a_disabled_app_unregistered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Same recovery rule on the local-source path: nothing is published for
-        # an app the user has disabled.
+        # Same recovery rule on the local-source path: nothing is published for an app
+        # the user has disabled, and the full deregister drops what the take-down kept.
         _setup_env(tmp_path, monkeypatch)
         _install(tmp_path)
         disable_app(APP)
@@ -423,7 +423,7 @@ class TestUpdateApp:
         async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
             resp = await client.post(f"/api/apps/{APP}/update", json={})
             assert resp.status == 400
-        assert calls == ["stop", "deregister (agents kept)"], calls
+        assert calls == ["stop", "deregister (agents kept)", "deregister"], calls
 
     @pytest.mark.asyncio
     async def test_a_folder_update_over_a_git_checkout_refuses_before_anything_stops(

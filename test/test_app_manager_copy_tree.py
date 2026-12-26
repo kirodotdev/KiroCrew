@@ -894,12 +894,12 @@ class TestCopyAppTree:
         real_write = manager_mod._write_installed
         writes = 0
 
-        def _fail_metadata_write(name, meta):
+        def _fail_metadata_write(name, meta, **kwargs):
             nonlocal writes
             writes += 1
             if writes == 1 or rollback_metadata_fails:
                 raise OSError("metadata write failed")
-            real_write(name, meta)
+            real_write(name, meta, **kwargs)
 
         monkeypatch.setattr(manager_mod, "_write_installed", _fail_metadata_write)
         result = update_app(v2)

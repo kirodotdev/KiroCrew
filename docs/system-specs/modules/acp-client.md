@@ -115,6 +115,7 @@ permission deferral).
 | `acp/client_mimocode_session.py` | the MiMo Code session contract (`MimocodeAcpClient`): refusing a session left on Xiaomi's hosted model with no sign-in before its first prompt (`acp/no_model_provider.py`), failing a turn whose model call returned nothing (`raise_if_empty_turn`, called from `_prompt_loop`), its deferred shell permission (`_defer_mimocode_shell_permission`, which `_prompt_loop` calls), and its unasked-call tripwire remedy (`MIMOCODE_UNASKED_CALL_TRIPWIRE_REMEDY`), the stop message's advice that names MiMo Code's own approval routes; every other armed harness, Google Antigravity included, keeps the plain "Start a new chat." |
 | `acp/client_antigravity.py` | Google Antigravity checks on an `AcpClient` session: the verified-release pin at the handshake and its permission-mode checks |
 | `acp/antigravity_new_file_ask.py` | Google Antigravity's allowed new-file ask carried to the step that writes the file under another id, for the unasked-call tripwire: the ask recorded at its permission frame, the step bound at its execution frame, both settled at the step's terminal frame |
+| `acp/mimocode_repeated_result.py` | MiMo Code's second and later report of a finished tool call, told from a second run and dropped in `_prompt_loop`, before any card, hook, audit row or tripwire sees it |
 | `acp/client_copilot.py` | GitHub Copilot CLI permission handling: the edit-target seed and its restore, the MCP-identity confirmation against the permission frame, and the handshake refusal of an unverified release |
 | `acp/client_native_children.py` | Claude Code's native subagents on an `AcpClient` session (H16): the `subagent_update` announcements and the child session's re-addressed frames |
 | `acp/client_claude_seed.py` | the `ClaudeAcpClient` session's `settings.local.json` seed: render, create, adopt, re-seed, share and retract |
@@ -1734,7 +1735,15 @@ refuses a session where it is not `true`; the harness's write guard then refuses
 tree, and an unasked write anywhere trips. Under the seeded posture every other tool,
 MCP tools included, asks first. The second is any call that completed while Crew's
 answer to its ask was still outstanding. Crew's own answer leaves
-`_pi_gate_request_tool` before it is written, so it never trails the completion. On the same sessions an `always` answer is sent as
+`_pi_gate_request_tool` before it is written, so it never trails the completion. The
+harness (0.1.18) also reports a finished call again: a fresh `pending` `tool_call` and,
+right after it, the same terminal frame, twice for one `echo`. `_prompt_loop` passes each
+MiMo Code frame through `RepeatedResults.deliver` (`acp/mimocode_repeated_result.py`),
+which drops such a pair, so one run is one card, one set of hooks and one ask. A second
+run under a reused id has an `in_progress` frame or an ask between its two frames, is
+handed on whole, and still needs an ask of its own; its held first frame is handled before
+the frame that follows it, so that ask is judged with the call announced. On the same
+sessions an `always` answer is sent as
 `once`: a stored `always` would stop the harness asking, and the tripwire could not
 tell that from a switched-off posture. The tripwire acts after the call ran; what it
 guarantees is that the call is the last one.

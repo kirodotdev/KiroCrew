@@ -284,6 +284,30 @@ async def test_a_failed_result_after_repository_provenance_keeps_the_repository_
 
 
 @pytest.mark.asyncio
+async def test_a_version_that_landed_keeps_the_new_grant_and_still_shows_the_error(
+    home: Path, calls: list[str], audit: MagicMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The install says so itself: the record is not read to decide on the grant."""
+
+    async def _install_from_registry(name: str, **kwargs: Any) -> dict[str, Any]:
+        calls.append("install")
+        await kwargs["before_replace"]()
+        return {"ok": False, "name": name, "error": "failed late", "version_landed": True}
+
+    monkeypatch.setattr(routes_mod, "install_from_registry", _install_from_registry)
+
+    async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+        resp = await client.post(f"/api/apps/{APP}/update", json=_switch_body())
+        assert resp.status == 400
+        assert "failed late" in (await resp.json())["error"]
+
+    after = _agent(home)
+    assert after["apps_trusted_repositories"] == {APP: REPOSITORY}
+    assert APP not in after["apps_trusted_local"]
+    assert _grant_audits(audit) == [("ok", f"{APP}=registry_update")]
+
+
+@pytest.mark.asyncio
 async def test_a_grant_revoked_between_the_check_and_the_write_is_not_put_back(
     home: Path, calls: list[str], audit: MagicMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
