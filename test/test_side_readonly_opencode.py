@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -237,10 +238,13 @@ async def test_an_absolute_read_target_is_approved(tmp_path, name, raw, kind):
     ("name", "raw", "kind"),
     [
         ("read", {"filePath": "note.txt"}, "read"),
+        ("read", {"filePath": "~/note.txt"}, "read"),
         ("read", {}, "read"),
         ("grep", {"pattern": "x"}, "search"),
         ("grep", {"pattern": "x", "path": "."}, "search"),
+        ("grep", {"pattern": "x", "path": "~user/dir"}, "search"),
         ("glob", {"pattern": "*.txt", "path": "$HOME"}, "search"),
+        ("glob", {"pattern": "*.txt", "path": "~/dir"}, "search"),
         ("write", {"filePath": "{root}/written.txt", "content": "x"}, "edit"),
         ("bash", {"command": "touch x", "description": "probe"}, "execute"),
     ],
@@ -707,6 +711,25 @@ def test_a_held_project_config_plugin_is_not_reported(tmp_path, monkeypatch):
     assert consent.project_hooks_consent_path() == tmp_path / "crew" / "project_hooks_consent.json"
 
 
+def test_a_held_project_config_is_reported_when_the_launch_will_load_it(tmp_path, monkeypatch):
+    """The launch's saved decision decides whether project candidates can load."""
+    from kiro_crew.agent_sdk import project_config_gate
+
+    _isolate_project_config_consent(tmp_path, monkeypatch)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "opencode.json").write_text('{"plugin": ["late-plugin"]}', encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
+
+    assert project_config_gate.project_config_held(str(repo), ACP_BACKEND_OPENCODE)
+    issue = opencode_mod.opencode_side_shadow_issue(env, str(repo), project_config_held=False)
+    assert "plugin(s) in config" in issue
+    assert "late-plugin" not in issue
+    assert opencode_mod.opencode_side_shadow_issue(env, str(repo), project_config_held=True) == ""
+
+
 def test_a_held_project_config_still_scans_project_code_dirs(tmp_path, monkeypatch):
     from kiro_crew.agent_sdk import project_config_gate
 
@@ -945,6 +968,8 @@ async def test_a_shadowed_opencode_thread_refuses_before_session_creation(tmp_pa
         "kiro_crew.dashboard.side_confinement.opencode_side_shadow_issue",
         lambda *args, **kwargs: "tool/read.ts",
     )
+    sel_mock = MagicMock()
+    monkeypatch.setattr(chat_threads, "sel", lambda: sel_mock)
     flight = f"{slot.key}:{mid}"
     chat_threads._in_flight.add(flight)
     try:
@@ -958,6 +983,57 @@ async def test_a_shadowed_opencode_thread_refuses_before_session_creation(tmp_pa
     assert "remove the plugin or custom tool" in final[0]["content"].lower()
     assert "scanned directories" in final[0]["content"]
     assert not any("message" in call for call in calls)
+    denied = [
+        c.kwargs
+        for c in sel_mock.log_api_access.call_args_list
+        if c.kwargs.get("outcome") == "denied"
+    ]
+    assert denied and denied[0]["operation"] == "thread_reply"
+    assert denied[0]["source"] == "side_confinement"
+    assert "side_confinement_refused" in denied[0]["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_shadowed_thread_refusal_survives_an_audit_failure(tmp_path, monkeypatch):
+    """The confinement denial still reaches the panel when SEL cannot record it."""
+    from chat_test_helpers import _make_state
+    from test_chat_threads import (
+        _arm_turn,
+        _capture_broadcasts,
+        _finals,
+        _identity,
+        _member_slot,
+        _parent,
+        _prime_threads_flag,
+    )
+
+    from kiro_crew.dashboard import chat_threads
+
+    _prime_threads_flag(True)
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    slot, mid = _member_slot(state)
+    _arm_turn(state, monkeypatch, answer="ok", backend=ACP_BACKEND_OPENCODE)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.opencode_side_shadow_issue",
+        lambda *args, **kwargs: "tool/read.ts",
+    )
+
+    def _no_audit():
+        raise RuntimeError("SEL never warmed")
+
+    monkeypatch.setattr(chat_threads, "sel", _no_audit)
+    flight = f"{slot.key}:{mid}"
+    chat_threads._in_flight.add(flight)
+    try:
+        await chat_threads._run_thread_turn(
+            state, slot, mid, "run-1", "hi", _parent(), [], flight, _identity(state, slot)
+        )
+    finally:
+        chat_threads._in_flight.discard(flight)
+    final = _finals(events)
+    assert len(final) == 1 and final[0].get("is_error") is True
+    assert "remove the plugin or custom tool" in final[0]["content"].lower()
 
 
 @pytest.mark.asyncio
