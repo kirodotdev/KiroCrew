@@ -3167,7 +3167,13 @@ Security properties:
   client secret, the WakaTime OAuth tokens, connected computers' own state
   (`CONNECTED_COMPUTERS_LOCAL`, `CONNECTED_COMPUTERS_DEVICES`, which the routes
   also leave out of the listing), and for a remote caller a channel
-  credential, so a remote session cannot plant one from the browser card; the
+  credential: any name with the channel editor's prefix (`channel-`,
+  `bot_channels.VAULT_NAME_PREFIX`, which no other writer uses), referenced yet or
+  not, and a name a `.env` channel key or any `channel_servers` entry's env
+  references, in `config.json` or `config.local.json` as each is on disk and as its
+  endorsed copy holds it (regular files only, a BOM dropped as the loader drops it;
+  a view that cannot be read or parsed reserves every name,
+  `secrets._channel_server_referenced_names`), so a remote session cannot plant one from the browser card; the
   route and that check share `_managed_name_owned` and `_remote_channel_reserved`,
   so each rule is written once). One SEL row per vault fill and per save
   names the item and the origin.

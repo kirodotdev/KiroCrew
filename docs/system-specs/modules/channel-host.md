@@ -1555,7 +1555,7 @@ entry is built under the config lock, keeping the reference of a token left out.
 A save the config write refuses (a second tab's create, a hand-written entry)
 drops its own names, which nothing else references, and leaves every stored token
 as it was. A written edit or a remove deletes no token: the one it replaces stays
-in the vault, listed under Settings > Secrets for the owner to delete, because a
+in the vault, listed under Settings > Secrets for the owner to delete from the gateway's own machine (a remote session may not write or delete a `channel-` name), because a
 running host's servers resolve the references they started with on every respawn
 and a hand-written entry may reference the same name (in any `secret://` form). The
 remove confirmation says so. With `slack.transport: relay` a Slack save takes no
