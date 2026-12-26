@@ -107,6 +107,7 @@ from kiro_crew.dashboard.change_cards_records import (
     canonical,
     derived_fields,
     rebuild_record,
+    stored_route_text,
     valid_card_id,
 )
 
@@ -550,6 +551,7 @@ class CardStore:
                 status,
                 rec["title"],
                 failed_step=error.get("step") if error.get("op") == catalog.OP_APPLY else None,
+                context=rec.get("context"),
                 result=kept,
             ),
         }
@@ -1110,9 +1112,21 @@ class CardStore:
         message = f"the request failed ({status})"
         if isinstance(body, dict):
             if isinstance(body.get("code"), str):
-                code = body["code"][:64]
+                code = stored_route_text(body["code"], 64, code)
             if isinstance(body.get("error"), str):
-                message = body["error"][:_MESSAGE_MAX]
+                withheld = f"{message}; its message quoted a credential or link and was not kept"
+                message = stored_route_text(body["error"], _MESSAGE_MAX, withheld)
+        if rec["kind"] == catalog.KIND_THEME_INSTALL:
+            # The install route's text can quote the pack (a variables key, a file
+            # name): a theme card keeps the code and the theme.json field it names.
+            from kiro_crew.dashboard.theme_validate import message_field
+
+            error = body.get("error") if isinstance(body, dict) else None
+            field = message_field(error) if isinstance(error, str) else None
+            named = f", field '{field}'" if field else ""
+            message = (
+                f"the theme install failed ({code}{named}); open the pack in Settings to see why"
+            )
         if rec["kind"] == catalog.KIND_OWNER_ACTION and is_outcome_unknown(body):
             # The step may have been done: never offered again, only for review.
             self.mark_needs_review(rec, code, message)
@@ -1148,7 +1162,12 @@ class CardStore:
                 # Who pressed stays: a card closed later still says that somebody said yes.
                 **{k: v for k, v in had.items() if k == ANSWERED_BY},
                 "summary": catalog.result_summary(
-                    rec["kind"], rec["params"], STATUS_FAILED, rec["title"], result=had
+                    rec["kind"],
+                    rec["params"],
+                    STATUS_FAILED,
+                    rec["title"],
+                    context=rec.get("context"),
+                    result=had,
                 ),
             }
             self._dirty()
@@ -1403,6 +1422,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sync_read_state,
         _template_server_state,
         _template_state_with_skills,
+        _theme_install_context,
         _unified_hunks,
         _unified_range,
         _valid_refs,

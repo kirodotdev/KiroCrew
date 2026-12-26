@@ -3884,9 +3884,55 @@ a sibling `capabilities.theme_install` `SCOPE_CATALOG` capability row
 evaluator change). Standalone it defaults to allow; a managed-fleet POLICY can
 ban pack installation wholesale. Consulted in `api_themes_install`
 (`handlers/themes.py`, via `governance_permits("capabilities.theme_install",
-"", fail_closed=True)`) **before any fetch/clone**; a denying policy — or a
+"", session_key=..., fail_closed=True)`, the key empty for a Settings install
+and the proposing session's for a card press) **before any fetch/clone**; a denying policy — or a
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
+
+The row has three enforcement points, all through the one helper
+`handlers/themes._theme_install_admission`, so the decision and its SEL record
+(`log_governance_decision`, scope `capabilities.theme_install`, `allowed` and
+`denied` both written) are the same at each. The record's `tool_name` tells
+them apart: `api_themes_install` for the two install routes and
+`theme_install_preview` for the card preview, so a preview is never read as an
+install:
+
+| Point | Where | On deny |
+|---|---|---|
+| Install from a folder or GitHub URL | `api_themes_install` | `403`, nothing fetched |
+| Install from an uploaded archive | `api_themes_install_zip` | `403`, the body is not read |
+| Local-folder `theme.install` change card preview | `change_cards_readers._theme_install_context`, which every build of that card runs: the agent's `propose_change` and the owner's `POST /api/cards/{id}/preview` | `CardCatalogError("theme_install_denied")` (a `400` on the card routes), no card stored |
+
+The local-folder card preview is gated because it reads the proposed manifest.
+The check runs before that read, so a banned install reads nothing and the owner
+is never shown a card whose press would answer `403`. GitHub and ZIP installation
+remain Settings-only paths and run the same admission in their install handlers.
+The refusal text is `theme installation disabled by policy (<the route's reason>)`,
+or the route's own `theme installation blocked (governance unavailable)` when
+governance cannot be evaluated. A permitted card is admitted again by
+`api_themes_install` at the press, so a policy that changes between preview and
+press is honoured.
+
+A card is admitted for the session that proposed it: the preview passes the
+verified proposing session key and the press passes the key stored on the card,
+so a profile bound to that session (a `dashboard` surface profile, say) is asked
+as well as the policy, and the SEL record carries that key. Each agent that
+session's chat runs as (`_caller_agents`) and that a `task` profile names is then
+asked under that profile too, as `agents_deny_browse` does: it can refuse, never
+permit what the session's answer refused, and its row names the agent. The
+preview records those agents on the card (`context.proposer_agents`); the press
+and the owner's re-preview ask the recorded agents and the ones the chat runs as
+then, so switching the chat's agent cannot drop the proposer's profile, and a
+card with no recorded agents is refused as having no proposing session. The
+preview's read of `theme.json` asks `filesystem.read` for the same session and
+agents (`governance_reads.read_permitted`, audited as `theme_install_preview`),
+before the open and of the opened file; a refused read previews as an invalid
+pack, so the agent learns nothing about a file it may not read. A card with no
+proposing session is refused without asking governance
+(`theme installation blocked (card has no proposing session)`), since an empty
+key matches no profile. A Settings install has no proposing session and keeps
+the policy-only admission with an empty key. Pinned by
+`test/test_change_card_theme_install_governance.py`.
 
 **Bot self-apply row.** `capabilities.bot_self_apply` is a `SCOPE_CATALOG`
 capability row of the same data-only shape (`capability_default=True`; off in

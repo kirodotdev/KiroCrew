@@ -31,6 +31,7 @@ import tempfile
 import threading
 import urllib.parse
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -48,10 +49,13 @@ from kiro_crew.dashboard.theme_validate import (
     _THEME_DEFAULT_EMOJI,
     _THEME_EMOJI_MAX_LEN,
     _THEME_FILE_CAPS,
+    _THEME_FORMAT_VERSION,
     _THEME_GITHUB_HOSTS,
     _THEME_LEGACY_SLUG,
     _THEME_MANIFEST_NAME,
+    _THEME_MAX_LEVEL,
     _THEME_META_IGNORE,
+    _THEME_NAME_MAX_LEN,
     _THEME_OVERLAY_CSP,
     _THEME_TOTAL_BYTES_BY_LEVEL,
     _installed_theme_dir,
@@ -100,6 +104,11 @@ from kiro_crew.user_json import loads_user_json
 logger = logging.getLogger(__name__)
 
 _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this server"
+# A card press whose staged pack or destination differs from its preview.
+_THEME_CHANGED_SINCE_PREVIEW = "theme changed since preview"
+#: A card preview's refusal when an editor theme (``themes/<slug>.json``) holds the slot.
+_THEME_EDITOR_SLUG_TAKEN = "an editor theme already uses this pack's name"
+_THEME_OFFICIAL_SLUG_TAKEN = "a theme that comes with Kiro Crew already uses this pack's name"
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -292,7 +301,9 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
         return None, "local 'path' is required"
     try:
         p = Path(path_str).expanduser()
-    except ValueError:  # a NUL byte or a lone surrogate in the path
+    # ValueError: a NUL byte or a lone surrogate. RuntimeError: `~name/...` for
+    # an account this host does not have.
+    except (ValueError, RuntimeError):
         return None, f"not a directory: {path_str}"
     # EVERY filesystem call below is too late for these two, so both are screened
     # first. `expanduser` only reads the environment and touches nothing.
@@ -335,7 +346,11 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     # through -- the same predicate gap the copy walk closes for subdirectories.
     if is_link_or_junction(p):
         return None, "local path must not be a symlink"
-    if not p.is_dir():
+    try:
+        is_dir = p.is_dir()
+    except OSError:  # Python 3.12's is_dir() re-raises EACCES, e.g. `/root/pack`
+        is_dir = False
+    if not is_dir:
         return None, f"not a directory: {path_str}"
     resolved = p.resolve()
     # The source folder is user/agent-influenced (CodeQL "uncontrolled data in
@@ -347,6 +362,198 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     if is_sensitive_canonical_path(str(resolved)):
         return None, "local path is not an allowed location"
     return resolved, None
+
+
+def _read_theme_card_manifest(
+    source: Any, read_allowed: Callable[[str], bool]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Read the manifest facts a ``theme.install`` card may preview.
+
+    This intentionally reads only ``theme.json`` through the existing pinned,
+    no-link, size-capped chokepoint. Settings validates the complete pack at
+    press time through :func:`_do_install`. *read_allowed* is the proposer's
+    ``filesystem.read`` (:func:`theme_card_read_allowed`), asked of the resolved
+    path before the open and of the opened file; a refusal reads as a bad manifest.
+    """
+    candidate = source if isinstance(source, dict) else {}
+    if candidate.get("type") != "local":
+        return None, "source.type must be 'local'"
+    root, error = _resolve_local_source(candidate.get("path", ""))
+    if error is not None or root is None:
+        return None, error or "invalid source"
+    # The press refuses a source that holds the themes directory (_do_install).
+    if _path_is_at_or_under(_themes_dir(), root):
+        return None, "source directory must not contain the themes directory"
+    manifest_path = str(root / _THEME_MANIFEST_NAME)
+    if not read_allowed(manifest_path):
+        return None, "invalid theme manifest"
+    # The no-link reader resolves the name before its open, so a manifest linked
+    # to a file inside the pack would read here; the press's copy walk lstat()s
+    # every entry and refuses it, so refuse it the same way before reading.
+    try:
+        if not stat.S_ISREG(os.lstat(manifest_path).st_mode):
+            return None, "invalid theme manifest"
+    except OSError:
+        return None, "invalid theme manifest"
+    try:
+        raw = safe_read_file_bytes_nolink(
+            manifest_path,
+            within_root=str(root),
+            max_bytes=_THEME_FILE_CAPS["manifest"],
+            # The gate the Settings copy uses, so a stalled resolver refuses neither.
+            canonical_gate=True,
+            opened_path_allowed=read_allowed,
+        )
+    except (FileTooLargeError, OSError, ValueError):
+        return None, "invalid theme manifest"
+    if raw is None:
+        return None, "invalid theme manifest"
+    try:
+        manifest = loads_user_json(raw.decode("utf-8"))
+    except (RecursionError, UnicodeDecodeError, ValueError):
+        return None, "invalid theme manifest"
+    if not isinstance(manifest, dict):
+        return None, "invalid theme manifest"
+
+    fmt = manifest.get("formatVersion")
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or not (1 <= fmt <= _THEME_FORMAT_VERSION):
+        return None, "invalid theme manifest"
+    level = manifest.get("level", 0)
+    if (
+        not isinstance(level, int)
+        or isinstance(level, bool)
+        or not (0 <= level <= _THEME_MAX_LEVEL)
+    ):
+        return None, "invalid theme manifest"
+    name = manifest.get("name", "")
+    if not isinstance(name, str) or not name.strip():
+        return None, "invalid theme manifest"
+    emoji = manifest.get("emoji", _THEME_DEFAULT_EMOJI)
+    if not isinstance(emoji, str):
+        return None, "invalid theme manifest"
+    try:
+        # The card stores both as UTF-8; JSON accepts an escaped lone surrogate
+        # that cannot be encoded, so refuse it here rather than at the store.
+        name.encode("utf-8")
+        emoji.encode("utf-8")
+    except UnicodeEncodeError:
+        return None, "invalid theme manifest"
+
+    identity = _theme_identity_source(manifest)
+    slug = _slugify_theme_name(identity)
+    # The same destination rule the install applies, so the card names the slot
+    # the press will write and labels install vs update from that slot. The rule
+    # compares the installed legacy pack's manifest: the proposer's read check is
+    # asked of it too, and a refusal refuses the preview instead of reading as
+    # "a different pack" (which would say whether the two match).
+    refused: list[str] = []
+
+    def legacy_read_allowed(path: str) -> bool:
+        if read_allowed(path):
+            return True
+        refused.append(path)
+        return False
+
+    continues = _continues_legacy_pack(slug, identity, root, legacy_read_allowed)
+    if refused:
+        return None, "invalid theme manifest"
+    destination = _THEME_LEGACY_SLUG if continues else slug
+    # The press refuses a source at or under the slot it would replace.
+    if _path_is_at_or_under(root, _installed_theme_dir(destination)):
+        return None, "source directory is inside the install destination"
+    if (_themes_dir() / f"{destination}.json").exists():
+        # The press refuses this slot under its lock, so a card for it could never apply.
+        return None, _THEME_EDITOR_SLUG_TAKEN
+    if destination in _OFFICIAL_THEME_SLUGS:
+        # A pack here would replace a theme that ships with Kiro Crew, which this
+        # card does not offer. shortcut: Settings still can; label it there if asked.
+        return None, _THEME_OFFICIAL_SLUG_TAKEN
+    try:
+        installed = _installed_theme_revision(destination)
+    except OSError:
+        return None, "invalid theme manifest"
+    return (
+        {
+            "name": name.strip()[:_THEME_NAME_MAX_LEN] or "pack",
+            "slug": slug,
+            "destination_slug": destination,
+            "emoji": emoji.strip()[:_THEME_EMOJI_MAX_LEN] or _THEME_DEFAULT_EMOJI,
+            "level": level,
+            # Preview reads the manifest only. Settings checks both palettes at
+            # press time, so the card says that instead of claiming a count.
+            "variables": {"dark": None, "light": None},
+            "action": "update" if installed is not None else "install",
+            # Which install the card was shown, checked again under the slot's lock.
+            "installed": installed,
+        },
+        None,
+    )
+
+
+def preview_theme_install(source: Any, read_allowed: Callable[[str], bool]) -> dict[str, Any]:
+    """Return manifest-only facts for a local ``theme.install`` proposal."""
+    context, error = _read_theme_card_manifest(source, read_allowed)
+    return context if context is not None else {"error": error or "invalid theme"}
+
+
+def theme_card_read_allowed(
+    session_key: str, agents: tuple[str, ...] = ()
+) -> Callable[[str], bool]:
+    """Whether a theme card's proposer may read a path, asked the way admission asks.
+
+    The session's ``filesystem.read`` first, then each of *agents* a ``task``
+    profile names, under that profile: it can refuse, never permit. Each answer
+    is audited as the card preview. Fail-closed.
+    """
+    from kiro_crew.dashboard.handlers.governance_reads import read_permitted
+    from kiro_crew.platform.governance_profiles import resolve_task_bound_profile
+
+    def allowed(path: str) -> bool:
+        if not read_permitted(session_key, "", "", path, audit_tool="theme_install_preview"):
+            return False
+        try:
+            bound = [agent for agent in agents if resolve_task_bound_profile(agent) is not None]
+        except Exception:  # noqa: BLE001 - unevaluable denies
+            return False
+        return all(
+            read_permitted(session_key, agent, "", path, audit_tool="theme_install_preview")
+            for agent in bound
+        )
+
+    return allowed
+
+
+def theme_card_proposer(record: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    """A theme card's proposing session and agents, ``("", ())`` when it records neither.
+
+    The preview stores the agents it asked as ``context["proposer_agents"]``. A card
+    without that record (an earlier build's) has no known proposer, so it is refused.
+    """
+    context = record.get("context")
+    agents = context.get("proposer_agents") if isinstance(context, dict) else None
+    key = record.get("session_key")
+    if not (isinstance(key, str) and key and isinstance(agents, list)):
+        return "", ()
+    if not all(isinstance(agent, str) and agent for agent in agents):
+        return "", ()
+    return key, tuple(agents)
+
+
+def _card_press_record(request: web.Request) -> dict[str, Any] | None:
+    """The stored card of an admitted theme-card press, ``{}`` if unreadable, else ``None``."""
+    from kiro_crew.dashboard.handlers.change_cards import (
+        HEADER_CARD_ID,
+        CardError,
+        card_store_for,
+        is_admitted_card_step,
+    )
+
+    if not is_admitted_card_step(request):
+        return None
+    try:
+        return card_store_for(request.app["state"]).get(request.headers.get(HEADER_CARD_ID))
+    except CardError:
+        return {}
 
 
 def _clone_github(url: str, dest: Path) -> str | None:
@@ -557,8 +764,32 @@ def _path_is_at_or_under(path: Path, ancestor: Path) -> bool:
     return False
 
 
-def _installed_theme_identity(slug: str) -> str | None:
+def _installed_theme_revision(slug: str) -> str | None:
+    """Which install sits at ``themes/<slug>/``, or ``None`` for an empty slot.
+
+    Every install moves a freshly made stage into place (``_swap_onto``), so each
+    one gives the slot a new directory inode and mtime. A card records this at
+    preview and its press compares a fresh read under the slot's lock. The read
+    follows no link. ``FileNotFoundError`` means empty; any other ``OSError``
+    propagates to the caller.
+    """
+    try:
+        st = os.lstat(_installed_theme_dir(slug))
+    except FileNotFoundError:
+        return None
+    # shortcut: a filesystem without stable inodes or nanosecond mtimes (FAT, some SMB
+    # mounts) could miss a reinstall; bind a whole-pack digest if themes live on one.
+    return f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}"
+
+
+def _installed_theme_identity(
+    slug: str, read_allowed: Callable[[str], bool] | None = None
+) -> str | None:
     """Identity of the pack installed at ``themes/<slug>/``, or ``None``.
+
+    *read_allowed* is a theme card proposer's read check (the preview passes it;
+    the install does not): asked of the manifest path before the open and of the
+    opened file, and a refusal reads as no identity.
 
     TOTAL by construction — every way the read can fail means "no identity",
     never an exception and never a wrong match. A missing directory, a missing
@@ -583,11 +814,15 @@ def _installed_theme_identity(slug: str) -> str | None:
     whatever a swapped-in symlink points at.
     """
     base = _installed_theme_dir(slug)
+    manifest = str(base / _THEME_MANIFEST_NAME)
+    if read_allowed is not None and not read_allowed(manifest):
+        return None
     try:
         raw = safe_read_file_bytes_nolink(
-            str(base / _THEME_MANIFEST_NAME),
+            manifest,
             within_root=str(base),
             max_bytes=_THEME_FILE_CAPS["manifest"],
+            opened_path_allowed=read_allowed,
         )
     except (FileTooLargeError, OSError, ValueError):
         return None
@@ -595,7 +830,7 @@ def _installed_theme_identity(slug: str) -> str | None:
         return None
     try:
         data = loads_user_json(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (RecursionError, UnicodeDecodeError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
@@ -615,7 +850,37 @@ def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
     return False
 
 
-def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, int]:
+def _continues_legacy_pack(
+    slug: str, identity: Any, src: Path, read_allowed: Callable[[str], bool] | None = None
+) -> bool:
+    """True when installing ``identity`` from ``src`` keeps addressing ``custom``.
+
+    An installed pack whose name filters to nothing sits at the constant slug
+    ``custom``; a reinstall of it would otherwise derive ``custom-<hash>``. The
+    install calls this under ``_theme_install_lock(_THEME_LEGACY_SLUG)``; the
+    card preview calls it too, so both name the same destination, and passes the
+    proposer's *read_allowed* for the installed manifest it compares.
+    """
+    return (
+        slug != _THEME_LEGACY_SLUG
+        and not _theme_slug_ascii_part(identity)
+        # No legacy slot, nothing to compare: ask no read of a manifest that is not there.
+        and os.path.lexists(_installed_theme_dir(_THEME_LEGACY_SLUG))
+        # The installed pack is this pack (total read; see helper).
+        and _installed_theme_identity(_THEME_LEGACY_SLUG, read_allowed) == identity
+        # An editor-created `custom.json` owns the slug — never clobber it, and
+        # never leave a record plus a dir.
+        and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
+        # Promotion displaces the legacy dir and then rmtree's the displaced
+        # tree, so a source AT or UNDER it would be deleted along with any
+        # sibling content. Fork instead.
+        and not _path_is_at_or_under(src, _installed_theme_dir(_THEME_LEGACY_SLUG))
+    )
+
+
+def _do_install(
+    stype: Any, source: dict[str, Any], expect: dict[str, Any] | None = None
+) -> tuple[dict[str, Any] | None, str | None, int]:
     """Blocking theme-install worker — fetch → staged copy → validate the
     snapshot → promote. Runs OFF the
     event loop (discovery pool): ``_clone_github`` (subprocess), ``_validate_theme_dir``
@@ -625,6 +890,14 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
     Returns ``(theme, error, status)``: on success ``theme`` is the descriptor
     dict and ``error`` is ``None``; on failure ``error`` is the message and
     ``status`` the HTTP code. Manages its own temp dir lifecycle.
+
+    ``expect`` is a ``theme.install`` card's preview. When given, the STAGED,
+    validated copy must still match its slug, level, name and emoji, and the
+    destination, checked under its lock right before the swap, must still be
+    the previewed slot in the previewed state (empty for install, occupied for
+    update); otherwise 409. The agent controls the source folder, so only the
+    staged copy and the locked slot can bind what the owner approved. Settings
+    passes no ``expect`` and behaves as before.
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
@@ -702,9 +975,31 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
         if err or summary is None:
             shutil.rmtree(stage, ignore_errors=True)
             return None, err or "invalid theme", 400
+        if expect is not None and any(
+            summary.get(field) != expect.get(field) for field in ("slug", "level", "name", "emoji")
+        ):
+            shutil.rmtree(stage, ignore_errors=True)
+            return None, _THEME_CHANGED_SINCE_PREVIEW, 409
 
         slug = summary["slug"]
         identity = summary["identity"]
+
+        def _approved(target_slug: str) -> bool:
+            """Whether a card press may promote onto ``target_slug`` now.
+
+            The caller MUST hold ``_theme_install_lock(target_slug)``, so the
+            revision read here still holds when ``_swap_onto`` acts: the slot
+            must hold the install the card was shown (none for an Install card).
+            """
+            if expect is None:
+                return True
+            try:
+                current = _installed_theme_revision(target_slug)
+            except OSError:
+                return False
+            return target_slug == expect.get("destination_slug") and current == expect.get(
+                "installed"
+            )
 
         def _swap_onto(target_slug: str) -> bool:
             """Move the staged snapshot onto ``themes/<target_slug>/``.
@@ -773,19 +1068,11 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
         # rather than a failed install.
         promoted = False
         if slug != _THEME_LEGACY_SLUG and not _theme_slug_ascii_part(identity):
-            legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
             with _theme_install_lock(_THEME_LEGACY_SLUG):
-                if (
-                    # The installed pack is this pack (total read; see helper).
-                    _installed_theme_identity(_THEME_LEGACY_SLUG) == identity
-                    # An editor-created `custom.json` owns the slug — never
-                    # clobber it, and never leave a record plus a dir.
-                    and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
-                    # Promotion displaces `legacy_dest` and then rmtree's the
-                    # displaced tree, so a source AT or UNDER it would be
-                    # deleted along with any sibling content. Fork instead.
-                    and not _path_is_at_or_under(src, legacy_dest)
-                ):
+                if _continues_legacy_pack(slug, identity, src):
+                    if not _approved(_THEME_LEGACY_SLUG):
+                        shutil.rmtree(stage, ignore_errors=True)
+                        return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                     if not _swap_onto(_THEME_LEGACY_SLUG):
                         return None, _source_displaced, 400
                     slug = _THEME_LEGACY_SLUG
@@ -827,6 +1114,9 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
                 if (_themes_dir() / f"{slug}.json").exists():
                     shutil.rmtree(stage, ignore_errors=True)
                     return None, f"a custom theme named '{slug}' already exists", 409
+                if not _approved(slug):
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                 if not _swap_onto(slug):
                     return None, _source_displaced, 400
         return (
@@ -847,7 +1137,12 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
 
 
 def _audit_theme_install_governance(
-    outcome: str, decision: object, reason: str = ""
+    outcome: str,
+    decision: object,
+    reason: str = "",
+    operation: str = "api_themes_install",
+    session_key: str = "",
+    agent: str = "",
 ) -> None:
     """Best-effort SEL audit of the theme-install admission decision.
 
@@ -863,9 +1158,13 @@ def _audit_theme_install_governance(
     try:
         from kiro_crew.sel import sel
 
+        # ``agent`` only on a row an agent's own profile answered; the rest keep
+        # the logger's default.
+        named: dict[str, Any] = {"agent": agent} if agent else {}
         sel().log_governance_decision(
-            session_key="",
-            tool_name="api_themes_install",
+            session_key=session_key,
+            **named,
+            tool_name=operation,
             scope="capabilities.theme_install",
             outcome=outcome,
             rule=getattr(decision, "rule", ""),
@@ -877,8 +1176,35 @@ def _audit_theme_install_governance(
         pass
 
 
-def _theme_install_admission() -> web.Response | None:
-    """The governance refusal for a theme install, or ``None`` when permitted."""
+def _theme_install_admission(
+    operation: str = "api_themes_install",
+    *,
+    session_key: str | None = None,
+    agents: tuple[str, ...] = (),
+) -> web.Response | None:
+    """The governance refusal for a theme install, or ``None`` when permitted.
+
+    *operation* names the audit record: the install routes keep the default, and
+    a ``theme.install`` card's preview passes ``theme_install_preview``.
+
+    *session_key* is a card's proposing session, at its preview and its press, so
+    the profile bound to that session is asked too, and *agents* are the agents
+    that session's chat runs as, each asked under its own ``task`` profile. ``None``
+    is a Settings install, which the owner asks for directly: the policy alone
+    decides it. An empty key on a card would match no profile, so it is refused
+    unasked.
+    """
+    if session_key is not None and not session_key:
+        reason = "card has no proposing session (fail-closed)"
+        _audit_theme_install_governance("denied", None, reason=reason, operation=operation)
+        return web.json_response(
+            {
+                "error": "theme installation blocked (card has no proposing session)",
+                "code": "theme_install_no_proposer",
+            },
+            status=403,
+        )
+    key = session_key or ""
     # Governance admission gate: installing a pack ingests third-party content
     # (local move or server-side git clone) and serves sandboxed JS into the
     # dashboard, so an enterprise POLICY must be able to ban it wholesale
@@ -887,13 +1213,46 @@ def _theme_install_admission() -> web.Response | None:
     # a governance-evaluation error DENIES rather than silently ingesting; the
     # DENY is produced inside governance_permits (it swallows its own errors).
     try:
-        from kiro_crew.platform.governance_profiles import governance_permits
+        from kiro_crew.platform.governance_profiles import (
+            governance_permits,
+            resolve_task_bound_profile,
+        )
 
         _gd = governance_permits(
-            "capabilities.theme_install", "", log_warning=False, fail_closed=True
+            "capabilities.theme_install",
+            "",
+            session_key=key,
+            log_warning=False,
+            fail_closed=True,
         )
         _permitted = getattr(_gd, "permitted", False)
-        _audit_theme_install_governance("allowed" if _permitted else "denied", _gd)
+        _audit_theme_install_governance(
+            "allowed" if _permitted else "denied", _gd, operation=operation, session_key=key
+        )
+        # Each agent the proposing chat runs as that a ``task`` profile names is
+        # asked under that profile too (``agents_deny_browse``'s rule): it can
+        # refuse, never permit what the session's answer refused.
+        for agent in agents if _permitted else ():
+            if resolve_task_bound_profile(agent) is None:
+                continue
+            _gd = governance_permits(
+                "capabilities.theme_install",
+                "",
+                session_key=key,
+                agent=agent,
+                log_warning=False,
+                fail_closed=True,
+            )
+            _permitted = getattr(_gd, "permitted", False)
+            _audit_theme_install_governance(
+                "allowed" if _permitted else "denied",
+                _gd,
+                operation=operation,
+                session_key=key,
+                agent=agent,
+            )
+            if not _permitted:
+                break
         if not _permitted:
             return web.json_response(
                 {"error": getattr(_gd, "reason", "theme installation disabled by policy")},
@@ -901,7 +1260,11 @@ def _theme_install_admission() -> web.Response | None:
             )
     except Exception:
         _audit_theme_install_governance(
-            "denied", None, reason="governance unavailable (fail-closed)"
+            "denied",
+            None,
+            reason="governance unavailable (fail-closed)",
+            operation=operation,
+            session_key=key,
         )
         return web.json_response(
             {"error": "theme installation blocked (governance unavailable)"}, status=403
@@ -916,6 +1279,8 @@ def _install_response(
         payload = {"error": err or "install failed"}
         if err == _THEME_GIT_SANDBOX_UNAVAILABLE:
             payload["code"] = "theme_install_sandbox_unavailable"
+        elif err == _THEME_CHANGED_SINCE_PREVIEW:
+            payload["code"] = "changed_since_preview"
         elif code:
             payload["code"] = code
         return web.json_response(payload, status=status)
@@ -933,7 +1298,23 @@ async def api_themes_install(request: web.Request) -> web.Response:
     denied = await _theme_write_refusal(request, "themes.install")
     if denied is not None:
         return denied
-    refused = _theme_install_admission()
+    # A card press is admitted for the session that proposed the card, so the
+    # profile bound to it is asked again; a Settings install asks the policy only.
+    card = _card_press_record(request)
+    key: str | None = None
+    agents: tuple[str, ...] = ()
+    if card is not None:
+        # The agents the preview recorded and the ones the chat runs as now: a
+        # switch between preview and press cannot drop the proposer's profile.
+        key, recorded = theme_card_proposer(card)
+        if key:
+            from kiro_crew.dashboard.handlers.messaging import _caller_agents
+
+            live = _caller_agents(request.app["state"], key)
+            agents = tuple(dict.fromkeys((*recorded, *live)))
+    # The agents are read on the loop, where the slots change; admission reads the
+    # profile store (a directory scan) for each one, so it runs in a worker thread.
+    refused = await asyncio.to_thread(_theme_install_admission, session_key=key, agents=agents)
     if refused is not None:
         return refused
 
@@ -945,14 +1326,23 @@ async def api_themes_install(request: web.Request) -> web.Response:
     if not isinstance(source, dict):
         return web.json_response({"error": "missing 'source' object"}, status=400)
     stype = source.get("type")
+    # A card press binds its preview inside the install: against the staged copy
+    # and the locked destination, not a separate read of the source folder.
+    previewed = None
+    if card is not None:
+        context = card.get("context")
+        previewed = context if isinstance(context, dict) else {}
 
     # Offload the blocking fetch/validate/copy to the discovery pool so the
     # coroutine never runs subprocess/os.walk/copytree on the event loop —
     # same off-loop discipline as api_agents_installed. Only request parsing
     # and response construction stay on the loop.
-    theme, err, status = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _do_install, stype, source
-    )
+    loop = asyncio.get_running_loop()
+    if previewed is None:  # a Settings install keeps main's exact two-argument call
+        work = loop.run_in_executor(discovery_executor(), _do_install, stype, source)
+    else:
+        work = loop.run_in_executor(discovery_executor(), _do_install, stype, source, previewed)
+    theme, err, status = await work
     return _install_response(theme, err, status)
 
 

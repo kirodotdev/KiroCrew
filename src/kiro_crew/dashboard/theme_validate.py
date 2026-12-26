@@ -183,6 +183,19 @@ def _validate_theme_data(data: dict) -> str | None:
     return None
 
 
+# The ``theme.json`` fields a validation message can lead with. A theme card's
+# failed press stores only one of these names, never the message, which can quote
+# the pack's own text (a variables key, a file name).
+_MESSAGE_FIELDS = frozenset({"name", "emoji", "dark", "light", "overlays", "topbar", "loaderIcons"})
+_MESSAGE_FIELD_RE = re.compile(r"(?:theme\.json )?'?([A-Za-z]+)'?[\s:]")
+
+
+def message_field(message: str) -> str | None:
+    """The known ``theme.json`` field a validation *message* leads with, else ``None``."""
+    match = _MESSAGE_FIELD_RE.match(message)
+    return match.group(1) if match and match.group(1) in _MESSAGE_FIELDS else None
+
+
 def _strip_to_allowed_vars(mode_data: dict[str, str]) -> dict[str, str]:
     """Return only the allowed CSS vars with sanitized values.
 
@@ -542,6 +555,8 @@ def _read_json_file(path: Path, max_bytes: int) -> tuple[Any, str | None]:
         return None, f"{path.name} too large (max {max_bytes} bytes)"
     try:
         return loads_user_json(raw.decode("utf-8")), None
+    except RecursionError:
+        return None, f"{path.name} is nested too deeply"
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         return None, f"{path.name} is not valid JSON: {e}"
 

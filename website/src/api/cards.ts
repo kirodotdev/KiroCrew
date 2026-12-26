@@ -49,6 +49,7 @@ export const CARD_KINDS = [
   'workflow.save',
   'workflow.update',
   'hook.create',
+  'theme.install',
 ] as const
 export type CardKind = typeof CARD_KINDS[number]
 
@@ -73,11 +74,16 @@ export interface CardChange {
   interval?: number
   /** The same row: the most runs a day at that interval. */
   per_day?: number
-  /** A memory card's row: its place in the bot's list, what it does, and whether it is ticked. */
+  /** A memory card's row: its place in the bot's list, what it does, and whether it is ticked.
+   *  A `theme.install` card's `action` row says `install` or `update` the same way. */
   index?: number
   memory_kind?: 'fact' | 'episode' | 'directive'
-  action?: 'delete' | 'edit' | 'send'
+  action?: 'delete' | 'edit' | 'send' | 'install' | 'update'
   included?: boolean
+  /** A `theme.install` card's `theme` row: the pack's name, for the dashboard's own title. */
+  name?: string
+  /** A `theme.install` card's `source` row: the folder path, shown as is in the reader's words. */
+  path?: string
 }
 
 /** One thing a capabilities card gives a crewmate's worker. */

@@ -5,7 +5,7 @@
  */
 import { createElement, type ComponentType, type ReactNode } from 'react'
 import { AlarmClock, Anchor, Brain,
-  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
+  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Palette, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
@@ -240,6 +240,14 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     decline: () => i18nT('components.changeCards.decline_workflow_save'),
     pressNote: () => i18nT('components.changeCards.press_workflow_save'), Body: NoBody,
   },
+  'theme.install': {
+    icon: Palette, label: () => i18nT('components.changeCards.kind_theme_install'),
+    primary: card => i18nT(card && themeAction(card) === 'update'
+      ? 'components.changeCards.primary_theme_update'
+      : 'components.changeCards.primary_theme_install'),
+    riskNote: () => i18nT('components.changeCards.risk_theme_install'),
+    Body: NoBody,
+  },
   'workflow.update': {
     icon: Workflow, label: () => i18nT('components.changeCards.kind_workflow_update'),
     primary: () => i18nT('components.changeCards.primary_workflow_update'),
@@ -320,6 +328,39 @@ function mcpServerTitle(params: Card['params']): string | null {
   return null
 }
 
+/** A `theme.install` card's action from its `action` row, or null for an older card. */
+function themeAction(card: Pick<Card, 'changes'>): 'install' | 'update' | null {
+  const action = card.changes.find(c => c.field === 'action')?.action
+  return action === 'install' || action === 'update' ? action : null
+}
+
+/** One `theme.install` row in the reader's language: its label and fixed words,
+ *  never the pack's name (in the `theme` row) or the folder path. */
+function themeRow(c: CardChange): CardChange {
+  switch (c.field) {
+    case 'theme': return { ...c, label: i18nT('components.changeCards.theme_row_theme') }
+    case 'source': return {
+      ...c,
+      label: i18nT('components.changeCards.theme_row_source'),
+      ...(typeof c.path === 'string'
+        ? { after: i18nT('components.changeCards.theme_source_local', { path: c.path }) }
+        : {}),
+    }
+    case 'level': return { ...c, label: i18nT('components.changeCards.theme_row_level') }
+    default: return c
+  }
+}
+
+/** A `theme.install` card's title in the reader's language, or null without its structured rows. */
+function themeTitle(card: Pick<Card, 'changes'>): string | null {
+  const action = themeAction(card)
+  const name = card.changes.find(c => c.field === 'theme')?.name
+  if (!action || typeof name !== 'string' || !name) return null
+  return i18nT(action === 'update'
+    ? 'components.changeCards.title_theme_update'
+    : 'components.changeCards.title_theme_install', { name })
+}
+
 export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'changes'> & Partial<Pick<Card, 'scope'>>): string {
   // The gateway's title is English; the import's is rebuilt in the reader's language.
   const name = card.kind === 'crewmate.import' ? card.params?.name : undefined
@@ -341,6 +382,8 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
   }
   const server = card.kind === 'mcp.server' ? mcpServerTitle(card.params) : null
   if (server) return server
+  const theme = card.kind === 'theme.install' ? themeTitle(card) : null
+  if (theme) return theme
   const list = listOp(card)
   if (!list) return card.title
   if (list.wording) return list.wording[list.op](list.item)
@@ -395,6 +438,11 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   if (card.kind === 'hook.create') return card.changes.filter(c => c.field !== HOOK_SCOPE_OFFER_FIELD)
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
   if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
+  // A theme card's rows, which are what the owner approves, in the reader's language.
+  // Its title and button already say install or update, so the action row is not drawn.
+  if (card.kind === 'theme.install' && themeAction(card)) {
+    return card.changes.filter(c => c.field !== 'action').map(themeRow)
+  }
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

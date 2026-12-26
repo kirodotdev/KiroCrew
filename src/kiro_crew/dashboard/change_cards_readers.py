@@ -733,6 +733,10 @@ def _sync_read_state(
 ) -> dict[str, Any]:
     p = params
     ev0 = evidence[0] if evidence else {}
+    if kind == catalog.KIND_THEME_INSTALL:
+        # The preview facts live in the card context. The Settings install
+        # route checks its staged copy and destination against them at press.
+        return {}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = resolve_setting(p)
         return {
@@ -1324,11 +1328,96 @@ def _crewmate_label(key: str) -> str:
     return member_label(key, KiroCrewConfig.load().agents.get(key))
 
 
-async def read_context(
-    kind: str, params: dict[str, Any], before: dict[str, Any], *, state: Any, app: Any
+def _theme_install_context(
+    params: dict[str, Any],
+    session_key: str = "",
+    agents: tuple[str, ...] = (),
+    proposer_agents: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """Display-only facts and up-front validation a preview needs."""
+    """Manifest-only facts a ``theme.install`` proposal may show.
+
+    The route's governance admission runs first, for *session_key*, the proposing
+    session (an empty key is refused), and *agents*, the agents asked; the manifest
+    read then asks their ``filesystem.read``. *proposer_agents* (default *agents*)
+    is recorded as ``proposer_agents`` for the press to ask again. An invalid source
+    returns one fixed status to the proposing agent; Settings owns detailed
+    validation at press time.
+    """
+    from kiro_crew.dashboard.handlers.themes import (
+        _THEME_EDITOR_SLUG_TAKEN,
+        _THEME_OFFICIAL_SLUG_TAKEN,
+        _theme_install_admission,
+        preview_theme_install,
+        theme_card_read_allowed,
+    )
+
+    refused = _theme_install_admission(
+        operation="theme_install_preview", session_key=session_key, agents=agents
+    )
+    if refused is not None:
+        # The route's 403 carries the governance reason, which names no
+        # capability ("policy denies: capability disabled"): the card's refusal
+        # leads with what is disabled and keeps that reason after it.
+        try:
+            why = json.loads(refused.text or "").get("error")
+        except (AttributeError, TypeError, ValueError):
+            why = None
+        why = why.strip()[:200] if isinstance(why, str) else ""
+        message = "theme installation disabled by policy"
+        if why.startswith("theme installation"):
+            message = why
+        elif why:
+            message = f"{message} ({why})"
+        raise catalog.CardCatalogError("theme_install_denied", message)
+
+    result = preview_theme_install(
+        params.get("source"), theme_card_read_allowed(session_key, agents)
+    )
+    if result.get("error") == _THEME_EDITOR_SLUG_TAKEN:
+        # A fixed text too: the pack is valid, but its slot is an editor theme's.
+        raise catalog.CardCatalogError(
+            "theme_name_taken",
+            "an editor theme already uses this pack's name; rename one in Settings",
+        )
+    if result.get("error") == _THEME_OFFICIAL_SLUG_TAKEN:
+        raise catalog.CardCatalogError(
+            "theme_name_taken",
+            "a theme that comes with Kiro Crew already uses this pack's name; rename the pack",
+        )
+    if isinstance(result.get("error"), str):
+        raise catalog.CardCatalogError(
+            "invalid_theme",
+            "that folder is not a valid theme pack; open it in Settings to see why",
+        )
+    result["proposer_agents"] = list(agents if proposer_agents is None else proposer_agents)
+    return result
+
+
+async def read_context(
+    kind: str,
+    params: dict[str, Any],
+    before: dict[str, Any],
+    *,
+    state: Any,
+    app: Any,
+    session_key: str = "",
+    agents: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Display-only facts and up-front validation a preview needs.
+
+    *session_key* is the proposing session, for the kinds whose admission asks it.
+    *agents* are the proposing agents a stored card recorded (an owner's re-preview);
+    ``None`` is a new proposal, which records the agents its chat runs as.
+    """
     p = params
+    if kind == catalog.KIND_THEME_INSTALL:
+        from kiro_crew.dashboard.handlers.messaging import _caller_agents
+
+        # Read on the loop, where the slots change; admission runs in a thread.
+        live = _caller_agents(state, session_key) if state is not None and session_key else ()
+        recorded = live if agents is None else tuple(agents)
+        asked = tuple(dict.fromkeys((*recorded, *live)))
+        return await asyncio.to_thread(_theme_install_context, p, session_key, asked, recorded)
     if kind == catalog.KIND_CREWMATE_UPDATE:
         return {"label": await asyncio.to_thread(_crewmate_label, p["name"])}
     if kind == catalog.KIND_CREWMATE_DASHBOARD_PAGE:
@@ -1710,11 +1799,22 @@ async def resolve_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build(
-    kind: str, params: dict[str, Any], *, state: Any, app: Any
+    kind: str,
+    params: dict[str, Any],
+    *,
+    state: Any,
+    app: Any,
+    session_key: str = "",
+    agents: tuple[str, ...] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """``(preview, before, context)`` for a validated proposal."""
+    """``(preview, before, context)`` for a validated proposal by *session_key*.
+
+    *agents* are a stored card's recorded proposing agents (see :func:`read_context`).
+    """
     before = await read_state(kind, params, [], state=state, app=app)
-    context = await read_context(kind, params, before, state=state, app=app)
+    context = await read_context(
+        kind, params, before, state=state, app=app, session_key=session_key, agents=agents
+    )
     preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context

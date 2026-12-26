@@ -332,6 +332,53 @@ unchanged. The option is set at construction and a theme change only swaps
    (the update path); a `409` is returned only when a slug collides with an
    editor-created custom record.
 
+### Install a local folder from a change card (`theme.install`)
+
+An agent cannot call `POST /api/themes/install`: the route requires the owner's
+dashboard session. It can propose a `theme.install` change card with one parameter,
+`source: {type: "local", path}`. GitHub URLs and uploaded ZIP archives remain
+Settings-only sources.
+
+- **Admission first.** Preview runs the route's fail-closed,
+  SEL-recorded `capabilities.theme_install` admission before reading the source.
+- **Preview.** The path passes Settings' local-source screen. The gateway performs
+  one pinned, no-link, size-capped read of `theme.json`; it does not walk, copy or
+  digest the pack. The card shows the manifest name, slug, emoji and declared level,
+  and labels the destination **install** (empty) or **update** (an installed pack);
+  Settings checks the variables at install. It records which install holds
+  the slot (`_installed_theme_revision`: the directory's device, inode and
+  nanosecond mtime, from one `lstat` that follows no link). Declared Level 2 is
+  `code_exec`, which the card's risk note states. It offers no card for a source the
+  press would refuse: a linked `theme.json`, a source holding the themes directory,
+  or one at or under the slot it would replace. A refused proposal returns
+  fixed `invalid_theme` text and exposes no validator or manifest detail to the
+  agent; a slug an editor theme (`themes/<slug>.json`) already holds is refused as
+  `theme_name_taken`, since the press could never apply it, and so is the slug of a
+  theme that ships with Kiro Crew, which the card does not replace. The card's path
+  must be absolute (on Windows, with its drive) or start with `~/` (`invalid_param`
+  otherwise), because the proposer's working folder is not the gateway's. It is
+  judged on its text alone, so a `~name` path is refused rather than looked up on
+  the event loop; Settings keeps its own path rule. The `theme.json` read uses
+  the canonical sensitive-path gate Settings' copy uses.
+- **Apply.** The owner's press runs the existing `POST /api/themes/install` route
+  under the card hook's exact-plan check, through Settings' local-folder install
+  path (`_do_install`) with the card's preview passed in. The install checks its
+  staged, validated copy against the previewed slug, level, name and emoji, and,
+  under the destination's slug lock right before the swap, that the destination
+  is still the previewed slot holding the previewed install (none for install).
+  Any mismatch returns `409 changed_since_preview` and removes the stage, so a
+  card shown as a new install never replaces a pack that appeared after the
+  preview, an update card never replaces a newer install made in Settings after
+  the preview, and the agent cannot swap the manifest after the check. The
+  preview and the install share one destination rule, so a legacy `custom` pack
+  is previewed as an update of `custom`. Settings installs pass no preview and
+  behave as before. Updates use Settings' normal stage, validation, `_swap_onto`
+  and replacement behavior; the card has no private stage, digest, copy, lock or
+  rename path.
+- **After apply.** The browser refreshes the custom-theme catalog. Installing does
+  not change the selected theme.
+- **Undo.** None; the card has no identity-checked delete step.
+
 ## HTTP Routes
 
 Registered by `dashboard/routes/themes.py` (`register`), except `GET /api/theme/boot`, which `dashboard/routes/realtime.py` registers. The validation/parsing core lives in
