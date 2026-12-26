@@ -271,6 +271,15 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         Reason.SECURITY,
         ("/api/aws/consent", "/api/ssh-agent/consent"),
     ),
+    # A summary's yes is standing consent to send a Bot's page data to a model with no
+    # one watching, and data sent cannot be recalled. Taking it back stays open: the
+    # handler reads the body (``"on": false``).
+    OwnerRule(
+        "members.dashboard_summary_on",
+        Reason.SECURITY,
+        ("/api/members/{slug}/dashboard/summaries/on",),
+        held_in="kiro_crew.dashboard.handlers.member_dashboard_refresh",
+    ),
     OwnerRule(
         "yolo.acknowledge",
         Reason.SECURITY,

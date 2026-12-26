@@ -16,6 +16,7 @@ import { buildErrorPrompt } from '../../utils/errorReport.prompt'
 import { useHeldReadError } from '../../utils/queryReadFailed'
 import { fmtList, fmtNumber } from '../../i18n/format'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /** How often the bar re-reads when each source last landed, so its ages move. */
 const POLL_MS = 60_000
@@ -115,6 +116,8 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
 }) {
   const { t } = useTranslation()
   const { owner } = useViewerIsNotOwner()
+  // Turning a summary on is the gateway's owner-only row; turning one off is open.
+  const summaryOnHeld = useOwnerOnlyAction('members.dashboard_summary_on')
   const navigate = useNavigate()
   // The Members page can hold unsaved drafts (the Profile card beside this tab): a
   // same-tab open of Schedule asks it first. A new-tab open leaves it as it is.
@@ -201,7 +204,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable' || code === 'refresh_not_recording' || code === 'refresh_bot_paused' || code === 'refresh_not_started' || code === 'refresh_refused') void queryClient.invalidateQueries({ queryKey: key })
     },
   })
-  // The owner's yes to a summary: it spends model credits, so it is off until then.
+  // The owner's yes to a summary: standing consent to send page data to a model.
   // Each summary's last failed toggle, kept beside its own row until that summary's
   // next toggle settles: another summary's toggle never hides it.
   const [toggleErrors, setToggleErrors] = useState<Record<string, unknown>>({})
@@ -281,23 +284,22 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       {/* A summary is off until the owner turns it on, as a refresh script is: one row
           each, below the ages, so no row holds more than the one button, with the sources
           and prompt the yes is to. The owner's row says what it costs while it is off or
-          on, and what Turn on does is its tip; a teammate sees each on or off with no
-          button. One today's policy refuses says so, and keeps only the owner's turn-off
-          of a saved yes. */}
+          on, and what Turn on does is its tip; a teammate may only turn one off. One
+          today's policy refuses says so, and keeps only the turn-off of a saved yes. */}
       {(state.data?.summaries ?? []).map((summary) => {
         const name = summary.label || summary.name
         const status = summary.refused
           ? t('pages.membersPage.dashboardRefresh.summary_refused', { source: name })
           : summary.on
           ? t('pages.membersPage.dashboardRefresh.summary_on', { source: name })
-          : t(owner ? 'pages.membersPage.dashboardRefresh.summary_off' : 'pages.membersPage.dashboardRefresh.summary_off_teammate', { source: name })
+          : t(summaryOnHeld ? 'pages.membersPage.dashboardRefresh.summary_off_teammate' : 'pages.membersPage.dashboardRefresh.summary_off', { source: name })
         // A blocked one runs nothing: its button only takes the earlier yes back.
         const action = summary.on && summary.refused
           ? t('pages.membersPage.dashboardRefresh.summary_remove_approval')
           : summary.on
           ? t('pages.membersPage.dashboardRefresh.summary_turn_off')
           : t('pages.membersPage.dashboardRefresh.summary_turn_on')
-        const offerable = owner && state.data?.summary_calls_an_hour !== undefined && (summary.on || !summary.refused)
+        const offerable = state.data?.summary_calls_an_hour !== undefined && (summary.on || (!summaryOnHeld && !summary.refused))
         return (
           <div key={'summary-' + summary.name} className="flex flex-col gap-0.5" data-testid="dashboard-refresh-summary">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -313,7 +315,7 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
                 </Btn>
               )}
             </div>
-            {offerable && !summary.refused && (
+            {offerable && !summaryOnHeld && !summary.refused && (
               <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-cost">
                 {t('pages.membersPage.dashboardRefresh.summary_cost', { sources: fmtList(summary.from), calls: fmtNumber(state.data?.summary_calls_an_hour ?? 0) })}
               </span>

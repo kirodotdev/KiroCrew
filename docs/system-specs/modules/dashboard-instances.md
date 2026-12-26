@@ -348,9 +348,13 @@ summary's inputs (the latest `custom.latest.<type>.data` of its `from` types) an
 the configured `background` model (`run_bg_oneliner`) only when the record the page
 shows was written for other inputs. One run per Bot at a time.
 
-**Off until the owner turns it on.** A summary spends model credits on its own, so it
+**Off until the owner turns it on.** A summary's yes is standing consent to send the
+Bot's page data to a model with no one watching, and data sent cannot be recalled, so it
 is off until the machine owner turns it on, as a refresh script is (Bolin's choice,
-on Slack). The yes is to its definition (`definition_digest`: name, sources and
+on Slack). Turning one on is the `members.dashboard_summary_on` row of `OWNER_RULES`
+(`shared_crew/teammate_rules.py`, a security reason), held in the route because only the
+body tells a turn-on from a turn-off; a Shared Crew teammate may turn one off, which only
+takes the consent back. The yes is to its definition (`definition_digest`: name, sources and
 prompt), so a changed prompt or source is off again until it is turned on. It is kept
 in `crew-panels/<slug>.dashboard-summaries-on.json` (`turned_on`, `turn_on`), which only
 the gateway writes and every sandbox masks, so a Bot's shell cannot turn its own on.
@@ -378,7 +382,10 @@ on the watcher's next poll) or the installed credential policy that redacted its
 is another object than when the session check began (taken before it, and a check
 during which either moved refuses the send, and the run goes round once more under
 the state in force then (`_StateMoved`, once per run), so an unrelated reload never
-leaves the only update unsent): both are replaced whole when they change,
+leaves the only update unsent). The model is picked from the config the gateway holds
+(`live.snapshot()`, a disk read only with no watcher armed), the one the check and the
+gate compare against, and a check that finds another config there refuses the send the
+same way, so the run picks again: both are replaced whole when they change,
 so the comparison is by identity, with no disk read (`_held_state`, declared in
 `platform.context.PEEK_CALLERS`). The session check reads the page
 and the yes under their write locks, after the permit is held, so a commit or a
@@ -400,13 +407,14 @@ short text on the page, and an on one ends in **Turn off** (`POST /api/members/{
 `"on": false` to turn it off: the digest alone names the definition, since the name
 the bar shows is scrubbed; checked and saved under the page's write lock, 409
 `summary_changed` when the page holds no such definition, 503 `summary_busy` while an
-apply holds the lock; the host owner's alone as the press is: an agent and a Shared
-Crew teammate are refused. Each toggle is written to the security log under the same
+apply holds the lock; an agent is refused both, and a turn-on takes the row above, so a
+Shared Crew teammate is refused it. Each toggle is written to the security log under the same
 locks, off the loop (`turn_on`'s `audit`, critical): a turn-on only once its record is
 written, else 500 `summary_not_audited` with nothing saved, since the yes is a standing
-grant to spend credits; a turn-off always, its record after, logged if it fails; a toggle that
+grant to send data; a turn-off always, its record after, logged if it fails; a toggle that
 saved queues a summary pass at once, so a turn-off blanks the field without waiting for
-a Heartbeat or a refresh record), and a teammate sees each row on or off with no button.
+a Heartbeat or a refresh record). The bar asks `useOwnerOnlyAction` for that row: a
+teammate sees each row on or off, with **Turn off** on an on one and no **Turn on**.
 A refused toggle whose summary the read after it no longer lists (an apply replaced its
 definition) is said at the bar, with a dismiss, since no row is left to say it under.
 
@@ -454,7 +462,8 @@ far and is kept so, so a clock that was years ahead stops summaries an hour at m
 corrected forward by more than an hour drops the earlier places, which allows at most one
 more hour's calls early. A
 rejected model's fallback is off (`retry_rejected_model=False`): one place sends at most
-one prompt. An over-budget note (inputs over `MAX_INPUT_CHARS`, 8000 JSON characters,
+one prompt. An answer cut at a token or request cap is a failed call
+(`limits_fail=True`), never recorded as the summary of those inputs. An over-budget note (inputs over `MAX_INPUT_CHARS`, 8000 JSON characters,
 never cut) spends no call and is not held by the limit.
 
 **A conversation of its own.** No Bot's data goes into a conversation another Bot's

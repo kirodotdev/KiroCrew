@@ -243,7 +243,7 @@ def turn_on(
     *audit* (required: no grant is written without one) writes the security-log
     record, under the same locks: for a turn-on BEFORE
     the yes is saved, and one it cannot write raises :class:`TurnOnNotAudited` with
-    nothing saved, since the yes is a standing grant to spend credits; for a turn-off
+    nothing saved, since the yes is a standing grant to send page data; for a turn-off
     after, and its failure is logged, never in the way of taking a grant back.
 
     Under the page's write lock, the one apply holds, so the definition checked is the
@@ -860,7 +860,11 @@ async def _summarize(
         logger.warning("page summary %r: its inputs do not fit one prompt", summary.get("name"))
         return ""
     sessions = getattr(state, "sessions", None)
-    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    # The model is picked from the config the gateway holds, the one the check and the
+    # gate compare against: a reload after the pick reads as moved, and the run picks
+    # again. A disk read only with no watcher armed.
+    picked = _held_state()[0]
+    cfg = picked if picked is not None else await asyncio.to_thread(KiroCrewConfig.load)
     pause_key = await asyncio.to_thread(_pause_key, slug) if slug else ""
     if pause_key is None:
         logger.info("page summary %r: not sent: its pause cannot be read", summary.get("name"))
@@ -876,6 +880,8 @@ async def _summarize(
         after = _held_state()
         if after[0] is not before[0] or after[1] is not before[1]:
             raise _StateMoved("the config or the redaction policy changed during the check")
+        if before[0] is not picked:
+            raise _StateMoved("the config changed after the model was picked")
         if held["permit"] is not None:
             held["permit"].config, held["permit"].redactor = before
         # A conversation of its own, or none: a provider-backed background session is
@@ -908,6 +914,9 @@ async def _summarize(
                 # One call per place taken: a rejected model's fallback would be a
                 # second prompt on it. A later tick tries again.
                 retry_rejected_model=False,
+                # An answer cut at a token or request cap is a failed call, never
+                # recorded as the summary of these inputs.
+                limits_fail=True,
             )
     except _SharedSession:  # the multiplexed runtime fell back to the shared session
         # Said on the page, as an over-budget note is: nothing went out; its place stays.

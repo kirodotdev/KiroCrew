@@ -929,8 +929,8 @@ _ON_SUMMARY = {"name": "ci_summary", "from": ["ci"], "prompt": "Say whether CI i
 
 
 def test_a_summary_is_turned_on_by_the_host_owner_alone(monkeypatch, tmp_path) -> None:
-    """The yes to a summary is the host owner's, as turning a refresh script on is: a
-    Shared Crew teammate is refused and turns nothing on."""
+    """The yes to a summary is its ``OWNER_RULES`` row's: a Shared Crew teammate is
+    refused and turns nothing on, but may take a yes back."""
     from kiro_crew.dashboard import page_summaries
     from kiro_crew.dashboard.handlers import source_providers
 
@@ -955,17 +955,28 @@ def test_a_summary_is_turned_on_by_the_host_owner_alone(monkeypatch, tmp_path) -
     assert (status, body["code"]) == (409, "summary_changed")
     assert _summary_on(app, {"name": "ci_summary", "digest": digest}) == (200, {"ok": True})
     assert page_summaries.turned_on("ada-bot") == {digest}
-    # The off switch takes the same checks: a teammate is refused, the owner turns it off.
-    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: False)
-    assert _summary_on(app, {"name": "ci_summary", "digest": digest, "on": False})[0] == 403
-    assert page_summaries.turned_on("ada-bot") == {digest}
-    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: True)
     # A turn-off of a definition the page does not hold is refused, as a turn-on is.
     stale = {"name": "ci_summary", "digest": "0" * 32, "on": False}
     assert _summary_on(app, stale)[1]["code"] == "summary_changed"
     assert page_summaries.turned_on("ada-bot") == {digest}
+    # A teammate takes the yes back: that only stops sends.
+    monkeypatch.setattr(source_providers, "is_host_owner_dashboard_request", lambda _r: False)
     assert _summary_on(app, {"name": "ci_summary", "digest": digest, "on": False})[0] == 200
     assert page_summaries.turned_on("ada-bot") == frozenset()
+    # Someone the owner gate refuses does neither.
+    monkeypatch.setattr(source_providers, "is_owner_dashboard_request", lambda _r: False)
+    assert _summary_on(app, {"name": "ci_summary", "digest": digest, "on": False})[0] == 403
+
+
+def test_the_summary_turn_on_is_held_by_its_owner_rules_row() -> None:
+    """The row keeps it for the owner, with its security reason; the handler holds it,
+    since only the body tells a turn-on from a turn-off."""
+    from kiro_crew.shared_crew.teammate_rules import Reason, owner_rule_for
+
+    rule = owner_rule_for("POST", "/api/members/ada-bot/dashboard/summaries/on")
+    assert rule is not None and rule.action == "members.dashboard_summary_on"
+    assert rule.reason is Reason.SECURITY
+    assert rule.held_in == route.__name__
 
 
 def test_the_state_read_lists_each_summary_with_its_definition_and_whether_it_is_on(

@@ -29,6 +29,7 @@ from kiro_crew.dashboard.handlers.member_dashboard import (
     _resolve,
     _teammate_reader,
 )
+from kiro_crew.shared_crew.teammate_access import owner_rule_of
 
 logger = logging.getLogger(__name__)
 
@@ -356,23 +357,22 @@ async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
     ``summary_changed`` when it does not). The digest alone names it; a ``name`` the bar
     sends is its scrubbed display name and is not read.
 
-    The host owner's alone, as turning a refresh script on in Schedule is: a summary
-    spends model credits on its own, so an agent and a Shared Crew teammate are refused.
-    The yes is to the definition (``page_summaries.definition_digest``): a changed
+    A turn-on is the ``members.dashboard_summary_on`` row of ``OWNER_RULES``, held here
+    because the body decides it: standing consent to send the Bot's page data to a
+    model with no one watching. A Shared Crew teammate may take a yes back, and an
+    agent may do neither. The yes is to the definition (``page_summaries.definition_digest``): a changed
     prompt or source is off again until it is turned on."""
     agent = _refuse_agent_caller(
         request,
         "members.dashboard_summary_on",
-        "only the Crew's owner turns a summary on; it spends model credits",
+        "only a person turns a summary on or off; it sends page data to a model",
     )
     if agent is not None:
         return agent
     resolved = await _resolve(request)
     if isinstance(resolved, web.Response):
         return resolved
-    owner_denied = await require_owner_dashboard_request(
-        request, "members.dashboard_summary_on", host_only=True
-    )
+    owner_denied = await require_owner_dashboard_request(request, "members.dashboard_summary_on")
     if owner_denied is not None:
         return owner_denied
     slug, _member = resolved
@@ -390,6 +390,11 @@ async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    rule = owner_rule_of(request)
+    if on and rule is not None:
+        owner_denied = await require_owner_dashboard_request(request, rule.action, host_only=True)
+        if owner_denied is not None:
+            return owner_denied
     from kiro_crew.dashboard_templates import instance as instance_store
 
     try:
@@ -397,7 +402,7 @@ async def api_member_dashboard_summary_on(request: web.Request) -> web.Response:
             page_summaries.turn_on, slug, digest, on=on, audit=_summary_audit(request, slug)
         )
     except page_summaries.TurnOnNotAudited:
-        # A standing grant to spend credits is never given without its record.
+        # A standing grant to send page data is never given without its record.
         return web.json_response(
             {
                 "error": "the security log could not record this turn-on; nothing was turned on",

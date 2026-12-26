@@ -561,8 +561,9 @@ def test_a_config_reload_while_a_prompt_waits_queues_a_fresh_pass(  # noqa: F811
     from kiro_crew import llm_helpers
     from kiro_crew.config import live
 
-    def snapshot() -> Any:
-        return SimpleNamespace(degraded_sections=set(), agent=SimpleNamespace(crew_panel=True))
+    def snapshot(model: str = "m1") -> Any:
+        agent = SimpleNamespace(crew_panel=True, resolve_model=lambda _role: model)
+        return SimpleNamespace(degraded_sections=set(), agent=agent)
 
     held = {"snap": snapshot()}
     monkeypatch.setattr(live, "snapshot", lambda: held["snap"])
@@ -582,3 +583,38 @@ def test_a_config_reload_while_a_prompt_waits_queues_a_fresh_pass(  # noqa: F811
     assert _tick() == 1
     assert len(sent) == 1 and wired["records"] == ["CI is green."]
     assert len(_booked()) == 1  # the refused prompt's place was given back
+
+
+def test_a_reload_after_the_model_was_picked_picks_it_again(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """The model came from the config held before the session was had: a reload while
+    the session is had means another model may be meant, so that prompt is not sent and
+    the run picks again; an answer cut at a model limit is never a summary."""
+    from types import SimpleNamespace
+
+    from kiro_crew import llm_helpers
+    from kiro_crew.config import live
+
+    def snapshot(model: str = "m1") -> Any:
+        agent = SimpleNamespace(crew_panel=True, resolve_model=lambda _role: model)
+        return SimpleNamespace(degraded_sections=set(), agent=agent)
+
+    held = {"snap": snapshot(), "calls": []}
+    monkeypatch.setattr(live, "snapshot", lambda: held["snap"])
+
+    async def model(_sessions, prompt, *, confirm_session=None, prompt_gate=None, **kw):
+        held["calls"].append(kw)
+        if len(held["calls"]) == 1:
+            held["snap"] = snapshot("m2")  # reloaded while the session is had
+        await confirm_session(SimpleNamespace())
+        prompt_gate()
+        return "CI is green."
+
+    monkeypatch.setattr(llm_helpers, "run_bg_oneliner", model)
+    monkeypatch.setattr(page_summaries, "_summarize", _REAL_SUMMARIZE)
+    assert _tick() == 1
+    assert len(held["calls"]) == 2 and wired["records"] == ["CI is green."]
+    assert all(kw["limits_fail"] is True for kw in held["calls"])
+    # Each pick is the held config's, never a disk read the gate does not compare.
+    assert [kw["model"] for kw in held["calls"]] == ["m1", "m2"]

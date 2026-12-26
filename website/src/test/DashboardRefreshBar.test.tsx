@@ -652,19 +652,22 @@ describe('DashboardRefreshBar', () => {
     expect(within(rows[0]).getByTestId('dashboard-refresh-summary-on-failed')).toBeInTheDocument()
   })
 
-  it('a teammate sees each summary on or off with its definition and no button', async () => {
+  it('a teammate may turn a summary off but not on, as the gateway rule says', async () => {
     vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(false)
+    vi.spyOn(api, 'viewerOwnerOnlyActions').mockResolvedValue(['members.dashboard_summary_on'])
     vi.spyOn(api, 'memberDashboardRefreshState').mockResolvedValue({
-      sources: [source('ci')], wait_s: 0, summaries: [summary(), summary({ name: 'prs_summary', label: 'PRs', on: true })], summary_calls_an_hour: 24,
+      sources: [source('ci')], wait_s: 0, summaries: [summary(), summary({ name: 'prs_summary', label: 'PRs', digest: 'd2', on: true })], summary_calls_an_hour: 24,
     })
+    const on = vi.spyOn(api, 'memberDashboardSummaryOn').mockResolvedValue({ ok: true })
     renderWithProviders(<DashboardRefreshBar slug="ada" member="Ada" />)
     await waitFor(() => expect(screen.getAllByTestId('dashboard-refresh-summary-status').map((n) => n.textContent)).toEqual([
       "“CI” summary is off · the Crew's owner turns it on",
       '“PRs” summary is on',
     ]))
     expect(screen.queryByTestId('dashboard-refresh-summary-turn-on')).toBeNull()
-    expect(screen.queryByTestId('dashboard-refresh-summary-turn-off')).toBeNull()
     expect(screen.queryByTestId('dashboard-refresh-summary-cost')).toBeNull()
+    fireEvent.click(screen.getByTestId('dashboard-refresh-summary-turn-off'))
+    await waitFor(() => expect(on).toHaveBeenCalledWith('ada', 'Ada', 'd2', false))
   })
 
   it('stops the fast re-read after a minute when the records never get an age', async () => {
