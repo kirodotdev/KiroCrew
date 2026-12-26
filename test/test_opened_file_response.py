@@ -59,6 +59,14 @@ async def test_a_range_is_answered_206_with_its_bytes(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_range_with_another_tag_gets_the_whole_file(tmp_path: Path) -> None:
+    resp = OpenedFileResponse(_opened(tmp_path, b"abcdef"), headers={"Content-Type": "image/png"})
+    headers = {"Range": "bytes=2-", "If-Range": '"another"'}
+    assert await _served(resp, _request("/f", headers=headers)) == (200, b"abcdef")
+    assert "Content-Range" not in resp.headers
+
+
+@pytest.mark.asyncio
 async def test_a_range_past_the_end_is_416(tmp_path: Path) -> None:
     resp = OpenedFileResponse(_opened(tmp_path, b"abc"), headers={"Content-Type": "image/png"})
     status, body = await _served(resp, _request("/f", headers={"Range": "bytes=9-"}))

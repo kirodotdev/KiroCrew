@@ -142,7 +142,7 @@ def _conditional_status(request: web.BaseRequest, etag: str, mtime: float) -> in
 
 
 def _selected_range(
-    request: web.BaseRequest, size: int, mtime: float
+    request: web.BaseRequest, size: int, etag: str, mtime: float
 ) -> tuple[int, int, bool] | None:
     """``(offset, count, partial)`` to send, or ``None`` for ``416``.
 
@@ -150,10 +150,16 @@ def _selected_range(
     ``Range``, sends the whole file; a suffix range (``bytes=-N``) is clamped to
     the file; an end past the file is the file's end; a start at or past the end,
     or a header aiohttp cannot parse (including several ranges), is ``416``.
+    ``FileResponse`` ignores an ``If-Range`` that is no date. Here one that is
+    neither a date nor this file's own strong ``ETag`` sends the whole file (RFC
+    9110 13.1.5), so a download resumed with the tag of an older version does not
+    join old and new bytes.
     """
-    if_range = request.if_range
-    if if_range is not None and int(mtime) > if_range.timestamp():
-        return 0, size, False
+    if_range = request.headers.get(hdrs.IF_RANGE)
+    if if_range is not None and if_range != f'"{etag}"':
+        since = request.if_range
+        if since is None or int(mtime) > since.timestamp():
+            return 0, size, False
     try:
         rng = request.http_range
     except ValueError:
@@ -224,7 +230,7 @@ class DistFileResponse(web.StreamResponse):
             if conditional is not None:
                 self.set_status(conditional)
                 return await super().prepare(request)
-            selected = _selected_range(request, st.st_size, st.st_mtime)
+            selected = _selected_range(request, st.st_size, etag, st.st_mtime)
             if selected is None:
                 self.headers[hdrs.CONTENT_RANGE] = f"bytes */{st.st_size}"
                 self.set_status(416)
