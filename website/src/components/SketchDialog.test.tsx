@@ -107,6 +107,24 @@ describe('SketchDialog', () => {
     await waitFor(() => expect(insert).not.toBeDisabled())
   })
 
+  it('keeps the sketch open and unattached when the link drops during export', async () => {
+    const onInsert = vi.fn()
+    const onOpenChange = vi.fn()
+    let finish: (b: Blob) => void = () => {}
+    fake.exportToBlob.mockImplementationOnce(() => new Promise<Blob>((r) => { finish = r }))
+    const { store } = renderWithProviders(<SketchDialog open onOpenChange={onOpenChange} onInsert={onInsert} />)
+    act(() => { store.dispatch(sseConnected()) })
+    await screen.findByTestId('fake-excalidraw')
+    const insert = screen.getByRole('button', { name: 'Attach to message' })
+    await waitFor(() => expect(insert).not.toBeDisabled())
+    fireEvent.click(insert)
+    await waitFor(() => expect(fake.exportToBlob).toHaveBeenCalledTimes(1))
+    act(() => { store.dispatch(sseDisconnected()) })
+    await act(async () => { finish(new Blob(['png-bytes'], { type: 'image/png' })) })
+    expect(onInsert).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  })
+
   it('keeps Insert disabled while the canvas is empty', async () => {
     fake.elements = []
     render(<SketchDialog open onOpenChange={() => {}} onInsert={() => {}} />)

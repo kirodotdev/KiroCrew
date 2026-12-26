@@ -412,6 +412,9 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
       // geometry, labels) is what lets a crew read the drawing as data.
       const json = mod.serializeAsJSON(elements, appState, files, 'local')
       const sidecar = new File([json], `sketch-${ts}.excalidraw`, { type: 'application/json' })
+      // The link can drop while the export awaits: the upload could not reach
+      // the gateway, so the sketch stays open and unattached for a retry.
+      if (!paneOnlineRef.current) return
       onInsert([png, sidecar])
       setAttached(true)
       // Deliberately NOT clearing the scene here: onInsert hands the files to
