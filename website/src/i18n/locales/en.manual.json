@@ -760,6 +760,16 @@
     }
   },
   "components": {
+    "offlineReading": {
+      "answer_when_back": "Answer when back online",
+      "offline_showing_loaded": "Offline – showing what's loaded",
+      "showing_loaded_draft_kept": "Showing what's loaded – your draft is kept",
+      "back_online": "Back online",
+      "tunnel_down": "Connection lost",
+      "reconnect": "Reconnect",
+      "hide_card": "Hide",
+      "show_card": "Show connection status"
+    },
     "crewPrFacts": {
       "read": "read {{time}}"
     },
@@ -12500,6 +12510,25 @@
       "change_tags": "change tags",
       "change_turn_limits": "change turn limits",
       "close_sessions": "close sessions",
+      "answer_approvals": "answer approvals",
+      "add_files": "add files",
+      "change_approval_modes": "change approval mode",
+      "change_conductor_mode": "change conductor mode",
+      "edit_messages": "edit messages",
+      "filter_sessions": "sort and filter sessions",
+      "fork_sessions": "fork chats",
+      "list_older_sessions": "list older sessions",
+      "pop_out_sessions": "pop out sessions",
+      "regenerate_replies": "regenerate replies",
+      "search_sessions": "search sessions",
+      "set_goals": "set goals",
+      "stop_or_steer_replies": "stop or steer replies",
+      "switch_agents": "switch agents",
+      "switch_models": "switch models",
+      "switch_projects": "switch projects",
+      "use_session_menus": "use session menus",
+      "use_voice": "use voice input",
+      "sign_in": "sign in",
       "continue": "continue",
       "create_folders": "create folders",
       "create_sessions": "create sessions",
@@ -12530,7 +12559,10 @@
       "send_to_instances": "send to instances",
       "star_artifacts": "star or unstar artifacts",
       "submit_comments": "submit comments",
-      "switch_sessions": "switch sessions"
+      "switch_sessions": "switch sessions",
+      "switch_versions": "switch reply versions",
+      "delete_sessions": "delete sessions",
+      "restart_gateway": "restart the gateway"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "In the desktop app, pop-out windows don't work inside a remote crew. Keep working in this crew here.",

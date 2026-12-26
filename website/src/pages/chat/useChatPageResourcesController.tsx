@@ -25,6 +25,7 @@ import {
 } from '../../hooks/useScreenSnip'
 import { useTheme } from '../../hooks/useTheme'
 import { i18nT } from '../../i18n/t'
+import { offlineUploadHint, readsOfflineNow, usePaneOnline } from '../../lib/offlineReading'
 import { store, type AppDispatch } from '../../store'
 import { openActivityPanel, switchSlot } from '../../store/chatSlice'
 import { openCrewSession } from './command-center/CrewWorkerList'
@@ -151,6 +152,12 @@ export function useChatPageResourcesController({
     snipSlotRef,
     setSnipFrame,
   } = capture
+  // An embedded pane offline declines a drop or paste before an upload that can
+  // only fail; the refusal goes once the pane is back.
+  const paneOnline = usePaneOnline()
+  useEffect(() => {
+    if (paneOnline) setUploadHint(prev => (prev === offlineUploadHint() ? '' : prev))
+  }, [paneOnline, setUploadHint])
   // Resolved here, inside the query provider, and handed to the strip model:
   // `usePanelTabs` stays provider-free so every other consumer of it does not
   // inherit a `QueryClientProvider` requirement.
@@ -810,10 +817,12 @@ export function useChatPageResourcesController({
     // Locked by a memory-mode switch: a capture finishing after the upload
     // handover would land in the slot being deleted and vanish.
     if (!activeSlotRef.current || composerLockedRef.current) return
+    // An embedded pane offline refuses the upload this capture is for.
+    if (!paneOnline) { setUploadHint(offlineUploadHint()); return }
     snipSlotRef.current = activeSlotRef.current
     if (!screenSnipSupported) { takeScreenshot(); return }
     await snipFrom(() => captureScreen())
-  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom])
+  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom, paneOnline, setUploadHint])
 
   // The Web Preview tab's crop button asks for an area screenshot via a window
   // event. Same crop→attach pipeline as the composer button, but capture pre-
@@ -823,13 +832,15 @@ export function useChatPageResourcesController({
   useEffect(() => {
     const onSnip = async () => {
       if (!activeSlotRef.current || composerLockedRef.current) return
+      // Same refusal as handleCapture, before the browser asks to share.
+      if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return }
       snipSlotRef.current = activeSlotRef.current
       if (!screenSnipSupported) { takeScreenshot(); return }
       await snipFrom(() => captureScreen(currentTabCaptureDeps()))
     }
     window.addEventListener(PREVIEW_SNIP_EVENT, onSnip)
     return () => window.removeEventListener(PREVIEW_SNIP_EVENT, onSnip)
-  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom])
+  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom, setUploadHint])
 
   /** Upload files via browser File API (cross-platform) */
   // The client-side pre-checks that refuse a file set BEFORE anything is sent:
@@ -860,6 +871,9 @@ export function useChatPageResourcesController({
     const requestSlot = targetSlot !== undefined ? targetSlot : activeSlotRef.current
     setUploadError('')
     setUploadHint('')
+    // Read when it runs: a snip overlay holds the callback it got at release,
+    // and the link can come back while the crop encodes.
+    if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return true }
     const refusal = localUploadRefusal(files)
     if (refusal) { setUploadHint(refusal); return true }
     setUploading(true)
@@ -926,10 +940,15 @@ export function useChatPageResourcesController({
    *  its first await) and only then is the snip's released, so Send is never
    *  free between the two. */
   const handleSnipComplete = useCallback((file: File) => {
+    // Offline the upload is refused, so the capture and its crop stay open:
+    // releasing the selection again once the pane is back attaches it. Read
+    // from the store when the encode lands: the overlay bound this callback
+    // when the crop was released, and the link can drop during the encode.
+    if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return }
     uploadFiles([file], snipSlotRef.current)
     endSnipHold()
     setSnipFrame(null)
-  }, [uploadFiles, snipSlotRef, endSnipHold, setSnipFrame])
+  }, [uploadFiles, snipSlotRef, endSnipHold, setSnipFrame, setUploadHint])
   /** Escape, the Cancel button, or an encode failure (onError then onCancel). */
   const handleSnipCancel = useCallback(() => {
     endSnipHold()

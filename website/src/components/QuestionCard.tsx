@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { OfflineInert } from './OfflineInert'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Check, ChevronLeft, ChevronRight, MessageSquare } from 'lucide-react'
 import { Glass } from './Glass'
@@ -120,7 +121,9 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                 next to "1/1", which says nothing and takes the header's width. */}
             {paged && (
               <div className="w-full md:w-auto shrink-0 flex items-center justify-end gap-0.5 -mt-0.5 -mr-1">
+                {/* Paging is local: it stays usable while the pane is offline. */}
                 <button
+                  data-offline-local=""
                   ref={prevArrowRef}
                   type="button"
                   onClick={card.previous}
@@ -145,6 +148,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                   <span aria-hidden="true">{page + 1}/{questions.length}</span>
                 </span>
                 <button
+                  data-offline-local=""
                   ref={nextArrowRef}
                   type="button"
                   onClick={card.forward}
@@ -300,6 +304,7 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
                    it, as they do, to the arrow pointing back the way the user
                    came: the jump never lands on the page it left, so a forward
                    jump has `‹` enabled and a backward one has `›`. */
+                data-offline-local=""
                 onClick={card.jumpToUnanswered}
                 className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all bg-transparent text-muted underline decoration-dotted underline-offset-2 hover:text-text hover:decoration-solid border-none"
               >
@@ -370,4 +375,6 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
   )
 }
 
-export default memo(QuestionCard)
+export default memo(function OfflineAwareQuestionCard(props: QuestionCardProps) {
+  return <OfflineInert><QuestionCard {...props} /></OfflineInert>
+})

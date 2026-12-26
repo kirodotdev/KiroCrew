@@ -1,4 +1,6 @@
 import { memo, useState, useRef, useEffect, useCallback, useMemo, type ReactNode, type RefObject } from 'react'
+import { offlineMenuRow, offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { parseSessionSeed } from '../../lib/crewSeed'
 import { MessageByline, OtherSenderBubble, SpeakerHeading, useSeedSender } from './shared-crew/MessageByline'
 import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
@@ -212,6 +214,7 @@ interface UserMessageProps {
 }
 
 const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
+  const paneOnline = usePaneOnline()
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat -> Show Timestamps, read here so every surface that draws
   // this bubble follows it, as AssistantMessage does.
@@ -699,7 +702,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
         <button onClick={cancel} className="px-3 py-1 text-[13px] leading-5 text-muted hover:text-text rounded border border-border hover:bg-bg-hover transition-colors" title={i18nT('pages.chat.userMessage.cancel_esc')}>
           {i18nT('pages.chat.userMessage.cancel')}
         </button>
-        <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={sendTitle}>
+        <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={sendTitle} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.edit_messages')))}>
           <Send size={10} /> {i18nT('pages.chat.userMessage.send')}
         </button>
       </>
@@ -787,6 +790,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   }
   const canCopyLink = !!(messageTs && slotKey)
   const canPin = !!(messageTs && onTogglePin)
+  // Pin writes to the gateway: offline its row and button dim, name why and
+  // refuse, as the reply's do.
+  const pinOffline = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_pin'))
   const canEditResend = !!(canEdit && onEditResend)
   // Row shape with Quote offered: seat + Copy + More. The seat is Reply in
   // thread on a surface that offers it, else Quote. Copy always follows the
@@ -822,7 +828,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     // the same on both rows (UX review).
     { id: 'copy', label: i18nT('pages.chat.assistantMessage.copy_text'), icon: <Copy size={14} />, onSelect: copyMessage, separatorBefore: quoteOffered },
     ...(canCopyLink ? [{ id: 'copy-link', label: i18nT('pages.chat.userMessage.copy_link_to_message'), icon: <Link2 size={14} />, onSelect: copyLink }] : []),
-    ...(canPin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin?.() }] : []),
+    ...(canPin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin?.(), offlineVerb: paneOnline ? undefined : i18nT('utils.offline.change_pin') }] : []),
     ...(canEditResend && !standIn ? [{ id: 'edit', label: i18nT('pages.chat.userMessage.edit_resend'), icon: <Pencil size={14} />, onSelect: startEdit }] : []),
   ] : []
 
@@ -1035,7 +1041,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                      races the agent, so the most used one is the one-click one. The
                      divider makes these actions a separate region from status/help. */
                   <span className="inline-flex items-center gap-0.5 border-l border-border pl-1 ml-0.5" data-testid="steer-take-back">
-                    <Btn type="button" onClick={() => onSteerAction?.(steerMid, 'queue')} className="px-1 py-0 border-none bg-transparent text-[12px] font-medium text-muted hover:text-text hover:bg-bg-hover rounded transition-colors" title={i18nT('pages.chat.userMessage.steer_queue_instead_hint')} data-testid="steer-queue-instead">
+                    <Btn type="button" onClick={() => onSteerAction?.(steerMid, 'queue')} className="px-1 py-0 border-none bg-transparent text-[12px] font-medium text-muted hover:text-text hover:bg-bg-hover rounded transition-colors" title={i18nT('pages.chat.userMessage.steer_queue_instead_hint')} data-testid="steer-queue-instead" {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.stop_or_steer_replies')))}>
                       {i18nT('pages.chat.userMessage.steer_queue_instead')}
                     </Btn>
                     <DropdownMenu>
@@ -1046,15 +1052,16 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                           title={i18nT('pages.chat.userMessage.steer_take_back_more')}
                           aria-label={i18nT('pages.chat.userMessage.steer_take_back_more')}
                           data-testid="steer-take-back-more"
+                          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.stop_or_steer_replies')))}
                         >
                           <MoreHorizontal size={14} aria-hidden="true" />
                         </Btn>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="min-w-[180px]">
-                        <DropdownMenuItem data-testid="steer-edit" onSelect={() => onSteerAction?.(steerMid, 'edit')}>
+                        <DropdownMenuItem data-testid="steer-edit" {...offlineMenuRow(paneOnline, i18nT('utils.offline.stop_or_steer_replies'), i18nT('pages.chat.userMessage.steer_edit'), () => onSteerAction?.(steerMid, 'edit'))}>
                           <Pencil size={14} aria-hidden="true" /> {i18nT('pages.chat.userMessage.steer_edit')}
                         </DropdownMenuItem>
-                        <DropdownMenuItem data-testid="steer-unsend" onSelect={() => onSteerAction?.(steerMid, 'unsend')}>
+                        <DropdownMenuItem data-testid="steer-unsend" {...offlineMenuRow(paneOnline, i18nT('utils.offline.stop_or_steer_replies'), i18nT('pages.chat.userMessage.steer_unsend'), () => onSteerAction?.(steerMid, 'unsend'))}>
                           <Undo2 size={14} aria-hidden="true" /> {i18nT('pages.chat.userMessage.steer_unsend')}
                         </DropdownMenuItem>
                       </DropdownMenuContent>
@@ -1153,6 +1160,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             data-testid="edit-message"
             title={i18nT('pages.chat.userMessage.edit_resend')}
             aria-label={i18nT('pages.chat.userMessage.edit_resend')}
+            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.edit_messages')))}
           >
             <Pencil size={14} />
           </button>
@@ -1191,7 +1199,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                 </DropdownMenuItem>
               )}
               {canPin && (
-                <DropdownMenuItem data-testid="pin-menu-item" aria-pressed={!!pinned} onSelect={() => onTogglePin?.()}>
+                <DropdownMenuItem data-testid="pin-menu-item" aria-pressed={!!pinned} {...pinOffline} offline={!paneOnline || undefined} onSelect={(e) => { if (!paneOnline) { e.preventDefault(); return } onTogglePin?.() }}>
                   {/* Layout and the touch floor live on this span: the primitive owns its own classes (shadcn/no-restyle). */}
                   <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">
                     {pinned ? <PinOff className="lucide-inline shrink-0" /> : <Pin className="lucide-inline shrink-0" />}<span>{pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}</span>
@@ -1227,6 +1235,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             title={pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}
             aria-label={pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message')}
             aria-pressed={!!pinned}
+            {...pinOffline}
           >
             {pinned ? <PinOff size={14} /> : <Pin size={14} />}
           </button>

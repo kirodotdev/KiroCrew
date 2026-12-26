@@ -1,5 +1,6 @@
 import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
-import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent } from 'react'
+import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent, type Dispatch, type SetStateAction } from 'react'
+import { readsOffline, readsOfflineNow } from '../lib/offlineReading'
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -387,7 +388,21 @@ function ChatSidebarBody({
   const [manageTagsOpen, setManageTagsOpen] = useState(false)  // header ⋮ → "Manage tags…" panel (list-view tag CRUD)
   const [broadcastOpen, setBroadcastOpen] = useState(false)  // header ⋮ → "Broadcast message…" panel
   // 'folders': the board notice's Show opened the menu for its folder list (SearchDock).
-  const [filterSortOpen, setFilterSortOpen] = useState<boolean | 'folders'>(false)
+  const [filterSortOpen, setFilterSortOpenRaw] = useState<boolean | 'folders'>(false)
+  // Its trigger is held offline and its folder-order and sort rows write to the
+  // gateway, so a Sort and filter menu left open closes on the drop and every
+  // open request (the trigger, the board notice's Show) is refused while
+  // offline: a pick made now would queue and run on reconnect.
+  const filterMenuHeld = readsOffline() && !connected && !gatewayConnecting
+  const filterMenuHeldRef = useRef(filterMenuHeld)
+  filterMenuHeldRef.current = filterMenuHeld
+  const setFilterSortOpen = useCallback<Dispatch<SetStateAction<boolean | 'folders'>>>((v) => {
+    setFilterSortOpenRaw((prev) => {
+      const next = typeof v === 'function' ? v(prev) : v
+      return filterMenuHeldRef.current && next !== false ? false : next
+    })
+  }, [])
+  useEffect(() => { if (filterMenuHeld) setFilterSortOpenRaw(false) }, [filterMenuHeld])
   // The preview excludes the open session, so the panel reads it while it is open.
   const cleanupOpenSlot = useRowStatusSelect(cleanupOpen ? selectActiveSlot : selectNoSlot)
   const sessionCleanup = useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot: cleanupOpenSlot, dispatch, queryClient })
@@ -1110,7 +1125,9 @@ function ChatSidebarBody({
       body: i18nT('pages.chatSidebar.clear_closed_sessions_active_tabs_and_pinned_ses'),
       confirmLabel: i18nT('pages.chatSidebar.clear'),
     })
-    if (ok) {
+    // The link can drop while the confirm is open: a delete sent then would
+    // fail against the unreachable gateway.
+    if (ok && !readsOfflineNow(store.getState().dashboard)) {
       const action = await dispatch(clearHistorySessions())
       if (clearHistorySessions.fulfilled.match(action)) historyOlder.reset()
       dispatch(fetchHistory(false))
@@ -1131,7 +1148,7 @@ function ChatSidebarBody({
         : i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses'),
       confirmLabel: i18nT('pages.chatSidebar.delete_history_session'),
     }).then(async ok => {
-      if (!ok) return
+      if (!ok || readsOfflineNow(store.getState().dashboard)) return
       const action = await dispatch(deleteHistorySession(key))
       if (deleteHistorySession.fulfilled.match(action)) historyOlder.drop(key)
     })

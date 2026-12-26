@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { Clock, FolderX, XCircle } from 'lucide-react'
@@ -88,6 +90,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
   closeOnly?: boolean
   onClose: () => void
 }) {
+  const paneOnline = usePaneOnline()
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
@@ -136,6 +139,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
   // query key moving. Close reads it again first and, when it moved, shows the new
   // count and asks for a second press instead of closing on the old one.
   const closeAfterRecount = async () => {
+    if (!paneOnline) return
     setError(''); setNotice('')
     if (conductors.length > 0) {
       const shown = workerCounts.data
@@ -163,6 +167,8 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
   const { data: cronJobs } = useQuery({ ...cronJobsQuery, enabled: false })
   const notes = toClose.map((s, i) => joinSentences([busy[i], jobsLine(reportingJobNames(s.key, cronJobs), 'close')]))
   const cleanup = useMutation({
+    // Sent now or failed now: a close pressed offline must not replay later.
+    networkMode: 'always',
     mutationFn: async () => {
       if (!root) return { res: await api.cleanupChatFolders({ includeTopLevel, ids: previewIds ?? [] }), titles: new Map<string, string>() }
       // Titles as submitted: a close the server pushes meanwhile takes the row
@@ -248,6 +254,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
           className="text-[12px] px-2 py-1 whitespace-nowrap"
           data-testid="folder-cleanup-confirm"
           disabled={cleanup.isPending || (!closeOnly && preview.isFetching) || countingWorkers}
+          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.close_sessions')))}
           onClick={() => { void closeAfterRecount() }}
         >{root
           ? (closeOnly

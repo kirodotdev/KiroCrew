@@ -1,6 +1,8 @@
 /** Switch every live session to one model: the pick, the roster read, the
  *  skip-running choice and the switch write (`useBulkModelSwitch`), and the
  *  header menu's panel that drives them. */
+import { offlineProps } from '../../utils/offline'
+import { readsOffline } from '../../lib/offlineReading'
 import { useState, useRef, useMemo, useId } from 'react'
 import { Cpu } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -153,6 +155,8 @@ export function useBulkModelSwitch({ localSlots, slots }: {
   // Back to a fresh panel: no model, no effort, no notice.
   const resetBulkPanel = () => { setBulkModel(''); setBulkEffort(BULK_EFFORT_KEEP); setBulkModelError('') }
   const bulkModelMutation = useMutation({
+    // Sent now or failed now: a switch pressed offline must not replay later.
+    networkMode: 'always',
     // 'auto' goes on the wire verbatim (not collapsed to ''): '' doubles as the
     // "never chosen" state that every reader re-resolves to the agent template's
     // model, so it cannot express an explicit Auto pick.
@@ -209,6 +213,8 @@ export function useBulkModelSwitch({ localSlots, slots }: {
 
 /** The model switch panel. */
 export function renderBulkModelPanel(shell: SidebarScope): React.ReactNode {
+  // A panel left open as the pane went offline: the switch is held.
+  const heldOffline = readsOffline() && !shell.connected && !shell.gatewayConnecting
   const { bulkAffectedCount, bulkEffort, bulkEffortPick, bulkEffortSupported, bulkFailedCount,
     bulkListRef, bulkModelError, bulkModelMutation, bulkModelOptions, bulkModelPick, bulkModelsFailed, bulkModelsQuery,
     bulkOnListKeyDown, bulkOnTargetNotice, bulkOutcomeApplied, bulkOutcomeNotices, bulkRetriesFailed, bulkRunningCount, bulkRunningStoppedCount, bulkSkipRunning,
@@ -305,7 +311,7 @@ export function renderBulkModelPanel(shell: SidebarScope): React.ReactNode {
                 keeps the panel open, so focus must still be on this button. Native
                 `disabled` waits for the mutation to settle: the slots push that
                 lands mid-request can drop the count to 0 before the response. */}
-            <Btn primary className="text-[12px] px-3 py-1 aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-bg-hover aria-disabled:hover:shadow-none" disabled={!bulkModelMutation.isPending && (!bulkModelPick || (bulkAffectedCount === 0 && !bulkRetriesFailed))} aria-disabled={bulkModelMutation.isPending || undefined} aria-busy={bulkModelMutation.isPending || undefined} onClick={() => { if (bulkModelMutation.isPending) return; setBulkModelError(''); bulkModelMutation.mutate({ model: bulkModelPick, skipRunning: bulkSkipRunning, effort: bulkEffortPick }) }}>{bulkModelMutation.isPending ? i18nT('pages.chatSidebar.switching') : bulkRetriesFailed ? i18nT('pages.chatSidebar.retry_failed_session', { count: bulkFailedCount }) : i18nT('pages.chatSidebar.switch_session', { count: bulkAffectedCount })}</Btn>
+            <Btn primary className="text-[12px] px-3 py-1 aria-disabled:bg-bg-hover aria-disabled:text-muted aria-disabled:border-transparent aria-disabled:shadow-none aria-disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-bg-hover aria-disabled:hover:shadow-none" disabled={!bulkModelMutation.isPending && (!bulkModelPick || (bulkAffectedCount === 0 && !bulkRetriesFailed))} aria-busy={bulkModelMutation.isPending || undefined} {...(heldOffline ? offlineProps(false, i18nT('utils.offline.switch_models')) : { 'aria-disabled': bulkModelMutation.isPending || undefined })} onClick={() => { if (bulkModelMutation.isPending || heldOffline) return; setBulkModelError(''); bulkModelMutation.mutate({ model: bulkModelPick, skipRunning: bulkSkipRunning, effort: bulkEffortPick }) }}>{bulkModelMutation.isPending ? i18nT('pages.chatSidebar.switching') : bulkRetriesFailed ? i18nT('pages.chatSidebar.retry_failed_session', { count: bulkFailedCount }) : i18nT('pages.chatSidebar.switch_session', { count: bulkAffectedCount })}</Btn>
           </div>
         </div>
   )

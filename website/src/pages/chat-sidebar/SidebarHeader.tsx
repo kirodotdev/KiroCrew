@@ -2,6 +2,7 @@
  *  toggle, cleanup, model switch, tags, PR status refresh) and the split New
  *  button with its create menu (folders, private chats, import, chat in a folder
  *  or on a crew), then, on a team Crew, the identity row (`SidebarIdentityRow`). */
+import { readsOffline } from '../../lib/offlineReading'
 import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw, Settings2, Zap, ZapOff } from 'lucide-react'
 import { useId } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -132,6 +133,12 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
   // A reader refused the columns can never turn the board on, so the toggle is
   // hidden rather than left disabled with no reason.
   const boardToggleShown = boardOn || !isPermissionRefusal(columnsError)
+  // The Sessions menu's trigger is held offline, and its rows write to the
+  // gateway (board lanes, PR status), so a menu left open closes on the drop:
+  // a row picked now would queue its write and run it on reconnect. Keyed on
+  // the state, so the drop remounts the menu closed (this is a render
+  // function, with no hooks of its own).
+  const heldOffline = readsOffline() && !connected && !gatewayConnecting
 
   return (
     <>
@@ -140,9 +147,9 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
           {!tinyHeader && <span className={LIST_TITLE_CLS}>{i18nT('pages.chatSidebar.sessions')}</span>}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <DropdownMenu guideScope="menu:sessions.list-menu">
+          <DropdownMenu key={heldOffline ? 'held' : 'live'} guideScope="menu:sessions.list-menu">
             <DropdownMenuTrigger asChild>
-              <button className="mc-touch-hit w-7 h-7 rounded-md border border-border bg-transparent text-muted cursor-pointer flex items-center justify-center hover:border-border-strong hover:text-text transition-all" title={i18nT('pages.chatSidebar.more_options')} aria-label={i18nT('pages.chatSidebar.more_options')} {...uiLocation('sessions.list-menu')}><MoreVertical size={14} /></button>
+              <button className="mc-touch-hit w-7 h-7 rounded-md border border-border bg-transparent text-muted cursor-pointer flex items-center justify-center hover:border-border-strong hover:text-text transition-all" title={i18nT('pages.chatSidebar.more_options')} aria-label={i18nT('pages.chatSidebar.more_options')} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.use_session_menus')) : {})} {...uiLocation('sessions.list-menu')}><MoreVertical size={14} /></button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[180px]">
               <DropdownMenuItem onSelect={() => navigate('/session-dashboards')} {...uiLocation('sessions.list-menu.dashboards')}>
@@ -285,7 +292,7 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
               <DropdownMenuTrigger asChild>
                 <button
                   className="mc-touch-hit-end flex items-center justify-center w-6 h-7 rounded-e-md cursor-pointer bg-transparent border-none text-accent-fg hover:bg-black/10 active:scale-95 transition-all focus-visible:outline-offset-[-2px] focus-visible:outline-accent-fg"
-                  title={i18nT('pages.chatSidebar.create')} aria-label={i18nT('pages.chatSidebar.more_create_options')} {...uiLocation('sessions.create-menu')}><ChevronDown size={13} /></button>
+                  title={i18nT('pages.chatSidebar.create')} aria-label={i18nT('pages.chatSidebar.more_create_options')} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.create_sessions')) : {})} {...uiLocation('sessions.create-menu')}><ChevronDown size={13} /></button>
               </DropdownMenuTrigger>
               {/* max-w bounds the menu: the mode descriptions below are full
                *  sentences, and without an upper bound a flex item's automatic

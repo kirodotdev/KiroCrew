@@ -1,4 +1,6 @@
 import { useContext, useEffect, useId, useRef, useState } from 'react'
+import { offlineProps } from '../utils/offline'
+import { usePaneOnline } from '../lib/offlineReading'
 import { useNavigate } from 'react-router-dom'
 import { QueryClientContext } from '@tanstack/react-query'
 import { ShieldCheck, BookOpen, Handshake, Rocket, Check, BadgeCheck } from 'lucide-react'
@@ -90,12 +92,14 @@ function segmentLine(key: ApprovalModeKey): string {
 /** One mode row: icon, name, the check when picked, and one short line under
  *  the name, with the icon centred on both lines. The line is row text, so it
  *  is read with the row. A row the policy blocks says why in place of the line. */
-function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
+function ModeRow({ segment, selected, blocked, locked = false, offline = false, onSelect }: {
   segment: (typeof APPROVAL_SEGMENTS)[number]
   selected: boolean
   blocked: boolean
   /** Whole-gateway YOLO holds every chat: the row is shown, not picked. */
   locked?: boolean
+  /** The pane went offline with the menu open: the row dims and names why. */
+  offline?: boolean
   onSelect: (e: Event) => void
 }) {
   const t = segmentText(segment.key)
@@ -103,6 +107,8 @@ function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
   return (
     <DropdownMenuItem
       disabled={blocked || locked}
+      {...(offline ? offlineProps(false, i18nT('utils.offline.change_approval_modes')) : {})}
+      offline={offline || undefined}
       onSelect={onSelect}
       data-testid={`approval-mode-row-${segment.key}`}
     >
@@ -204,6 +210,7 @@ export default function ApprovalModePicker(props: ApprovalModePickerProps) {
 
 function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onNudgeDismiss, onNudgeHide, onPicked, remote, approveForMe }: ApprovalModePickerProps) {
   const policyRefusedId = useId()
+  const paneOnline = usePaneOnline()
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const yoloScope = useAppSelector(s => s.dashboard.status?.yolo_scope)
@@ -311,6 +318,9 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   }
 
   const pick = (m: ApprovalModeKey) => {
+    // A menu left open as the pane went offline: the trigger is marked, its rows
+    // are not, so refuse the write here.
+    if (!paneOnline) return
     setPolicyRefused('')
     setPickFailed('')
     if (remote) {
@@ -388,7 +398,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         {/* Chrome type ("Normal" / "Reads" / "Trust" / "YOLO" are labels), so no
             `font-mono` — that pinned `var(--mono)`, which the Font Family
             setting never writes. */}
-        <button className={`h-7 px-2 rounded-lg text-[12px] text-muted hover:text-text hover:bg-bg-hover flex items-center gap-1 cursor-pointer transition-all bg-transparent border-none shrink-0 whitespace-nowrap outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${spotlight || (nudge && !open) ? 'ring-2 ring-accent/60 bg-bg-hover text-text' : ''}`} title={scopedTooltip || i18nT('components.approvalModePicker.approval_mode')} aria-label={i18nT('components.approvalModePicker.approval_mode_aria', { mode: displayText.label })} {...uiLocation('composer.approval-mode', triggerBtnRef)} {...guideTrustRoot}>
+        <button className={`h-7 px-2 rounded-lg text-[12px] text-muted hover:text-text hover:bg-bg-hover flex items-center gap-1 cursor-pointer transition-all bg-transparent border-none shrink-0 whitespace-nowrap outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${spotlight || (nudge && !open) ? 'ring-2 ring-accent/60 bg-bg-hover text-text' : ''}`} title={scopedTooltip || i18nT('components.approvalModePicker.approval_mode')} aria-label={i18nT('components.approvalModePicker.approval_mode_aria', { mode: displayText.label })} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_approval_modes')))} {...uiLocation('composer.approval-mode', triggerBtnRef)} {...guideTrustRoot}>
           <span className={`shrink-0 ${display.color}`}>{display.icon}</span>
           {!compact && <span className={display.key === 'yolo' ? 'text-danger' : ''}>{displayText.label}</span>}
         </button>
@@ -438,10 +448,11 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               selected={s.key === mode}
               blocked={blocked}
               locked={gatewayLocked}
+              offline={!paneOnline}
               onSelect={e => {
                 // Belt-and-braces with `disabled`: a denied mode must never reach
                 // `pick()`, whose PUT the gateway answers with 403.
-                if (blocked || gatewayLocked) { e.preventDefault(); return }
+                if (blocked || gatewayLocked || !paneOnline) { e.preventDefault(); return }
                 pick(s.key)
               }}
             />
@@ -454,8 +465,9 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               segment={APPROVAL_SEGMENTS[APPROVAL_SEGMENTS.length - 1]}
               selected={mode === 'yolo'}
               blocked={false}
+              offline={!paneOnline}
               onSelect={e => {
-                if (mode === 'yolo') { e.preventDefault(); return }
+                if (mode === 'yolo' || !paneOnline) { e.preventDefault(); return }
                 pick('yolo')
               }}
             />

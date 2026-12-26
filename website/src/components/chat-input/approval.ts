@@ -21,6 +21,7 @@ import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import type { CoordinatorApprovalTarget, SubagentActivity } from '../../types'
 import type { DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { i18nT } from '../../i18n/t'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { fmtTime } from '../../i18n/format'
 import { crewRootOf } from '../../lib/crewMode'
 import { useTeamAttribution, useViewerIds } from '../../hooks/sharedCrew/useSharedCrew'
@@ -191,6 +192,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   dispatch: AppDispatch
 }) {
   const qc = useQueryClient()
+  const paneOnline = usePaneOnline()
   const pendingApprovalRaw = useAppSelector(s => selectSlotPendingApproval(s, slotId), shallowEqual)
   // Suppressed at the READ so every consumer (bar, ghost, pill, rounded-corner
   // class) follows one judgment instead of each render site re-deciding.
@@ -533,7 +535,9 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // (a soft-confirm card's Always allow writes Settings first), so no line here
   // says what it was, as for Always allow this tool.
   const handleApprovalAction = useCallback((decision: string, pattern?: string, ttlSeconds?: number, reason?: string, withReceipt = true) => {
-    if (!approvalId) return
+    // Every decision path (buttons, Reject and override menus, soft confirm)
+    // comes through here: an embedded pane offline refuses them all.
+    if (!approvalId || !paneOnline) return
     setApprovalSubmitting(true)
     setApprovalNotice(null)
     const responseId = mintResponseId()
@@ -697,7 +701,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       const target = withReceipt ? asNamed(approvalTarget, approvalSessionAllow) : approvalTarget
       api.decideApproval(target, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
-  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc])
+  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc, paneOnline])
 
   // The reject-approval chord reaches this pane's bar as an event on its action
   // row (`rejectPendingApproval`). State, not a ref: the row mounts with the
@@ -757,6 +761,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
   showApprovalError: (message: string) => void
   showApprovalStatus: (message: string) => void
 }) {
+  const paneOnline = usePaneOnline()
   // Pending sub-agent SPAWN approvals for this slot (blocked on user approval).
   // Surfaced as a top-level banner with inline Approve/Reject so the user can
   // resolve pending spawns without leaving the composer. A single pending spawn
@@ -821,7 +826,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
     }
   }, [dispatch, slotId, showApprovalStatus])
   const resolveOneSpawn = useCallback((a: SubagentActivity, action: 'approve' | 'reject') => {
-    if (!a.approval_id || a.approving) return
+    if (!a.approval_id || a.approving || !paneOnline) return
     // Bound to the request the spawn card was raised for; one that names none
     // has nothing live to decide.
     const target = a.approval_target
@@ -855,7 +860,7 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
         ? i18nT('components.approvalCard.decision_not_recorded_error', { error: reason })
         : i18nT('components.approvalCard.decision_failed'))
     })
-  }, [dispatch, slotId, showApprovalError, withdrawGoneSpawn])
+  }, [dispatch, slotId, showApprovalError, withdrawGoneSpawn, paneOnline])
   // A prompt that carries a reason (``approvalReason``) is approved on its own row
   // or card, where its sentence is shown; a bulk reject still covers it.
   const resolveSpawnApprovals = useCallback((action: 'approve' | 'reject') => {

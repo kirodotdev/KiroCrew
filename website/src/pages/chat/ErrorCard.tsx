@@ -31,6 +31,8 @@ import { withOriginLink } from '../../components/withOriginLink'
 import { SessionTurnLimitButton } from '../../components/SessionTurnLimitMenu'
 import { AgentSpecChoiceCard, agentSpecAmbiguity } from './AgentSpecChoiceCard'
 import { injectOpensTurn } from './RecoveryCard'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
 import { HostSandboxUnavailableCard, isHostSandboxUnavailable } from './HostSandboxUnavailableCard'
 import { resumeProseFor, toolLimitsHarnessIds, toolLimitsNamedText } from './gatewayNotice'
 import { fmtMessageTime, fmtMessageTimeFull } from './messageTime'
@@ -796,6 +798,9 @@ function RestartGatewayCard({ displayText, onRestartGateway, installRemoved = fa
  * the account is served, and change the default the next session would start on.
  */
 export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
+  // Repair images and Start a fresh session ask the gateway, so an embedded
+  // pane offline holds them; reading the card and its links stays.
+  const paneOnline = usePaneOnline()
   const {
     content: wireContent,
     resumeContent,
@@ -1085,6 +1090,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
               type="button"
               onClick={onRepairImages}
               disabled={pending}
+              {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.continue')))}
               className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
               data-testid="error-card-repair-images"
             >
@@ -1131,6 +1137,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
                 type="button"
                 onClick={onFreshSession}
                 disabled={freshSession === 'pending'}
+                {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.create_sessions')))}
                 className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
                 data-testid="error-card-repair-images-fresh-session"
               >
@@ -1178,6 +1185,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
               type="button"
               onClick={onFreshSession}
               disabled={pending}
+              {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.create_sessions')))}
               className={`${ACTION_BTN} bg-accent text-accent-fg hover:bg-accent-hover`}
               data-testid="error-card-fresh-session"
             >

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { ExternalLink, Image as ImageIcon, Link, Search, Type } from 'lucide-react'
+import { offlineMenuRow } from '../../utils/offline'
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '../../components/ui/context-menu'
 import { isTouchDevice } from '../../utils/isTouchDevice'
 import { copyImageElementNatively, copyImageFromUrl, copyToClipboard, nativeImageCopyAvailable } from '../../utils/clipboard'
@@ -23,6 +24,9 @@ export interface MessageMenuItem {
    *  it once the menu has closed, and give focus back to nothing here
    *  (`useMenuOpensDialog`). */
   movesFocus?: boolean
+  /** Set while the pane is offline for an item that writes to the gateway:
+   *  the row dims, names why with this verb, and refuses the pick. */
+  offlineVerb?: string
 }
 
 interface LinkTarget { href: string; text: string }
@@ -190,7 +194,7 @@ export default function MessageContextMenu({ items, children, onOpenChange, onCo
         {all.map(item => (
           <Fragment key={item.id}>
             {item.separatorBefore && <ContextMenuSeparator />}
-            <ContextMenuItem onSelect={item.movesFocus ? () => layer.openLayer(item.onSelect) : item.onSelect} data-testid={`message-context-${item.id}`}>
+            <ContextMenuItem {...(item.offlineVerb ? offlineMenuRow(false, item.offlineVerb, item.label, item.onSelect) : { onSelect: item.movesFocus ? () => layer.openLayer(item.onSelect) : item.onSelect })} data-testid={`message-context-${item.id}`}>
               {/* Layout and the touch floor live on this span: the primitive owns
                   its own classes (shadcn/no-restyle). */}
               <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">

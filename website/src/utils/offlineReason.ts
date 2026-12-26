@@ -63,11 +63,14 @@ export function offlineCover(s: {
   relayCrewWindow: boolean
   relayCrewPane: boolean
   hostname: string
+  /** An embedded pane under an offline experience keeps its loaded content
+   *  readable and its composer writable, so no cover hides them. */
+  readingKept?: boolean
 }): OfflineCover {
   if (s.connected || s.connecting || s.authRequired) return null
   if (s.relayCrewWindow) return isRelayRetrying(s.cause, true) ? 'relay' : null
   if (s.relayCrewPane || s.cause || !isLoopbackHost(s.hostname)) return null
-  return 'host'
+  return s.readingKept ? null : 'host'
 }
 
 /** The offline wording: the Kiro relay's reason when it gave one (a Crew opened

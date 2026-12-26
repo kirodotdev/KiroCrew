@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { offlineProps } from '../utils/offline'
+import { usePaneOnline } from '../lib/offlineReading'
 import { Activity, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type MonitorWrite } from '../api/client'
@@ -242,6 +244,9 @@ export default function SessionAutomationPopover({
   interrupted = false,
   sessionMode = '',
 }: Props) {
+  const paneOnline = usePaneOnline()
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   /* WHICH VIEW THIS OPENS ON, and the goal loop is the default. The bounded
      monitor accepts exactly one thing -- a pull request URL, validated against
@@ -358,7 +363,13 @@ export default function SessionAutomationPopover({
   }, [editorKey, monitor, open])
 
   const mutation = useMutation({
+    // Run (and refuse) at once: the default 'online' mode holds a write while
+    // the browser reads offline and sends it on reconnect, unpressed.
+    networkMode: 'always',
     mutationFn: (request: Mutation) => {
+      // Every monitor write goes through here; one left open as the pane went
+      // offline is refused before its request, and its dialog stays as it is.
+      if (!paneOnlineRef.current) return Promise.reject(new Error(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.set_goals') })))
       if (request.action === 'create') return api.monitorCreate(request.payload)
       if (request.action === 'update') return api.monitorUpdate(request.id, request.payload)
       if (request.action === 'stop') return api.monitorStop(request.id)
@@ -440,7 +451,9 @@ export default function SessionAutomationPopover({
   }
 
   function writeMonitor() {
-    if (sessionModeUnsupported) return
+    // A popover left open as the pane went offline: its launcher is marked,
+    // Start is not, so refuse the write here.
+    if (sessionModeUnsupported || !paneOnline) return
     if (!editedMonitor && !creationReady) return
     if (editedMonitor && !hasDirtyFields) return
     const cadence = boundedInteger(draft.cadence, STRUCTURED_MONITOR_LIMITS.cadenceSecs)
@@ -599,6 +612,7 @@ export default function SessionAutomationPopover({
             : monitor
               ? i18nT('components.sessionAutomationPopover.monitor_status', { status: statusLabel })
               : i18nT('components.autoNudgePopover.set_a_goal')}
+          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.set_goals')))}
           {...uiLocation('composer.automation')}
           variant={monitor?.active || legacyLoop?.active ? 'active' : 'default'}
           /* IconButton is a plain block button, so without a flex row the
@@ -962,7 +976,7 @@ export default function SessionAutomationPopover({
               </Btn>
               <SendBtn
                 type="button"
-                disabled={busy || !creationReady || sessionModeUnsupported}
+                disabled={busy || !creationReady || sessionModeUnsupported || !paneOnline}
                 onClick={writeMonitor}
               >
                 {i18nT('components.sessionAutomationPopover.start_monitor')}
@@ -975,7 +989,7 @@ export default function SessionAutomationPopover({
                 <Btn
                   type="button"
                   danger
-                  disabled={busy}
+                  disabled={busy || !paneOnline}
                   data-testid="monitor-confirm-clear"
                   onClick={() => mutation.mutate({
                     action: 'clear',
@@ -1007,7 +1021,7 @@ export default function SessionAutomationPopover({
                 </Btn>
                 <SendBtn
                   type="button"
-                  disabled={busy || !monitor.actionable || sessionModeUnsupported}
+                  disabled={busy || !monitor.actionable || sessionModeUnsupported || !paneOnline}
                   onClick={() => mutation.mutate({
                     action: 'restart',
                     id: monitor.id,
@@ -1023,14 +1037,14 @@ export default function SessionAutomationPopover({
           ) : confirmStop ? (
             <>
               <Btn type="button" disabled={busy} onClick={() => setConfirmStop(false)}>{i18nT('components.sessionAutomationPopover.cancel')}</Btn>
-              <Btn type="button" danger disabled={busy} onClick={() => mutation.mutate({ action: 'stop', id: monitor.id, captured: automation, slotKey, editorKey })}>{i18nT('components.sessionAutomationPopover.confirm_stop')}</Btn>
+              <Btn type="button" danger disabled={busy || !paneOnline} onClick={() => mutation.mutate({ action: 'stop', id: monitor.id, captured: automation, slotKey, editorKey })}>{i18nT('components.sessionAutomationPopover.confirm_stop')}</Btn>
             </>
           ) : (
             <>
-              <Btn type="button" danger disabled={busy} onClick={() => setConfirmStop(true)} {...uiLocation('composer.automation.stop-monitor')}><Square className="lucide-inline" aria-hidden /> {i18nT('components.sessionAutomationPopover.stop_monitor')}</Btn>
+              <Btn type="button" danger disabled={busy || !paneOnline} onClick={() => setConfirmStop(true)} {...uiLocation('composer.automation.stop-monitor')}><Square className="lucide-inline" aria-hidden /> {i18nT('components.sessionAutomationPopover.stop_monitor')}</Btn>
               <SendBtn
                 type="button"
-                disabled={busy || !monitor.actionable || !hasDirtyFields || sessionModeUnsupported}
+                disabled={busy || !monitor.actionable || !hasDirtyFields || sessionModeUnsupported || !paneOnline}
                 onClick={writeMonitor}
               >
                 <Activity className="lucide-inline" aria-hidden />{' '}

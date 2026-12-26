@@ -1,5 +1,5 @@
 import type { NavigateFunction } from 'react-router-dom'
-import { useId, useMemo, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
+import { useEffect, useId, useMemo, useState, type RefObject, type Dispatch, type SetStateAction, type MutableRefObject } from 'react'
 import { OverlayPortal } from '../../../components/overlayRoot'
 import { CrewModeComposerChip } from '../../../components/crew/CrewModeMarks'
 import { CREW_STEER_MAX_CHARS, crewApprovalDecidableHere, crewModeRoot } from '../../../lib/crewMode'
@@ -86,6 +86,7 @@ import { useSlotRunsHere } from '../../../components/sessionEnvironmentHooks'
 import { stagedProjectTurnKey } from '../../../components/chat-input/stagedProject'
 import { useExternalPrefillReviewDialog } from './externalPrefillGate'
 import type { QueuedMessageActions } from '../../../hooks/useQueuedMessageActions'
+import { usePaneOnline } from '../../../lib/offlineReading'
 
 /**
  * The main composer, with its callback props held at stable identities. This
@@ -399,9 +400,14 @@ export default function ComposerDockView({
   // re-takes its start project from this (#20350).
   const projectTurnKey = useMemo(() => stagedProjectTurnKey(messages), [messages])
   // Someone else holds the typing lock: no dictation may start into the draft.
+  // Offline, no capture starts (mic or push-to-talk key); a running one still stops.
+  const paneOnline = usePaneOnline()
+  // The model picker's rows save to the gateway (a default for the agent, a
+  // switch), so a picker left open as the pane goes offline closes.
+  useEffect(() => { if (!paneOnline) setModelDropdown(false) }, [paneOnline, setModelDropdown])
   const voiceOptions = useMemo(
-    () => (typingLock ? { ...composerVoiceOptions, startBlocked: true } : composerVoiceOptions),
-    [typingLock, composerVoiceOptions],
+    () => (typingLock || !paneOnline ? { ...composerVoiceOptions, startBlocked: true } : composerVoiceOptions),
+    [typingLock, paneOnline, composerVoiceOptions],
   )
   // Disabled while a reply runs (the agent switch refuses mid-turn): the
   // composer's own turn state, which a send sets at once, as well as the listed
@@ -957,6 +963,8 @@ export default function ComposerDockView({
                 pinModelUnavailable={pinIsWithheld(_modelPinActive, _pinShownModel)}
                 pinnedToAgent={_modelPinPinned}
                 onPinToAgent={() => {
+                  // Offline the default is not saved: the picker stays open.
+                  if (!paneOnline) return
                   setModelDropdown(false)
                   pinModelToAgentMut.mutate({
                     agent: _modelPinAgent,

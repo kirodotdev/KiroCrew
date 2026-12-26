@@ -12,6 +12,8 @@ import { clipboardFiles, hasPlainClipboardText } from './composerPastePolicy'
 import { errMessage } from '../utils/thunkError'
 
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineProps, type OfflineProps } from '../utils/offline'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
 import { stripAppEnvelope, stripWebhookFrame } from '../pages/chat/groupDisplayItems'
 import { hasSubagentCompletionPrefix } from '../lib/subagentCompletion'
@@ -342,8 +344,11 @@ const SPRING = { type: 'spring' as const, stiffness: 400, damping: 30 }
  *  ordinary edit would glue the markers together and the queue edit's
  *  whitespace-bounded marker match would prune every attachment but the last.
  *  Enter commits (the composer's own contract); Shift+Enter inserts a line. */
-function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused, pastes = [] }: {
+function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused, pastes = [], saveHeld }: {
   initial: string
+  /** Offline in an embedded pane: a save cannot reach the gateway, so Save,
+   *  Enter and blur leave the editor open with its text, and Save says why. */
+  saveHeld?: Partial<OfflineProps>
   /** A file was pasted. A queue edit carries text only, so the file is not
    *  added; the host says so. Text on the same clipboard wins, as in the
    *  composer, and goes into the textarea. */
@@ -415,6 +420,8 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused,
     // put back; nothing is sent and nothing is lost. Focus is left where the
     // user put it: a blur that pulled focus back would trap the pointer.
     if (hasBrokenToken(value, initial, pastes)) return
+    // Offline the edit is kept in the editor, unsaved, until the pane is back.
+    if (saveHeld?.['aria-disabled']) return
     committedRef.current = true
     const trimmed = value.trim()
     if (trimmed && trimmed !== initial.trim()) onCommit(value, blocks)
@@ -492,6 +499,7 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused,
       )}
       <button className="shrink-0 p-0.5 rounded hover:bg-[var(--bg-hover)] transition-colors text-[var(--text)]"
         title={i18nT('components.queueStack.save')} aria-label={i18nT('components.queueStack.save_edit')}
+        {...saveHeld}
         // mousedown commits before the input's blur can fire with the same value.
         onMouseDown={e => { e.preventDefault(); e.stopPropagation() }}
         onClick={e => { e.stopPropagation(); commit() }}>
@@ -644,6 +652,10 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
   // The cancels that did not go through. The line names those still shown, so
   // it goes once each has left the stack (run, cancelled, or a lost answer the
   // gateway did act on).
+  // Reorder, edit, Send now, cancel and Discard all write to the gateway, so an
+  // embedded pane holds them offline; expanding and reading the stack stay.
+  const paneOnline = usePaneOnline()
+  const heldOffline = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.stop_or_steer_replies'))
   const [discardFailure, setDiscardFailure] = useState<{ ids: readonly string[]; message: string } | null>(null)
   const failedStillShown = discardFailure
     ? messages.filter(m => discardFailure.ids.includes(m.meta?.queueId as string)).length
@@ -935,6 +947,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           commitEdit(queueId!, wire, queuedPastes(opened).length ? live : undefined)
                         }}
                         onCancel={cancelEdit}
+                        saveHeld={heldOffline}
                         onFilesRefused={() => setPasteRefusedId(queueId!)}
                         // Blank typed words report no draft, checked before the
                         // reglue: the card's quote or knowledge envelope would
@@ -996,6 +1009,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                             title={i18nT('components.queueStack.run_sooner')}
                             aria-label={i18nT('components.queueStack.run_sooner')}
                             disabled={i === 0}
+                            {...heldOffline}
                             onClick={(e) => { e.stopPropagation(); onReorder(queueId!, 'next') }}
                           >
                             <ArrowDown size={13} />
@@ -1005,6 +1019,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                             title={i18nT('components.queueStack.run_later')}
                             aria-label={i18nT('components.queueStack.run_later')}
                             disabled={i === messages.length - 1}
+                            {...heldOffline}
                             onClick={(e) => { e.stopPropagation(); onReorder(queueId!, 'later') }}
                           >
                             <ArrowUp size={13} />
@@ -1017,6 +1032,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           title={i18nT('components.queueStack.edit_queued_message')}
                           aria-label={i18nT('components.queueStack.edit_queued_message')}
                           disabled={isPending}
+                          {...heldOffline}
                           onMouseDown={(e) => { if (e.button === 0 && !e.ctrlKey) preHoldEdit(queueId!) }}
                           onMouseLeave={() => dropPreHold(queueId!)}
                           onClick={(e) => { e.stopPropagation(); editingRow.current = m; openEdit(queueId!) }}
@@ -1030,6 +1046,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           title={i18nT('components.queueStack.interrupt_current_turn_and_send_this_now')}
                           aria-label={i18nT('components.queueStack.send_now')}
                           disabled={isPending}
+                          {...heldOffline}
                           onClick={(e) => { e.stopPropagation(); onInterrupt(queueId!) }}
                         >
                           <Zap size={13} fill="currentColor" />
@@ -1041,6 +1058,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           title={i18nT(isServerWritten || withdrawable ? 'components.queueStack.cancel_queued_message' : 'components.queueStack.cancel_and_move_back_to_input')}
                           aria-label={i18nT('components.queueStack.cancel_queued_message')}
                           disabled={isPending}
+                          {...heldOffline}
                           onClick={(e) => { e.stopPropagation(); onCancel(queueId!) }}
                         >
                           <X size={13} />
@@ -1056,6 +1074,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           // tooltip, read out as the description.
                           title={i18nT('components.queueStack.discard_all_queued_messages')}
                           disabled={!discardableIds().length}
+                          {...heldOffline}
                           // The stack's own Enter/Space toggles it open; this key
                           // press belongs to the button.
                           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation() }}

@@ -109,6 +109,9 @@ export function useChatPins(slotKey: string | undefined) {
 
   const { mutateAsync: pinMessageAsync } = useMutation({
     mutationFn: (body: PinMessageBody) => pinsApi.create(body),
+    // Never held for a reconnect: an offline press fails now and rolls back,
+    // so nothing is sent later by itself.
+    networkMode: 'always',
     onMutate: async (body: PinMessageBody) => {
       setError(null)
       const mutationQueryKey = pinQueryKey(body.slot_key)
@@ -153,6 +156,7 @@ export function useChatPins(slotKey: string | undefined) {
 
   const { mutateAsync: unpinMessageAsync } = useMutation({
     mutationFn: ({ id }: UnpinMutation) => pinsApi.remove(id),
+    networkMode: 'always',
     onMutate: async ({ id, slotKey }: UnpinMutation) => {
       setError(null)
       const mutationQueryKey = pinQueryKey(slotKey)

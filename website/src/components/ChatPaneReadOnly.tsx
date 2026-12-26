@@ -28,6 +28,7 @@ import { useAppDispatch } from '../store'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
 import { ApprovalCardMotion, ApprovalReceipt, ToolApprovalCard } from './chat-input/ToolApprovalCard'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
+import { OfflineInert } from './OfflineInert'
 import ErrorNotice from './ErrorNotice'
 import { AnimatePresence } from 'framer-motion'
 import { useReducedMotion } from '../hooks/useReducedMotion'
@@ -145,7 +146,7 @@ export function ReadOnlyApprovalCard({ slotKey, approvalMode }: { slotKey: strin
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
             {/* No approvalMode: its hint opens the composer's mode picker,
                 which a read-only pane does not draw. */}
-            <ToolApprovalCard approval={approval} activeSlot={slotKey} />
+            <OfflineInert><ToolApprovalCard approval={approval} activeSlot={slotKey} /></OfflineInert>
           </ApprovalCardMotion>
         )}
       </AnimatePresence>

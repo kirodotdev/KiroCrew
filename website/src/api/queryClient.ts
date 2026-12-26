@@ -4,6 +4,7 @@ import { edgeThrottleDelayMs } from './edgeThrottleRetry'
 import { lateOutageFailure, sharedRetryDelayMs } from './transportHealth'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { paneReadsOffline } from '../lib/paneOffline'
 
 /**
  * True when the error is an HTTP 429 (edge/proxy rate limit). When the
@@ -172,6 +173,10 @@ export function newQueryClient(): QueryClient {
         // still refetch on focus as React Query intends.
         staleTime: Infinity,
       },
+      // An embedded pane offline refuses every write at the API client. With
+      // the default 'online' mode a mutation would instead pause while the
+      // browser is offline and run on reconnect with no new press.
+      ...(paneReadsOffline() ? { mutations: { networkMode: 'always' as const } } : {}),
     },
   })
   client.setQueryDefaults(['instances'], instancesQueryDefaults)
