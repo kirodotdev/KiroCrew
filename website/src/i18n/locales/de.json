@@ -4381,6 +4381,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Lege diese in der Serverkonfiguration fest, bevor du sie aktivierst.",
       "source": "Quelle",
       "v": "v",
+      "no_install_plan": "Dieser Eintrag sagt nicht, wie er ausgeführt wird, und kann daher nicht von hier hinzugefügt werden.",
       "waiting_for_the_install_plan_to_load": "Warten auf das Laden des Installationsplans",
       "detail_load_failed": "Die Details dieses Servers konnten nicht geladen werden.",
       "search_failed": "Die Registry konnte nicht durchsucht werden. Bitte erneut versuchen.",

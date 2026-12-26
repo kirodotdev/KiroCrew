@@ -1016,9 +1016,22 @@ async def test_the_watcher_completes_teardown_when_it_disposes_its_own_row(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "declined"),
+    [
+        ("OAuth token exchange failed: invalid_grant", False),
+        # The token request's own answer is not the person's.
+        ("OAuth token exchange failed: Server returned error response: access_denied", False),
+        ("OAuth authorization failed: access_denied: no", True),
+    ],
+)
 @pytest.mark.parametrize("grant_landed", [False, True])
 async def test_a_refused_code_exchange_fails_the_attempt_instead_of_waiting_out_the_ttl(
-    monkeypatch: pytest.MonkeyPatch, protected_pids: set[int], grant_landed: bool
+    monkeypatch: pytest.MonkeyPatch,
+    protected_pids: set[int],
+    grant_landed: bool,
+    error: str,
+    declined: bool,
 ):
     # A poll longer than the TTL: the watcher wakes once, so without the frame read it
     # takes the expiry branch on that wake (see the teardown test above).
@@ -1035,7 +1048,7 @@ async def test_a_refused_code_exchange_fails_the_attempt_instead_of_waiting_out_
     client.frames.append(
         JsonRpcMessage(
             method=METHOD_MCP_SERVER_INIT_FAILURE,
-            params={"serverName": "notion", "error": "OAuth token exchange failed: invalid_grant"},
+            params={"serverName": "notion", "error": error},
         )
     )
 
@@ -1050,6 +1063,8 @@ async def test_a_refused_code_exchange_fails_the_attempt_instead_of_waiting_out_
         if grant_landed
         else {"state": "failed", "reason": "mint_sign_in_rejected"}
     )
+    # Only a "no" on the consent page is the person's choice, which Connect undoes.
+    assert entry.get("declined", False) is (declined and not grant_landed)
     assert client.shutdowns == 1
     assert protected_pids == set()
 

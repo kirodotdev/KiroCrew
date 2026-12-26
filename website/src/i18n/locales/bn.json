@@ -4381,6 +4381,7 @@
       "set_these_in_the_server_config_before_enabling_i": "চালু করার আগে সার্ভার কনফিগে এগুলো সেট করুন।",
       "source": "সোর্স",
       "v": "v",
+      "no_install_plan": "এই এন্ট্রিতে চালানোর উপায় বলা নেই, তাই এখান থেকে যোগ করা যাবে না।",
       "waiting_for_the_install_plan_to_load": "ইনস্টল প্ল্যান লোড হওয়ার অপেক্ষায়",
       "detail_load_failed": "এই সার্ভারের বিবরণ লোড করা যায়নি।",
       "search_failed": "রেজিস্ট্রিতে খোঁজা যায়নি। আবার চেষ্টা করুন।",

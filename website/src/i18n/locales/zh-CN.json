@@ -4309,6 +4309,7 @@
       "set_these_in_the_server_config_before_enabling_i": "启用前请在服务器配置中设置这些变量。",
       "source": "来源",
       "v": "v",
+      "no_install_plan": "此条目没有说明如何运行，无法从这里添加。",
       "waiting_for_the_install_plan_to_load": "正在等待安装计划加载",
       "detail_load_failed": "无法加载此服务器的详细信息。",
       "search_failed": "无法搜索注册表。请重试。",

@@ -1421,6 +1421,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # controls that could have split a credential: the same inbound sanitizer
         # on the way into the capability catalog, not an output boundary.
         "dashboard/handlers/member_capability_catalog.py",
+        # The list of MCP sources: an edition names its own source, and that name and
+        # address are masked as the search results above are.
+        "dashboard/handlers/mcp_sources.py",
         # Inbound provider sanitization: check identities are stripped of URLs and
         # credentials before they enter canonical monitor state. The controller's
         # later agent-session injection is the registered output boundary.

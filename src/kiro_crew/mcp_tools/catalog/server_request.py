@@ -16,7 +16,7 @@ _DESCRIPTION = (
     "change MCP servers: the MCP config files (mcp.json) are not writable by you. "
     "To give the agent you run on a server it lacks, use action 'add' with source "
     "'gateway' for a server this Kiro Crew already runs (its name on the MCP page) "
-    "or source 'registry' with the official MCP registry id; Kiro Crew builds the "
+    "or source 'registry' with its id in an MCP registry; Kiro Crew builds the "
     "entry, and the card lists every agent and open session it reaches. To add a "
     "new server to the MCP page, use action 'add' with source 'custom' and the "
     "server's entry ({command, args?, env?} or {url, headers?}). To change one, use "
@@ -119,7 +119,7 @@ def schemas() -> list[dict[str, Any]]:
                     "registry_id": {
                         "type": "string",
                         "maxLength": 200,
-                        "description": "The official MCP registry id (source 'registry').",
+                        "description": "The server's id in an MCP registry (source 'registry').",
                     },
                     "uses_chat_folder": {
                         "type": "boolean",

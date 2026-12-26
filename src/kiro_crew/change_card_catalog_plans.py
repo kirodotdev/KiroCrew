@@ -1223,7 +1223,8 @@ def _template_server_preview(
     origin = p["origin"]
     registry = origin.get("source") == "registry"
     where = (
-        f"from the MCP registry ({origin.get('registry_id')}), new to this machine"
+        f"from {origin.get('registry_name') or 'the MCP registry'} "
+        f"({origin.get('registry_id')}), new to this machine"
         if registry
         else "already installed on this machine"
     )

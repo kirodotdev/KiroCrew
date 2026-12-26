@@ -4453,6 +4453,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Defínelas en la configuración del servidor antes de activarlo.",
       "source": "Origen",
       "v": "v",
+      "no_install_plan": "Esta entrada no indica cómo ejecutarlo, así que no se puede añadir desde aquí.",
       "waiting_for_the_install_plan_to_load": "Esperando a que se cargue el plan de instalación",
       "detail_load_failed": "No se pudieron cargar los detalles de este servidor.",
       "search_failed": "No se pudo buscar en el registro. Inténtalo de nuevo.",

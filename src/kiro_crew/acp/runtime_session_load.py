@@ -989,6 +989,7 @@ async def load_session(
     self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
+    await self._harness.note_mcp_servers(handle, active_agent, ref_spec, wire_servers, kas_agents)
     self._start_mount_check(handle, wire_servers, resume_sid, session_key, request_sent_at)
 
     mode_switched = False

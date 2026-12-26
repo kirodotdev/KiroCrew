@@ -20,7 +20,7 @@ Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_
 ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_mcp_cache``, ``_session_mcp_excludes_local``,
 ``_session_mcp_inline_settings``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
 ``_spec_denied_tools``, ``_spec_shell_allowlist``, ``_spec_write_allowlist``,
-``_spec_write_cwd``, ``_spec_zero_tools``.
+``_spec_write_cwd``, ``_spec_zero_tools``, ``_started_servers``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_env_names``,
 ``_extra_env``, ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``, ``_mcp_json_names``,
@@ -99,6 +99,7 @@ from kiro_crew.mcp_gateway.session_servers import (
     pooled_session_servers,
     whole_server_stubs,
 )
+from kiro_crew.mcp_server_policy import note_session_servers
 from kiro_crew.providers.mirrors import MIRRORS, ProjectionKind, mirror_for, projection_for
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.session_token_sig import publish_session_token
@@ -429,6 +430,9 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
             )
         final = _with_own_ipc_pickups(self, self._mirrorless_member_mounts(stubbed))
         _record_bot_chat_mounts(self, final)
+        self._started_servers = note_session_servers(
+            self._session_key or "", self._agent, final, spec=self._session_agent_spec
+        )
         return final
     # Recorded BEFORE the projection reads the governed flag, and beside the
     # array it authorizes: the session/new envelope reads this record, so an
@@ -585,6 +589,11 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         self._session_agent_spec = project(False).agent_spec
     final = _with_own_ipc_pickups(self, composed)
     _record_bot_chat_mounts(self, final)
+    # A later tool call is judged by the server this session runs, not by the entry's
+    # newest edit.
+    self._started_servers = note_session_servers(
+        self._session_key or "", self._agent, final, spec=projection.agent_spec
+    )
     return final
 
 

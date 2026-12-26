@@ -4453,6 +4453,7 @@
       "set_these_in_the_server_config_before_enabling_i": "Impostali nella configurazione del server prima di attivarlo.",
       "source": "Origine",
       "v": "v",
+      "no_install_plan": "Questa voce non dice come eseguirlo, quindi non si può aggiungere da qui.",
       "waiting_for_the_install_plan_to_load": "In attesa del caricamento del piano di installazione",
       "detail_load_failed": "Impossibile caricare i dettagli di questo server.",
       "search_failed": "Impossibile cercare nel registro. Riprova.",

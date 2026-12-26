@@ -130,6 +130,8 @@ NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 WITHHELD_REGISTRY = "registry"
 WITHHELD_SWITCHED_OFF = "switched_off"
 WITHHELD_FEATURE_OFF = "feature_off"
+#: The organization's policy refuses the server (``mcp_server_policy``).
+WITHHELD_POLICY = "policy"
 WITHHELD_INSECURE_URL = "insecure_url"
 WITHHELD_STUB_WITHDRAWN = "stub_withdrawn"
 #: The spec entry declares neither a ``command`` nor a ``url``.
@@ -149,6 +151,7 @@ WITHHELD_REASONS = frozenset(
         WITHHELD_REGISTRY,
         WITHHELD_SWITCHED_OFF,
         WITHHELD_FEATURE_OFF,
+        WITHHELD_POLICY,
         WITHHELD_INSECURE_URL,
         WITHHELD_STUB_WITHDRAWN,
         WITHHELD_NO_TRANSPORT,

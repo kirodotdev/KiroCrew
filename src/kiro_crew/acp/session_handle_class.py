@@ -66,6 +66,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     steering_advertised,
 )
+from kiro_crew.mcp_server_policy import StartedServers
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.security import StreamRedactor
 
@@ -938,6 +939,10 @@ class AcpSessionHandle:
         # consumed spec matched no saved intent.
         self.confirmed_projection_template: str = ""
         self.capability_projection_gaps: tuple[str, ...] = ()
+        # What the ``mcp_servers`` scope judges this session's tool calls on, set once the
+        # host took the servers (``HarnessAdapter.note_mcp_servers``). This is its one
+        # reference. None on a host that follows its agent file.
+        self.started_servers: StartedServers | None = None
         # The capabilities the agent batch this session registered auto-approves
         # (see ``kas_agents.projected_auto_approved``); None when no batch was sent.
         self.kas_auto_approved: frozenset[str] | None = None

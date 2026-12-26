@@ -37,6 +37,7 @@ from kiro_crew.mcp_discovery_probe_state import (
     negotiated_protocol_version,
 )
 from kiro_crew.mcp_discovery_server_info import McpServerInfo, crew_grant_refused
+from kiro_crew.mcp_discovery_sse import SSE_FALLBACK_STATUSES, SseChannel, open_sse_channel
 from kiro_crew.mcp_gateway.secret_uri import remote_header_secret_ref_error
 from kiro_crew.mcp_grant import grant_observed
 from kiro_crew.mcp_grant_kas import kas_grant_observed
@@ -290,20 +291,20 @@ async def _runtime_grant_present(
     ``has_headers``: a url entry with headers never reaches the engine as that url
     with those headers (Crew strips them or turns the entry into a local bridge),
     so the engine's key cannot be derived from the config. The KAS side then
-    answers ``None``, and such a row reads "Not verified" unless kiro-cli's cache
+    answers ``None``, and such a row reads "Not checked" unless kiro-cli's cache
     holds the grant.
 
     Three-valued on purpose. ``True``/``False`` are observations; **``None`` means
     the question could not be answered**, and the caller must not let that reach
     the payload as ``False``. The distinction is load-bearing: "no grant held" is
-    what makes "Sign-in required" honest, so a cache home that cannot be read at
+    what makes "Sign in needed" honest, so a cache home that cannot be read at
     all — a permission error, a broken mount — degrades to ``None``, and absence
-    from the payload renders as the safe "Not verified" instead.
+    from the payload renders as the safe "Not checked" instead.
 
     ``None`` does NOT cover artifact-layout drift, and it is worth being exact
     about that. If kiro-cli re-keys the paths this mirrors, the stat succeeds
     against a path that simply is not there, so ``grant_presence`` returns
-    ``False`` and an already-authorized server reads "Sign-in required". That row
+    ``False`` and an already-authorized server reads "Sign in needed". That row
     does NOT recover on its own, and a maintainer must not deprioritize the drift
     on the assumption that it does: a second sign-in mints artifacts under the
     NEW key while this keeps stat-ing the old one, so the row goes on asking for
@@ -329,7 +330,7 @@ async def _runtime_grant_present(
     """
     # ``audit_absence``: this caller reads once and renders the answer either way,
     # so an ABSENT grant is acted on just as much as a held one -- it is what turns
-    # the row into "Sign-in required". The mint's polling watcher keeps the
+    # the row into "Sign in needed". The mint's polling watcher keeps the
     # default, where only the acted-on TRUE is recorded.
     present = await grant_observed(mcp_url, audit_absence=True)
     if present is True:
@@ -400,10 +401,88 @@ async def _record_grant_presence(server: McpServerInfo) -> None:
     )
 
 
+def _refused_reply(server: McpServerInfo, data: Mapping[str, Any], prefix: str = "") -> bool:
+    """Whether *data* is an error reply; the row then says what the server said."""
+    err = data.get("error")
+    if not err:
+        return False
+    server.status = "error"
+    # Answered, not unreachable: see the stdio probe's rule.
+    server.probe_mode = "refused"
+    server.error = prefix + (
+        err.get("message", "unknown error") if isinstance(err, dict) else str(err)
+    )
+    return True
+
+
+def _take_tools(server: McpServerInfo, data: Mapping[str, Any]) -> bool:
+    """Put a ``tools/list`` reply's names on the row, or the reason it has none."""
+    if _refused_reply(server, data, "tools/list: "):
+        return False
+    result = data.get("result")
+    tools_data = result.get("tools") if isinstance(result, dict) else None
+    if not isinstance(tools_data, list):
+        # Same malformed-response rule as the stdio path: no tools
+        # LIST is a failed probe, not an empty server.
+        server.status = "error"
+        server.error = "tools/list: malformed response (no tools list)"
+        return False
+    server.tools = listed_tool_names(tools_data)
+    return True
+
+
+async def _record_refusal(server: McpServerInfo, resp: aiohttp.ClientResponse) -> None:
+    """Put what a refused first request says on the row: a sign-in needed, or its status."""
+    # The CHALLENGE is recorded on both outcomes. A rejected
+    # static credential is still an OAuth server, and that is
+    # precisely the case where the user most needs to be told the
+    # token they pasted is the wrong kind of credential.
+    server.auth_challenge = _is_bearer_challenge(resp.headers.get("WWW-Authenticate", ""))
+    if _needs_authorization(resp.status, resp.headers, server.sent_headers or {}):
+        # A remote OAuth server answers a tokenless probe with
+        # 401 (or 403 + WWW-Authenticate). That is the expected
+        # reply, not a fault: the kiro-cli runtime holds the
+        # OAuth token and calls the server fine. The probe never
+        # sees that token (Kiro Crew keeps no credentials), so
+        # report "needs_auth" instead of a misleading error.
+        server.status = "needs_auth"
+        server.error = ""
+        if not server.auth_challenge and resp.status == 401:
+            server.auth_challenge = await advertises_protected_resource(server.url)
+        # The GRANT, unlike the challenge, is looked up only on
+        # this branch. Its sole reader gates on ``needs_auth``, so
+        # on an error row the stat would run -- and
+        # ``grant_observed`` could write a critical SEL event --
+        # for an observation nothing reads, against that helper's
+        # own rule that the access owing a trail is the one a
+        # caller ACTS on.
+        if server.auth_challenge:
+            await _record_grant_presence(server)
+    else:
+        server.status = "error"
+        server.error = _redirect_error(resp.status, resp.headers, server.url)
+
+
+async def _probe_over_sse(
+    server: McpServerInfo, channel: SseChannel, init_body: dict[str, Any], timeout: float
+) -> bool:
+    """The same handshake over the older transport. ``True`` when it listed its tools."""
+    async with asyncio.timeout(timeout):
+        reply = await channel.request(init_body)
+        params = init_body["params"]
+        if older := downgrade_protocol_version(reply, params["protocolVersion"]):
+            params = {**params, "protocolVersion": older}
+            reply = await channel.request({**init_body, "id": "retry", "params": params})
+        if _refused_reply(server, reply):
+            return False
+        await channel.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return _take_tools(server, await list_every_page(channel.request, timeout))
+
+
 async def _probe_remote(
     server: McpServerInfo, *, protocol_version: str = MCP_CLIENT_PROTOCOL_VERSION
 ) -> McpServerInfo:
-    """Probe a remote Streamable HTTP MCP server via POST."""
+    """Probe a remote MCP server: Streamable HTTP, or the older HTTP+SSE transport."""
     server.status = "probing"
     # Cleared for the reason the stdio probe clears it: the row arrives with the
     # cached error, and only a failing path below may write one.
@@ -433,7 +512,14 @@ async def _probe_remote(
         logger.warning("MCP probe failed [%s]: headers is not an object", server.name)
         _cache_probe(server)
         return server
-    refusal = remote_header_secret_ref_error(server.headers)
+    # The one reference that IS resolved for a remote server: a Connections card's
+    # stored access token, at that card's own url. Any other is refused below.
+    from kiro_crew.connections.access_token import resolve_headers
+
+    declared_headers, card_tokens = await asyncio.to_thread(
+        resolve_headers, server.name, server.url, server.headers
+    )
+    refusal = remote_header_secret_ref_error(declared_headers)
     if refusal:
         # Not contacted: the header would reach the server as the literal
         # reference, and the authorization error that comes back names neither
@@ -489,8 +575,9 @@ async def _probe_remote(
         # the row because redaction must key on the values that actually left
         # the process (see McpServerInfo.redaction_headers).
         server.sent_headers, server.resolved_header_values = _expand_header_placeholders(
-            server.headers or {}
+            declared_headers or {}
         )
+        server.resolved_header_values += card_tokens
         hdrs = {
             **server.sent_headers,
             "Content-Type": "application/json",
@@ -513,37 +600,29 @@ async def _probe_remote(
             async with session.post(
                 server.url, json=init_body, headers=hdrs, allow_redirects=False
             ) as resp:
+                if resp.status in SSE_FALLBACK_STATUSES:
+                    # The older transport's servers refuse this POST and answer over
+                    # a stream; kiro-cli uses those servers, so the row must too.
+                    # The stream stays open while the messages are sent, and one
+                    # pinned connector allows one connection, so it has its own.
+                    resp.release()
+                    async with (
+                        aiohttp.ClientSession(
+                            timeout=timeout, connector=pinned_connector(vetted)
+                        ) as streams,
+                        open_sse_channel(streams, session, server.url, hdrs) as opened,
+                    ):
+                        if isinstance(opened, SseChannel):
+                            if await _probe_over_sse(server, opened, init_body, probe_timeout):
+                                server.status = "ok"
+                                await _record_crew_custody(server)
+                        elif opened is not None:
+                            await _record_refusal(server, opened)
+                        if opened is not None:
+                            _cache_probe(server)
+                            return server
                 if resp.status != 200:
-                    # The CHALLENGE is recorded on both outcomes. A rejected
-                    # static credential is still an OAuth server, and that is
-                    # precisely the case where the user most needs to be told the
-                    # token they pasted is the wrong kind of credential.
-                    server.auth_challenge = _is_bearer_challenge(
-                        resp.headers.get("WWW-Authenticate", "")
-                    )
-                    if _needs_authorization(resp.status, resp.headers, server.sent_headers):
-                        # A remote OAuth server answers a tokenless probe with
-                        # 401 (or 403 + WWW-Authenticate). That is the expected
-                        # reply, not a fault: the kiro-cli runtime holds the
-                        # OAuth token and calls the server fine. The probe never
-                        # sees that token (Kiro Crew keeps no credentials), so
-                        # report "needs_auth" instead of a misleading error.
-                        server.status = "needs_auth"
-                        server.error = ""
-                        if not server.auth_challenge and resp.status == 401:
-                            server.auth_challenge = await advertises_protected_resource(server.url)
-                        # The GRANT, unlike the challenge, is looked up only on
-                        # this branch. Its sole reader gates on ``needs_auth``, so
-                        # on an error row the stat would run -- and
-                        # ``grant_observed`` could write a critical SEL event --
-                        # for an observation nothing reads, against that helper's
-                        # own rule that the access owing a trail is the one a
-                        # caller ACTS on.
-                        if server.auth_challenge:
-                            await _record_grant_presence(server)
-                    else:
-                        server.status = "error"
-                        server.error = _redirect_error(resp.status, resp.headers, server.url)
+                    await _record_refusal(server, resp)
                     _cache_probe(server)
                     return server
                 # A stateful Streamable HTTP server issues a session id on
@@ -554,14 +633,7 @@ async def _probe_remote(
                 data = await _read_jsonrpc_response(resp)
                 if fallback := downgrade_protocol_version(data, protocol_version):
                     return await _probe_remote(server, protocol_version=fallback)
-                if data.get("error"):
-                    server.status = "error"
-                    # Answered, not unreachable: see the stdio probe's rule.
-                    server.probe_mode = "refused"
-                    err = data["error"]
-                    server.error = (
-                        err.get("message", "unknown error") if isinstance(err, dict) else str(err)
-                    )
+                if _refused_reply(server, data):
                     _cache_probe(server)
                     return server
 
@@ -604,28 +676,9 @@ async def _probe_remote(
                     return None
 
             data = await list_every_page(ask, probe_timeout)
-            if server.status == "error":
+            if server.status == "error" or not _take_tools(server, data):
                 _cache_probe(server)
                 return server
-            if data.get("error"):
-                err = data["error"]
-                server.status = "error"
-                server.probe_mode = "refused"
-                server.error = "tools/list: " + (
-                    err.get("message", "unknown error") if isinstance(err, dict) else str(err)
-                )
-                _cache_probe(server)
-                return server
-            result = data.get("result")
-            tools_data = result.get("tools") if isinstance(result, dict) else None
-            if not isinstance(tools_data, list):
-                # Same malformed-response rule as the stdio path: no tools
-                # LIST is a failed probe, not an empty server.
-                server.status = "error"
-                server.error = "tools/list: malformed response (no tools list)"
-                _cache_probe(server)
-                return server
-            server.tools = listed_tool_names(tools_data)
 
         server.status = "ok"
         await _record_crew_custody(server)
