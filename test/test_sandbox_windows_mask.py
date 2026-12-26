@@ -433,6 +433,7 @@ def test_mask_argv_writes_a_plan_the_launcher_accepts(monkeypatch, tmp_path) -> 
     assert argv[:3] == [sys.executable, "-I", "-S"]
     assert argv[3] == str(Path(launcher.__file__).resolve())
     assert argv[4] == plan_path and argv[5:] == ["codex-acp", "--flag"]
+    assert sandbox_windows.launches_mask(argv)
     name = os.path.basename(plan_path)
     assert name.startswith(f"kirocrew_sandbox_{os.getpid()}_")
     assert any(
@@ -1420,6 +1421,19 @@ def test_the_long_spelling_of_a_path_is_brought_to_the_ordinary_one() -> None:
     assert launcher._plain("\\\\?\\C:\\work\\project") == "C:\\work\\project"
     assert launcher._plain("\\\\?\\UNC\\server\\share\\x") == "\\\\server\\share\\x"
     assert launcher._plain("C:\\work") == "C:\\work"
+
+
+def test_the_started_line_comes_before_the_harness_writes(masked_home, tmp_path) -> None:
+    """The gateway times a short-lived child from this line, so it is written once,
+    whole, and before anything the harness writes to the same stderr."""
+    home, project = str(masked_home), str(masked_home / "project")
+    plan = _plan(
+        tmp_path, hide=[str(masked_home / ".aws")], write=[project], grant=[home], home=home
+    )
+    write = "import sys; sys.stderr.write('child\\n')"
+    code, _out, err = _run_masked(plan, [sys.executable, "-c", write], project)
+    assert code == 0, err
+    assert err.splitlines() == [launcher.STARTED_LINE, "child"], err
 
 
 def test_a_folder_named_the_long_way_is_the_same_folder(masked_home, tmp_path) -> None:

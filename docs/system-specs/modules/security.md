@@ -4361,7 +4361,14 @@ stdlib-only and does four things:
    and sets it to Low integrity: a standard user even under an elevated gateway,
    with no restricting SID (a token that carries one cannot use Schannel).
 3. It starts the harness with that token, suspended, puts it in a Job of its
-   own (`hold_harness_tree`) and only then lets it run. Every process the
+   own (`hold_harness_tree`), writes `STARTED_LINE` on stderr and only then lets it
+   run. The line is how the gateway times a short-lived child from its own start:
+   `acp.mask_child_run.run_harness_child` counts the child's limit (opencode's version
+   and read-back checks) from that line, adds as long as the labelling took (the
+   keeper notices the child's exit only between ticks, and a tick can walk the
+   trees again), and bounds the labelling itself by
+   `WINDOWS_MASK_PREPARE_TIMEOUT_SECS`, so a walk longer than the child's limit does
+   not refuse the session. Every process the
    harness starts joins that Job and none can leave it: the Job allows no
    breakaway. The Job ends, and every process in it, when its one handle
    closes, which is when the launcher returns and when it is killed. So no
