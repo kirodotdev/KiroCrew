@@ -1,7 +1,8 @@
 /**
  * In an embedded pane that goes offline with Older Sessions open, collapsing
  * the pane stays available (it is local), while Clear and a row's Delete are
- * held, and a delete confirmed after the link dropped sends nothing.
+ * held, a delete confirmed after the link dropped sends nothing, and the
+ * other sessions' rows stay at full strength to read.
  * Scaffolding mirrors ChatSidebar.olderSessionsTip.test.tsx.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -57,7 +58,8 @@ import type { RootState } from '../store'
 const item = { key: 'h1', title: 'A closed conversation', last_ts: '2026-01-01T00:00:00Z' } as unknown as ChatHistoryItem
 
 function renderSidebar() {
-  const slots = [{ key: 's1', title: 'Session 1', messages: 1, running: false, mode: '', created: '', last_ts: '2026-01-01T00:00:00Z' } as ChatSlot]
+  const slot = (key: string, title: string) => ({ key, title, messages: 1, running: false, mode: '', created: '', last_ts: '2026-01-01T00:00:00Z' } as ChatSlot)
+  const slots = [slot('s1', 'Session 1'), slot('s2', 'Session 2')]
   const store = createTestStore({
     dashboard: {
       status: { platform: 'darwin' }, connected: true, slots,
@@ -135,5 +137,15 @@ describe('Older Sessions offline', () => {
     expect(confirm).toHaveBeenCalledTimes(2)
     expect(clearSessions).not.toHaveBeenCalled()
     expect(deleteSession).not.toHaveBeenCalled()
+  })
+
+  it('keeps an inactive session row readable while offline', () => {
+    // Rows this old fold under a stale group otherwise.
+    localStorage.setItem('mc-session-stale-collapse-ms', '0')
+    const store = renderSidebar()
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const row = screen.getByText('Session 2').closest('[data-slot-key]')!.querySelector('.session-row')!
+    expect(row.getAttribute('aria-disabled')).toBe('true')
+    expect(row).not.toHaveClass('opacity-50')
   })
 })
