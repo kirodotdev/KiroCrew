@@ -82,7 +82,10 @@ class Inbox:
         on_event: Callable[[dict[str, Any]], None] = lambda event: None,
         held: bool = False,
         conversations: dict[str, list[str]] | None = None,
+        defer_load: bool = False,
     ):
+        """*defer_load* leaves the state file unread, and unwritten, until :meth:`load`:
+        a caller that must hold while the file cannot be read retries that call."""
         self.channel, self.account, self.fetch = channel, account, fetch
         #: While True no bot is shown an event, restored or new (``visible``,
         #: ``stops``). The relay feed lifts and sets it (``admit``).
@@ -94,18 +97,29 @@ class Inbox:
         self.log = log
         self.on_event = on_event
         self.changed = anyio.Event()
-        st: dict[str, Any] = {}
-        if state_file and state_file.exists():
-            st = json.loads(read_state(state_file).decode("utf-8"))
-        self.acked: dict[str, int] = {b: int(c) for b, c in (st.get("acked") or {}).items()}
-        self.events: list[dict[str, Any]] = list(st.get("pending") or [])
-        self.fetched = int(st.get("fetched", 0))
+        self.acked: dict[str, int] = {}
+        self.events: list[dict[str, Any]] = []
+        self.fetched = 0
         #: The queued events this process built from a message the feed says it
         #: received itself: each event object, with its text as it was built. Kept
         #: here only and never saved, so an event read back from the state file,
         #: whatever it holds, is not one; nor is one whose record changed since.
         self._live: list[tuple[dict[str, Any], str]] = []
-        # A restored message grants what a fresh one does (reply, react, download).
+        #: Whether the state file was read: until then nothing is written over it.
+        self.loaded = False
+        if not defer_load:
+            self.load()
+
+    def load(self) -> None:
+        """Read the state file (raises when it cannot be read); a restored message
+        grants what a fresh one does (reply, react, download)."""
+        st: dict[str, Any] = {}
+        if self.state_file and self.state_file.exists():
+            st = json.loads(read_state(self.state_file).decode("utf-8"))
+        acked = {b: int(c) for b, c in (st.get("acked") or {}).items()}
+        events = list(st.get("pending") or [])
+        fetched = int(st.get("fetched", 0))
+        self.acked, self.events, self.fetched, self.loaded = acked, events, fetched, True
         for event in self.events:
             self.on_event(event)
 
@@ -253,7 +267,7 @@ class Inbox:
         # Every change to the queue ends here: an event that left it gives up its mark.
         queued = {id(e) for e in self.events}
         self._live = [kept for kept in self._live if id(kept[0]) in queued]
-        if not self.state_file:
+        if not self.state_file or not self.loaded:
             return
         st = {"fetched": self.fetched, "acked": self.acked, "pending": self.events}
         # A random O_EXCL temp renamed over the file: a link planted at the path or

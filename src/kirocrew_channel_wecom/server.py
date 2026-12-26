@@ -29,6 +29,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
 import time
@@ -149,15 +150,27 @@ def _highest_id(state_dir: Path, skip: Path | None = None) -> int:
     for zero, it would let new ids start below the host's cursor, which skips them. A
     missing file is no inbox."""
     best = 0
-    for path in (state_dir / "bots").glob("*/inbox.json"):
+    try:
+        # Not ``glob``: it hides a folder it cannot list, which reads as no inbox.
+        folders = [entry.path for entry in os.scandir(state_dir / "bots") if entry.is_dir()]
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        raise InboxUnreadable("bots") from exc
+    for folder in folders:
+        path = Path(folder) / "inbox.json"
         if skip is not None and path.parent == skip:
             continue
         try:
-            best = max(best, int(json.loads(path.read_text(encoding="utf-8")).get("fetched", 0)))
+            fetched = json.loads(path.read_text(encoding="utf-8"))["fetched"]
         except FileNotFoundError:
             continue
-        except (OSError, ValueError, TypeError, AttributeError) as exc:
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             raise InboxUnreadable(path.parent.name) from exc
+        # A saved inbox always holds its highest id; without one it is not read as 0.
+        if isinstance(fetched, bool) or not isinstance(fetched, int) or fetched < 0:
+            raise InboxUnreadable(path.parent.name)
+        best = max(best, fetched)
     return best
 
 
@@ -309,11 +322,19 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         conversations=(
             json_env(env, "CHANNEL_CONVERSATIONS") if "CHANNEL_CONVERSATIONS" in env else None
         ),
+        # Held and unread until ``set_floor`` reads it and every other inbox.
+        held=True,
+        defer_load=True,
     )
 
     def set_floor() -> None:
-        """Number from above every id this entry's inboxes handed out. Raises
-        :class:`InboxUnreadable` while one cannot be read (``start_when_ready``)."""
+        """Read this bot id's inbox, then number from above every id this entry's
+        inboxes handed out. Raises :class:`InboxUnreadable` while one cannot be read
+        (``start_when_ready``); nothing is shown, acked or written before."""
+        try:
+            inbox.load()
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            raise InboxUnreadable("current") from exc
         if state_dir is not None and account is not None:
             # Back on a bot id after another one's ids moved the host's cursor on: what
             # this one still holds gets ids above them, so it is read, never acked unseen.
@@ -327,9 +348,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     try:
         set_floor()
         ready["floor"] = True
+        inbox.admit(True)
     except InboxUnreadable:
-        # Held: nothing is shown or acked until the floor is known (``start_when_ready``).
-        inbox.admit(False)
+        pass  # held: nothing is shown or acked until the floor is known (``start_when_ready``)
 
     #: One message at a time per chat, in arrival order: the client starts each
     #: callback as its own task, and a file's fetch must not let a later message of

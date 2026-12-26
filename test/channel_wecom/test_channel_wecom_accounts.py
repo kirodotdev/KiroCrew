@@ -10,6 +10,7 @@ included. And the client is healthy only once WeCom accepts the subscribe.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -298,6 +299,57 @@ def test_an_unreadable_inbox_holds_the_queue_until_it_can_be_read(
                 event = await _one_dm(fake, mcp, "m1")
                 assert int(event["cursor"]) > 50
                 assert status() != wecom_server.INBOX_UNREADABLE
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
+@pytest.mark.parametrize("damage", ["current", "no_fetched", "unlistable"])
+def test_every_way_an_inbox_cannot_be_read_holds_the_start(
+    damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wecom_server, "INBOX_RETRY_S", 0.05)  # flake-ok: polled below
+    state = tmp_path / "servers" / "wecom-momo"
+    mine = wecom_server.account_dir(state, BOT_ID) / "inbox.json"
+    old = wecom_server.account_dir(state, "aib-old") / "inbox.json"
+    for path in (mine, old):
+        path.parent.mkdir(parents=True)
+    if damage == "current":
+        mine.write_text("{not json", encoding="utf-8")
+    elif damage == "no_fetched":
+        old.write_text(json.dumps({"acked": {"momo": 50}, "pending": []}), encoding="utf-8")
+    else:
+        real = os.scandir
+
+        def scandir(path: Any) -> Any:
+            if isinstance(path, (str, os.PathLike)) and Path(path).name == "bots":
+                raise PermissionError(13, "denied")
+            return real(path)
+
+        monkeypatch.setattr(wecom_server.os, "scandir", scandir)
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(state, fake.url))
+            async with mcp.settings.lifespan(mcp):
+                path = state / wecom_server.STATUS_FILE
+
+                def status() -> str:
+                    try:
+                        return str(json.loads(path.read_text(encoding="utf-8"))["state"])
+                    except (OSError, ValueError, KeyError):
+                        return ""
+
+                await async_wait_until(
+                    lambda: status() == wecom_server.INBOX_UNREADABLE, off_loop=True
+                )
+                assert fake.subscribes == 0
+            # The unread file is left as it was: nothing was written over it.
+            if damage == "current":
+                assert mine.read_text(encoding="utf-8") == "{not json"
         finally:
             await fake.stop()
 
