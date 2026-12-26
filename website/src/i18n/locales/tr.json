@@ -20016,6 +20016,7 @@
         "launch_failed_check_crews": "Başlatma tamamlanmadı. Yeniden başlatmadan önce Ekiplerim bölümünü kontrol edin.",
         "launch_failed_crew_listed": "Başlatma tamamlanmadı. Ekibi Ekiplerim bölümünde listeleniyor; orada düzeltebilir veya silebilirsiniz.",
         "launch_failed_retry": "Aşağıda gösterilen sorunu düzeltin veya yukarıdaki Alt Ağ Kimliği değerini değiştirin, ardından yeniden denemek için Başlat'ı seçin.",
+        "launch_denied_policy": "Bir AWS yöneticisi, bu başlatmanın AWS profilinin ({{profile}}) arkasındaki kullanıcıya, role veya IAM Identity Center izin kümesine yalnızca reddedilen eylemi değil, başlatıcı ilkesinin tamamını da ekleyebilir.",
         "launch_failed_title": "Başlatma başarısız oldu",
         "launch_record_delete_failed": "Bu başarısız başlatmanın kaydı kaldırılamadı ({{error}}). Sonraki başlatma onu kaldırır.",
         "launch_record_delete_unknown": "neden belirtilmedi",

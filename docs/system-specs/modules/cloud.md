@@ -396,7 +396,18 @@ absent boundary only an admin may create set both. A launch job that fails on
 one saves the summary as `error` (and the failed step's detail) and the raw
 text, whole, as `error_detail`, so the dashboard shows one sentence with no
 account id or assumed-role ARN and folds AWS's text under "Show the AWS error".
-Any other error keeps its first 400 characters as `error`.
+Any other error keeps its first 400 characters as `error`. The job also keeps, as
+`missing_action`, the first denied action that attaching the launcher policy lifts.
+A failure can hold several refusals (`AWSError.denials`: the stderr and the failed
+stack events, without the `WaitCondition`'s), and `iam.grantable_action` judges each
+by its own text, so the error's sentence may name another one. Passed over is a
+refusal by a Deny statement or by a limit above the user or role (a service control
+policy, a permissions boundary), one of an action or resource the launcher policy
+does not allow, as with a KMS action on a source bucket's own key, and
+`iam:AttachRolePolicy` on a build with host policies. With none left it is empty. The
+failed card of a built-in EC2 launch that has one says that an AWS administrator can
+also attach the whole launcher policy, and copies it (`GET /api/cloud/iam-policy`). A
+Windows gateway, which refuses that read, shows no such help.
 
 With no denied action named, a failed stack event that carries an EC2 account
 refusal puts its plain cause and next step in the same place: a vCPU quota with

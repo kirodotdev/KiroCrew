@@ -20336,6 +20336,7 @@
         "launch_cancelled_same_settings": "Annullata. Per avviare una crew con le stesse impostazioni, scegli Avvia un’altra crew.",
         "launch_done": "Fatto — la tua nuova crew è pronta e ora compare in «Le mie Crew».",
         "launch_done_unsigned": "La crew è pronta e compare in Le mie Crew, ma Kiro non ha ancora effettuato l’accesso su di essa. Completa l’accesso sopra.",
+        "launch_denied_policy": "Un amministratore AWS può anche collegare l’intera policy del launcher, non solo l’azione negata, all’utente, al ruolo o al set di autorizzazioni di IAM Identity Center associato al profilo AWS di questo avvio ({{profile}}).",
         "launch_failed_title": "Avvio non riuscito",
         "launch_failed_check_crews": "L’avvio non è terminato. Controlla Le mie Crew prima di avviare di nuovo.",
         "launch_failed_crew_listed": "L’avvio non è terminato. La sua crew è elencata in Le mie Crew, dove puoi correggerla o eliminarla.",
