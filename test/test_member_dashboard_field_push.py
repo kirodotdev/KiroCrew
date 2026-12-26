@@ -353,3 +353,78 @@ class TestACustomValueRidesTheSameSubscription:
             assert first["missing"] == ["verdict"]
         finally:
             live.disarm()
+
+
+#: A page with one refresh type and one summary of it, the summary's text bound beside
+#: the raw record.
+_SUMMARY = {"name": "ci_summary", "from": ["ci"], "prompt": "Say whether CI is healthy."}
+
+
+def _summary_page(prompt: str = _SUMMARY["prompt"]) -> dict[str, Any]:
+    raw = package(
+        types={
+            "ci": {"type": "object", "source": {"fold": "custom", "path": "latest.ci"}},
+            "said": {
+                "type": "text",
+                "source": {"fold": "custom", "path": "latest.ci_summary.data.text"},
+            },
+        }
+    )
+    return dp.validate_package(
+        {
+            **raw,
+            "refresh": [{"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n    pass\n"}],
+            "summaries": [{**_SUMMARY, "prompt": prompt}],
+        }
+    )
+
+
+def _answer(definition: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {"text": "CI is green", "inputs_digest": "d"}
+    if definition is not None:
+        data["definition"] = definition
+    return {
+        "latest": {
+            "ci": {"data": {"state": "green"}, "writer": "script"},
+            "ci_summary": {"data": data, "writer": "gateway:summary"},
+        }
+    }
+
+
+class TestASummaryShowsOnlyBesideItsOwnDefinition:
+    """The value reader withholds a summary's text that another definition wrote (the
+    name kept with a new prompt), or that names none, on the first paint and live:
+    the old answer is never shown under the new question."""
+
+    def _run(self, page: dict[str, Any], definition: Any) -> tuple[dict[str, Any], Any]:
+        frames: list[dict[str, Any]] = []
+        live = mdf.LivePage(SLOT, SLOT, page, frames.append)
+        live.arm()
+        try:
+            publish("custom", _answer(definition), revision=1)
+            return frames[-1], live.refetch()
+        finally:
+            live.disarm()
+
+    def test_the_answer_of_this_definition_is_shown(self) -> None:
+        from kiro_crew.dashboard.page_summaries import definition_digest
+
+        page = _summary_page()
+        pushed, whole = self._run(page, definition_digest(page["summaries"][0]))
+        assert pushed["fields"]["said"] == whole["fields"]["said"] == "CI is green"
+
+    @pytest.mark.parametrize("definition", [None, "", "another-definition"])
+    def test_another_definitions_answer_is_withheld_live_and_on_a_full_read(
+        self, definition: Any
+    ) -> None:
+        from kiro_crew.dashboard.page_summaries import definition_digest
+
+        old = _summary_page()
+        if definition == "another-definition":
+            definition = definition_digest(old["summaries"][0])
+        pushed, whole = self._run(_summary_page("Say it shorter."), definition)
+        for frame in (pushed, whole):
+            assert "said" not in frame["fields"]
+            assert "said" in frame["missing"]
+            # The raw record beside it is not a summary's, so it still shows.
+            assert frame["fields"]["ci"] == {"data": {"state": "green"}, "writer": "script"}

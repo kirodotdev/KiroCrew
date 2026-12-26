@@ -1,10 +1,11 @@
-import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
 import { api } from '../../api/client'
 import type { DashboardRefreshSource, DashboardRefreshState } from '../../api/client/agents'
@@ -13,7 +14,9 @@ import { timeAgo } from '../../utils/timeAgo'
 import { reportForError } from '../../utils/errorReport'
 import { buildErrorPrompt } from '../../utils/errorReport.prompt'
 import { useHeldReadError } from '../../utils/queryReadFailed'
+import { fmtList, fmtNumber } from '../../i18n/format'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /** How often the bar re-reads when each source last landed, so its ages move. */
 const POLL_MS = 60_000
@@ -21,6 +24,9 @@ const POLL_MS = 60_000
  *  age known): the page's own first read builds them, often within seconds, and a
  *  read of records not yet built costs nothing. */
 const UNBUILT_POLL_MS = 5_000
+/** How long the fast re-read lasts: records too large to keep never get an age, so
+ *  past this the bar falls back to its normal poll. */
+const UNBUILT_POLL_FOR_MS = 60_000
 
 /** Whether a press's 503 says its scripts started (`started` in the body), so the press
  *  was spent; a store that could not be read starts none and spends nothing. */
@@ -110,6 +116,8 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
 }) {
   const { t } = useTranslation()
   const { owner } = useViewerIsNotOwner()
+  // Turning a summary on is the gateway's owner-only row; turning one off is open.
+  const summaryOnHeld = useOwnerOnlyAction('members.dashboard_summary_on')
   const navigate = useNavigate()
   // The Members page can hold unsaved drafts (the Profile card beside this tab): a
   // same-tab open of Schedule asks it first. A new-tab open leaves it as it is.
@@ -126,6 +134,8 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
   const queryClient = useQueryClient()
   // Under the page's own key, so a page change (`dashboard_instance_changed`) re-reads it.
   const key = [MEMBER_DASHBOARD_QUERY_PREFIX, slug, member, 'refresh-state']
+  // Since when the answer had no age, for the fast re-read's limit.
+  const unbuiltSince = useRef<number | null>(null)
   const state = useQuery({
     queryKey: key,
     queryFn: () => api.memberDashboardRefreshState(slug, member),
@@ -133,7 +143,12 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
     refetchInterval: (query) => {
       const data = query.state.data
       if (data === null) return false
-      return data?.sources.some((source) => source.aged === false) ? UNBUILT_POLL_MS : POLL_MS
+      if (!data?.sources.some((source) => source.aged === false)) {
+        unbuiltSince.current = null
+        return POLL_MS
+      }
+      unbuiltSince.current ??= Date.now()
+      return Date.now() - unbuiltSince.current < UNBUILT_POLL_FOR_MS ? UNBUILT_POLL_MS : POLL_MS
     },
     // Read again on return and remount (a job turned on in Schedule meanwhile), but
     // never again from a gateway with no refresh route.
@@ -188,6 +203,16 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
       }
       if (code === 'refresh_too_soon' || code === 'refresh_state_unreadable' || code === 'refresh_not_recording' || code === 'refresh_bot_paused' || code === 'refresh_not_started' || code === 'refresh_refused') void queryClient.invalidateQueries({ queryKey: key })
     },
+  })
+  // The owner's yes to a summary: standing consent to send page data to a model.
+  // Each summary's last failed toggle, kept beside its own row until that summary's
+  // next toggle settles: another summary's toggle never hides it.
+  const [toggleErrors, setToggleErrors] = useState<Record<string, unknown>>({})
+  const summaryOn = useMutation({
+    mutationFn: ({ digest, on }: { digest: string; on: boolean }) => api.memberDashboardSummaryOn(slug, member, digest, on),
+    onSuccess: (_data, { digest }) => { setToggleErrors(({ [digest]: _gone, ...rest }) => rest) },
+    onError: (error, { digest }) => { setToggleErrors((errors) => ({ ...errors, [digest]: error })) },
+    onSettled: () => { void queryClient.invalidateQueries({ queryKey: key }) },
   })
   const pressCode = press.isError ? apiErrorCode(press.error) : ''
   // A press that started nothing on a store that cannot be read: its own failure,
@@ -256,6 +281,74 @@ export default function DashboardRefreshBar({ slug, member, onStage }: {
         </span>
       )}
       </div>
+      {/* A summary is off until the owner turns it on, as a refresh script is: one row
+          each, below the ages, so no row holds more than the one button, with the sources
+          and prompt the yes is to. The owner's row says what it costs while it is off or
+          on, and what Turn on does is its tip; a teammate may only turn one off. One
+          today's policy refuses says so, and keeps only the turn-off of a saved yes. */}
+      {(state.data?.summaries ?? []).map((summary) => {
+        const name = summary.label || summary.name
+        const status = summary.refused
+          ? t('pages.membersPage.dashboardRefresh.summary_refused', { source: name })
+          : summary.on
+          ? t('pages.membersPage.dashboardRefresh.summary_on', { source: name })
+          : t(summaryOnHeld ? 'pages.membersPage.dashboardRefresh.summary_off_teammate' : 'pages.membersPage.dashboardRefresh.summary_off', { source: name })
+        // A blocked one runs nothing: its button only takes the earlier yes back.
+        const action = summary.on && summary.refused
+          ? t('pages.membersPage.dashboardRefresh.summary_remove_approval')
+          : summary.on
+          ? t('pages.membersPage.dashboardRefresh.summary_turn_off')
+          : t('pages.membersPage.dashboardRefresh.summary_turn_on')
+        const offerable = state.data?.summary_calls_an_hour !== undefined && (summary.on || (!summaryOnHeld && !summary.refused))
+        return (
+          <div key={'summary-' + summary.name} className="flex flex-col gap-0.5" data-testid="dashboard-refresh-summary">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-status">{status}</span>
+              {offerable && !summary.on && (
+                <InfoTip text={t('pages.membersPage.dashboardRefresh.summary_turn_on_tip')} />
+              )}
+              {offerable && (
+                // One toggle at a time: they share one request, so a second never lands
+                // over the first's answer.
+                <Btn type="button" busy={summaryOn.isPending} onClick={() => summaryOn.mutate({ digest: summary.digest, on: !summary.on })} aria-label={`${status}: ${action}`} data-testid={summary.on ? 'dashboard-refresh-summary-turn-off' : 'dashboard-refresh-summary-turn-on'}>
+                  {action}
+                </Btn>
+              )}
+            </div>
+            {offerable && !summaryOnHeld && !summary.refused && (
+              <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-cost">
+                {t('pages.membersPage.dashboardRefresh.summary_cost', { sources: fmtList(summary.from), calls: fmtNumber(state.data?.summary_calls_an_hour ?? 0) })}
+              </span>
+            )}
+            <span className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-summary-definition">
+              {t('pages.membersPage.dashboardRefresh.summary_definition', { sources: fmtList(summary.from), prompt: summary.prompt })}
+            </span>
+            {summary.digest in toggleErrors && (
+              <ErrorNotice
+                variant="inline"
+                message={toggleErrors[summary.digest] instanceof Error ? (toggleErrors[summary.digest] as Error).message : String(toggleErrors[summary.digest])}
+                report={reportForError(toggleErrors[summary.digest])}
+                askAgent
+                onStage={onStage}
+                gate={handoffGate}
+                testId="dashboard-refresh-summary-on-failed"
+              />
+            )}
+          </div>
+        )
+      })}
+      {/* A refused toggle whose summary the read after it replaced (an apply changed its
+          definition): said here, since no row is left to say it under. */}
+      {Object.keys(toggleErrors).filter((digest) => !(state.data?.summaries ?? []).some((s) => s.digest === digest)).map((digest) => (
+        <ErrorNotice key={'gone-' + digest} variant="inline" message={toggleErrors[digest] instanceof Error ? (toggleErrors[digest] as Error).message : String(toggleErrors[digest])} report={reportForError(toggleErrors[digest])} askAgent onStage={onStage} gate={handoffGate} onDismiss={() => { setToggleErrors(({ [digest]: _gone, ...rest }) => rest) }} testId="dashboard-refresh-summary-on-failed" />
+      ))}
+      {state.data?.summaries_unreadable && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} askAgent onStage={onStage} gate={handoffGate} testId="dashboard-refresh-summaries-read-failed" />
+          {/* Reads the list again; the bar's Refresh runs scripts, which this needs none of. */}
+          <Btn type="button" onClick={() => { void state.refetch() }} disabled={state.isFetching} data-testid="dashboard-refresh-summaries-retry">{t('pages.settings.crewmatesSection.retry')}</Btn>
+        </div>
+      )}
       {sources.filter(stopped).map((source) => (
         <ErrorNotice
           key={'changed-' + source.type}

@@ -21953,7 +21953,17 @@
         "off_failed": "L’actualisation de {{source}} a été désactivée après un échec",
         "off_failed_updated": "L’actualisation de {{source}} a été désactivée après un échec · mis à jour {{ago}}",
         "not_recording": "Les actualisations sont en pause : Crew n’enregistre pas les données de la page pour l’instant.",
-        "bot_paused": "Les actualisations sont en pause tant que ce Bot est en pause."
+        "bot_paused": "Les actualisations sont en pause tant que ce Bot est en pause.",
+        "summary_off": "Le résumé « {{source}} » est désactivé",
+        "summary_off_teammate": "Le résumé « {{source}} » est désactivé · le propriétaire de la Crew l’active",
+        "summary_turn_on": "Activer",
+        "summary_on": "Le résumé « {{source}} » est activé",
+        "summary_turn_off": "Désactiver",
+        "summary_definition": "Lit {{sources}} : « {{prompt}} »",
+        "summary_refused": "Le résumé « {{source}} » est bloqué par la politique de sécurité et ne s’exécute pas",
+        "summary_cost": "Utilise des crédits de modèle seulement après un changement dans {{sources}}, au plus {{calls}} appels par heure.",
+        "summary_turn_on_tip": "Écrit un court texte à leur sujet sur cette page.",
+        "summary_remove_approval": "Retirer l’approbation"
       }
     },
     "tasksCapacityCard": {

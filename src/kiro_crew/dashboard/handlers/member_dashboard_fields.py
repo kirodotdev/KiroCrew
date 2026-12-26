@@ -199,6 +199,12 @@ class LivePage:
         self._agentic = frozenset(
             name for name, spec in self._manifest.fields.items() if spec.agentic
         )
+        from kiro_crew.dashboard.page_summaries import definition_digest
+
+        #: Each summary's name and the definition its answer must say wrote it.
+        self._summaries = {
+            str(s["name"]): definition_digest(s) for s in package.get("summaries") or []
+        }
         self._send = send
         self._redact = redact or (lambda value: value)
         #: The reader's UI language, carried on EVERY frame. A patch that omitted it
@@ -353,8 +359,29 @@ class LivePage:
         read = self._feed.read(self._manifest, self._feed.fold_value(AGENTIC_FOLD))
         if self._tree_folds:
             self._resolve_trees(read)
+        if self._summaries:
+            self._withhold_other_answers(read)
         values = {name: self._redact(value) for name, value in read.fields.items()}
         return values, read
+
+    def _withhold_other_answers(self, read: Any) -> None:
+        """Take out of *read* each field bound into a summary's record that another
+        definition wrote, or that names none: the name kept with a new prompt or source
+        must not show the old answer under the new question. No I/O: the record is the
+        feed's cached ``custom`` value, so this holds on the fold worker too."""
+        latest = self._feed.fold_value("custom").get("latest")
+        for name, spec in self._manifest.fields.items():
+            parts = (spec.path or "").split(".")
+            if spec.fold != "custom" or name not in read.fields or len(parts) < 2:
+                continue
+            if parts[0] != "latest" or parts[1] not in self._summaries:
+                continue
+            row = latest.get(parts[1]) if isinstance(latest, Mapping) else None
+            data = row.get("data") if isinstance(row, Mapping) else None
+            if isinstance(data, Mapping) and data.get("definition") == self._summaries[parts[1]]:
+                continue
+            del read.fields[name]
+            read.missing.append(name)
 
     def _resolve_trees(self, read: Any) -> None:
         """Fill the tree-bound fields from the cached read, in place.

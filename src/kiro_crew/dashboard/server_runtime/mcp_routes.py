@@ -447,6 +447,10 @@ def _register_mcp_routes(app: web.Application) -> None:
         _deferred("member_dashboard_refresh", "api_member_dashboard_refresh"),
     )
     app.router.add_post(
+        "/api/members/{slug}/dashboard/summaries/on",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_summary_on"),
+    )
+    app.router.add_post(
         "/api/members/{slug}/dashboard/preview/discard",
         _deferred("member_dashboard", "api_member_dashboard_preview_discard"),
     )
