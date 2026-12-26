@@ -181,7 +181,7 @@ it a message with `POST /v1/crew/chats/{chat_id}/messages` (proposed amendment, 
 
 #### 3.1 The Public endpoints
 
-There are 49 Public operations, counted by method and path, and ten more below (`POST /v1/crew/github/commands/{command_id}`, amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111, `GET /v1/crew/chats/{chat_id}/items`, proposed amendment, 2026-12-15, `GET /v1/crew/chats/{chat_id}/stream`, proposed amendment, 2026-12-15, `POST /v1/crew/chats`, proposed amendment, 2026-12-23, `PATCH /v1/crew/chats/{chat_id}`, proposed amendment, 2026-12-23, `POST /v1/crew/chats/{chat_id}/messages`, proposed amendment, 2026-12-23, and the four `/v1/crew/inbound-webhooks` operations, proposed amendment, 2026-12-25). Each belongs to one phase:
+There are 49 Public operations, counted by method and path, and twelve more below (`POST /v1/crew/github/commands/{command_id}`, amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111, `GET /v1/crew/chats/{chat_id}/items`, proposed amendment, 2026-12-15, `GET /v1/crew/chats/{chat_id}/stream`, proposed amendment, 2026-12-15, `POST /v1/crew/chats`, proposed amendment, 2026-12-23, `PATCH /v1/crew/chats/{chat_id}`, proposed amendment, 2026-12-23, `POST /v1/crew/chats/{chat_id}/messages`, proposed amendment, 2026-12-23, the four `/v1/crew/inbound-webhooks` operations, proposed amendment, 2026-12-25, and `POST /v1/crew/chats/{chat_id}/close` and `POST /v1/crew/chats/{chat_id}/reopen`, amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545). Each belongs to one phase:
 
 1. **Phase 1a** (18 operations): what every integration needs. Turns, conversations, events,
    approvals, `/v1/models`, capabilities, instance information and the app's own grant.
@@ -225,6 +225,8 @@ There are 49 Public operations, counted by method and path, and ten more below (
 | GET | `/v1/crew/chats/{chat_id}/items` | machine owner only (no scope yet) | — | 1b, preview | A chat's messages as `message` items and its tool calls as `mcp_call` items, an approval shown on its call, the texts redacted as the dashboard sends them. While a turn runs, its own rows are left out until it ends. An id the chat list would not list to the caller is answered as an unknown id, and a chat whose running turn's rows cannot be told apart is answered 409 `chat_busy` (proposed amendment, 2026-12-15, amended 2026-12-16). Each item names its row's time in `crew.ts`, and a tool call its `crew.tool_call_id` (proposed amendment, 2026-12-17). A tool call also carries the engine's `crew.kind` and `crew.status` (`pending`, `in_progress`, `completed` or `failed`); its input object, edits, files and output size are only in the chat's stream and null here ([tool call details](#35-tool-call-details-amendment-2026-12-23), amendment, 2026-12-23, accepted by a maintainer on 2026-12-23) |
 | GET | `/v1/crew/chats/{chat_id}/stream` | machine owner only (no scope yet) | — | 1b, preview | The running turn of a dashboard chat as Server-Sent Events of the Responses subset, one `message` item per text segment and, between them in turn order, one `mcp_call` item per tool call and one `mcp_approval_request` item, with its `apr_` id, per approval the turn raises (proposed amendment, 2026-12-17). `sequence_number` counts within the run of the turn; `response_id` (the id in `response.created`) with `starting_after=N` resumes that run after event N, and a `response_id` that is not the running turn's is 410 `response_ended`. Nothing is stored: when no turn runs the answer is 404 `turn_not_running`, and the chat's items hold the reply. An id the chat list would not list to the caller is answered as an unknown id (proposed amendment, 2026-12-15). Each `mcp_call` item carries what the engine said of the call: `crew.kind`, `crew.status`, `crew.input`, `crew.diffs`, `crew.locations`, `crew.output_truncated` and `crew.output_bytes`, all but the first two given nowhere else; each `mcp_approval_request` item names its call and the options the engine offered, and the last event's `Response` says in `crew.stop_reason` why the engine ended the turn ([tool call details](#35-tool-call-details-amendment-2026-12-23), amendment, 2026-12-23, accepted by a maintainer on 2026-12-23) |
 | POST | `/v1/crew/chats/{chat_id}/messages` | machine owner only (no scope yet) | — | 1b, preview | Sends a text message to a dashboard chat, so another client of the owner's own, such as an editor or a terminal, continues a chat the owner opened in the dashboard. It takes the same path as a message typed in the dashboard: the chat's own agent, model and approval mode apply. It never creates a chat: an id the chat list would not list to the caller is 404 `not_found`. While a turn runs the message joins that turn (`steered`), which also declines an approval the turn is waiting on; when it cannot join, it waits in the chat's queue for a later turn (`queued`), which can also be the answer when no turn runs but something else holds the queue. In a Bot's own chat, as in the dashboard, a message the running turn cannot take stops that turn at once, and one its agent does not confirm within 3 seconds stops it then; the next turn takes the message. A turn there that waits on an approval or a question is not stopped: the message is `queued` and the approval or question stays open. The answer is 202 with the message's id and, when its turn is known, the turn's `response_id`; read the reply on the chat's stream. It waits at most 30 seconds for the turn to open, a number we chose and did not measure, and then answers `accepted`: the message was taken, and no turn is confirmed to have opened for it; one can still open. `response_id` is then null: wait on the chat's stream for the turn whose `crew.message_ids` hold the message's id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. `no_turn` says that the message is settled and no turn will ever open for it: Kiro Crew answered it itself (`/clear` on most engines), or its turn failed before it started. It is given only when that is certain; otherwise the answer is `accepted`. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. A retry with the same key gets that same answer. A client reads a status it does not know as `accepted`. A queued message's id is in `crew.message_ids` of the Response on the chat's stream for the turn that takes it: every id that turn took, in order. Accepts `Idempotency-Key` (proposed amendment, 2026-12-23) |
+| POST | `/v1/crew/chats/{chat_id}/close` | machine owner only (no scope yet) | — | 1b, preview | Close an open chat as the dashboard's close button does: a running turn is cancelled, the conversation is kept, and the workers the chat manages close with it (amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545) |
+| POST | `/v1/crew/chats/{chat_id}/reopen` | machine owner only (no scope yet) | — | 1b, preview | Open a closed chat again with its history, under the same id (amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545) |
 | GET | `/v1/crew/artifacts` | `artifacts:read` | — | 1b, preview | List the grant's artifacts |
 | POST | `/v1/crew/artifacts` | `artifacts:write` | — | 1b, preview | Create an artifact |
 | GET | `/v1/crew/artifacts/{id}` | `artifacts:read` | — | 1b, preview | Read one |
@@ -284,7 +286,8 @@ none of it is accepted text.
    the person who approved the grant; a chat with no recorded creator is not listed.
 4. A chat id is the same for every caller and every grant, and across restarts. It does not reverse
    to the gateway's own key for the chat. Only the chat list, `PATCH /v1/crew/chats/{chat_id}`,
-   `GET /v1/crew/chats/{chat_id}/items`, `GET /v1/crew/chats/{chat_id}/stream`, the chat events of the
+   `GET /v1/crew/chats/{chat_id}/items`, `GET /v1/crew/chats/{chat_id}/stream`, the chat's `/close` and
+   `/reopen`, the chat events of the
    instance stream and the `chat` parameter of `GET /v1/crew/events` accept it (proposed amendments,
    2026-12-15 and 2026-12-23; chat event stream amendment, 2026-12-15, proposed).
    `POST /v1/crew/chats/{chat_id}/messages` accepts it too (proposed amendment, 2026-12-23), and so
@@ -311,6 +314,43 @@ none of it is accepted text.
    the list, so a chat that closes mid-read does not end the read. Any other `after` is
    `400 invalid_request`; after a gateway restart the read starts again.
 3. The one ETag of the whole list covers every page.
+
+**Close and reopen a dashboard chat** (amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545). For the
+machine owner only; no scope serves these to an app.
+
+1. `POST /v1/crew/chats/{chat_id}/close` closes an open chat the way the dashboard's close
+   button does. The conversation moves to the chat history. Nothing is deleted, and this API
+   has no route that deletes a chat.
+2. A turn that runs in the chat is cancelled. Its stream ends with `response.incomplete` and
+   status `cancelled`. A cron job's run in the job's chat belongs to the scheduler and goes on,
+   as it does in the dashboard: its stream ends with status `incomplete`.
+3. Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes
+   the workers it still manages. The answer names them in `closed_workers`, and in
+   `failed_workers` those that stayed open, by chat id. A worker the chat list does not show is
+   closed too and is not named.
+4. Closing a chat that is already closed is `200` with `already_closed: true`. A message sent
+   while the chat closes opens it again under the same id, as in the dashboard. Until the close
+   has saved the chat, a second close or a reopen is `409 chat_busy`: the chat opens again when
+   the save fails.
+5. `POST /v1/crew/chats/{chat_id}/reopen` opens a closed chat again with its history. It takes
+   the id the chat had while it was open. No route lists the closed chats, so a client keeps
+   the id.
+6. A close marks the chat's saved record as closed, and for a marked record the rule of the
+   open list is the only one: a chat the open list shows can be reopened once it is closed,
+   and an incognito or temporary chat, another person's or an app's chat and a channel's chat
+   are `404 not_found`. An unmarked record must also pass the stricter rule of the dashboard's
+   Older sessions, so a chat that was put away without a close, or before closes were marked,
+   can be `404` too. So is a chat that was never saved, such as one opened in the dashboard and
+   never used. Reopening an open chat is `200` with `already_open: true`.
+7. The chat id does not change when a chat is closed, when it is reopened, or when the gateway
+   restarts in between.
+8. When the history of a closed chat is gone, its id is `404 not_found`, the same answer as an
+   id nobody made.
+9. When the saved chats cannot all be read, or a start is still opening them, and the chat was
+   not found, a close or a reopen is `503 instance_unavailable` and nothing changes: the id may
+   be that of a chat that was not read. One permanently damaged record makes every unknown id `503`. A chat that was found
+   still closes and reopens.
+10. `GET /v1/crew/capabilities` reports the two as `chat_close`.
 
 #### 3.2 Scopes and entitlements
 

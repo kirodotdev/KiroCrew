@@ -5224,6 +5224,16 @@
       "your_role": "Sua função",
       "translucent_panels_short_desc": "Deixe o conteúdo aparecer através da barra superior e da caixa de mensagem, como vidro fosco."
     },
+    "pageIntro": {
+      "schedule_title": "Primeira vez aqui? O que é um agendamento",
+      "schedule_body": "Um agendamento executa uma tarefa em horários definidos e informa o resultado, mesmo com esta janela fechada. Exemplo: um resumo dos seus pull requests em cada dia útil às 8:45.",
+      "schedule_body_while_running": "Um agendamento executa uma tarefa em horários definidos e informa o resultado enquanto o Crew está em execução. Exemplo: um resumo dos seus pull requests em cada dia útil às 8:45.",
+      "schedule_example_prompt": "Em cada dia útil às 8:45, me dê um resumo dos meus pull requests abertos",
+      "set_up_in_chat": "Criar um no chat",
+      "turn_off": "Desativar os guias de página",
+      "close": "Fechar este guia",
+      "save_failed": "Não foi possível salvar sua escolha. Feche o guia da página de novo na próxima visita."
+    },
     "pastedChip": {
       "collapse_paste": "Recolher texto colado",
       "expand_paste": "Expandir texto colado",
@@ -13881,7 +13891,7 @@
         "crew_reply_status": "Status dos trabalhadores sob a resposta",
         "crew_reply_status_desc": "Uma linha sob a resposta mais recente de um conductor diz o que os trabalhadores estão fazendo. Clique para abrir Trabalhadores.",
         "first_run_cards": "Três cartões iniciais em um novo chat",
-        "first_run_cards_desc": "Um clique em um cartão envia o texto dele na hora.",
+        "first_run_cards_desc": "Um clique em um cartão envia o texto dele na hora. Também mostra guias de página, que dizem para que serve uma página.",
         "crew_api_data": "Artefatos pela Crew API",
         "crew_api_data_desc": "Inclui: a lista de artefatos, a lista de versões de um artefato e seus comentários. Desligue se uma dessas páginas não carregar.",
         "kas_subagents_permissions": "Um subagente executa sem aprovação só o que o chat dele executa sem aprovação. Uma lista denyByDefault continua valendo mesmo quando o shell está pré-aprovado.",
@@ -20036,6 +20046,7 @@
       },
       "sttSettings": {
         "language_auto": "Detectar o idioma automaticamente",
+        "language_auto_provider": "Automático",
         "allow_microphone_access_to_show_device_names": "Permita o acesso ao microfone para exibir os nomes dos dispositivos",
         "aws_credentials_profile_for_transcribe_blank_def": "Perfil de credenciais AWS para o Transcribe (em branco = cadeia padrão)",
         "aws_profile_transcribe": "Perfil AWS (Transcribe)",

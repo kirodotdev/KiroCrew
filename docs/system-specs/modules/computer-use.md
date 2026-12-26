@@ -10396,9 +10396,14 @@ opens, else one capture, and the error goes as that capture is asked for), so th
 reason's "try again" has its control; and Type instead, which switches to typing.
 With no speech model downloaded another try fails the same way, so `Open settings`
 (`components.voiceDisabledModal.open_settings`, `openVoiceSettings`: Settings > Voice in the
-main window) stands in Retry's place for that cause alone, and the line says the same way out
-(`model_not_downloaded_open_settings`). The cause is the stream's code, kept beside the error
-(`useVoiceInput`'s `errorCode`, `voiceModelMissing`), never its words, which stay in the
+main window) stands in Retry's place, and the line says the same way out
+(`model_not_downloaded_open_settings`). It stands there too when a registered speech provider
+cannot run now, such as with no sign-in: the line is then that provider's own reason and what to
+sign in to (stt-streaming.md, "A provider that cannot run now"). When the panel knows it before
+it listens, the same words are a status line over the button to Settings > Voice, which is then
+`Open settings` (`voiceRefused`). A check that failed is no reason of the provider's: the line is
+an `ErrorNotice` with the page's own words (`unavailable_no_reason`). The cause is the stream's code, kept beside the error
+(`useVoiceInput`'s `errorCode`, `voiceNeedsSettings`), never its words, which stay in the
 language it failed in. Under an
 ended run the same reason is the error line, with the same button under it (`VoiceWayOut`).
 Retry's keys go to Stop listening once the listening face shows (`useFocusCarry`,

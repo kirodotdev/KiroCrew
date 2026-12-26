@@ -303,7 +303,7 @@ async function openPanel(context, base, theme, scene) {
       if (path.startsWith('/api/computer-use/desktop-agent/')) return json(route, path.endsWith('/panel-input') ? { ok: true } : current), true
       if (path === `/api/chat/slots/${SLOT}`) return detail.reads += 1, json(route, detail), true
       if (path === '/api/ask-question/pending') return json(route, scene.questions || []), true
-      if (path === '/api/config/stt') return json(route, voiceConfig(scene.voice !== false, scene.streaming === true)), true
+      if (path === '/api/config/stt') return json(route, { ...voiceConfig(scene.voice !== false, scene.streaming === true), ...scene.stt }), true
       return false
     },
   })
@@ -842,6 +842,20 @@ const PANEL_SCENES = [
       const link = page.getByTestId('desktop-agent-voice-settings')
       assert('a button the person can press', (await link.evaluate(el => el.tagName)) === 'BUTTON')
       assert('the link on one line, as the panel has room for it', (await textLines(link)) === 1)
+    },
+  },
+  {
+    name: 'panel-voice-refused',
+    state: agentState(),
+    view0: 'pill',
+    stt: { available: false, code: 'stt_provider_unavailable', provider: 'acme', providers: [{ name: 'acme', label: 'Acme Cloud', builtin: false, available: false, reason: 'Not signed in to Acme.', action: { kind: 'login', label: 'Acme account' }, error: false }] },
+    act: async page => {
+      await page.evaluate(() => window.__desktopAgentFixture.presses.forEach(cb => cb()))
+      await page.getByTestId('desktop-agent-voice-refused').waitFor({ timeout: 10_000 })
+    },
+    check: async page => {
+      assert('the reason and what to sign in to', (await page.getByTestId('desktop-agent-voice-refused').innerText()) === 'Not signed in to Acme. Sign in with your Acme account to use it.')
+      assert('the button says what it does', (await page.getByTestId('desktop-agent-voice-settings').innerText()) === 'Open settings')
     },
   },
   {

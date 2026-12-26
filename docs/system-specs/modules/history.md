@@ -3403,7 +3403,15 @@ archived instead of being permanently deleted:
   empty one, counts 0, recorded after one read of its header. One whose first line
   is a message or another record, or names no `reason`, has lost its header
   (`history_files.damaged_segment_header`): every read takes it for damaged, never for
-  discarded rows. Deleting a chat
+  discarded rows. A size rotation's readers give the newer segments before they stop at
+  a bad one. An edit of a rotated chat is refused over a segment with no header, and an
+  import names one it leaves out (an export logs it). The Crew Mode lock stays on for
+  good once archived rows are gone, retention included, when the chat has rotated
+  (`rotation_generation` past 0) or still has segments. A record alone never locks a
+  chat that has not rotated: the trash leaves a chat's record behind, and a new chat
+  that reuses the key reads it. Retention reads a segment
+  before it takes the chat's lock (under it on Windows) and checks the file's size and
+  mtime again under it. Deleting a chat
   removes its record, once the transcript is gone. One file lock, `archive/.rotated/.lock`, covers every write of a
   record and retention's note with the delete that follows, in all processes; a read
   that cannot get it writes no record, and retention keeps the segments until its next

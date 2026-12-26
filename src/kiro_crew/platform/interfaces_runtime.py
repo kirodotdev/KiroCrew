@@ -793,7 +793,11 @@ class SttStreamSession(Protocol):
     ``{"type": "partial"|"final", "text": str}`` or ``{"type": "error",
     "message": str, "code": str}``, where ``code`` is optional and core relays it
     only when it is one of ``stt_stream.RELAYED_SESSION_ERROR_CODES`` (any other
-    code, or none, reaches the client as ``stt_session_failed``); ``finish()``
+    code, or none, reaches the client as ``stt_session_failed``). A provider that
+    cannot go on for want of a sign-in names ``stt_provider_unavailable``: its
+    ``message`` is then the reason shown, with what to sign in to as an optional
+    ``account``. When ``start()`` answers a reason or ``feed()`` takes no more audio,
+    core asks ``check()`` for the two; ``finish()``
     ends the input so the trailing finals arrive;
     ``close()`` releases everything and is idempotent.
     """

@@ -5224,6 +5224,16 @@
       "your_role": "Il tuo ruolo",
       "translucent_panels_short_desc": "Lascia che il contenuto si veda attraverso la barra in alto e la casella del messaggio, come vetro smerigliato."
     },
+    "pageIntro": {
+      "schedule_title": "Prima volta qui? Che cos’è una pianificazione",
+      "schedule_body": "Una pianificazione esegue un’attività a orari fissi e ti riferisce il risultato, anche quando questa finestra è chiusa. Esempio: un riepilogo delle tue pull request ogni giorno feriale alle 8:45.",
+      "schedule_body_while_running": "Una pianificazione esegue un’attività a orari fissi e ti riferisce il risultato mentre Crew è in esecuzione. Esempio: un riepilogo delle tue pull request ogni giorno feriale alle 8:45.",
+      "schedule_example_prompt": "Ogni giorno feriale alle 8:45 fammi un riepilogo delle mie pull request aperte",
+      "set_up_in_chat": "Creane una nella chat",
+      "turn_off": "Disattiva le guide delle pagine",
+      "close": "Chiudi questa guida",
+      "save_failed": "Impossibile salvare la tua scelta. Chiudi di nuovo la guida della pagina alla prossima visita."
+    },
     "pastedChip": {
       "collapse_paste": "Comprimi il testo incollato",
       "expand_paste": "Espandi il testo incollato",
@@ -13881,7 +13891,7 @@
         "crew_reply_status": "Stato degli esecutori sotto la risposta",
         "crew_reply_status_desc": "Una riga sotto l’ultima risposta di un conductor dice cosa fanno i suoi esecutori. Un clic apre Esecutori.",
         "first_run_cards": "Tre schede iniziali in una nuova chat",
-        "first_run_cards_desc": "Un clic su una scheda invia subito il suo testo.",
+        "first_run_cards_desc": "Un clic su una scheda invia subito il suo testo. Mostra anche le guide delle pagine, che dicono a cosa serve una pagina.",
         "crew_api_data": "Artifact tramite la Crew API",
         "crew_api_data_desc": "Riguarda: l'elenco degli artifact, l'elenco delle versioni di un artifact e i suoi commenti. Disattivalo se una di queste pagine non si carica.",
         "kas_subagents_permissions": "Un sub-agente esegue senza approvazione solo ciò che la sua chat esegue senza approvazione. Una lista denyByDefault vale comunque, anche se la shell è pre-approvata.",
@@ -20036,6 +20046,7 @@
       },
       "sttSettings": {
         "language_auto": "Rileva automaticamente la lingua",
+        "language_auto_provider": "Auto",
         "allow_microphone_access_to_show_device_names": "Consenti l'accesso al microfono per mostrare i nomi dei dispositivi",
         "aws_credentials_profile_for_transcribe_blank_def": "Profilo credenziali AWS per Transcribe (vuoto = catena predefinita)",
         "aws_profile_transcribe": "Profilo AWS (Transcribe)",

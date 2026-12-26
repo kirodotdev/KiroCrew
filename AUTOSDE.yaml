@@ -651,6 +651,22 @@ custom-rules:
           run 51430066434, four PRs). Block after the self-signal (`while
           True: time.sleep(1)`) or use `signal.raise_signal`
           (testing-conventions § Rules, a stand-in that signals itself).
+      26. A test whose fixture builds a repository with the `git` on `PATH`
+          while the code under test runs `platform_compat.trusted_git_bin()`,
+          and whose verdict turns on what only a newer git does
+          (`GIT_NO_LAZY_FETCH`, read from 2.45; `--no-lazy-fetch`, from 2.44; a partial
+          clone's `cat-file` printing `missing`). On the macOS runner the
+          fixture's git is Homebrew 2.56 and the code's is `/usr/bin/git`,
+          Apple Git, older than 2.45, so the test reds on every macOS shard
+          alone while Linux and `main` stay green (#57516's eight
+          `test_cloud_host_pod_job.py` cases, `[] == ['f0.txt']`, run
+          51845236892, ten PRs). Add a case that runs the code through an
+          older-git stand-in, so Linux sees the macOS path: for the variable, a
+          wrapper that unsets `GIT_NO_LAZY_FETCH` before it execs git; for the
+          flag, one that exits 129 with `unknown option: --no-lazy-fetch` on
+          stderr, as a git before 2.44 does. Pinning the resolver to the fixture's git
+          to turn macOS green is not the fix (testing-conventions § What the
+          host lends the suite, the fixture's git and the code's git).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

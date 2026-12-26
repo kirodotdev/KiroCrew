@@ -16,6 +16,8 @@ from kiro_crew.relay_viewer.browser_origin import _SID_CHARS, _SID_LENGTH
 
 CREATE = "/v1/crew/chats"
 SEND = "/v1/crew/chats/chat_1/messages"
+CLOSE = "/v1/crew/chats/chat_1/close"
+REOPEN = "/v1/crew/chats/chat_1/reopen"
 #: A well-formed relayed-Crew ``sid``, which the relay router serves itself.
 _SID = (min(_SID_CHARS) * _SID_LENGTH).upper()
 
@@ -40,8 +42,9 @@ RAISED = {
 
 def _app(answer: Any) -> web.Application:
     app = web.Application(middlewares=[contract_refusals_middleware])
-    for path in (CREATE, "/v1/crew/chats/{chat_id}/messages", "/v1/crew/chats/{chat_id}/cancel"):
-        app.router.add_post(path, answer)
+    app.router.add_post(CREATE, answer)
+    for action in ("messages", "close", "reopen", "cancel"):
+        app.router.add_post(f"/v1/crew/chats/{{chat_id}}/{action}", answer)
     app.router.add_get(CREATE, answer)
     return app
 
@@ -66,7 +69,7 @@ def _refusing(status: int, body: Any, how: str) -> Any:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", [CREATE, SEND])
+@pytest.mark.parametrize("path", [CREATE, SEND, CLOSE, REOPEN])
 @pytest.mark.parametrize("how", ["returned", "raised"])
 @pytest.mark.parametrize("layer", LAYERS)
 async def test_a_refusal_keeps_its_status_code_and_headers(path, how, layer) -> None:
