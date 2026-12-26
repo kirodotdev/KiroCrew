@@ -35,6 +35,8 @@ from kiro_crew.cloud import aws, ec2
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud.launch_engine import RealLaunchEngine
 from kiro_crew.dashboard import handlers_cloud as hc
+from kiro_crew.dashboard.cloud_launch_start import destroy_crew
+from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
 #: The account the test ids name, and another one a profile may be repointed to.
 OUR_ACCOUNT = stack_id_for("kc-x").split(":")[4]
@@ -57,6 +59,8 @@ class _Cloud:
     def _find(self, ref: str) -> tuple[str, Any]:
         if ref.startswith("arn:"):
             return ref, self.stacks.get(ref)
+        if self.account != OUR_ACCOUNT:  # another account holds no stack of ours
+            return ref, None
         live = [
             (sid, s)
             for sid, s in self.stacks.items()
@@ -535,3 +539,135 @@ def test_the_owners_launch_with_no_stack_id_still_rolls_back_by_name(state) -> N
     eng = _IdEngine(sid="")
     ended = lj.run_launch(job, state.cloud_launch_store, eng)
     assert eng.teardowns == [""] and ended.rolled_back is True
+
+
+# ── the owner's own delete (Remote Crew) ─────────────────────────────────────
+
+
+def _owners_crew(
+    state: Any, cloud: _Cloud, *, tag: str = "kc-owner1", **over: Any  # noqa: F811
+) -> lj.LaunchJob:
+    """A finished crew the owner launched, with stack number 1 for its tag."""
+    store = state.cloud_launch_store = state.cloud_launch_store or lj.LaunchJobStore()
+    fields = {"profile": PROFILE, "region": REGION, **over}
+    job = store.create(size_key="light", **fields)
+    job.tag, job.status, job.instance_id = tag, lj.DONE, INSTANCE
+    job.stack_id = cloud.add(tag)
+    store.save(job)
+    return job
+
+
+def _owner_delete(state: Any, job: lj.LaunchJob) -> dict:  # noqa: F811
+    return destroy_crew(
+        state,
+        state.cloud_launch_store.list(),
+        job.tag,
+        PROFILE,
+        REGION,
+        BUILTIN_PROVISIONER_ID,
+        sync_teardown=True,
+    )
+
+
+def test_the_owners_delete_leaves_a_stack_rebuilt_under_the_same_name(
+    state, cloud  # noqa: F811
+) -> None:
+    job = _owners_crew(state, cloud)
+    rebuilt = _rebuild_by_hand(cloud, job)
+    out = _owner_delete(state, job)
+    assert out["already_absent"] is True and cloud.deleted == []
+    assert cloud.stacks[rebuilt]["status"] == "CREATE_COMPLETE"
+    # The old crew's row goes; the source under the tag may be the new stack's: kept.
+    assert cloud.unregistered == [INSTANCE] and cloud.sources_deleted == []
+
+
+def test_the_owners_delete_of_its_live_stack_goes_by_id_and_drops_the_source(
+    state, cloud  # noqa: F811
+) -> None:
+    job = _owners_crew(state, cloud)
+    _owner_delete(state, job)
+    assert cloud.deleted == [job.stack_id]
+    assert cloud.sources_deleted == [job.tag] and cloud.unregistered == [INSTANCE]
+
+
+def test_the_owners_delete_of_a_stack_removed_outside_drops_its_source(
+    state, cloud  # noqa: F811
+) -> None:
+    job = _owners_crew(state, cloud)
+    cloud.stacks[job.stack_id]["status"] = "DELETE_COMPLETE"
+    _owner_delete(state, job)
+    assert cloud.sources_deleted == [job.tag] and cloud.unregistered == [INSTANCE]
+
+
+def test_the_owners_delete_through_a_profile_now_in_another_account_keeps_the_row(
+    state, cloud  # noqa: F811
+) -> None:
+    job = _owners_crew(state, cloud)
+    cloud.account = OTHER_ACCOUNT
+    with pytest.raises(aws.AWSError):
+        _owner_delete(state, job)
+    assert cloud.unregistered == [] and cloud.sources_deleted == []
+    assert cloud.stacks[job.stack_id]["status"] == "CREATE_COMPLETE"
+
+
+def test_the_owners_delete_of_a_gone_stack_unregisters_only_its_own_job(
+    state, cloud  # noqa: F811
+) -> None:
+    job = _owners_crew(state, cloud)
+    other = _owners_crew(state, cloud, region="eu-west-1")
+    other.instance_id = "i-0000000000000other"
+    other.stack_id = stack_id_for(job.tag, "eu-west-1")  # another Region, another stack
+    state.cloud_launch_store.save(other)
+    cloud.stacks[job.stack_id]["status"] = "DELETE_COMPLETE"
+    jobs = sorted(state.cloud_launch_store.list(), key=lambda j: j.region != "eu-west-1")
+    destroy_crew(state, jobs, job.tag, PROFILE, REGION, BUILTIN_PROVISIONER_ID, sync_teardown=True)
+    assert cloud.unregistered == [INSTANCE]
+
+
+def test_an_archive_the_owners_delete_cannot_remove_is_kept_on_the_job(
+    state, cloud, monkeypatch  # noqa: F811
+) -> None:
+    job = _owners_crew(state, cloud)
+    uri = f"s3://bucket/{job.tag}/kirocrew-src.tar.gz"
+    monkeypatch.setattr(
+        hc.source_mod,
+        "delete_source",
+        lambda *a: {"removed": False, "uri": uri, "error": "AccessDenied"},
+    )
+    _owner_delete(state, job)
+    assert uri in state.cloud_launch_store.get(job.id).source_left
+
+
+def test_the_owners_delete_of_an_app_host_is_checked_and_never_sent_again(
+    granted, rows, limits, state, cloud  # noqa: F811
+) -> None:
+    job = _host(state, cloud)
+    sent: list[str] = []
+    real_run = cloud.run
+
+    def _run_and_keep_deleting(args: list[str], *a: Any, **k: Any) -> Any:
+        if args[:2] == ["cloudformation", "delete-stack"]:  # accepted, still going
+            sent.append(args[args.index("--stack-name") + 1])
+            cloud.stacks[job.stack_id]["status"] = "DELETE_IN_PROGRESS"
+            return 0, "", ""
+        return real_run(args, *a, **k)
+
+    state.cloud_launch_sync = True
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(aws, "run_aws", _run_and_keep_deleting)
+        out = _owner_delete(state, job)
+        hosts.note_owner_removal(
+            state.cloud_launch_store, state.cloud_launch_store.list(), job.tag, PROFILE, REGION, out
+        )
+        kept = state.cloud_launch_store.get(job.id)
+        assert kept.removal_checks == 1 and kept.removal_accepted_at > 0
+        kept.removal_retry_at = 0.0
+        state.cloud_launch_store.save(kept)
+        _run(hosts.expire_hosts(state))
+        assert sent == [job.stack_id]
+        cloud.stacks[job.stack_id]["status"] = "DELETE_COMPLETE"
+        kept = state.cloud_launch_store.get(job.id)
+        kept.removal_retry_at = 0.0
+        state.cloud_launch_store.save(kept)
+        assert _run(hosts.expire_hosts(state)) == [job.id]
+        assert sent == [job.stack_id]

@@ -33,6 +33,7 @@ from kiro_crew.cloud import (
     release_dashboard,
     sizes,
 )
+from kiro_crew.cloud.ec2_failure import CREATE_REFUSED_ACTIONS, CREATE_REJECTED_CODES
 from kiro_crew.deploy import profiles as profiles_mod
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.validation import FieldSpec, ValidationError, validate_field
@@ -573,6 +574,12 @@ def discover_network(
     # Prefer one that also auto-assigns a public IP, but the template's
     # conditional AssociatePublicIpAddress makes any IGW subnet workable.
     open_igw.sort(key=lambda s: not s.get("MapPublicIpOnLaunch"))
+    # The default VPC's own default subnets come first: a NAT subnet someone added
+    # to that VPC (another team's private subnet, say) is not the owner's choice,
+    # and its NAT gateway or route can go away without a word to the owner.
+    own = [s for s in open_igw if s.get("DefaultForAz")]
+    if own and not fallback:
+        return _picked(own[0]["SubnetId"], "igw")
     if nat:
         return _picked(nat[0]["SubnetId"], "nat")
     if open_igw:
@@ -1094,9 +1101,9 @@ def deploy(
     show which network a launch with no default VPC picked before the stack exists.
     ``on_main_fallback`` gets one sentence when the public-repo clone keeps the
     template's ``main`` because no release tag was confirmed.
-    ``cancelled`` is asked before a capacity refusal is retried in another zone,
-    and again after the refused stack is deleted: once it answers True, no new
-    stack is created and the refusal is raised.
+    ``cancelled`` is asked right before the first create, before a capacity refusal
+    is retried in another zone and again after the refused stack is deleted: once it
+    answers True, no new stack is created (after a refusal, the refusal is raised).
     """
     try:
         if not dry_run:
@@ -1243,16 +1250,16 @@ def deploy(
     except Exception as exc:
         raise _created_nothing(exc)
 
-    def _cleanup_uploaded_source() -> None:
+    def _cleanup_uploaded_source(failure: BaseException) -> BaseException:
         # A failed launch must leave nothing behind in S3 either (the object is
         # otherwise only removed on destroy). Best-effort. NB: the shared boundary
         # is intentionally NOT removed here — it's account-wide, reused by every
         # launch, and immutable; teardown leaves it in place.
         if ship_source and source_key:
-            try:
-                source_mod.delete_source(tag, profile, region)
-            except Exception:  # pragma: no cover - best effort
-                logger.info("could not remove uploaded source after failed launch")
+            left = source_mod.discard_source(tag, profile, region)
+            if left:  # ``run_launch`` keeps it on the job for the dashboard
+                setattr(failure, "source_left", left)
+        return failure
 
     explicit_subnet = bool(subnet_id)
     # Any failure from here to a successful deploy orphans the uploaded source —
@@ -1271,8 +1278,7 @@ def deploy(
         # bootstrap fail deterministically minutes later, blaming the wrong layer.
         assert_download_hosts_resolvable(vpc_id, profile, region)
     except Exception as exc:
-        _cleanup_uploaded_source()
-        raise _created_nothing(exc)
+        raise _created_nothing(_cleanup_uploaded_source(exc))
     refused_zones: list[str] = []  # zones EC2 said have no capacity for the size
     first_attempt = True
     while True:
@@ -1304,6 +1310,9 @@ def deploy(
         if disable_rollback:
             argv = [*argv, "--disable-rollback"]
         created_id = ""
+        if first_attempt and cancelled is not None and cancelled():
+            stopped = aws.AWSError("the launch was cancelled before its stack was created")
+            raise _created_nothing(_cleanup_uploaded_source(stopped))
         if create_only:
             rc, out, err, created_id = _create_new_stack(
                 argv, tag, profile, region, proc_sink=proc_sink, on_stack_id=on_stack_id
@@ -1349,7 +1358,6 @@ def deploy(
         if picked is None:
             # Also when the create's answer was lost: without the source a stack that did
             # start fails and rolls back, instead of running with no record that names it.
-            _cleanup_uploaded_source()
             error = ec2_failure.deploy_error(
                 rc=rc,
                 err=err,
@@ -1359,6 +1367,7 @@ def deploy(
                 capacity_zones=refused_zones if zone is not None else [],
                 explicit_subnet=explicit_subnet,
             )
+            _cleanup_uploaded_source(error)
             raise _created_nothing(error) if refused_create else error
         vpc_id, subnet_id, egress_kind = picked
 
@@ -1423,39 +1432,6 @@ def _create_new_stack(
 
 
 # --- discovery / status -----------------------------------------------------
-
-
-#: The CloudFormation calls whose refusal, on the first deploy attempt, proves the
-#: launch created nothing: a denied create ends the call before any stack exists. A
-#: refused ``DescribeStacks`` is no proof here, since the CLI also reads the stack
-#: after the change set ran (a denied lookup before the deploy is caught at
-#: ``find_stack``), and neither is a refusal of a later call (``ExecuteChangeSet``,
-#: ``DescribeChangeSet``).
-CREATE_REFUSED_ACTIONS = frozenset(
-    {
-        "cloudformation:CreateChangeSet",
-        "cloudformation:CreateStack",
-    }
-)
-
-
-#: The answers of ``create-stack`` that prove it created nothing: the account's stack
-#: quota is full, the caller may not create, the sign-in ended, or the request is not
-#: valid. Throttling and AWS's own failures are left out: the CLI sends those again, and a
-#: send before the last may have been accepted with its answer lost.
-CREATE_REJECTED_CODES = frozenset(
-    {
-        "AccessDenied",
-        "AccessDeniedException",
-        "ExpiredToken",
-        "ExpiredTokenException",
-        "InsufficientCapabilitiesException",
-        "InvalidClientTokenId",
-        "LimitExceededException",
-        "UnrecognizedClientException",
-        "ValidationError",
-    }
-)
 
 
 class TagInUse(RuntimeError):
@@ -1523,13 +1499,7 @@ def find_stack(
             summary=summary,
             detail=err.strip() if summary else "",
         )
-    try:
-        stacks = json.loads(out or "{}").get("Stacks", [])
-    except json.JSONDecodeError:
-        return None
-    if not stacks:
-        return None
-    stack = stacks[0]
+    stack = ec2_failure.described_stack(out, stack_name(tag))
     if stack_id and stack.get("StackStatus") == "DELETE_COMPLETE":
         return None
     # A stack merely NAMED kirocrew-<tag> isn't necessarily ours — verify the

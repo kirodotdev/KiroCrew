@@ -15392,7 +15392,9 @@ core holds. Decision:
   `manager_records._OWNER_APPROVED_FAMILIES`, so every first set built from a manifest
   starts it empty, and `hosts_grant.approved_on_install` adds it back only when the
   request's `hosts` consent is exactly what the installed manifest declares. A store or
-  registry install takes that consent from the resolved row's card
+  registry install takes that consent from the resolved row's card (for an external index
+  row, which carries no manifest, from the manifest its listing showed,
+  `catalog._stale_manifest_row`)
   (`hosts_grant.card_hosts_consent`: a row without `hosts` lists none, so a manifest that
   gains it between the card and the fetch installs it held); a folder, CLI or marketplace
   install carries none. A held `hosts` is approved on the app's page
@@ -15428,7 +15430,9 @@ core holds. Decision:
   `confirm_before_launch` recipient (the owner's judgement), one in
   `handlers_cloud._HOST_OWNER_ONLY_LANES` (core does not delete its crews, so the lifetime
   could not hold) and, on Windows, a `posix_only` one. `profile` is an AWS profile and
-  must be in the deploy profile registry (`deploy.profiles.resolve_profile`). No subnet, custom instance type, AMI, stop, start, connect or
+  must be in the deploy profile registry (`deploy.profiles.resolve_profile`, read strictly:
+  a registry that is there but cannot be read refuses the launch instead of answering
+  from a legacy file). No subnet, custom instance type, AMI, stop, start, connect or
   sign-in route is reachable.
 * *Lifetime sweep.* `dashboard/cloud_app_hosts_sweep.py`, started with the dashboard,
   first pass after 120 s and then every 300 s, removes each app job past `expires_at`, and
@@ -15443,7 +15447,8 @@ core holds. Decision:
   `failure_log` never cross.
 * *Audited.* One `api_access` row per call, caller `app:<name>`, source `app_context`
   (`hosts.providers`, `hosts.limits`, `hosts.list`, `hosts.launch`, `hosts.status`,
-  `hosts.remove`), and `hosts.expire` with source `app_hosts_sweep`.
+  `hosts.remove`), and `hosts.expire` with source `app_hosts_sweep` (`hosts.remove` with that source for a
+  removal asked before the host's lifetime ended).
 * *Failed launches.* A launch that provably created nothing (`created_nothing` on the
   job and in `host`) is not live, counts for nothing and is removed without the lane; a
   host without that proof whose removal keeps failing counts until it is removed, or

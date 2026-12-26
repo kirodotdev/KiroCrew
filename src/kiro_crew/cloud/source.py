@@ -84,6 +84,20 @@ _EXCLUDE_DIRS = {
     ".ssh",
     ".gnupg",
 }
+# Tests and design documents, by path from the source root: a host installs, builds the
+# dashboard and runs without them, and they are about half of the upload.
+_DEV_ONLY_PREFIXES = (
+    ".github/",
+    "docs/architecture/",
+    "docs/decisions/",
+    "docs/request-for-change/",
+    "docs/system-specs/",
+    "test/",
+    "website/capture/",
+    "website/integration/",
+    "website/playwright/",
+    "website/src/test/",
+)
 # File suffixes / names never shipped (build artifacts + credential material).
 _EXCLUDE_SUFFIXES = (".pyc", ".pyo", ".pem", ".key", ".p12", ".keystore")
 # .env itself plus dotted variants (.env.local, .env.production). The dot in
@@ -148,8 +162,15 @@ def repo_root() -> Path:
     )
 
 
+def _dev_only(name: str) -> bool:
+    """Whether the archive path *name* is under :data:`_DEV_ONLY_PREFIXES`."""
+    return f"{name.rstrip('/')}/".startswith(_DEV_ONLY_PREFIXES)
+
+
 def _exclude_filter(ti: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
     """Shared tar member filter: drop excluded dirs + credential-shaped files."""
+    if _dev_only(ti.name):
+        return None
     parts = set(Path(ti.name).parts)
     if parts & _EXCLUDE_DIRS:  # excluded / secret-bearing directory anywhere in path
         return None
@@ -666,7 +687,7 @@ def _refilter_archive(archive: Any, *, digest: Optional["hashlib._Hash"] = None)
             with tarfile.open(fileobj=archive, mode="r:*") as src:
                 for member in src:
                     if _exclude_filter(member) is None:
-                        logger.info("excluding %s from source tarball", member.name)
+                        logger.debug("excluding %s from source tarball", member.name)
                         continue
                     fh = src.extractfile(member) if member.isreg() else None
                     dst.addfile(member, fh)
@@ -841,6 +862,8 @@ def _tar_fallback(root: Path, *, digest: Optional["hashlib._Hash"] = None) -> Pa
         if rel in export_ignored or any(
             parent.as_posix() in export_ignored for parent in Path(rel).parents
         ):
+            return True
+        if _dev_only(rel):
             return True
         parts = Path(rel).parts
         if set(parts) & _EXCLUDE_DIRS:
@@ -1819,3 +1842,27 @@ def delete_source(
         "error": "" if removed else (err or "").strip(),
         "no_bucket": no_bucket,
     }
+
+
+def discard_source(tag: str, profile: str = "", region: str = "") -> str:
+    """:func:`delete_source` for a cleanup nobody is waiting on. Never raises.
+
+    ``""`` once the archive is gone. Else one sentence naming what may be left, also
+    logged as a warning, for the caller to show the owner.
+    """
+    try:
+        res: Any = delete_source(tag, profile, region)
+    except Exception as exc:  # noqa: BLE001 - reported, never raised into a teardown
+        res = {"removed": False, "uri": "", "error": str(exc)}
+    if not isinstance(res, dict) or res.get("removed", True):
+        return ""
+    uri = str(res.get("uri") or "")
+    what = uri or f"under {tag}/ in your {_BUCKET_PREFIX}* bucket"
+    remedy = f"; remove it with: aws s3 rm {uri}" if uri else ""
+    logger.warning(
+        "Could not remove the uploaded source archive %s: %s", what, res.get("error") or "refused"
+    )
+    return (
+        f"The source archive uploaded for {tag} could not be deleted and may still be in "
+        f"S3 ({what}){remedy}"
+    )

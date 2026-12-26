@@ -185,7 +185,22 @@ def _teardown(engine: "LaunchEngine", job: "LaunchJob") -> bool:
             return True
         raise RuntimeError(NO_STACK_ID_ROLLBACK)
     kw = {**_stack_kw(engine.teardown, job), **_lane_kw(engine, job)}
-    return bool(engine.teardown(tag=job.tag, profile=job.profile, region=job.region, **kw))
+    confirmed = bool(engine.teardown(tag=job.tag, profile=job.profile, region=job.region, **kw))
+    if confirmed:
+        _discard_source(engine, job)
+    return confirmed
+
+
+def _discard_source(engine: "LaunchEngine", job: "LaunchJob") -> None:
+    """Delete what a launch uploaded for *job*, once its rollback confirmed the delete.
+
+    For an engine with an optional ``discard_source(tag, profile, region) -> str``; what
+    it could not delete is kept on the job (``source_left``).
+    """
+    discard = getattr(engine, "discard_source", None)
+    if discard is not None and job.tag:
+        left = discard(tag=job.tag, profile=job.profile, region=job.region)
+        job.source_left = left or job.source_left
 
 
 def _drop_unchecked_tag(job: "LaunchJob") -> None:
@@ -340,6 +355,7 @@ class LaunchJobStore:
         skip_signin: bool = False,
         instance_type: str = "",
         launched_by: str = "",
+        app_install: str = "",
         expires_at: float = 0.0,
         label: str = "",
         signin_mode: str = launch_api_key.SIGNIN_DEVICE_CODE,
@@ -382,6 +398,7 @@ class LaunchJobStore:
             signin_skipped=skip_signin,
             instance_type=instance_type,
             launched_by=launched_by,
+            app_install=app_install,
             expires_at=expires_at,
             label=label,
             # The built-in EC2 engine checks a fresh tag before its create.
@@ -778,13 +795,17 @@ class LaunchJobStore:
         # Under the writer lock, so an ``update`` or a kept request that read the job
         # before cannot write it back after it is gone.
         with self._lock:
-            self._removals.pop(job_id, None)
-            self._removed.pop(job_id, None)
             try:
                 path.unlink()
-                return True
+                gone = True
             except FileNotFoundError:
-                return False
+                gone = False
+            # The file is gone: nothing in memory names it again. A failed unlink raised
+            # above and keeps them all.
+            for held in (self._removals, self._removed, self._requests):
+                held.pop(job_id, None)
+            self._owned.discard(job_id)
+            return gone
 
 
 # ── Engine injection ─────────────────────────────────────────────────────────
@@ -1433,6 +1454,7 @@ def _run_launch(
                 if getattr(exc, "created_nothing", False) is True:
                     # Proof that no create ran, kept on a cancel's path too.
                     job.created_nothing = True
+                job.source_left = str(getattr(exc, "source_left", "") or job.source_left)
                 if getattr(exc, "tag_unverified", False) is True:
                     # The tag may name another launch's stack: no rollback (a cancel's or a
                     # failure's), removal or lookup of this job may reach it by that name.

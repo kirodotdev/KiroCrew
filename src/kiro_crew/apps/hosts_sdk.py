@@ -42,7 +42,8 @@ Every call, allowed, refused or failed, writes one Security Event Log row with t
 the caller (``app:<name>``) and source ``app_context``: operation ``hosts.providers``,
 ``hosts.limits``, ``hosts.list``, ``hosts.launch``, ``hosts.status`` or ``hosts.remove``,
 naming the job id, lane and size, never a profile, key or token. The sweep writes
-``hosts.expire`` with source ``app_hosts_sweep``.
+``hosts.expire`` (``hosts.remove`` for a removal asked before the lifetime ended) with
+source ``app_hosts_sweep``.
 
 Level 109 adds pods on those hosts: :meth:`AppHostsSDK.pod`, :meth:`~AppHostsSDK.pod_api`,
 :meth:`~AppHostsSDK.pod_open` and :meth:`~AppHostsSDK.pod_close`, whose work is in
@@ -66,6 +67,11 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Optional
 
 from kiro_crew.apps import flag_grant
+from kiro_crew.apps.hosts_removal_facts import (
+    ERROR_LINE_CHARS,
+    may_remain,
+    removal_failure_texts,
+)
 from kiro_crew.cloud import launch_api_key, pod_key_seam
 
 logger = logging.getLogger(__name__)
@@ -126,8 +132,6 @@ NO_STACK_ID_TEXT = (
     "Kiro Crew kept no stack id for this host, so it does not delete the host by itself. "
     "The owner checks the stack and removes it from Remote Crew."
 )
-#: The longest one-line error a host's record keeps; the whole text is in its detail.
-ERROR_LINE_CHARS = 400
 #: What ``host_view``'s ``error_source`` says ``error`` and ``error_detail`` carry.
 ERROR_FROM_REMOVAL = "removal"
 ERROR_FROM_LAUNCH = "launch"
@@ -489,15 +493,21 @@ def is_gone(job: Any) -> bool:
 
 
 def is_live(job: Any, app_name: str) -> bool:
-    """Whether *job* is a host *app_name* launched that may still be running.
+    """Whether *job* is a host *app_name* launched that may still be running. Blocking.
 
-    An attached host is not one: it costs nothing here and counts against its own limit
+    One an earlier install under the name launched is not: it is not this app's. An
+    attached host is not one: it costs nothing here and counts against its own limit
     (``app_hosts.max_attached_per_app``).
     """
+    from kiro_crew.apps.hosts_attach import is_of_current_install
     from kiro_crew.cloud.attach_engine import is_attached
 
     return (
-        bool(app_name) and job.launched_by == app_name and not is_gone(job) and not is_attached(job)
+        bool(app_name)
+        and job.launched_by == app_name
+        and not is_gone(job)
+        and not is_attached(job)
+        and is_of_current_install(job)
     )
 
 
@@ -737,7 +747,10 @@ def _resolve_profile(profile: str, region: str, row: _Row) -> tuple[str, str]:
             region = ec2.validate_region(region)
     except ValidationError as exc:
         raise _refuse(row, INVALID_ARGUMENT, str(exc)) from None
-    resolved = profiles.resolve_profile(profile)
+    try:
+        resolved = profiles.resolve_profile(profile, strict=True)
+    except profiles.RegistryUnreadableError:
+        raise _refuse(row, UNKNOWN_PROFILE, "the owner's profile registry cannot be read") from None
     if resolved is None:
         raise _refuse(row, UNKNOWN_PROFILE, "the profile is not in the owner's profile registry")
     name, registered_region = resolved
@@ -864,7 +877,9 @@ class AppHostsSDK:
             "max_live_per_app": cfg.max_live_per_app if cfg is not None else 0,
             "lifetime_hours": cfg.lifetime_hours if cfg is not None else 0,
             "sizes": builtins.list(cfg.sizes) if cfg is not None else [],
-            "live": sum(1 for j in jobs if counts_against_limit(j, self._app_name)),
+            "live": await asyncio.to_thread(
+                lambda: sum(1 for j in jobs if counts_against_limit(j, self._app_name))
+            ),
             "max_attached_per_app": cfg.max_attached_per_app if cfg is not None else 0,
             "attached": len(attached),
             "max_pods_per_host": MAX_PODS_PER_HOST,
@@ -877,8 +892,8 @@ class AppHostsSDK:
         }
 
     def _mine(self, job: Any) -> bool:
-        """Whether *job* is this app's: a machine attached for an earlier install under the
-        same name is not. Blocking."""
+        """Whether *job* is this app's: a host launched or attached for an earlier install
+        under the same name is not. Blocking."""
         from kiro_crew.apps.hosts_attach import is_of_current_install
 
         return job.launched_by == self._app_name and is_of_current_install(job)
@@ -1010,7 +1025,7 @@ class AppHostsSDK:
         store = await hc._astore(state)
         job = await asyncio.to_thread(store.get, job_id)
         checked = False
-        if job is not None and job.launched_by == self._app_name:
+        if job is not None and await asyncio.to_thread(self._mine, job):
             if await confirm_due(state, [job], app_name=self._app_name):
                 checked = True
                 job = await asyncio.to_thread(store.get, job_id) or job
@@ -1125,9 +1140,11 @@ class AppHostsSDK:
         skip_signin: bool,
         signin_mode: str,
     ) -> Any:
+        from kiro_crew.apps.hosts_attach import current_install
         from kiro_crew.dashboard.cloud_launch_start import LaunchRefused, start_launch
 
         app = self._app_name
+        install = await asyncio.to_thread(current_install, app)
 
         async def admit(existing: Sequence[Any]) -> None:
             # Inside the launch lock: no other launch lands between this count and the
@@ -1151,7 +1168,9 @@ class AppHostsSDK:
                 raise LaunchRefused(
                     LIFETIME_TOO_LONG, f"the owner allows at most {cfg.lifetime_hours} hours"
                 )
-            mine = [j for j in existing if counts_against_limit(j, app)]
+            mine = await asyncio.to_thread(
+                lambda: [j for j in existing if counts_against_limit(j, app)]
+            )
             if len(mine) >= cfg.max_live_per_app:
                 raise LaunchRefused(
                     HOST_LIMIT_REACHED,
@@ -1170,6 +1189,7 @@ class AppHostsSDK:
                 skip_signin=skip_signin,
                 signin_mode=signin_mode,
                 launched_by=app,
+                app_install=install,
                 expires_at=time.time() + hours * 3600.0,
                 label=label,
                 admit=admit,
@@ -1350,64 +1370,6 @@ def forget_allowed_at(job: Any) -> float:
     return job.removal_requested_at + REMOVAL_CONFIRM_GRACE_SECS
 
 
-def may_remain(job: Any) -> dict[str, str]:
-    """The names of what *job*'s launch may have left in the cloud, for a check by hand.
-
-    On the host view of a host whose removal failed (``may_remain``), so the owner's
-    Forget confirm can name what may still cost money; and in the forget route's answer.
-    """
-    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
-    from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
-
-    # The profile is a name from the owner's registry, which no app page is shown.
-    names = {
-        "provider_id": job.provider_id,
-        "region": job.region,
-        "tag": job.tag,
-        "instance_id": job.instance_id,
-    }
-    if job.provider_id == BUILTIN_PROVISIONER_ID and job.tag:
-        from kiro_crew.cloud import ec2
-
-        names["stack"] = ec2.stack_name(job.tag)
-        names["role"] = f"kirocrew-ec2-{job.tag}"
-        names["instance_profile"] = f"kirocrew-ec2-{job.tag}"
-    if job.provider_id == LIGHTSAIL_PROVISIONER_ID and job.tag:
-        lane = getattr(job, "lane_state", None) or {}
-        names["lightsail_instance"] = job.tag
-        names["managed_node"] = job.instance_id or str(lane.get("node") or "")
-        node = names["managed_node"] or f"named {job.tag}"
-        arn = str(lane.get("instance_arn") or "")
-        recorded = ", ".join(
-            r
-            for r in (
-                f"Lightsail resource id {arn.rsplit('/', 1)[-1]}" if arn else "",
-                f"EC2 instance id {lane.get('ec2_id')}" if lane.get("ec2_id") else "",
-                f"managed node {lane.get('node')}" if lane.get("node") else "",
-                f"activation {lane.get('activation_id')}" if lane.get("activation_id") else "",
-                f"source object {lane.get('source_key')}" if lane.get("source_key") else "",
-            )
-            if r
-        )
-        match = (
-            "Before deleting or deregistering anything, match it against what this launch "
-            f"recorded: {recorded or 'nothing was recorded'}."
-        )
-        if str(job.removal_error or "").startswith("host_identity_mismatch"):
-            # The name belongs to another instance, which removal kept on purpose.
-            names["delete_by_hand"] = (
-                f"The instance now named {job.tag} in the Lightsail console, Region "
-                f"{job.region}, is not the one this launch created: keep it. {match}"
-            )
-            return names
-        names["delete_by_hand"] = (
-            f"In the Lightsail console, Region {job.region}, delete the instance {job.tag}. "
-            f"In the Systems Manager console, Fleet Manager, same Region, deregister the "
-            f"managed node {node}, and delete any activation or source object left. {match}"
-        )
-    return names
-
-
 def removal_backoff_secs(failures: int) -> float:
     """The wait before the next try after *failures* failed removals in a row."""
     steps = max(failures - 1, 0)
@@ -1420,17 +1382,19 @@ async def _update_job(state: Any, job: Any, change: Any) -> Any:
     A lane's teardown may delete the job's record itself; then *change* is applied to a
     copy of the last known *job*, which is returned and not saved.
     """
+    from kiro_crew.dashboard.cloud_launch_start import announce_launch_change
+
     hc = _hc()
     store = await hc._astore(state)
     async with hc._launch_lock(state):
         # The store's own lock covers the read and the save, which the launch worker's
         # saves take too, so this never writes back a copy older than the worker's.
         fresh = await asyncio.to_thread(store.update, job.id, change)
-        if fresh is None:
-            ghost = dataclasses.replace(job)
-            change(ghost)
-            return ghost
-        return fresh
+    if fresh is None:
+        fresh = dataclasses.replace(job)
+        change(fresh)
+    announce_launch_change(state)
+    return fresh
 
 
 async def _mark_removed(state: Any, job: Any, attach: Optional[dict] = None) -> Any:
@@ -1445,6 +1409,7 @@ async def _mark_removed(state: Any, job: Any, attach: Optional[dict] = None) -> 
         j.removal_retry_at = 0.0
         j.app_pods = []
         j.removal_checks = 0
+        j.removal_accepted_at = 0.0
         j.removal_error = j.removal_error_detail = ""
 
     return await _update_job(state, job, change)
@@ -1457,33 +1422,15 @@ async def _mark_requested(state: Any, job: Any) -> Optional[Any]:
     The store writes the ask again on each later save of a launch still running, whose
     worker saves its own copy without it (``LaunchJobStore.keep_removal_request``).
     """
+    from kiro_crew.dashboard.cloud_launch_start import announce_launch_change
+
     hc = _hc()
     store = await hc._astore(state)
     async with hc._launch_lock(state):
-        return await asyncio.to_thread(store.keep_removal_request, job.id, time.time())
-
-
-def removal_failure_texts(failure: Any) -> tuple[str, str]:
-    """``(line, whole)`` for a failed removal: the record keeps both, redacted.
-
-    *failure* is the exception the lane raised, or the text of an unconfirmed teardown.
-    The line is the plain cause when the cloud call names one (``AWSError.summary``),
-    else the message, cut by ``clip_words``; the whole text adds AWS's own words.
-    """
-    from kiro_crew.cloud.launch_failure_log import clip_words, kept_text
-
-    message = str(failure)
-    summary = str(getattr(failure, "summary", "") or "")
-    detail = str(getattr(failure, "detail", "") or getattr(failure, "stderr", "") or "")
-    if summary and detail:
-        whole = f"{summary}\n{detail}"
-    elif detail and detail not in message:
-        whole = f"{message}\n{detail}"
-    else:
-        whole = message
-    line = summary or (message.splitlines()[0] if message.strip() else type(failure).__name__)
-    whole = whole or line
-    return clip_words(kept_text(line), ERROR_LINE_CHARS), kept_text(whole)
+        asked = await asyncio.to_thread(store.keep_removal_request, job.id, time.time())
+    if asked is not None and not job.removal_requested_at:
+        announce_launch_change(state)
+    return asked
 
 
 async def _mark_failed(state: Any, job: Any, failure: Any) -> Any:
@@ -1496,6 +1443,7 @@ async def _mark_failed(state: Any, job: Any, failure: Any) -> Any:
         j.removal_failures += 1
         j.removal_retry_at = now + removal_backoff_secs(j.removal_failures)
         j.removal_checks = 0
+        j.removal_accepted_at = 0.0
         j.removal_error, j.removal_error_detail = line, whole
 
     updated = await _update_job(state, job, change)
@@ -1509,14 +1457,25 @@ async def _mark_failed(state: Any, job: Any, failure: Any) -> Any:
     return updated
 
 
+def _note_accepted(j: Any) -> None:
+    """One more wait on a delete the lane accepted: the first also keeps when it did."""
+    now = time.time()
+    if not j.removal_checks:
+        j.removal_accepted_at = now
+    j.removal_retry_at = now + confirm_check_delay(j.removal_checks)
+    j.removal_checks += 1
+
+
+def _note_owner_delete(j: Any) -> None:
+    """The owner's delete sent this host's ``delete-stack``: check it as the sweep's own."""
+    if j.terminal and not j.removal_checks and not j.removed_at:
+        _note_accepted(j)
+
+
 async def _mark_pending(state: Any, job: Any) -> Any:
     """Record that the lane accepted *job*'s removal, and when to check it next."""
 
-    def change(j: Any) -> None:
-        j.removal_retry_at = time.time() + confirm_check_delay(j.removal_checks)
-        j.removal_checks += 1
-
-    updated = await _update_job(state, job, change)
+    updated = await _update_job(state, job, _note_accepted)
     # A sweep asleep for its interval wakes to schedule this check.
     wake = getattr(state, "app_hosts_sweep_wake", None)
     if wake is not None:
@@ -1530,20 +1489,32 @@ def tearing_down(state: Any, job_id: str) -> bool:
 
 
 def note_owner_removal(
-    store: Any, jobs: Sequence[Any], tag: str, profile: str, region: str
+    store: Any,
+    jobs: Sequence[Any],
+    tag: str,
+    profile: str,
+    region: str,
+    out: Optional[dict] = None,
 ) -> None:
     """Record that the owner deleted *tag* from Remote Crew, on the app host it names in
     the same *profile* and *region*: a delete aimed elsewhere asks nothing of the app's.
 
     The lifetime sweep then removes each through the app's own removal path, which
-    confirms it gone and frees the app's slot; its delete finds the stack absent or
-    already being deleted. Blocking.
+    confirms it gone and frees the app's slot. *out* is the delete's answer: a built-in
+    one that sent the delete, or found the stack gone, is checked from there and sends no
+    second ``delete-stack``. Blocking.
     """
+    from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
+
+    answer = out or {}
+    sent = bool(answer.get("already_absent") or answer.get("destroyed"))
     now = time.time()
     for job in jobs:
         same_place = job.profile == profile and job.region == region
         if job.tag == tag and same_place and job.launched_by and not job.removed_at:
             store.keep_removal_request(job.id, now)
+            if sent and job.provider_id == BUILTIN_PROVISIONER_ID:
+                store.update(job.id, _note_owner_delete)
 
 
 def accepted_for_at_least(checks: int) -> float:
@@ -1555,16 +1526,19 @@ def accepted_for_at_least(checks: int) -> float:
     return sum(confirm_check_delay(n) for n in range(max(checks, 0)))
 
 
-def _teardown_confirmed(lane: str, out: Any, checks: int) -> Optional[bool]:
+def _teardown_confirmed(
+    lane: str, out: Any, checks: int, accepted_at: float = 0.0
+) -> Optional[bool]:
     """Whether the lane says the host is gone: True, False (it failed) or None (pending).
 
     A lane with its own teardown answers ``ok``. The built-in EC2 delete is accepted at
     once and confirmed only once the stack is absent; a check *checks* + 1 that still
     finds the stack :data:`REMOVAL_CONFIRM_GRACE_SECS` after the delete was accepted is a
     failure, so a stack stuck in ``DELETE_FAILED`` backs off and logs like any other
-    failed removal. The grace counts from that acceptance, not from the first ask: a
-    removal refused for hours (a denied delete) still gets the whole grace once the
-    delete goes through.
+    failed removal. The grace counts from that acceptance (*accepted_at*, on the clock, so
+    time the gateway was down counts), not from the first ask: a removal refused for
+    hours (a denied delete) still gets the whole grace once the delete goes through. The
+    waits between the checks are its floor, and all a record without the time has.
     """
     from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
@@ -1573,7 +1547,10 @@ def _teardown_confirmed(lane: str, out: Any, checks: int) -> Optional[bool]:
         return bool(answer.get("ok"))
     if answer.get("already_absent") or (answer.get("waited") and answer.get("destroyed")):
         return True
-    if checks and accepted_for_at_least(checks) >= REMOVAL_CONFIRM_GRACE_SECS:
+    waited = accepted_for_at_least(checks)
+    if accepted_at:
+        waited = max(waited, time.time() - accepted_at)
+    if checks and waited >= REMOVAL_CONFIRM_GRACE_SECS:
         return False
     return None
 
@@ -1770,7 +1747,7 @@ async def _tear_down(state: Any, job: Any, row: _Row, lane: str, jobs: Any) -> A
         await _mark_failed(state, job, exc)
         hide = await asyncio.to_thread(_owner_profile, job)
         raise _failed(row, exc, hide) from None
-    confirmed = _teardown_confirmed(lane, out, checks)
+    confirmed = _teardown_confirmed(lane, out, checks, job.removal_accepted_at)
     if confirmed is None:
         row.resources += " state=removing"
         return await _mark_pending(state, job)
@@ -1862,12 +1839,20 @@ def _sweep_due(job: Any, moment: float) -> bool:
     return job.removal_retry_at <= moment
 
 
+def _sweep_op(job: Any, moment: float) -> str:
+    """``hosts.expire`` for a host past its lifetime, or a failed launch's record the sweep
+    retires; ``hosts.remove`` for a removal asked before the lifetime ended. Every attempt
+    marks the ask, so the lifetime decides, not the mark."""
+    expired = bool(job.expires_at) and job.expires_at <= moment
+    return _OP_EXPIRE if expired or not job.removal_requested_at else _OP_REMOVE
+
+
 async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
     """Remove every app host that is due (:func:`_sweep_due`); return those now gone.
 
     The lifetime holds whether or not the app is still installed, enabled or granted, so
     nothing here reads the grant. A failed removal is retried on a later pass after its
-    backoff. Each attempt writes one ``hosts.expire`` row.
+    backoff. Each attempt writes one row (:func:`_sweep_op`).
     """
     from kiro_crew.apps.hosts_attach import ask_for_gone_apps, detaching, work_runs
     from kiro_crew.cloud.attach_engine import is_attached
@@ -1904,7 +1889,7 @@ async def expire_hosts(state: Any, *, now: Optional[float] = None) -> list[str]:
         if is_attached(job) and work_runs(state, job.id):
             # Its detach would wait for that, and the hosts after it with it.
             continue
-        row = _Row(_OP_EXPIRE, f"job={job.id} provider={job.provider_id}")
+        row = _Row(_sweep_op(job, moment), f"job={job.id} provider={job.provider_id}")
         try:
             updated, _facts = await remove_host_facts(state, job, row, tell=True)
             row.outcome = "allowed"
@@ -1936,6 +1921,8 @@ __all__ = [
     "provider_view",
     "REMOVAL_BACKOFF_MAX_SECS",
     "REMOVAL_BACKOFF_SECS",
+    "ERROR_LINE_CHARS",
+    "removal_failure_texts",
     "REMOVAL_CONFIRM_GRACE_SECS",
     "TEARDOWN_UNCONFIRMED",
     "NO_STACK_ID",

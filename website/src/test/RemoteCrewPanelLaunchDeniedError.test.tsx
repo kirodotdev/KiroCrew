@@ -50,7 +50,7 @@ const AWS_EC2_ROW = {
     { key: 'connect', label: 'Connect' },
   ],
 }
-const SENTENCE = 'cloudformation deploy failed: grant `cloudformation:CreateChangeSet` '
+const SENTENCE = 'creating the stack failed: grant `cloudformation:CreateChangeSet` '
   + '(see `kirocrew cloud iam-policy`) and retry'
 const RAW = 'aws: [ERROR]: An error occurred (AccessDenied) when calling the CreateChangeSet operation: '
   + 'User: arn:aws:sts::000000000000:assumed-role/read-only/s is not authorized to perform: '
