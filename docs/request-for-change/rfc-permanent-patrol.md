@@ -91,12 +91,13 @@ A model that arms a loop today also picks when the loop dies.
   are reloaded (`autonudge_service/store_loader.py` `_load`) and their timers
   re-armed from their persisted deadline (`_arm_from_deadline`).
 - A spent bound on a work-ledger loop with open items is raised, up to the
-  `monitoring.max_runtime_secs` ceiling (`autonudge_service/firing.py`
-  `_extend_for_open_ledger`), 7 days as shipped (`monitoring/limits.py`
-  `DEFAULT_RUNTIME_CEILING_SECS`). A runtime budget already at the ceiling has
-  its clock (`created_ts`) moved forward to the ledger's last activity instead,
-  so the ceiling is measured from the newest ledger event, not from the loop's
-  creation (amended by #48435, section 12).
+  runaway backstop (`autonudge_service/firing.py` `_extend_for_open_ledger`).
+  The backstop is the shorter of `monitoring.max_runtime_secs` (7 days as
+  shipped, `monitoring/limits.py` `DEFAULT_RUNTIME_CEILING_SECS`) and a 12 hour
+  idle window (`conductor_patrol.PATROL_LEDGER_IDLE_BACKSTOP_SECS`). A runtime
+  budget already at the backstop has its clock (`created_ts`) moved forward to the
+  ledger's last activity instead, so the backstop is measured from the newest
+  ledger event, not from the loop's creation (amended by #48435, section 12).
 
 ## 4. Event-driven wakes
 
@@ -149,7 +150,8 @@ A model that arms a loop today also picks when the loop dies.
 3. **The runtime defaults to the operator ceiling**, `monitoring.max_runtime_secs`
    (7 days as shipped): the one runaway backstop, kept on purpose. On a
    work-ledger patrol with open items it is measured from the ledger's last
-   activity (section 12).
+   activity (section 12), and stops after 12 hours of ledger inactivity even
+   when the ceiling is longer (`PATROL_LEDGER_IDLE_BACKSTOP_SECS`).
 4. **Explicit values are honoured**, except on a `watch="work-ledger"` patrol,
    which takes no bound from the model: the 300 s patrol interval, no cycle cap
    and the ceiling runtime, on `monitor_start`, on a `monitor_update` that adds
