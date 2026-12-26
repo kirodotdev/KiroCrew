@@ -1423,14 +1423,6 @@
       "api.prepareMarketInstall",
       "api.setMarketRegistries"
     ],
-    "src/test/McpBrowserModal.test.tsx": [
-      "mockApi.mcpDiscoverInstall"
-    ],
-    "src/test/McpCustomServerModal.test.tsx": [
-      "mockedApi.mcpCustomAdd",
-      "mockedApi.mcpCustomGet",
-      "mockedApi.mcpCustomUpdate"
-    ],
     "src/test/McpInfoButton.test.tsx": [
       "api.kirocrewConfig",
       "api.mcpActive"
@@ -1442,16 +1434,12 @@
       "api.mcpGatewayLaunchPreview",
       "api.mcpGatewayStatus"
     ],
-    "src/test/McpOAuthBanner.relay.test.tsx": [
-      "api.mcpProbe"
-    ],
     "src/test/McpRowSignIn.test.tsx": [
       "mockApi.connectionsMint",
       "mockApi.connectionsMintServer",
       "mockApi.connectionsMintServerState",
       "mockApi.connectionsMintState",
-      "mockApi.mcpOAuthRelay",
-      "mockApi.mcpProbe"
+      "mockApi.mcpOAuthRelay"
     ],
     "src/test/McpShareRefusedNotice.test.tsx": [
       "mockApi.mcpGatewayStatus"
@@ -1462,8 +1450,7 @@
     "src/test/McpTab.test.tsx": [
       "mockApi.mcpProbe",
       "mockApi.mcpProbeOne",
-      "mockApi.mcpResetProbeFailures",
-      "mockCopy"
+      "mockApi.mcpResetProbeFailures"
     ],
     "src/test/MemberMemoryIdentity.test.tsx": [
       "calls.update"
@@ -2133,11 +2120,6 @@
     ],
     "src/test/resumeRespectsSwitchAway.test.ts": [
       "mocks.resumeChatSlot"
-    ],
-    "src/test/scrollCueBrowserModals.test.tsx": [
-      "mockApi.discoverSkills",
-      "mockApi.mcpDiscover",
-      "mockApi.previewDiscoveredSkill"
     ],
     "src/test/sessionControlStatus.turnRefresh.test.tsx": [
       "mockStatus"

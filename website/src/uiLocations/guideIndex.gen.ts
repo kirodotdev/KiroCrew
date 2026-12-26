@@ -2,7 +2,7 @@
 // Regenerate with `npm run gen:ui`; the plans themselves are in guidePlans.gen.ts.
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:cd0ef911473a545aba7ce578b691da9b1877db2040fd4e154fcaa1a8898a4fe9"
+export const GUIDE_BUILD_DIGEST = "sha256:c5bc33744ebca82f65b114f3a0aac61216af3af7c36fbdb13c2889e2e47517de"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -304,6 +304,10 @@ export const GUIDE_REVEAL_SCOPES = {
   "open:mcp.servers-view": {
     "kind": "open",
     "revealer": "mcp.servers-view"
+  },
+  "open:mcp.sharing-view": {
+    "kind": "open",
+    "revealer": "mcp.sharing-view"
   },
   "shell.nav-rail": {
     "kind": "state",

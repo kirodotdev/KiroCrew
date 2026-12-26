@@ -1,7 +1,7 @@
 """Manual MCP server management — add custom servers and edit specs.
 
 Provides ``POST /api/mcp/custom`` (add one or more user-authored servers,
-from the Add Custom form or a pasted ``mcpServers`` JSON block) and
+from the Add your own form or a pasted ``mcpServers`` JSON block) and
 ``PUT /api/mcp/custom/{name}`` (replace an installed server's spec).
 
 This is the manual-install path for servers not in any registry.  It

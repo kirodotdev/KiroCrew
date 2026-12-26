@@ -22,6 +22,7 @@ import { VoicePanel } from './settings/VoicePanel'
 import { DeveloperPanel } from './settings/DeveloperPanel'
 import { SecurityPanel } from './settings/SecurityPanel'
 import { ChannelsPanel, CHANNEL_KEYS } from './settings/ChannelsPanel'
+import ConnectionsMcpPanel from './settings/ConnectionsMcpPanel'
 import OverviewPage from './OverviewPage'
 import { MemoryPanel } from './settings/MemoryPanel'
 import { MEMORY_PARAMS, legacyMemoryRedirect } from './settings/memoryRoute'
@@ -32,7 +33,6 @@ import { ImportPanel } from './settings/ImportPanel'
 import { ComputerUsePanel } from './settings/ComputerUsePanel'
 import { WebhooksPanel } from './settings/WebhooksPanel'
 import { PrivacyPanel } from './settings/PrivacyPanel'
-import { useConnectionsUiEnabled, useConnectionsUiPending } from '../hooks/useConnectionsUi'
 import SettingsSearch from './settings/SettingsSearch'
 import { Btn, CardFrameContext, ContentSkeleton } from '../components/ui'
 import { DataHomeOwnerStatusNotice } from '../components/DataHomeOwnerNotice'
@@ -48,13 +48,6 @@ const AgentBackendTab = lazy(() =>
 /** Subagent Settings + Warm Pool, beside the backend picker: both govern how agents run. */
 const AgentRunSettings = lazy(() =>
   import('./overview/KiroCrewCfgTab').then(m => ({ default: m.AgentRunSettings })),
-)
-/** Lazy: the Connections gallery (cards, connect flow, OAuth app parts) is
- *  only needed when that tab opens, so it stays out of the Settings chunk. */
-const ConnectionsPage = lazy(() => import('./connections/ConnectionsPage'))
-/** Lazy for the same reason: the MCP sign-ins switch is drawn only on the Connections tab. */
-const McpSignInsSection = lazy(() =>
-  import('./settings/McpSignInsSection').then(m => ({ default: m.McpSignInsSection })),
 )
 /** Lazy: the list-detail Secrets panel draws only behind the Secrets vault
  *  redesign preview. The default panel stays in this chunk, as it is on main. */
@@ -92,6 +85,7 @@ import { useConfigPendingCount } from './settings/configPendingQuery'
 import { PREVIEW_SESSION_ENVIRONMENTS } from '../utils/previewFlags'
 import { GuideTrustRootRegion } from '../guide/trustRoot'
 import { USAGE_PAGE_DRILL_VIEW } from './overviewDrillViews'
+import { CLIENT_SECRET_SERVER_PARAM } from './overview/mcpClientSecretLink'
 // Group headers double as the grouping KEY (SidePanelLayout starts a new header
 // whenever this string changes), so they are resolved inside `buildTabs()` —
 // which runs per render — rather than at module load. Translating them at module
@@ -127,6 +121,10 @@ function buildTabs(): SidePanelTab[] {
     // agents is an ordinary preference and has to be reachable without that mode.
     // Old `/developer?tab=agent-backend` links are forwarded here by DeveloperPage.
     { key: 'agent', tile: 'teal', label: i18nT('settings.tabs.agent.label'), icon: <Cpu size={16} />, group: GROUP_PREFERENCES },
+    // What the agent can reach, beside the agent itself: the services you sign in
+    // to, and the MCP Servers page Customize also shows. `view` and `server` are
+    // that page's own drill-ins, as on Customize.
+    { key: 'connections', tile: 'green', label: i18nT('settings.tabs.connections.label'), icon: <Plug size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true, drillInParams: ['view', CLIENT_SECRET_SERVER_PARAM] },
     { key: 'chat', tile: 'green', label: i18nT('settings.tabs.chat.label'), icon: <MessageSquare size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
     { key: 'display', tile: 'indigo', label: i18nT('settings.tabs.display.label'), icon: <Palette size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
     { key: 'voice', tile: 'pink', label: i18nT('settings.tabs.voice.label'), icon: <Mic size={16} />, group: GROUP_PREFERENCES },
@@ -142,7 +140,6 @@ function buildTabs(): SidePanelTab[] {
     { key: 'people', tile: 'teal', label: i18nT('sharedCrew.settings_tab_label'), icon: <Users size={16} />, group: GROUP_SYSTEM },
     { key: 'privacy', tile: 'blue', label: i18nT('privacyDisclosure.settingsLabel'), icon: <Fingerprint className="lucide-inline" />, group: GROUP_SYSTEM },
     { key: 'security', tile: 'red', label: i18nT('settings.tabs.security.label'), icon: <ShieldCheck size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
-    { key: 'connections', tile: 'green', label: i18nT('settings.tabs.connections.label'), icon: <Plug size={16} />, group: GROUP_SYSTEM },
     { key: 'secrets', tile: 'gray', label: i18nT('settings.tabs.secrets.label'), icon: <KeyRound size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
     { key: 'session-environments', tile: 'blue', label: i18nT('sessionEnvironments.title'), icon: <Server size={16} />, group: GROUP_SYSTEM },
     { key: 'developer', tile: 'gray', label: i18nT('settings.tabs.developer.label'), icon: <Code size={16} />, group: GROUP_SYSTEM, hostsSubNav: true },
@@ -275,12 +272,6 @@ export default function SettingsPage() {
   const gatewayUpdateAvailable = useAppSelector(s => s.dashboard.status?.update_available)
   const desktopUpdateAvailable = useAppSelector(s => s.dashboard.desktopUpdateAvailable)
   const updateAvailable = gatewayUpdateAvailable === true || desktopUpdateAvailable
-  // The `connections_ui` escape hatch: false empties the Connections tab's gallery.
-  const connectionsUiEnabled = useConnectionsUiEnabled()
-  // Until that config is read, the tab cannot know which layout it has: the
-  // OAuth-apps-only forms (off) or the gallery (on). Showing the off forms first
-  // would drop a draft typed into them when the read flips the page to on.
-  const connectionsUiPending = useConnectionsUiPending()
   const sessionEnvironmentsPreview = usePreviewFlag(PREVIEW_SESSION_ENVIRONMENTS)
   // People exists only while the gateway reports the Shared Crew preview
   // (`KIROCREW_SHARED_CREW_PREVIEW=1`); a browser setting cannot turn it on.
@@ -445,14 +436,7 @@ export default function SettingsPage() {
         )}
         {tab === 'privacy' && <PrivacyPanel />}
         {tab === 'security' && <GuideTrustRootRegion><SecurityPanel basePath={SETTINGS_BASE_PATH} /></GuideTrustRootRegion>}
-        {tab === 'connections' && (
-          <Suspense fallback={<ContentSkeleton rows={6} />}>
-            {connectionsUiPending
-              ? <ContentSkeleton rows={6} />
-              : <ConnectionsPage servicesEnabled={connectionsUiEnabled} />}
-            <McpSignInsSection />
-          </Suspense>
-        )}
+        {tab === 'connections' && <ConnectionsMcpPanel basePath={SETTINGS_BASE_PATH} />}
         {tab === 'secrets' && (
           <GuideTrustRootRegion>
             <Suspense fallback={<ContentSkeleton rows={6} />}>

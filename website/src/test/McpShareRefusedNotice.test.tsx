@@ -15,7 +15,7 @@
 // - a refusal kept for a server no longer on the share list, sharing switched
 //   off, or no refusal at all renders nothing.
 // - with staged edits on the host page the link opens a new tab, so they survive.
-// - McpTab renders the notice above its server table.
+// - McpTab renders the notice above its server list.
 // - the refused names join the way the active language joins a list.
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react'
@@ -31,10 +31,6 @@ const mockApi = vi.hoisted(() => ({
   acpBackends: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'kiro', labels: { pluginRegistryName: 'Packages' } }),
-}))
-vi.mock('../components/McpBrowserModal', () => ({ default: () => null }))
 
 import { ApiError } from '../api/apiError'
 // `/all` registers the ja and zh-CN catalogs; the vitest setup registers English only.
@@ -42,6 +38,7 @@ import { i18next } from '../i18n/all'
 import McpShareRefusedNotice, { MCP_MANAGEMENT_PATH, STATUS_POLL_MS, refusedShares } from '../pages/overview/McpShareRefusedNotice'
 import McpTab from '../pages/overview/McpTab'
 
+import { chatSwitch, findRow } from './McpTabTestUtils'
 import { namedCeiling } from './namedCeiling'
 
 const WAIT = { timeout: 5000 }
@@ -251,7 +248,8 @@ describe('McpShareRefusedNotice', () => {
     await screen.findByTestId('mcp-share-refused', undefined, WAIT)
     const link = () => screen.getByRole('link', { name: 'Open Sharing' })
     expect(link()).not.toHaveAttribute('target')
-    fireEvent.click(await screen.findByRole('button', { name: /Uninstall/ }, WAIT))
+    await findRow('alpha-mcp')
+    fireEvent.click(chatSwitch('alpha-mcp'))
     await waitFor(() => expect(link()).toHaveAttribute('target', '_blank'))
   })
 })

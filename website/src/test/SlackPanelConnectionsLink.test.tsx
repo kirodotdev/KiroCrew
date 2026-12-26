@@ -49,7 +49,7 @@ describe('SlackPanel → Connections Slack card link', () => {
     mount({})
     const link = await screen.findByTestId('slack-connections-link')
     expect(link).toHaveTextContent('Set it up on the Slack card in Connections')
-    expect(link).toHaveAttribute('href', '/settings/connections?provider=slack')
+    expect(link).toHaveAttribute('href', '/settings/connections/connections?provider=slack')
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })

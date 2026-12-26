@@ -281,7 +281,9 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'computer-use.show-cursor-motion': ['show the mouse', 'cursor animation', 'pointer movement'],
   'computer-use.keep-the-screen-awake-while-computer-use-runs': ['display sleep', 'screen lock', 'caffeinate'],
 
-  // Connections
+  // Connections & MCP
+  'connections.connections': ['connections', 'connect a service', 'connect an account', 'integrations', 'sign in to a service'],
+  'connections.mcp-servers': ['mcp', 'mcp server', 'add server', 'add an mcp server', 'tool server', 'mcp settings', 'manage mcp servers'],
   'connections.oauth-client-asana': ['asana oauth', 'asana client id', 'asana client secret', 'connect asana'],
   'connections.oauth-client-github': ['github oauth', 'github client id', 'github client secret', 'connect github'],
   'connections.oauth-client-google': ['google oauth', 'google client id', 'connect gmail', 'connect google drive', 'google calendar'],
@@ -446,7 +448,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'secrets.wakatime-api-key': ['wakatime key', 'wakatime token', 'coding time tracking'],
 
   // Security
-  'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings': ['mcp', 'autoApprove', 'auto approve', 'honour_auto_approve', 'pre-approved tools', 'tools a server marks as safe', 'tools an MCP server pre-approves'],
+  'security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings': ['autoApprove', 'auto approve', 'honour_auto_approve', 'pre-approved tools', 'tools a server marks as safe', 'tools an MCP server pre-approves'],
   'security.bots-missing': ['lost bots', 'bots disappeared', 'restore settings', 'undo settings change', 'put back bots'],
   'security.config-pending': ['config.json edited', 'settings changed outside', 'pending config changes', 'apply config edits'],
   'security.denied-commands': ['deny', 'denylist', 'blocklist', 'blocked commands', 'command rules', 'command blocked'],

@@ -239,10 +239,9 @@ export function invalidateAcrossQueryClients(
  * successful `data` when a later refetch fails: measured against
  * `@tanstack/query-core`, a query that succeeds and then fails a refetch reports
  * `status: 'error'` with its `data` still defined and unchanged. Refetching one
- * of those re-delivers data to whatever watches it, and `McpCustomServerModal`'s
- * effect runs `setText(JSON.stringify(specQuery.data.spec, ...))` on every change
- * of `specQuery.data` -- so an unsaved spec draft would be silently overwritten by
- * the server's copy. A no-argument `invalidateQueries()` does that to every panel
+ * of those re-delivers data to whatever watches it, and `McpOwnServerDialog`'s
+ * effect refills its form from the saved setup on every change of that query's
+ * data -- so an unsaved draft would be silently overwritten by the server's copy. A no-argument `invalidateQueries()` does that to every panel
  * at once, which is the wider version of the same bug. `data === undefined`
  * narrows it to queries that never carried a successful value, the only ones
  * with nothing to overwrite a draft with.

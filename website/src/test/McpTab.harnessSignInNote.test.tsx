@@ -9,14 +9,12 @@
  * works, and links to that setting. A row without the key shows no line.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { within } from '@testing-library/react'
 import type { McpServer } from '../types'
+import { openDetails, renderMcpTab } from './McpTabTestUtils'
 
 const mockApi = vi.hoisted(() => ({
   mcpServers: vi.fn(),
-  mcpDiscover: vi.fn(),
   mcpProbe: vi.fn(),
   mcpApply: vi.fn(),
   mcpGlobalScopes: vi.fn(),
@@ -24,12 +22,6 @@ const mockApi = vi.hoisted(() => ({
   kirocrewConfig: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'kiro', labels: { pluginRegistryName: 'Packages' } }),
-}))
-vi.mock('../components/McpBrowserModal', () => ({ default: () => null }))
-
-import McpTab from '../pages/overview/McpTab'
 
 const NOTE = "Chats on Claude Code don't use this sign-in."
 const CREW_NOTE = "Chats on Claude Code don't use this sign-in. Turning on MCP sign-in by Kiro Crew gives them one that works."
@@ -48,15 +40,6 @@ const userAdded = (name: string, overrides: Partial<McpServer>): McpServer => ({
   ...overrides,
 })
 
-function renderTab() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <MemoryRouter>
-      <QueryClientProvider client={qc}><McpTab /></QueryClientProvider>
-    </MemoryRouter>,
-  )
-}
-
 beforeEach(() => {
   Object.values(mockApi).forEach(m => m.mockReset())
   mockApi.mcpGlobalScopes.mockResolvedValue({ scopes: [] })
@@ -64,61 +47,55 @@ beforeEach(() => {
 })
 
 const NOTE_ID = 'mcp-sign-in-harness-note'
-const notes = () => screen.queryAllByTestId(NOTE_ID)
-const rowFor = (name: string) => {
-  const row = screen.getAllByRole('row').find(r => r.textContent?.includes(name))
-  if (!row) throw new Error(`no row for ${name}`)
-  return row
-}
+// The sign-in control needs the config as well as the list, and a server's
+// details can be open before the config is there.
+const READY = { timeout: 5000 }
 
-describe('McpTab sign-in rows on a harness that does not use them', () => {
-  it('says so with the setting link in both the sign-in-required and signed-in states', async () => {
-    const note = { backend: 'claude', crewSignIn: true }
+describe('McpTab sign-in on a harness that does not use it', () => {
+  it.each([
+    ['required-server', false, 'Sign in'],
+    ['signed-server', true, 'Sign in again'],
+  ])('says so with the setting link beside the control of %s', async (name, authGrantPresent, control) => {
     mockApi.mcpServers.mockResolvedValue([
-      userAdded('required-server', { authGrantPresent: false, harnessSignInUnused: note }),
-      userAdded('signed-server', { authGrantPresent: true, harnessSignInUnused: note }),
+      userAdded(name, { authGrantPresent, harnessSignInUnused: { backend: 'claude', crewSignIn: true } }),
     ])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(notes()).toHaveLength(2))
-    for (const name of ['required-server', 'signed-server']) {
-      const line = within(rowFor(name)).getByTestId(NOTE_ID)
-      expect(line).toHaveTextContent(CREW_NOTE)
-      const link = within(line).getByRole('link', { name: LINK })
-      expect(link.getAttribute('href')).toContain('feature-previews')
-      expect(link.getAttribute('href')).toContain('developer.mcp-sign-in-by-kiro-crew')
-    }
-    // The controls are unchanged, and the line never says the chat has no tools.
-    expect(within(rowFor('required-server')).getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
-    expect(within(rowFor('signed-server')).getByRole('button', { name: 'Sign in again' })).toBeInTheDocument()
-    for (const line of notes()) expect(line.textContent).not.toMatch(/tool/i)
+    const details = within(await openDetails(name))
+    const line = await details.findByTestId(NOTE_ID, undefined, READY)
+    expect(line).toHaveTextContent(CREW_NOTE)
+    const link = within(line).getByRole('link', { name: LINK })
+    expect(link.getAttribute('href')).toContain('feature-previews')
+    expect(link.getAttribute('href')).toContain('developer.mcp-sign-in-by-kiro-crew')
+    // The control is unchanged, and the line never says the chat has no tools.
+    expect(details.getByRole('button', { name: control })).toBeInTheDocument()
+    expect(line.textContent).not.toMatch(/tool/i)
   })
 
-  it('says it without the link when the harness cannot reach the Kiro Crew sign-in', async () => {
-    const note = { backend: 'claude', crewSignIn: false }
+  it.each([
+    ['required-server', false],
+    ['signed-server', true],
+  ])('says it without the link when the harness cannot reach the Kiro Crew sign-in: %s', async (name, authGrantPresent) => {
     mockApi.mcpServers.mockResolvedValue([
-      userAdded('required-server', { authGrantPresent: false, harnessSignInUnused: note }),
-      userAdded('signed-server', { authGrantPresent: true, harnessSignInUnused: note }),
+      userAdded(name, { authGrantPresent, harnessSignInUnused: { backend: 'claude', crewSignIn: false } }),
     ])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(notes()).toHaveLength(2))
-    for (const line of notes()) {
-      expect(line).toHaveTextContent(NOTE)
-      expect(line).not.toHaveTextContent(CREW_NOTE)
-      expect(within(line).queryByRole('link')).toBeNull()
-    }
+    const line = await within(await openDetails(name)).findByTestId(NOTE_ID, undefined, READY)
+    expect(line).toHaveTextContent(NOTE)
+    expect(line).not.toHaveTextContent(CREW_NOTE)
+    expect(within(line).queryByRole('link')).toBeNull()
   })
 
-  it('shows no line on a row without the field', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      userAdded('required-server', { authGrantPresent: false }),
-      userAdded('signed-server', { authGrantPresent: true }),
-    ])
-    renderTab()
+  it.each([
+    ['required-server', false, 'Sign in'],
+    ['signed-server', true, 'Sign in again'],
+  ])('shows no line on a row without the field: %s', async (name, authGrantPresent, control) => {
+    mockApi.mcpServers.mockResolvedValue([userAdded(name, { authGrantPresent })])
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in again' })).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
-    expect(notes()).toHaveLength(0)
+    const details = within(await openDetails(name))
+    expect(await details.findByRole('button', { name: control }, READY)).toBeInTheDocument()
+    expect(details.queryByTestId(NOTE_ID)).toBeNull()
   })
 })

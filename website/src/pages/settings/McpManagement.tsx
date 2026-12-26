@@ -1,7 +1,7 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Check, ExternalLink, ListChecks, RefreshCw, Server as ServerIcon, Share2 } from 'lucide-react'
+import { AlertTriangle, Check, ExternalLink, ListChecks, RefreshCw, Server as ServerIcon } from 'lucide-react'
 import {
   api,
   ApiError,
@@ -19,8 +19,6 @@ import {
   type TabItem,
 } from '../../components/ui/tabs'
 import { TABS_RAIL_ROW_CLASS } from '../../components/ui/tabsPill'
-import { uiLocation } from '../../uiLocations/uiLocation'
-import { guideAnchor } from '../../uiLocations/targetRegistry'
 import { Btn } from '../../components/ui'
 import {
   Dialog,
@@ -91,8 +89,8 @@ export const REVIEW_PARAM = 'review'
 /**
  * MCP Management, top to bottom: the hero (title, Learn more, the page-wide
  * sharing switch, the measured numbers, the open-chats banner), the approval
- * card, then (on the MCP Servers page) the Servers and Sharing views. Sharing
- * holds the per-server table, npm pre-install and the Sharing assessment.
+ * card, then the per-server table, npm pre-install and the Sharing assessment.
+ * It is the Sharing view of the MCP Servers page.
  *
  * Turning sharing ON asks first, naming every server it shares: the ones
  * enabled by hand and the shareable ones nobody chose for, which it enables,
@@ -124,20 +122,7 @@ export const REVIEW_PARAM = 'review'
 /** The pre-install row's one-line explanation, which also describes its button. */
 const RESOLVE_DESC_ID = 'mcp-resolve-desc'
 
-/** The MCP Servers page's two views under the sharing hero. */
-export type McpPageView = 'servers' | 'sharing'
-
-export function McpManagement({
-  serversList,
-  pageView = 'servers',
-  onPageViewChange,
-}: {
-  /** The server list, shown as the page's Servers view. Without it the
-   *  sharing body renders on its own, with no view strip. */
-  serversList?: ReactNode
-  pageView?: McpPageView
-  onPageViewChange?: (view: McpPageView) => void
-} = {}) {
+export function McpManagement() {
   const qc = useQueryClient()
   // While the sibling MCP Servers list holds unapplied edits, an ErrorNotice
   // "Ask the agent" hand-off here would navigate to /chat and drop them, so
@@ -1179,42 +1164,7 @@ export function McpManagement({
 
       <ApprovalCard waiting={waiting} onReview={openReview} />
 
-      {serversList === undefined ? sharingBody : (
-        // Servers | Sharing sit under the hero and the approval card, so the
-        // page-wide switch stays in view however many servers are installed.
-        <Tabs
-          value={pageView}
-          onValueChange={v => onPageViewChange?.(v as McpPageView)}
-          layoutId="mcp-page-view"
-          className="min-w-0"
-        >
-          <div className={`${TABS_RAIL_ROW_CLASS} mb-4`}>
-            <TabsList aria-label={i18nT('pages.mcpPage.title')}>
-              <TabsTrigger value="servers">
-                <ServerIcon size={14} />
-                {/* On the label: the index and the guide need an element that
-                    takes the markers as-is. One spread: the anchor's
-                    registering ref rides in as the location's own. */}
-                <span {...uiLocation('mcp.servers-view', guideAnchor('mcp.servers-tab').ref)} data-guide-anchor="mcp.servers-tab">
-                  {i18nT('pages.mcpPage.view_servers')}
-                </span>
-              </TabsTrigger>
-              <TabsTrigger value="sharing">
-                <Share2 size={14} />
-                <span {...uiLocation('mcp.sharing-view')}>{i18nT('pages.mcpPage.view_sharing')}</span>
-              </TabsTrigger>
-            </TabsList>
-          </div>
-          {/* Mounted on the Sharing view too (hidden): the server list holds staged,
-              unapplied scope and tool edits in its own state. */}
-          <TabsContent value="servers" guideScope="open:mcp.servers-view" className="min-w-0" forceMount hidden={pageView !== 'servers'}>
-            {serversList}
-          </TabsContent>
-          <TabsContent value="sharing" className="min-w-0">
-            {sharingBody}
-          </TabsContent>
-        </Tabs>
-      )}
+      {sharingBody}
 
       <ConfirmSharing
         open={confirmSharing}

@@ -76,7 +76,7 @@ def _normalize_row(row: Any) -> dict[str, str | bool] | None:
         # The seam's ``installed`` is truthy-string or bool depending on the
         # edition ("yes" / True) — collapse to bool here.
         "installed": bool(row.get("installed")),
-        # The Add Server dialog's starting list, which the edition curates.
+        # The Browse view's starting list, which the edition curates.
         "featured": row.get("featured") is True,
     }
 
@@ -226,7 +226,7 @@ class CapabilityProvider:
         return results
 
     async def featured(self, limit: int = 20) -> list[McpSearchResult]:
-        """The rows the edition marks ``featured``, for the Add Server dialog's starting list.
+        """The rows the edition marks ``featured``, for the Browse view's starting list.
 
         Read from the unfiltered listing, which keeps the first
         :data:`_LIST_LIMIT_GUARD` rows, so a featured row past them is not shown.

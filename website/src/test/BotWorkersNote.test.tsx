@@ -1,5 +1,6 @@
-// A server reaches a Bot's workers only when it is added to that Bot. The MCP
-// Servers page and the Connections page both add servers, so both say so.
+// A server reaches a Bot's workers only when it is added to that Bot. The
+// Connections page says so above its services. (MCP Servers says it in each
+// server's details: McpPage.test.tsx.)
 import type { ReactElement } from 'react'
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -19,8 +20,6 @@ vi.mock('../api/client', () => ({
 }))
 
 // The panes under the note have their own specs; this one pins the note.
-vi.mock('../pages/settings/McpManagement', () => ({ McpManagement: () => <div /> }))
-vi.mock('../pages/overview/McpTab', () => ({ default: () => <div /> }))
 vi.mock('../components/RestartButton', () => ({ default: () => <div /> }))
 vi.mock('../pages/connections/OAuthAppPanel', async () => ({
   OAuthDraftsContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slug: string, dirty: boolean) => void>(() => {}),
@@ -29,7 +28,6 @@ vi.mock('../pages/connections/OAuthAppPanel', async () => ({
   OAuthAppPanel: () => <div />,
 }))
 
-import McpPage from '../pages/McpPage'
 import ConnectionsPage from '../pages/connections/ConnectionsPage'
 import { ThemeProvider } from '../hooks/useTheme'
 import { createTestStore } from './helpers'
@@ -50,11 +48,6 @@ function mount(page: ReactElement) {
 }
 
 describe('the Bot workers note', () => {
-  it('shows on the MCP Servers page', () => {
-    mount(<McpPage embedded />)
-    expect(screen.getByText(NOTE)).toBeInTheDocument()
-  })
-
   it('shows on the Connections page above its services', () => {
     mount(<ConnectionsPage servicesEnabled />)
     expect(screen.getByText(NOTE)).toBeInTheDocument()

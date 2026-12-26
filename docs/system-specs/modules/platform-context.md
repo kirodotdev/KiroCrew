@@ -1818,7 +1818,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   own registry output into entries; the core passes them through as
   `{"servers": [...]}`). MCP discovery reads each row's `id`, `title`,
   `description`, `installed` and an optional `featured`: a row whose `featured`
-  is literally `true` joins the Add Server dialog's starting list after the
+  is literally `true` joins the Browse view's starting list after the
   bundled rows (`CapabilityProvider.featured`), and is all an edition that
   withholds the official registry shows there. That list reads the unfiltered
   listing, so a featured row must fall within its first `_LIST_LIMIT_GUARD`

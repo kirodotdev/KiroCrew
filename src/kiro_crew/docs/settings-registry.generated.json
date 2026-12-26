@@ -1837,10 +1837,25 @@
       "guidable": false
     },
     {
+      "id": "connections.connections",
+      "label": "Connections",
+      "tab": "connections",
+      "route": "/settings/connections/connections?highlight=connections.connections",
+      "guidable": false
+    },
+    {
+      "id": "connections.mcp-servers",
+      "label": "MCP Servers",
+      "tab": "connections",
+      "route": "/settings/connections/mcp-servers?highlight=connections.mcp-servers",
+      "description": "Tool servers your agent connects to, and how they are shared across chats",
+      "guidable": false
+    },
+    {
       "id": "connections.oauth-client-github",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-github",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-github",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1848,7 +1863,7 @@
       "id": "connections.oauth-client-asana",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-asana",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-asana",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1856,7 +1871,7 @@
       "id": "connections.oauth-client-slack",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-slack",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-slack",
       "description": "Client ID, client secret and redirect URI for a provider that needs a registered OAuth app",
       "guidable": false
     },
@@ -1864,15 +1879,15 @@
       "id": "connections.oauth-client-google",
       "label": "OAuth app",
       "tab": "connections",
-      "route": "/settings/connections?highlight=connections.oauth-client-google",
+      "route": "/settings/connections/connections?highlight=connections.oauth-client-google",
       "description": "One Google OAuth client for Gmail, Drive, Calendar, Sheets, Docs and Slides",
       "guidable": false
     },
     {
       "id": "connections.remember-mcp-sign-ins-across-sessions",
-      "label": "Remember MCP sign-ins across sessions",
+      "label": "Remember sign-ins across sessions",
       "tab": "connections",
-      "route": "/settings/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
+      "route": "/settings/connections/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
       "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
       "configKey": "agent.kas_persist_mcp_sign_in",
       "guidable": false

@@ -1,12 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, within, act } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
+import { screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import type { McpServer } from '../types'
 
 /* ── Mocks: must run before importing the component ── */
 const mockApi = vi.hoisted(() => ({
   mcpServers: vi.fn(),
-  mcpDiscover: vi.fn(),
   mcpProbe: vi.fn(),
   mcpApply: vi.fn(),
   mcpGlobalScopes: vi.fn(),
@@ -15,49 +13,52 @@ const mockApi = vi.hoisted(() => ({
   kirocrewConfig: vi.fn(),
   mcpToolGrants: vi.fn(),
   mcpToolGrantSet: vi.fn(),
+  connectionsMintServer: vi.fn(),
+  connectionsMintServerState: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
-// The path chip copies through the shared util; `true` = the text reached the
+// The path chip copies through the shared util; `ok` = the text reached the
 // clipboard, which is what flips the chip to its "Copied" state.
-const mockCopy = vi.hoisted(() => vi.fn().mockResolvedValue({ ok: true, hadAsyncApi: true }))
+const mockCopy = vi.hoisted(() => vi.fn())
 vi.mock('../utils/clipboard', () => ({ copyWithOutcome: mockCopy }))
-
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'kiro', labels: { pluginRegistryName: 'Packages' } }),
+const mockPhone = vi.hoisted(() => ({ on: false }))
+vi.mock('../hooks/useIsMobile', async importOriginal => ({
+  ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => mockPhone.on,
 }))
 
-// The modal has its own suite (McpBrowserModal.test.tsx) — probe only the
-// open/close wiring here.
-vi.mock('../components/McpBrowserModal', () => ({
-  default: ({ open }: { open: boolean }) => (
-    <div data-testid="mcp-browser-modal" data-open={String(open)} />
-  ),
-}))
-
-import McpTab from '../pages/overview/McpTab'
-import { MemoryRouter } from 'react-router-dom'
+import { recentErrors } from '../utils/errorReport'
+import {
+  applyButton, chatSwitch, chooseToolRule, closeDetails, closeMenu, findRow, groupOf, listedServers, openDetails, openRowMenu,
+  queryRow, reasonOf, renderMcpTab, rowOf, scopeSwitch, stagedBar, statusIn, toolRule,
+} from './McpTabTestUtils'
 
 const server = (name: string): McpServer => ({
   name, command: `${name}-cmd`, status: 'ok', source: 'kirocrew', enabled: true, tools: ['t1'],
 })
 
-function renderTab() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  // MemoryRouter because the sign-in guidance renders a <Link> to the chat route:
-  // react-router's Link reads its context unconditionally and throws without a
-  // router, so this wrapper is load-bearing rather than boilerplate.
-  return render(
-    <MemoryRouter>
-      <QueryClientProvider client={qc}><McpTab /></QueryClientProvider>
-    </MemoryRouter>,
-  )
+/** Opens the page on a link to one server, the way to a row a Connections card holds. */
+async function openLinked(name: string) {
+  renderMcpTab({ entry: `/capabilities?tab=mcp-servers&server=${name}` })
+  return screen.findByRole('complementary', { name: `Details of ${name}` })
 }
+
+/** The status word of a listed row, once the list has loaded. */
+const statusOf = async (name: string) => statusIn(await findRow(name))
+
+const checkAll = () => screen.getByRole('button', { name: 'Check all' })
 
 beforeEach(() => {
   Object.values(mockApi).forEach(m => m.mockReset())
+  mockApi.mcpApply.mockReset()
+  mockApi.connectionsMintServer.mockReset()
+  mockApi.connectionsMintServerState.mockReset()
+  mockCopy.mockReset()
+  mockCopy.mockResolvedValue({ ok: true, hadAsyncApi: true })
+  mockPhone.on = false
   mockApi.mcpServers.mockResolvedValue([server('alpha'), server('beta')])
   mockApi.mcpGlobalScopes.mockResolvedValue({ scopes: [] })
-  // A config with no `connections_ui` key is the shipped default, and it now
+  // A config with no `connections_ui` key is the shipped default, and it
   // resolves the gate ON — so the in-place sign-in is available to any managed
   // row unless a test pulls the escape hatch with an explicit false.
   mockApi.kirocrewConfig.mockResolvedValue({})
@@ -65,66 +66,182 @@ beforeEach(() => {
   mockApi.mcpToolGrantSet.mockResolvedValue({ grants: [] })
 })
 
-describe('McpTab restructure', () => {
-  it('header shows MCP Servers with the installed count', async () => {
-    renderTab()
-    await waitFor(() => expect(screen.getByText('MCP Servers (2)')).toBeInTheDocument())
+afterEach(() => { vi.useRealTimers() })
+
+describe('McpTab list', () => {
+  it('sorts the servers into Needs attention, Ready and Off, each group with its count', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      server('zeta'),
+      { ...server('sleepy'), status: 'disabled', enabled: false, disabledIn: 'kirocrew' },
+      { ...server('broken'), status: 'error', error: 'exited with code 1' },
+      server('alpha'),
+    ])
+    renderMcpTab()
+    await findRow('zeta')
+    expect(within(screen.getByRole('region', { name: 'Needs attention' })).getByRole('heading')).toHaveTextContent('Needs attention 1')
+    expect(within(screen.getByRole('region', { name: 'Ready' })).getByRole('heading')).toHaveTextContent('Ready 2')
+    expect(within(screen.getByRole('region', { name: 'Off' })).getByRole('heading')).toHaveTextContent('Off 1')
+    // What needs someone comes first; inside a group the order is by name.
+    expect(listedServers()).toEqual(['broken', 'alpha', 'zeta', 'sleepy'])
   })
 
-  it('the inline registry card is gone', async () => {
-    renderTab()
-    await waitFor(() => expect(screen.getByText('MCP Servers (2)')).toBeInTheDocument())
-    expect(screen.queryByText('Browse Integrations')).not.toBeInTheDocument()
-    expect(screen.queryByText('Installed Integrations')).not.toBeInTheDocument()
+  it('shows no group that would be empty', async () => {
+    renderMcpTab()
+    await findRow('alpha')
+    expect(screen.getAllByRole('region').map(r => r.getAttribute('aria-label'))).toEqual(['Ready'])
   })
 
-  it('Add Server button opens the browser modal', async () => {
-    renderTab()
-    const addBtn = await screen.findByRole('button', { name: /Add Server/ })
-    expect(screen.getByTestId('mcp-browser-modal')).toHaveAttribute('data-open', 'false')
-    fireEvent.click(addBtn)
-    expect(screen.getByTestId('mcp-browser-modal')).toHaveAttribute('data-open', 'true')
+  it('shows the whole command line or address in the details', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...server('alpha'), args: ['--root', '/a/very/long/path/that/a/table/cell/would/cut'] },
+      { ...server('docs'), command: '', url: 'https://mcp.example.test/v1/mcp' },
+    ])
+    renderMcpTab()
+    expect(within(await openDetails('alpha')).getByText('alpha-cmd --root /a/very/long/path/that/a/table/cell/would/cut')).toBeInTheDocument()
+    expect(within(await openDetails('docs')).getByText('https://mcp.example.test/v1/mcp')).toBeInTheDocument()
   })
 
-  it('keeps the installed-servers table as the page body', async () => {
-    renderTab()
-    // Both configured servers render as table rows (name in a <code> cell —
-    // the status badge chips also contain the name, so scope the query).
-    await waitFor(() => expect(screen.getByText('alpha', { selector: 'code' })).toBeInTheDocument())
-    expect(screen.getByText('beta', { selector: 'code' })).toBeInTheDocument()
-    expect(screen.getByText('alpha-cmd')).toBeInTheDocument()
-    // Uninstall stays in the table (per-row action), not in the modal.
-    expect(screen.getAllByRole('button', { name: 'Uninstall' })).toHaveLength(2)
+  it('says the list could not be read, never that there are no servers', async () => {
+    mockApi.mcpServers.mockRejectedValue(new Error('HTTP 500'))
+    renderMcpTab()
+    expect(await screen.findByTestId('mcp-list-error')).toHaveTextContent('The server list could not be read.')
+    expect(screen.queryByText(/No servers yet/)).not.toBeInTheDocument()
   })
 
-  it('shows a cut-off command or URL in the tip on keyboard focus, never in a native title', async () => {
-    mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...server('docs'), command: '', url: 'https://mcp.example.test/v1/mcp' }])
-    renderTab()
-    for (const text of ['alpha-cmd', 'https://mcp.example.test/v1/mcp']) {
-      const line = await screen.findByText(text)
-      expect(line).toHaveAttribute('title', '')
-      expect(line).toHaveAttribute('tabindex', '0')
-      fireEvent.focus(line)
-      expect(screen.getByRole('tooltip')).toHaveTextContent(text)
-      fireEvent.blur(line)
-    }
+  it('shows the details in place of the list on a phone, with a way back', async () => {
+    mockPhone.on = true
+    renderMcpTab()
+    fireEvent.click(within(await findRow('alpha')).getByRole('button', { name: 'Details of alpha' }))
+    expect(await screen.findByTestId('mcp-detail-page')).toHaveTextContent('alpha-cmd')
+    expect(queryRow('beta')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Installed' }))
+    expect(await findRow('beta')).toBeInTheDocument()
+    expect(screen.queryByTestId('mcp-detail-page')).not.toBeInTheDocument()
   })
 
-  it('badges a registry-managed remote server', async () => {
+  it.each([[500, true], [720, false]])('in a column %d pixels wide, shows the details in place of the list: %s', async (width, inPlace) => {
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly said: (entries: { contentRect: { width: number } }[]) => void) {}
+      observe() { this.said([{ contentRect: { width } }]) }
+      unobserve() {}
+      disconnect() {}
+    })
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    renderMcpTab()
+    fireEvent.click(within(await findRow('alpha')).getByRole('button', { name: 'Details of alpha' }))
+    expect(await screen.findByRole('complementary', { name: 'Details of alpha' })).toHaveTextContent('alpha-cmd')
+    expect(screen.queryByTestId('mcp-detail-page') !== null).toBe(inPlace)
+    expect(queryRow('beta') === null).toBe(inPlace)
+  })
+
+  it('keeps a typed secret when the window crosses the phone width', async () => {
     mockApi.mcpServers.mockResolvedValue([{
-      ...server('notion'),
-      command: '',
-      url: 'https://mcp.notion.com/mcp',
-    }])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('Managed by Connections')).toBeInTheDocument())
+      ...server('alpha'), command: '', url: 'https://alpha.example/mcp', clientId: 'c', clientSecret: 'none', clientSecretTarget: 't',
+    } as unknown as McpServer])
+    renderMcpTab()
+    const details = within(await openDetails('alpha'))
+    fireEvent.click(within(details.getByTestId('mcp-client-secret')).getByRole('button', { name: 'Add' }))
+    const field = details.getByLabelText('Client secret for alpha')
+    fireEvent.change(field, { target: { value: 'typed' } })
+
+    mockPhone.on = true
+    chooseToolRule('t1', 'off')
+    expect(await screen.findByTestId('mcp-detail-page')).toContainElement(field)
+    expect(field).toHaveValue('typed')
+  })
+
+  it('gives the focus back to the row when its details close', async () => {
+    renderMcpTab()
+    await openDetails('beta')
+    await closeDetails()
+    await waitFor(() => expect(within(rowOf('beta')).getByRole('button', { name: 'Details of beta' })).toHaveFocus())
+  })
+
+  it('reads out a row with its status and its reason', async () => {
+    mockApi.mcpServers.mockResolvedValue([{ ...server('alpha'), status: 'error', error: 'exited with code 1' }, server('beta')])
+    renderMcpTab()
+    const opener = (name: string) => within(rowOf(name)).getByRole('button', { name: `Details of ${name}` })
+    await findRow('alpha')
+    expect(opener('alpha')).toHaveAccessibleDescription("Can't start Its program stopped before it answered.")
+    // Beside open details the row shows its status only.
+    await openDetails('beta')
+    expect(opener('alpha')).toHaveAccessibleDescription("Can't start")
+  })
+})
+
+describe('McpTab: a server a Connections card manages', () => {
+  const notion: McpServer = { ...server('notion'), command: '', url: 'https://mcp.notion.com/mcp' }
+
+  it('is left out of the list, which says where it is instead', async () => {
+    mockApi.mcpServers.mockResolvedValue([server('alpha'), notion])
+    renderMcpTab()
+    const line = await screen.findByTestId('mcp-in-connections')
+    expect(line).toHaveTextContent('Notion is in Connections.')
+    expect(within(line).getByRole('link', { name: 'Connections' })).toHaveAttribute('href', '/settings/connections/connections')
+    expect(listedServers()).toEqual(['alpha'])
+  })
+
+  // No settings file holds it, so its card has nothing to disconnect and Remove here
+  // is the only way to be rid of it.
+  it('is listed here too when only the agent config holds it', async () => {
+    mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...notion, kirocrewManaged: false, presence: { kirocrew: true, kiroGlobal: false } }])
+    renderMcpTab()
+    await findRow('notion')
+    expect(screen.queryByTestId('mcp-in-connections')).not.toBeInTheDocument()
+    expect(within(await openDetails('notion')).getByRole('button', { name: 'Remove' })).toBeEnabled()
+  })
+
+  it('is listed here while the Connections cards are off', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({ connections_ui: false })
+    mockApi.mcpServers.mockResolvedValue([server('alpha'), notion])
+    renderMcpTab()
+    await waitFor(() => expect(mockApi.kirocrewConfig).toHaveBeenCalled())
+    expect(await findRow('notion')).toBeInTheDocument()
+    expect(screen.queryByTestId('mcp-in-connections')).not.toBeInTheDocument()
+  })
+})
+
+describe('McpTab Remove', () => {
+  it('asks first, and does nothing when the answer is Cancel', async () => {
+    renderMcpTab()
+    fireEvent.click(within(await openDetails('alpha')).getByRole('button', { name: 'Remove' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove alpha?' })
+    expect(dialog).toHaveTextContent('Its setup and saved keys are deleted.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mockApi.mcpApply).not.toHaveBeenCalled()
+    expect(queryRow('alpha')).toBeInTheDocument()
+  })
+
+  it('removes the one server at once from the row menu, leaving what is staged elsewhere', async () => {
+    mockApi.mcpApply.mockResolvedValue({ applied: 1 })
+    renderMcpTab()
+    await findRow('beta')
+    fireEvent.click(chatSwitch('beta'))
+    fireEvent.click(within(await openRowMenu('alpha')).getByRole('menuitem', { name: 'Remove' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove alpha?' })
+    mockApi.mcpServers.mockResolvedValue([server('beta')])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledExactlyOnceWith([{ name: 'alpha', uninstall: true }]))
+    await waitFor(() => expect(listedServers()).toEqual(['beta']))
+    expect(chatSwitch('beta')).toHaveAttribute('aria-checked', 'false')
+    expect(stagedBar()).toHaveTextContent('1 change not applied yet')
+  })
+
+  it('says why a removal failed and keeps the server listed', async () => {
+    mockApi.mcpApply.mockResolvedValue({ error: 'config is read-only' })
+    renderMcpTab()
+    fireEvent.click(within(await openDetails('alpha')).getByRole('button', { name: 'Remove' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove' }))
+    expect(await screen.findByTestId('mcp-remove-error')).toHaveTextContent('config is read-only')
+    expect(queryRow('alpha')).toBeInTheDocument()
   })
 })
 
 /**
  * #1853: the status probe runs without the OAuth token kiro-cli holds, so a
  * remote OAuth server answers it with 401 while the agent runtime calls the same
- * server fine. The gateway reports that as `needs_auth`, and the table must say
+ * server fine. The gateway reports that as `needs_auth`, and the page must say
  * only what it knows — the authorization is not visible from here — rather than
  * calling a working server broken or claiming it needs a grant it may already have.
  */
@@ -138,36 +255,20 @@ describe('McpTab needs_auth status', () => {
     enabled: true,
     tools: [],
   })
+  const chatLink = () => screen.queryByRole('link', { name: 'a chat' })
+  /** The control in the details that signs in here, under whatever name it carries. */
+  const signInHere = () => within(screen.getByTestId('mcp-server-detail')).queryByRole('button', { name: /Sign in/ })
 
-  it('renders the not-verified state, not an error badge', async () => {
+  it('renders the not-checked state, not an error', async () => {
     mockApi.mcpServers.mockResolvedValue([remote('needs_auth')])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Not verified')).toBeInTheDocument())
-    // The badge carries the warn tone, never the error tone.
-    expect(screen.getByText('Not verified').className).toContain('text-warn')
-    expect(screen.getByText('Not verified').className).not.toContain('text-danger')
-    // Neither the old "Error" label nor the uninformative "Unknown" fallback.
-    expect(screen.queryByText('Error')).not.toBeInTheDocument()
-    expect(screen.queryByText('Unknown')).not.toBeInTheDocument()
-  })
-
-  it('makes the unverifiable status explanation keyboard and touch reachable', async () => {
-    mockApi.mcpServers.mockResolvedValue([remote('needs_auth')])
-    renderTab()
-
-    const badge = await screen.findByText('Not verified')
-    const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    const hint = trigger.getAttribute('title') || ''
-    // Says who holds the token and that a working server is still working —
-    // the two facts that make the badge honest instead of alarming.
-    expect(hint).toContain('atlassian')
-    expect(hint).toContain('Kiro CLI')
-    expect(hint).toMatch(/can't check it/)
-    expect(badge).not.toHaveAttribute('title')
-
-    fireEvent.click(trigger)
-    expect(await screen.findByText(/can't check it/i)).toBeInTheDocument()
+    const status = await statusOf('atlassian')
+    expect(status).toHaveTextContent('Not checked')
+    expect(status.className).toContain('text-muted')
+    expect(status.className).not.toContain('text-danger')
+    // Nothing is wrong with it, so it does not sit with the rows that need someone.
+    expect(groupOf('atlassian')).toBe('ready')
   })
 
   /**
@@ -176,216 +277,178 @@ describe('McpTab needs_auth status', () => {
    * turns on that pair being present — absent evidence must keep the vaguer
    * wording, because an older gateway sends none and its servers may be fine.
    */
-  it('says sign-in is required when the server asked for OAuth and no grant exists', async () => {
+  it('says a sign-in is needed when the server asked for OAuth and no grant exists', async () => {
     mockApi.mcpServers.mockResolvedValue([
       { ...remote('needs_auth'), authChallenge: true, authGrantPresent: false },
     ])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
-    expect(screen.queryByText('Not verified')).not.toBeInTheDocument()
+    const status = await statusOf('atlassian')
+    expect(status).toHaveTextContent('Sign in needed')
     // Still a warning, never an error: nothing is broken, it just needs a sign-in.
-    expect(screen.getByText('Sign-in required').className).toContain('text-warn')
-    expect(screen.getByText('Sign-in required').className).not.toContain('text-danger')
+    expect(status.className).toContain('text-warn')
+    expect(status.className).not.toContain('text-danger')
+    expect(groupOf('atlassian')).toBe('attention')
   })
 
   /**
    * A held grant is its own state, not a fallback to the no-evidence one. The
    * probe ships `authGrantPresent` precisely to tell those apart, so collapsing
-   * them would leave every completed sign-in ending on the same badge the user
+   * them would leave every completed sign-in ending on the same word the user
    * started from — a flow with no visible reward.
    *
    * "Signed in" reports the grant kiro-cli holds, which is what was observed. It
    * deliberately does NOT claim the server answers: the probe has no token, so
-   * validity is the one thing it cannot check, and the InfoTip says so rather than
-   * the badge over-claiming. The explanation rides InfoTip rather than a native
-   * `title` for the same reason as the `not_verified` case above: a hover-only
-   * tooltip is unreachable by keyboard, touch, and AT.
+   * validity is the one thing it cannot check, and the page says so in words.
    */
   it('reports a held runtime grant as signed in, without claiming it still works', async () => {
     mockApi.mcpServers.mockResolvedValue([
       { ...remote('needs_auth'), authChallenge: true, authGrantPresent: true },
     ])
-    renderTab()
+    renderMcpTab()
 
-    const badge = await screen.findByText('Signed in')
-    expect(screen.queryByText('Sign-in required')).not.toBeInTheDocument()
-    expect(screen.queryByText('Not verified')).not.toBeInTheDocument()
-    // Muted, and deliberately neither of the other two tones. Amber is this panel's
-    // "you need to act" colour, so a resolved row wearing it is indistinguishable by
-    // colour from the one still asking to be signed in; green would claim the server
-    // answers, which the probe cannot check without the runtime's token.
-    expect(badge.className).toContain('text-[var(--muted)]')
-    expect(badge.className).not.toContain('text-warn')
-    expect(badge.className).not.toContain('text-ok')
-    expect(badge).not.toHaveAttribute('title')
-
-    const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    expect(trigger.getAttribute('title') || '').toMatch(/cannot confirm the sign-in is still valid/)
-
-    fireEvent.click(trigger)
-    expect(await screen.findByText(/cannot confirm the sign-in is still valid/i)).toBeInTheDocument()
+    const status = await statusOf('atlassian')
+    expect(status).toHaveTextContent('Signed in')
+    expect(status).not.toHaveTextContent('Connected')
+    // Amber is this page's "you need to act" colour, so a resolved row never wears it.
+    expect(status.className).not.toContain('text-warn')
+    expect(groupOf('atlassian')).toBe('ready')
+    expect(await openDetails('atlassian')).toHaveTextContent("Signed in. This page can't list this server's tools; calling one in chat is the real check.")
   })
 
-  it('keeps the not-verified wording when the gateway sent no authorization evidence', async () => {
-    // An older gateway, or a 401 with no challenge. Telling this user to sign in
-    // would be a guess about a server that may already be working.
-    mockApi.mcpServers.mockResolvedValue([remote('needs_auth')])
-    renderTab()
+  it('does not paint a held grant in the tone of a server that answered', async () => {
+    // Green would claim the server answers, which the probe cannot check without
+    // the runtime's token.
+    mockApi.mcpServers.mockResolvedValue([
+      { ...remote('needs_auth'), authChallenge: true, authGrantPresent: true },
+    ])
+    renderMcpTab()
+    expect((await statusOf('atlassian')).className).not.toContain('text-ok')
+  })
 
-    await waitFor(() => expect(screen.getByText('Not verified')).toBeInTheDocument())
-    expect(screen.queryByRole('link', { name: /Go to chat/ })).not.toBeInTheDocument()
+  it('keeps the not-checked wording when the gateway sent no authorization evidence', async () => {
+    // An older gateway, or a 401 with no challenge. Telling this user to sign in
+    // would be a guess about a server that may already be working, so the row says
+    // what the server answered and points at the chat, which can tell.
+    mockApi.mcpServers.mockResolvedValue([remote('needs_auth')])
+    renderMcpTab()
+
+    await findRow('atlassian')
+    expect(reasonOf('atlassian')).toBe('It asks for a sign-in. Try it in a chat.')
+    expect(within(rowOf('atlassian')).queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
+    const details = await openDetails('atlassian')
+    expect(statusIn(rowOf('atlassian'))).toHaveTextContent('Not checked')
+    expect(details).toHaveTextContent('It asks for a sign-in but does not say how. Use it in a chat to see if it works.')
+    expect(details).not.toHaveTextContent('To sign in')
+    expect(signInHere()).not.toBeInTheDocument()
   })
 
   /**
    * The sign-in prompt is raised by Kiro CLI while a session brings its MCP
    * servers up, which happens on a turn. Nothing the dashboard can call from
-   * this panel starts that, so the row states where the sign-in happens rather
+   * this page starts that, so the page states where the sign-in happens rather
    * than offering a control that cannot perform it.
    */
-  it('tells the user where the sign-in happens, and offers no control that cannot do it', async () => {
+  it('tells the user where the sign-in happens', async () => {
     mockApi.mcpServers.mockResolvedValue([
       { ...remote('needs_auth'), authChallenge: true, authGrantPresent: false },
     ])
-    renderTab()
+    renderMcpTab()
 
-    const badge = await screen.findByText('Sign-in required')
-    // The navigation step is an affordance, not an instruction: it is a link to
-    // the chat route because that navigation IS something the panel can perform.
-    // Session creation stays in prose because navigating to the route does not
-    // itself create one.
-    const link = screen.getByRole('link', { name: /Go to chat/ })
-    expect(link).toHaveAttribute('href', '/chat')
-    // A live session keeps the server set it started with. The chat destination
-    // therefore has to tell the user to create a NEW session before sending the
-    // turn that raises the OAuth approval prompt.
-    expect(screen.getByText(/start a new session, and send any message/)).toBeInTheDocument()
-    // The short clause is VISIBLE in the cell, because a `title` reaches neither a
-    // keyboard nor a touch user — and the panel serves from the probe cache for the
-    // whole TTL, so someone returning from a completed sign-in would meet a row
-    // still reading "Sign-in required" and conclude it had failed. That one clause
-    // rides the cell; the longer form, naming the control and the resulting state,
-    // rides the InfoTip rather than a hover-only `title` for the same reachability
-    // reason as the `not_verified` and `signed_in` cases above.
-    expect(screen.getByText(/Then probe to refresh this list/)).toBeInTheDocument()
-    expect(badge).not.toHaveAttribute('title')
+    const details = await openDetails('atlassian')
+    expect(within(details).getByTestId('mcp-server-sign-in')).toHaveTextContent('To sign in, use it in a chat.')
+    // The navigation is an affordance, not an instruction: a link to the chat
+    // route, because that IS something the page can perform.
+    expect(within(details).getByRole('link', { name: 'a chat' })).toHaveAttribute('href', '/chat')
+    expect(signInHere()).not.toBeInTheDocument()
+    expect(within(details).queryByRole('button', { name: /Authorize/ })).not.toBeInTheDocument()
+  })
 
-    const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    expect(trigger.getAttribute('title') || '').toMatch(
-      /use the Probe MCP servers button above this table; this row will then read Signed in/,
-    )
+  it('offers no Sign in button on the row of a server it cannot sign in to', async () => {
+    mockApi.mcpServers.mockResolvedValue([
+      { ...remote('needs_auth'), authChallenge: true, authGrantPresent: false },
+    ])
+    renderMcpTab()
+    await waitFor(() => expect(mockApi.kirocrewConfig).toHaveBeenCalled())
 
-    fireEvent.click(trigger)
-    expect(
-      await screen.findByText(/use the Probe MCP servers button above this table; this row will then read Signed in/i),
-    ).toBeInTheDocument()
-
-    // Still no Authorize control: starting the sign-in is not something this
-    // panel can do, and a button here would claim an action it cannot perform.
-    expect(screen.queryByRole('button', { name: /Authorize/ })).not.toBeInTheDocument()
+    // A button here would claim an action this page cannot perform.
+    expect(within(await findRow('atlassian')).queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument()
   })
 
   it('does not show the sign-in guidance once a runtime grant exists', async () => {
     mockApi.mcpServers.mockResolvedValue([
       { ...remote('needs_auth'), authChallenge: true, authGrantPresent: true },
     ])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Signed in')).toBeInTheDocument())
-    expect(screen.queryByRole('link', { name: /Go to chat/ })).not.toBeInTheDocument()
+    await openDetails('atlassian')
+    expect(statusIn(rowOf('atlassian'))).toHaveTextContent('Signed in')
+    expect(chatLink()).not.toBeInTheDocument()
   })
 
   /**
    * #6274: a row that needs a sign-in AND resolves to a curated Connections
    * provider (name === slug AND url === the registry mcp_url) can start the
    * sign-in in place, reusing the headless mint engine — but only while the
-   * Connections UI is on, which is now the default. A row named like a registry
+   * Connections UI is on, which is the default. A row named like a registry
    * provider whose URL is not the registry's, or an instance that pulled the
-   * `connections_ui: false` escape hatch, keeps the chat prose unchanged: the
-   * gateway keeps a registry name on the provider path, and with no cards on
-   * screen chat is again the only authorize prompt.
+   * `connections_ui: false` escape hatch, keeps the chat sentence: the gateway
+   * keeps a registry name on the provider path, and with no cards on screen chat
+   * is again the only authorize prompt.
    */
-  it('offers an in-place Sign in on a resolvable managed row when connections_ui is on', async () => {
-    mockApi.kirocrewConfig.mockResolvedValue({ connections_ui: true })
-    mockApi.mcpServers.mockResolvedValue([
-      {
-        ...remote('needs_auth'),
-        name: 'notion',
-        url: 'https://mcp.notion.com/mcp',
-        authChallenge: true,
-        authGrantPresent: false,
-      },
-    ])
-    renderTab()
-
-    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
-    // The managed row gets the in-place control, not the chat prose.
-    await waitFor(() => expect(screen.getByRole('button', { name: /Sign in/ })).toBeInTheDocument())
-    expect(screen.queryByRole('link', { name: /Go to chat/ })).not.toBeInTheDocument()
+  const managed = (overrides: Partial<McpServer> = {}): McpServer => ({
+    ...remote('needs_auth'),
+    name: 'notion',
+    url: 'https://mcp.notion.com/mcp',
+    authChallenge: true,
+    authGrantPresent: false,
+    ...overrides,
   })
 
-  it('offers the in-place Sign in with no connections_ui key at all — the shipped default', async () => {
+  it.each([
+    ['connections_ui is on', { connections_ui: true }],
     // The launch flip reaches this surface too: an install that never set the
-    // flag gets the same in-place sign-in an explicit `true` gets. `beforeEach`
-    // already mocks a config with no Connections key, so this test deliberately
-    // does not override it.
-    mockApi.mcpServers.mockResolvedValue([
-      {
-        ...remote('needs_auth'),
-        name: 'notion',
-        url: 'https://mcp.notion.com/mcp',
-        authChallenge: true,
-        authGrantPresent: false,
-      },
-    ])
-    renderTab()
+    // flag gets the same in-place sign-in an explicit `true` gets.
+    ['no connections_ui key is set, the shipped default', {}],
+  ])('offers an in-place Sign in on a managed row a link names when %s', async (_when, config) => {
+    mockApi.kirocrewConfig.mockResolvedValue(config)
+    mockApi.mcpServers.mockResolvedValue([managed()])
+    await openLinked('notion')
 
-    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByRole('button', { name: /Sign in/ })).toBeInTheDocument())
-    expect(screen.queryByRole('link', { name: /Go to chat/ })).not.toBeInTheDocument()
+    expect(statusIn(rowOf('notion'))).toHaveTextContent('Sign in needed')
+    // The managed row gets the in-place control, not the chat sentence.
+    await waitFor(() => expect(signInHere()).toBeInTheDocument())
+    expect(chatLink()).not.toBeInTheDocument()
   })
 
-  it('FIX 1: falls back to the chat prose on a resolvable managed row when connections_ui is explicitly false', async () => {
+  it('FIX 1: falls back to the chat sentence on a managed row when connections_ui is explicitly false', async () => {
     // The escape hatch has to reach the mint engine, not just the gallery: with
     // `connections_ui: false` even a registry-resolvable row must show the same
     // chat guidance a non-registry row does, because that instance has no cards
     // and chat is once again the only authorize prompt.
     mockApi.kirocrewConfig.mockResolvedValue({ connections_ui: false })
-    mockApi.mcpServers.mockResolvedValue([
-      {
-        ...remote('needs_auth'),
-        name: 'notion',
-        url: 'https://mcp.notion.com/mcp',
-        authChallenge: true,
-        authGrantPresent: false,
-      },
-    ])
-    renderTab()
+    mockApi.mcpServers.mockResolvedValue([managed()])
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
-    expect(screen.getByRole('link', { name: /Go to chat/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Sign in/ })).not.toBeInTheDocument()
+    await openDetails('notion')
+    await waitFor(() => expect(mockApi.kirocrewConfig).toHaveBeenCalled())
+    expect(statusIn(rowOf('notion'))).toHaveTextContent('Sign in needed')
+    expect(chatLink()).toBeInTheDocument()
+    expect(signInHere()).not.toBeInTheDocument()
   })
 
-  it('keeps the chat prose on a non-resolvable row even when connections_ui is on', async () => {
+  it('keeps the chat sentence on a non-resolvable row even when connections_ui is on', async () => {
     // A server whose URL is NOT the registry mcp_url does not resolve to a
     // provider, so it never gets a mint control — only the chat guidance, flag
     // on or off.
     mockApi.kirocrewConfig.mockResolvedValue({ connections_ui: true })
-    mockApi.mcpServers.mockResolvedValue([
-      {
-        ...remote('needs_auth'),
-        name: 'notion',
-        url: 'https://self-hosted.example.com/mcp',
-        authChallenge: true,
-        authGrantPresent: false,
-      },
-    ])
-    renderTab()
+    mockApi.mcpServers.mockResolvedValue([managed({ url: 'https://self-hosted.example.com/mcp' })])
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
-    expect(screen.getByRole('link', { name: /Go to chat/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Sign in/ })).not.toBeInTheDocument()
+    await openDetails('notion')
+    expect(statusIn(rowOf('notion'))).toHaveTextContent('Sign in needed')
+    expect(chatLink()).toBeInTheDocument()
+    expect(signInHere()).not.toBeInTheDocument()
   })
 
   /**
@@ -403,25 +466,50 @@ describe('McpTab needs_auth status', () => {
 
   it('offers an in-place Sign in on a user-added remote server that needs one', async () => {
     mockApi.mcpServers.mockResolvedValue([userAdded({ authGrantPresent: false })])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument())
-    expect(screen.queryByRole('link', { name: /Go to chat/ })).not.toBeInTheDocument()
+    await openDetails('docs-internal')
+    expect(statusIn(rowOf('docs-internal'))).toHaveTextContent('Sign in needed')
+    await waitFor(() => expect(signInHere()).toHaveAccessibleName('Sign in'))
+    expect(chatLink()).not.toBeInTheDocument()
+  })
+
+  it('starts that sign-in from the row with one press', async () => {
+    mockApi.connectionsMintServer.mockReturnValue(new Promise(() => {}))
+    mockApi.mcpServers.mockResolvedValue([userAdded({ authGrantPresent: false })])
+    renderMcpTab()
+
+    fireEvent.click(within(await findRow('docs-internal')).getByRole('button', { name: 'Sign in' }))
+    await waitFor(() => expect(mockApi.connectionsMintServer).toHaveBeenCalledExactlyOnceWith('docs-internal'))
+    // Its progress is in the details, which the press opened.
+    expect(await screen.findByRole('complementary', { name: 'Details of docs-internal' })).toHaveTextContent('Preparing sign-in…')
+  })
+
+  it('names a control that is on the page when it says how to refresh after the sign-in', async () => {
+    mockApi.connectionsMintServer.mockResolvedValue({ ok: true, slug: 'docs-internal', state: 'minting', token: 't1' })
+    mockApi.connectionsMintServerState.mockResolvedValue({ slug: 'docs-internal', state: 'waiting', oauth_url: 'https://docs.example.com/authorize' })
+    mockApi.mcpServers.mockResolvedValue([userAdded({ authGrantPresent: false })])
+    renderMcpTab()
+    const row = await findRow('docs-internal')
+    vi.useFakeTimers()
+    fireEvent.click(within(row).getByRole('button', { name: 'Sign in' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    // A reader who cannot match the instruction to a button is stuck at the last step.
+    const hint = screen.getByText(/This updates after you approve/).textContent ?? ''
+    const named = /press (.+?)\.$/.exec(hint)?.[1]
+    expect(screen.getAllByRole('button').map(b => b.getAttribute('aria-label') || b.textContent?.trim())).toContain(named)
   })
 
   it('offers Sign in again on a user-added server that holds a grant', async () => {
     mockApi.mcpServers.mockResolvedValue([userAdded({ authGrantPresent: true })])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Signed in')).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Sign in again' })).toBeInTheDocument()
-    // The reason sits next to the button, so it does not read as a sign-out,
-    // and it says the empty tools cell is this page's limit, not a broken install.
-    const hint = screen.getByText(/This page can't list this server's tools; calling one in chat is the real check/)
-    expect(hint).toHaveTextContent(/^Signed in\./)
-    expect(hint).toHaveTextContent(/Sign in again checks the sign-in/)
-    expect(screen.queryByText(/No tools listed/)).not.toBeInTheDocument()
+    await openDetails('docs-internal')
+    expect(statusIn(rowOf('docs-internal'))).toHaveTextContent('Signed in')
+    await waitFor(() => expect(signInHere()).toHaveAccessibleName('Sign in again'))
+    // The reason sits next to the button, so it does not read as a sign-out, and
+    // it says what is missing here is this page's limit, not a broken install.
+    expect(screen.getByTestId('mcp-server-sign-in')).toHaveTextContent("Signed in. This page can't check it further, so try it in a chat.")
   })
 
   it('lists every Always allow grant the page shows no switch for, each turned off by its switch', async () => {
@@ -434,12 +522,12 @@ describe('McpTab needs_auth status', () => {
       refs = on ? [...refs, ref] : refs.filter(r => r !== ref)
       return { grants: refs.map(r => ({ ref: r })) }
     })
-    renderTab()
+    renderMcpTab()
 
     const list = await screen.findByTestId('mcp-other-tool-grants')
     expect(within(list).getByText('@docs-internal/editPage')).toBeInTheDocument()
     expect(within(list).getByText('@project-only/write')).toBeInTheDocument()
-    // alpha lists t1, so that grant keeps its switch in alpha's own tool list.
+    // alpha lists t1, so that grant keeps its rule in alpha's own tool list.
     expect(within(list).queryByText('@alpha/t1')).not.toBeInTheDocument()
     const [editPage, write] = within(list).getAllByRole('switch', { name: 'Always allow' })
     fireEvent.click(editPage)
@@ -452,240 +540,225 @@ describe('McpTab needs_auth status', () => {
 
   it('offers Sign in again under an OAuth failure on a user-added server', async () => {
     mockApi.mcpServers.mockResolvedValue([userAdded({ status: 'error', error: 'HTTP 401' })])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText(/HTTP 401/)).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Sign in again' })).toBeInTheDocument()
+    const details = await openDetails('docs-internal')
+    expect(within(details).getByTestId('mcp-probe-error')).toHaveTextContent('HTTP 401')
+    await waitFor(() => expect(signInHere()).toHaveAccessibleName('Sign in again'))
   })
 
   it('keeps the chat guidance on a remote server the owner did not add from the dashboard', async () => {
     // An agent, a session or a hand edit can put a remote entry in the config;
     // only the owner's dashboard add records it, so the row offers no mint.
     mockApi.mcpServers.mockResolvedValue([userAdded({ authGrantPresent: false, ownerSignIn: false })])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
-    expect(screen.getByRole('link', { name: /Go to chat/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Sign in/ })).not.toBeInTheDocument()
+    await openDetails('docs-internal')
+    expect(statusIn(rowOf('docs-internal'))).toHaveTextContent('Sign in needed')
+    expect(chatLink()).toBeInTheDocument()
+    expect(signInHere()).not.toBeInTheDocument()
   })
 
   it('offers no in-place sign-in for a user-added server while connections_ui is off', async () => {
     mockApi.kirocrewConfig.mockResolvedValue({ connections_ui: false })
     mockApi.mcpServers.mockResolvedValue([userAdded({ authGrantPresent: false })])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Sign-in required')).toBeInTheDocument())
-    expect(screen.getByRole('link', { name: /Go to chat/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Sign in/ })).not.toBeInTheDocument()
-  })
-
-  /**
-   * The guidance names the refresh control by the one string that control carries.
-   * It renders no visible label, so without a hover title a reader cannot match the
-   * instruction to the button it means.
-   */
-  it('gives the probe control the name its instructions use', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      { ...remote('needs_auth'), authChallenge: true, authGrantPresent: false },
-    ])
-    renderTab()
-
-    const probe = await screen.findByRole('button', { name: 'Probe MCP servers' })
-    expect(probe).toHaveAttribute('title', 'Probe MCP servers')
+    await openDetails('docs-internal')
+    await waitFor(() => expect(mockApi.kirocrewConfig).toHaveBeenCalled())
+    expect(chatLink()).toBeInTheDocument()
+    expect(signInHere()).not.toBeInTheDocument()
   })
 
   /**
    * `max-two-buttons-per-row` (website/AUTOSDE.yaml) caps a horizontal action
-   * group at two siblings. A managed row that needs a sign-in is where a third
-   * action would land, so the cap is asserted there.
+   * group at two siblings. A fix, Reconnect and Edit setup all belong to a server
+   * Kiro Crew owns, so the cap is asserted on every state of one.
    */
-  it('keeps the action group at two buttons on a managed row that needs sign-in', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      {
-        ...remote('needs_auth'),
-        kirocrewManaged: true,
-        authChallenge: true,
-        authGrantPresent: false,
-      },
-    ])
-    renderTab()
+  it.each([
+    ['works', { status: 'ok' }],
+    ['needs a sign-in', { authChallenge: true, authGrantPresent: false }],
+    ['does not answer', { status: 'error', error: 'HTTP 500' }],
+    ['refused its key', { status: 'error', error: 'HTTP 401', lastErrorHint: 'auth_rejected' }],
+    ['does not start', { status: 'error', error: 'exited with code 1', url: undefined, command: 'docs' }],
+  ] as [string, Partial<McpServer>][])('keeps the details action row at two buttons, with Remove on its own line, when the server %s', async (_state, overrides) => {
+    mockApi.mcpServers.mockResolvedValue([{ ...remote('needs_auth'), kirocrewManaged: true, ...overrides }])
+    renderMcpTab()
 
-    const uninstall = await screen.findByRole('button', { name: /Uninstall/ })
-    const group = uninstall.closest('div')
-    expect(group).not.toBeNull()
-    expect(group!.querySelectorAll('button').length).toBeLessThanOrEqual(2)
+    const details = await openDetails('atlassian')
+    const actions = within(details).getByRole('button', { name: 'Reconnect' }).parentElement!
+    expect(within(actions).getAllByRole('button')).toHaveLength(2)
+    const remove = within(details).getByRole('button', { name: 'Remove' })
+    expect(actions).not.toContainElement(remove)
+    expect(within(remove.parentElement!).getAllByRole('button')).toEqual([remove])
   })
 
-  it('tells the user a pasted token cannot satisfy an OAuth server', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      {
-        ...remote('error'),
-        error: 'HTTP 401',
-        headers: { Authorization: '[REDACTED: credential]' },
-        authChallenge: true,
-      },
-    ])
-    renderTab()
+  /** A server that holds a saved key and answered it with an OAuth challenge. */
+  const keyOnOAuthServer: McpServer = {
+    ...remote('error'), error: 'HTTP 401', headers: { Authorization: '[REDACTED: credential]' }, authChallenge: true,
+  }
 
-    await waitFor(() => expect(screen.getByText('HTTP 401')).toBeInTheDocument())
-    expect(screen.getByText(/static Authorization header cannot satisfy it/)).toBeInTheDocument()
-    // Stored header values are deliberately preserve-only in the editor, so the
-    // recovery step must name the supported remove/re-add flow rather than an
-    // edit the API will silently restore from disk.
-    expect(
-      screen.getByText(/Remove and re-add this server without the header, enable it, then start a new chat session/),
-    ).toBeInTheDocument()
+  it('tells the user a saved key cannot satisfy an OAuth server', async () => {
+    mockApi.mcpServers.mockResolvedValue([keyOnOAuthServer])
+    renderMcpTab()
+
+    const details = await openDetails('atlassian')
+    expect(within(details).getByTestId('mcp-probe-error')).toHaveTextContent('HTTP 401')
+    expect(details).toHaveTextContent("This server wants a browser sign-in. The saved key can't work.")
   })
 
-  it('explains that Online is a host check via a focusable InfoTip, and leaves the rest without one', async () => {
-    // "Online" is the gateway's own probe result and reads as a stronger claim
-    // than it is — it says nothing about whether a given chat session mounted
-    // the server — so it carries the caveat two words cannot. That caveat rides
-    // a focusable InfoTip rather than a hover-only `title`, reachable by
-    // keyboard/touch/AT (#8359). The other statuses still get none: this stays
-    // a named exception rather than blanket hints.
-    mockApi.mcpServers.mockResolvedValue([remote('ok')])
-    renderTab()
+  it('names the step that gets rid of that key', async () => {
+    // A new value in the setup form fixes nothing here, so the warning itself has
+    // to say that the server must lose the header before a sign-in can work.
+    mockApi.mcpServers.mockResolvedValue([keyOnOAuthServer])
+    renderMcpTab()
 
-    const badge = await screen.findByText('Online')
-    const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    fireEvent.click(trigger)
-    expect(await screen.findByText(/gateway started this server/i)).toBeInTheDocument()
-
-    // `outdated` left this list in #15516: it now explains why the reading is
-    // stale and how to re-probe (see 'outdated status hint' below).
-    for (const status of ['error', 'disabled'] as const) {
-      mockApi.mcpServers.mockResolvedValue([remote(status)])
-      const { unmount } = renderTab()
-      const other = await screen.findByText(status === 'error' ? 'Error' : 'Disabled')
-      expect(other).not.toHaveAttribute('title')
-      expect(within(other.parentElement!).queryByRole('button', { name: 'More information' })).toBeNull()
-      unmount()
-    }
+    const warning = within(await openDetails('atlassian')).getByText(/The saved key can't work/)
+    expect(warning).toHaveTextContent(/(remove|delete) the (saved )?(key|header)|without the (key|header)/i)
   })
 
-  it('still renders a real failure as an error badge with its message', async () => {
+  it('still renders a real failure as an error, its message in the details', async () => {
     mockApi.mcpServers.mockResolvedValue([{ ...remote('error'), error: 'HTTP 500' }])
-    renderTab()
+    renderMcpTab()
 
-    await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument())
-    expect(screen.getByText('Error').className).toContain('text-danger')
-    expect(screen.getByText('HTTP 500')).toBeInTheDocument()
-    expect(screen.queryByText('Not verified')).not.toBeInTheDocument()
+    const status = await statusOf('atlassian')
+    expect(status).toHaveTextContent("Can't connect")
+    expect(status.className).toContain('text-danger')
+    expect(groupOf('atlassian')).toBe('attention')
+    // The row says it in words; the raw text is one press away.
+    expect(reasonOf('atlassian')).toBe('The server answered HTTP 500.')
+    expect(within(await openDetails('atlassian')).getByTestId('mcp-probe-error')).toHaveTextContent('HTTP 500')
   })
 })
 
 /**
  * A `"type": "registry"` pointer has no local command; kiro-cli loads it
- * from the organization's catalog. The row must not read "Error / no command".
+ * from the organization's catalog. The row must not read "Can't start / no command".
  */
 describe('McpTab registry pointer row', () => {
   const pointer: McpServer = {
     name: 'aws-iac-mcp', command: '', status: 'registry', source: 'mcp.json', enabled: true, tools: [],
   }
 
-  it('renders the muted not-verified badge with a registry hint, never an error', async () => {
+  it('reads Not checked and says the organization runs it, never an error', async () => {
     mockApi.mcpServers.mockResolvedValue([pointer])
-    renderTab()
+    renderMcpTab()
 
-    const badge = await screen.findByText('Not verified')
-    expect(badge.className).toContain('text-[var(--muted)]')
-    expect(badge.className).not.toContain('text-danger')
-    expect(screen.queryByText('Error')).not.toBeInTheDocument()
-    expect(screen.queryByText('Unknown')).not.toBeInTheDocument()
-    expect(screen.queryByText(/no command/)).not.toBeInTheDocument()
+    const status = await statusOf('aws-iac-mcp')
+    expect(status).toHaveTextContent('Not checked')
+    expect(status.className).toContain('text-muted')
+    expect(status.className).not.toContain('text-danger')
+    expect(groupOf('aws-iac-mcp')).toBe('ready')
+    expect(reasonOf('aws-iac-mcp')).toBe('Your organization runs it.')
 
-    const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    const hint = trigger.getAttribute('title') || ''
-    expect(hint).toContain('aws-iac-mcp')
-    expect(hint).toMatch(/MCP registry/)
-    expect(hint).toContain("if your profile's registry lists it and the chat's agent uses it")
-    expect(hint).toContain('use one of its tools in such a Kiro Agent chat')
-    expect(hint).toContain('Claude chats do not load registry servers')
-    expect(hint).not.toContain('kiro-cli')
+    const details = await openDetails('aws-iac-mcp')
+    expect(details).toHaveTextContent('From your organization')
+    expect(within(details).queryByTestId('mcp-probe-error')).not.toBeInTheDocument()
+    expect(details).not.toHaveTextContent(/no command/)
   })
 })
 
-describe('outdated status hint (#15516)', () => {
-  // A row reads "Outdated" for two reasons that need different actions: the
-  // last result aged past the probe TTL (refresh re-probes it), or the server
-  // crossed the consecutive-failure threshold and every probe pass now skips it
-  // (refresh does nothing until Retry server; the Quarantined badge says so). The reporter of #15516 saw only
-  // "Outdated" and had to find agent.mcp_quarantine_after_failures by hand.
-  async function outdatedTip(row: McpServer): Promise<string> {
+describe('McpTab: a reading that is out of date (#15516)', () => {
+  // A row can be without a fresh reading for two reasons that need different
+  // actions: the last result aged past the probe TTL (a new check answers it), or
+  // the server crossed the consecutive-failure threshold and every probe pass now
+  // skips it (only Reconnect undoes that). The reporter of #15516 saw one word for
+  // both and had to find agent.mcp_quarantine_after_failures by hand.
+  const aged = (name: string): McpServer => ({ ...server(name), status: 'outdated', probedAt: 1_700_000_000 })
+  const stopped = (name: string): McpServer => ({ ...server(name), status: 'outdated', error: '', probeFailures: 3, probeFailing: true })
+
+  it('checks an aged reading by itself, once, when the page opens', async () => {
+    let answer!: (rows: McpServer[]) => void
+    mockApi.mcpServers.mockResolvedValue([aged('alpha')])
+    mockApi.mcpProbe.mockReturnValue(new Promise<McpServer[]>(resolve => { answer = resolve }))
+    renderMcpTab()
+    await waitFor(async () => expect(await statusOf('alpha')).toHaveTextContent('Checking…'))
+    mockApi.mcpServers.mockResolvedValue([server('alpha')])
+    act(() => { answer([server('alpha')]) })
+    await waitFor(async () => expect(await statusOf('alpha')).toHaveTextContent('Connected'))
+    expect(mockApi.mcpProbe).toHaveBeenCalledTimes(1)
+  })
+
+  it('says when it last checked while the reading stays old, and does not ask again', async () => {
+    mockApi.mcpServers.mockResolvedValue([aged('alpha')])
+    mockApi.mcpProbe.mockRejectedValue(new Error('HTTP 503'))
+    renderMcpTab()
+    await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled())
+    await waitFor(async () => expect(await statusOf('alpha')).toHaveTextContent('Not checked'))
+    expect(reasonOf('alpha')).toMatch(/^Last checked .+\.$/)
+    await waitFor(() => expect(checkAll()).toBeEnabled())
+    expect(mockApi.mcpProbe).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['stopped after repeated failures', stopped('airbnb')],
+    // The probe refused to start it and said why: a new check says the same.
+    ['refused before any start', { ...server('airbnb'), status: 'outdated', error: 'its secret:// reference is read by the gateway' }],
+  ])('starts no check by itself for a server that was %s', async (_why, row) => {
     mockApi.mcpServers.mockResolvedValue([row])
-    renderTab()
-    const badge = await screen.findByText('Outdated')
-    expect(badge).not.toHaveAttribute('title')
-    fireEvent.click(within(badge.parentElement!).getByRole('button', { name: 'More information' }))
-    return (await screen.findByRole('tooltip')).textContent ?? ''
-  }
-
-  it('an aged reading points at the refresh button', async () => {
-    const text = await outdatedTip({ ...server('alpha'), status: 'outdated' })
-    expect(text).toMatch(/30 minutes/)
-    expect(text).toMatch(/refresh button/)
-    expect(text).not.toMatch(/Retry server/)
+    renderMcpTab()
+    await findRow('airbnb')
+    await waitFor(() => expect(checkAll()).toBeEnabled())
+    expect(mockApi.mcpProbe).not.toHaveBeenCalled()
   })
 
-  it('a quarantined row leaves the explanation to its Quarantined badge', async () => {
-    // The exact row shape probe_all returns for an excluded server: status
-    // outdated, no error, plus the quarantine annotation. The aged-reading hint
-    // would send the reader to a refresh that cannot work, and a second copy of
-    // the Quarantined tip would compete with it, so the Outdated badge has no tip.
-    mockApi.mcpServers.mockResolvedValue([
-      { ...server('airbnb'), status: 'outdated', error: '', probeFailures: 3, probeFailing: true },
-    ])
-    renderTab()
-    const badge = await screen.findByText('Outdated')
-    expect(within(badge.parentElement!).queryByRole('button', { name: 'More information' })).toBeNull()
-    expect(screen.getByText('Quarantined')).toBeInTheDocument()
-  })
-
-  it('the Quarantined note says what stopped and how to undo it', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      { ...server('airbnb'), status: 'outdated', error: '', probeFailures: 3, probeFailing: true },
-    ])
-    renderTab()
-    const badge = await screen.findByText('Quarantined')
-    fireEvent.click(within(badge.parentElement!).getByRole('button', { name: 'More information' }))
-    const text = (await screen.findByRole('tooltip')).textContent ?? ''
-    expect(text).toContain('3 probes in a row failed')
-    expect(text).toMatch(/stopped probing/)
-    // The reporter could not tell the quarantine outlives a gateway restart.
-    expect(text).toMatch(/restart/)
-    // The tip adds only what the badge and the button beside it cannot say:
-    // fix the cause before retrying. It does not repeat either label.
-    expect(text).toMatch(/Fix the cause first/)
-    expect(text).not.toMatch(/Retry server|quarantined/)
-    expect(text).not.toMatch(/not a change/)
+  it('a stopped server reads as the failure it is, and says what stopped and how to undo it', async () => {
+    mockApi.mcpServers.mockResolvedValue([stopped('airbnb')])
+    renderMcpTab()
+    expect(await statusOf('airbnb')).toHaveTextContent("Can't start")
+    expect(groupOf('airbnb')).toBe('attention')
+    expect(within(await openDetails('airbnb')).getByTestId('mcp-checks-stopped')).toHaveTextContent(
+      'Checks stopped after 3 failures. Reconnect starts them again. Chats can still try it.',
+    )
   })
 })
 
 describe('McpTab declared-vs-handshake status', () => {
-  it('a declared server shows "Declared", never the green "Online"', async () => {
+  it('a declared server reads "Not checked", never "Connected"', async () => {
     // probeMode 'declared' means the tool list came from the package's own
-    // static declaration — nothing spawned the server. Rendering the same green
-    // "Online" as a handshake-proven row asserts something no one verified.
+    // static declaration — nothing spawned the server. Calling it Connected, as a
+    // handshake-proven row is, asserts something no one verified.
     mockApi.mcpServers.mockResolvedValue([
       { ...server('managed'), probeMode: 'declared', probedAt: 1_700_000_000 },
     ])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('Declared')).toBeInTheDocument())
-    expect(screen.queryByText('Online')).not.toBeInTheDocument()
+    renderMcpTab()
+    expect(await statusOf('managed')).toHaveTextContent('Not checked')
   })
 
-  it('a handshake-proven server still shows "Online"', async () => {
+  it('a handshake-proven server reads "Connected"', async () => {
     mockApi.mcpServers.mockResolvedValue([
       { ...server('real'), probeMode: 'handshake', probedAt: 1_700_000_000 },
     ])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('Online')).toBeInTheDocument())
-    expect(screen.queryByText('Declared')).not.toBeInTheDocument()
+    renderMcpTab()
+    expect(await statusOf('real')).toHaveTextContent('Connected')
   })
 })
 
-describe('probe-failure count', () => {
+describe('McpTab status legend (#8359)', () => {
+  // A hover-only `title` is unreachable by keyboard, touch and AT, so what each
+  // status word means lives behind a real button, for every word at once.
+  it('explains every status word from one button', async () => {
+    renderMcpTab()
+    await findRow('alpha')
+    fireEvent.click(screen.getByRole('button', { name: 'What the statuses mean' }))
+    const legend = await screen.findByTestId('mcp-status-legend')
+    const meanings = Object.fromEntries(within(legend).getAllByRole('term').map(term => [
+      term.textContent, term.nextElementSibling?.textContent,
+    ]))
+    expect(meanings).toEqual({
+      Connected: 'It answers and lists its tools.',
+      'Signed in': 'You are signed in. A chat is the real check.',
+      'Sign in needed': 'Chats can use it after you sign in.',
+      "Can't connect": 'It could not be used at the last check.',
+      "Can't start": 'Its program did not start on this computer.',
+      'Not checked': "It can't be checked from here. Chats can still use it.",
+      'Blocked by policy': 'Your organization does not allow it.',
+      Off: 'Chats do not get it.',
+    })
+  })
+})
+
+describe('McpTab: a server that failed its checks', () => {
   const failing = (): McpServer => ({
     ...server('airbnb'),
     status: 'error',
@@ -693,149 +766,177 @@ describe('probe-failure count', () => {
     probeFailures: 3,
     probeFailing: true,
   })
+  const rowReconnect = async () => within(await findRow('airbnb')).findByRole('button', { name: 'Reconnect' })
+  const reconnectFailed = async () => within(await openDetails('airbnb')).queryByTestId('mcp-reconnect-failed')
 
-  it('a quarantined server is labelled, alongside its real probe status', async () => {
+  it('says that checks stopped alongside its real error', async () => {
     mockApi.mcpServers.mockResolvedValue([failing()])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('Quarantined')).toBeInTheDocument())
-    // The status badge is NOT replaced: "error" is still the true reading, and
-    // the error detail under it is keyed on that status.
-    expect(screen.getByText('Error')).toBeInTheDocument()
+    renderMcpTab()
+    expect(await statusOf('airbnb')).toHaveTextContent("Can't start")
+    const details = await openDetails('airbnb')
+    expect(within(details).getByTestId('mcp-probe-error')).toHaveTextContent('timeout after 15s')
+    expect(within(details).getByTestId('mcp-checks-stopped')).toHaveTextContent('after 3 failures')
   })
 
-  it('the label explains itself with the failure count via a focusable InfoTip', async () => {
-    mockApi.mcpServers.mockResolvedValue([failing()])
-    renderTab()
-    const badge = await screen.findByText('Quarantined')
-    // The count rides a focusable InfoTip, not a hover-only title (#8359).
-    const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    fireEvent.click(trigger)
-    expect((await screen.findByRole('tooltip')).textContent).toContain('3')
-  })
-
-  it('a healthy server is neither labelled nor offered a remount', async () => {
+  it('a healthy server says nothing of the kind, and its row offers no Reconnect', async () => {
     mockApi.mcpServers.mockResolvedValue([server('alpha')])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('Online')).toBeInTheDocument())
-    expect(screen.queryByText('Quarantined')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Retry server/ })).not.toBeInTheDocument()
+    renderMcpTab()
+    expect(await statusOf('alpha')).toHaveTextContent('Connected')
+    expect(within(rowOf('alpha')).queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument()
+    expect(within(await openDetails('alpha')).queryByTestId('mcp-checks-stopped')).not.toBeInTheDocument()
   })
 
-  it('a failing server below the threshold is not labelled yet', async () => {
-    // probeFailures without `quarantined` is the counting state. Labelling it
-    // would tell the user a server was unmounted while it is still mounted.
+  it('a failing server below the threshold is not called stopped yet', async () => {
+    // probeFailures without `probeFailing` is the counting state. Saying checks
+    // stopped would be untrue: the next pass still checks it.
     mockApi.mcpServers.mockResolvedValue([
       { ...server('airbnb'), status: 'error', probeFailures: 1 },
     ])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('Error')).toBeInTheDocument())
-    expect(screen.queryByText('Quarantined')).not.toBeInTheDocument()
+    renderMcpTab()
+    expect(await statusOf('airbnb')).toHaveTextContent("Can't start")
+    expect(within(await openDetails('airbnb')).queryByTestId('mcp-checks-stopped')).not.toBeInTheDocument()
   })
 
-  it('Retry server clears the quarantine, then probes that server again', async () => {
+  it('Reconnect releases the stopped server, then checks that server again', async () => {
     mockApi.mcpServers.mockResolvedValue([failing()])
     mockApi.mcpResetProbeFailures.mockResolvedValue({ ok: true, name: 'airbnb', released: true })
-    // The fresh probe is the backend's own reading of the server, so the badge
-    // goes away because the server answered, not because the click happened.
+    // The fresh probe is the backend's own reading of the server, so the status
+    // changes because the server answered, not because the click happened.
     mockApi.mcpProbeOne.mockResolvedValue(server('airbnb'))
-    renderTab()
-    const btn = await screen.findByRole('button', { name: /Retry server/ })
+    renderMcpTab()
+    const btn = await rowReconnect()
     // The probe also rewrites the backend's cached row, so a refetch after it
     // reads the healthy row too.
     mockApi.mcpServers.mockResolvedValue([server('airbnb')])
     fireEvent.click(btn)
 
     await waitFor(() => expect(mockApi.mcpProbeOne).toHaveBeenCalledWith('airbnb'))
-    // One click does both steps, in order: the reporter of the Slack thread had
+    // One press does both steps, in order: the reporter of the Slack thread had
     // to find a second control (the refresh button) after the first.
     expect(mockApi.mcpResetProbeFailures).toHaveBeenCalledWith('airbnb')
     expect(mockApi.mcpResetProbeFailures.mock.invocationCallOrder[0])
       .toBeLessThan(mockApi.mcpProbeOne.mock.invocationCallOrder[0])
-    await waitFor(() => expect(screen.queryByText('Quarantined')).not.toBeInTheDocument())
-    expect(screen.getByText('Online')).toBeInTheDocument()
+    await waitFor(async () => expect(await statusOf('airbnb')).toHaveTextContent('Connected'))
+    expect(within(await openDetails('airbnb')).queryByTestId('mcp-checks-stopped')).not.toBeInTheDocument()
   })
 
-  it('a failed release leaves the label in place', async () => {
+  it('a failed release leaves the server stopped, and says the check could not run', async () => {
     mockApi.mcpServers.mockResolvedValue([failing()])
     mockApi.mcpResetProbeFailures.mockRejectedValue(new Error('rebuild failed'))
-    renderTab()
-    const btn = await screen.findByRole('button', { name: /Retry server/ })
-    fireEvent.click(btn)
-    await waitFor(() => expect(mockApi.mcpResetProbeFailures).toHaveBeenCalled())
+    renderMcpTab()
+    const details = await openDetails('airbnb')
+    fireEvent.click(within(details).getByRole('button', { name: 'Reconnect' }))
+    expect(await within(details).findByTestId('mcp-reconnect-failed')).toHaveTextContent('The check could not run.')
     // A release that failed is not followed by a probe that could hide it.
     expect(mockApi.mcpProbeOne).not.toHaveBeenCalled()
-    // And the failure is said on the row, not swallowed.
-    expect(await screen.findByTestId('mcp-retry-server-failed')).toHaveTextContent(/Couldn't retry the server/)
-    // Still there: the row reflects the server, not the click.
-    expect(screen.getByText('Quarantined')).toBeInTheDocument()
+    // Still there: the page reflects the server, not the click.
+    expect(within(details).getByTestId('mcp-checks-stopped')).toBeInTheDocument()
   })
 
-  it('a probe that fails after the clear is said on the row', async () => {
+  it('a check that fails to run after the release is said too', async () => {
     mockApi.mcpServers.mockResolvedValue([failing()])
     mockApi.mcpResetProbeFailures.mockResolvedValue({ ok: true, name: 'airbnb', released: true })
     mockApi.mcpProbeOne.mockRejectedValue(new Error('MCP config is busy; retry'))
-    renderTab()
-    fireEvent.click(await screen.findByRole('button', { name: /Retry server/ }))
-    await waitFor(() => expect(mockApi.mcpProbeOne).toHaveBeenCalledWith('airbnb'))
-    expect(await screen.findByTestId('mcp-retry-server-failed')).toHaveTextContent(/last check/)
+    renderMcpTab()
+    const details = await openDetails('airbnb')
+    fireEvent.click(within(details).getByRole('button', { name: 'Reconnect' }))
+    expect(await within(details).findByTestId('mcp-reconnect-failed')).toHaveTextContent('The status shown is from the last check.')
+    expect(mockApi.mcpProbeOne).toHaveBeenCalledWith('airbnb')
   })
 
-  // The clear succeeded but the probe after it failed, so the row lost its badge
-  // and the notice says the status is old. A later fresh check makes that untrue.
-  async function failedRetry() {
+  it('a Reconnect pressed on the row that could not run is said without opening the server', async () => {
+    mockApi.mcpServers.mockResolvedValue([failing()])
+    mockApi.mcpResetProbeFailures.mockRejectedValue(new Error('rebuild failed'))
+    renderMcpTab()
+    fireEvent.click(await rowReconnect())
+    await waitFor(() => expect(mockApi.mcpResetProbeFailures).toHaveBeenCalled())
+    // The press did nothing the reader can see otherwise: the row reads as before.
+    expect(await screen.findByText(/The check could not run/)).toBeInTheDocument()
+  })
+
+  // The release succeeded but the check after it failed, so the notice says the
+  // status is old. A later fresh check makes that untrue.
+  async function failedReconnect() {
     mockApi.mcpServers.mockResolvedValue([failing()])
     mockApi.mcpResetProbeFailures.mockResolvedValue({ ok: true, name: 'airbnb', released: true })
     mockApi.mcpProbeOne.mockRejectedValueOnce(new Error('MCP config is busy; retry'))
-    renderTab()
-    fireEvent.click(await screen.findByRole('button', { name: /Retry server/ }))
-    await screen.findByTestId('mcp-retry-server-failed')
+    renderMcpTab()
+    fireEvent.click(await rowReconnect())
+    await openDetails('airbnb')
+    await screen.findByTestId('mcp-reconnect-failed')
   }
 
-  it('a later refresh clears the Retry server failure notice', async () => {
-    await failedRetry()
+  it('a later Check all clears the failed Reconnect notice', async () => {
+    await failedReconnect()
+    await closeDetails()
     mockApi.mcpProbe.mockResolvedValue([server('airbnb')])
-    fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
-    await waitFor(() => expect(screen.queryByTestId('mcp-retry-server-failed')).not.toBeInTheDocument())
+    mockApi.mcpServers.mockResolvedValue([server('airbnb')])
+    fireEvent.click(checkAll())
+    await waitFor(async () => expect(await statusOf('airbnb')).toHaveTextContent('Connected'))
+    expect(await reconnectFailed()).not.toBeInTheDocument()
   })
 
-  it('a refresh that lands while Retry server is still running does not hide its failure', async () => {
-    // Only a FAILED Retry is reset by a fresh check. A Retry still in flight
-    // must keep its pending state and, when it fails, still say so on the row.
-    let failClear!: (e: Error) => void
-    mockApi.mcpServers.mockResolvedValue([failing()])
-    mockApi.mcpResetProbeFailures.mockReturnValue(new Promise((_, reject) => { failClear = reject }))
-    mockApi.mcpProbe.mockResolvedValue([failing()])
-    renderTab()
-    const retry = await screen.findByRole('button', { name: /Retry server/ })
-    fireEvent.click(retry)
+  it('a Check all that lands while Reconnect is still running does not hide its failure', async () => {
+    // Only a FAILED Reconnect is reset by a fresh check. One still in flight must
+    // keep its pending state and, when it fails, still say so.
+    let failRelease!: (e: Error) => void
+    mockApi.mcpServers.mockResolvedValue([failing(), server('beta')])
+    mockApi.mcpResetProbeFailures.mockReturnValue(new Promise((_, reject) => { failRelease = reject }))
+    mockApi.mcpProbe.mockResolvedValue([failing(), server('beta')])
+    renderMcpTab()
+    fireEvent.click(await rowReconnect())
     await waitFor(() => expect(mockApi.mcpResetProbeFailures).toHaveBeenCalledWith('airbnb'))
-    fireEvent.click(screen.getByRole('button', { name: 'Probe MCP servers' }))
+    fireEvent.click(checkAll())
     await waitFor(() => expect(mockApi.mcpProbe).toHaveBeenCalled())
-    // The refresh has settled; the Retry is still running, so its button stays disabled.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Probe MCP servers' })).not.toBeDisabled())
-    expect(screen.getByRole('button', { name: /Retry server|Testing/ })).toBeDisabled()
-    act(() => { failClear(new Error('MCP config is busy; retry')) })
-    expect(await screen.findByTestId('mcp-retry-server-failed')).toHaveTextContent(/last check/)
+    // The round has settled; the Reconnect is still running, so it offers no second one.
+    await waitFor(() => expect(checkAll()).toBeEnabled())
+    expect(statusIn(rowOf('airbnb'))).toHaveTextContent('Checking…')
+    expect(within(rowOf('airbnb')).queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument()
+    expect(within(await openRowMenu('airbnb')).getByRole('menuitem', { name: 'Reconnect' })).toHaveAttribute('aria-disabled', 'true')
+    await closeMenu()
+    act(() => { failRelease(new Error('MCP config is busy; retry')) })
+    await waitFor(() => expect(statusIn(rowOf('airbnb'))).toHaveTextContent("Can't start"))
+    expect(await reconnectFailed()).toHaveTextContent('The status shown is from the last check.')
   })
 
-  it('a later passing Test of that row clears the Retry server failure notice', async () => {
-    await failedRetry()
+  it('a later Reconnect that runs clears the failed one\'s notice', async () => {
+    await failedReconnect()
     mockApi.mcpServers.mockResolvedValue([server('airbnb')])
     mockApi.mcpProbeOne.mockResolvedValue(server('airbnb'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Test' }))
-    await waitFor(() => expect(screen.queryByTestId('mcp-retry-server-failed')).not.toBeInTheDocument())
+    fireEvent.click(within(screen.getByTestId('mcp-server-detail')).getByRole('button', { name: 'Reconnect' }))
+    await waitFor(() => expect(screen.queryByTestId('mcp-reconnect-failed')).not.toBeInTheDocument())
+    await waitFor(() => expect(statusIn(rowOf('airbnb'))).toHaveTextContent('Connected'))
+  })
+})
+
+describe('McpTab: a server the organization does not allow', () => {
+  it('says so, with every switch inert and no check to run', async () => {
+    mockApi.mcpServers.mockResolvedValue([{ ...server('shady'), policyBlocked: 'Not on the approved list.' }])
+    renderMcpTab()
+    const status = await statusOf('shady')
+    expect(status).toHaveTextContent('Blocked by policy')
+    expect(status.className).not.toContain('text-danger')
+    expect(groupOf('shady')).toBe('attention')
+    expect(reasonOf('shady')).toBe('Your organization does not allow this server.')
+    expect(chatSwitch('shady')).toHaveAttribute('aria-disabled', 'true')
+    expect(chatSwitch('shady')).toHaveAttribute('aria-checked', 'false')
+
+    const details = await openDetails('shady')
+    expect(within(details).getByTestId('mcp-policy-blocked')).toHaveTextContent('Not on the approved list. Ask your admin to allow it.')
+    for (const scope of ['kirocrew', 'kiroGlobal']) expect(scopeSwitch(scope)).toHaveAttribute('aria-disabled', 'true')
+    expect(within(details).queryByRole('combobox')).not.toBeInTheDocument()
+    expect(within(details).queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument()
   })
 })
 
 /**
- * A server marked disabled in the shared Kiro MCP config stays in this table
- * through a sync or probe, as the Kiro IDE keeps it: a greyed "Disabled" row.
- * This suite pins how the table shows it — present, greyed, badged, its scope
- * toggles inert, one line saying which file to edit, Uninstall still live and
- * honest about what it does — and that nothing changes for enabled rows or for
- * Kiro Crew's own consent-disabled rows (#13075). Which of the two disabled
- * states a row is in comes from the backend's `disabledIn`, never from
- * `enabled` + `kirocrewManaged`.
+ * A server marked disabled in the shared Kiro MCP config stays in this list
+ * through a sync or probe, as the Kiro IDE keeps it. This suite pins how the page
+ * shows it — present, in the Off group, its switches inert, its details saying
+ * which file to edit, Remove still live and honest about what it does — and that
+ * nothing changes for enabled rows or for Kiro Crew's own consent-disabled rows
+ * (#13075). Which of the two disabled states a row is in comes from the backend's
+ * `disabledIn`, never from `enabled` + `kirocrewManaged`.
  */
 describe('McpTab disabled-in-config rows', () => {
   const SHARED_FILE = '~/.kiro/settings/mcp.json'
@@ -858,58 +959,38 @@ describe('McpTab disabled-in-config rows', () => {
     disabledInFile: null,
     tools: [],
   })
-  const row = (name: string): HTMLElement => {
-    const tr = screen.getByText(name, { selector: 'code' }).closest('tr')
-    if (!tr) throw new Error(`no row for ${name}`)
-    return tr
-  }
+  const whereOf = async (name: string) => within(await openDetails(name)).getByTestId('mcp-disabled-in-config-where')
+  const dimmedIcon = (name: string) => rowOf(name).querySelector('.opacity-50')
 
-  it('keeps the disabled server in the list, greyed and badged, with the header count', async () => {
+  it('keeps the disabled server in the list, in the Off group, dimmed but not as an error', async () => {
     mockApi.mcpServers.mockResolvedValue([server('alpha'), disabledInConfig()])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    // Same list as the enabled rows, not a separate section.
-    expect(screen.getByText('MCP Servers (2)')).toBeInTheDocument()
-    expect(screen.getByTestId('mcp-disabled-count')).toHaveTextContent('1 disabled')
-    const tr = row('figma')
-    expect(tr).toHaveAttribute('data-disabled-in-config', 'true')
-    // Greyed per CELL, not per row: Uninstall stays live on this row, and a
-    // dimmed live button reads as disabled. The five non-actionable cells dim;
-    // the <tr> and the sticky actions cell keep full opacity.
-    expect(tr).toHaveStyle({ opacity: '1' })
-    const cells = Array.from(tr.querySelectorAll('td'))
-    expect(cells).toHaveLength(6)
-    for (const cell of cells.slice(0, 5)) expect(cell.style.opacity).toBe('0.6')
-    expect(cells[5].style.opacity).toBe('')
-    expect(within(cells[5]).getByRole('button', { name: 'Uninstall' })).toBeEnabled()
-    const badge = within(tr).getByText('Disabled in config')
+    renderMcpTab()
+    const status = await statusOf('figma')
+    // Same list as the enabled rows, counted with the servers that are off.
+    expect(listedServers()).toEqual(['alpha', 'figma'])
+    expect(within(screen.getByRole('region', { name: 'Off' })).getByRole('heading')).toHaveTextContent('Off 1')
     // A deliberate disable is an off switch: the muted tone, never the error
-    // tone the invalid-value row wears; and no "Config error" chip.
-    expect(badge.className).toContain('var(--muted)')
-    expect(badge.className).not.toContain('text-danger')
-    expect(within(tr).queryByTestId('mcp-config-error-chip')).not.toBeInTheDocument()
-    // Inside a dimmed cell the muted token fell under contrast in the light
-    // themes; the chip's text sits one token step up.
-    expect(badge.getAttribute('style')).toContain('var(--text)')
-    // The badge carries the explanation the two words cannot: which file, and
-    // that nothing here can change it.
-    expect(badge.closest('[title]')?.getAttribute('title')).toMatch(/shared Kiro MCP config/)
-    const status = within(tr).getByText('Disabled')
-    expect(status).toBeInTheDocument()
-    expect(status.className).toContain('var(--muted)')
+    // tone the invalid-value row wears.
+    expect(status).toHaveTextContent('Off')
+    expect(status.className).toContain('text-muted')
+    expect(status.className).not.toContain('text-danger')
+    // Its line says why, which the word alone cannot.
+    expect(reasonOf('figma')).toBe('Turned off in a Kiro config file.')
+    // Only the icon dims: a dimmed live control reads as disabled, and Remove is live.
+    expect(dimmedIcon('figma')).not.toBeNull()
+    expect(within(await openRowMenu('figma')).getByRole('menuitem', { name: 'Remove' })).not.toHaveAttribute('aria-disabled')
+    await closeMenu()
   })
 
-  it('says on the row which file disabled it and where to turn it back on', async () => {
-    // In words on the row, not only in hover text: a keyboard or touch user
-    // never sees a `title`, and this row's whole point is to say why it is grey.
+  it('says which file disabled it and where to turn it back on', async () => {
+    // In words, not only in hover text: a keyboard or touch user never sees a
+    // `title`, and this is what the reader came to find out.
     mockApi.mcpServers.mockResolvedValue([disabledInConfig()])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const where = within(row('figma')).getByTestId('mcp-disabled-in-config-where')
-    // Honest about the missing affordance: this table has no re-enable switch
-    // (a separate decision), so the line says editing the file is the way and
-    // that a switch is planned -- and hands over the one thing it can, the path,
-    // as a chip that copies it.
+    renderMcpTab()
+    const where = await whereOf('figma')
+    // Honest about the missing affordance: this page has no re-enable switch
+    // (a separate decision), so the line says editing the file is the way -- and
+    // hands over the one thing it can, the path, as a chip that copies it.
     expect(where).toHaveTextContent(`Disabled in ${SHARED_FILE}. Editing this file lifts its disable; another config may still keep the server off.`)
     expect(where).not.toHaveTextContent('To turn it back on')
     const chip = within(where).getByTestId('mcp-disabled-in-config-path')
@@ -922,14 +1003,25 @@ describe('McpTab disabled-in-config rows', () => {
     expect(chip.getAttribute('title')).toBe('Copied')
   })
 
+  it('hands the same path over from the closed row, and says when the copy was refused', async () => {
+    mockApi.mcpServers.mockResolvedValue([disabledInConfig()])
+    renderMcpTab()
+    const copy = within(await findRow('figma')).getByRole('button', { name: 'Copy path' })
+    fireEvent.click(copy)
+    await waitFor(() => expect(mockCopy).toHaveBeenCalledWith(SHARED_FILE))
+    expect(screen.queryByTestId('mcp-copy-path-failed')).not.toBeInTheDocument()
+    mockCopy.mockResolvedValueOnce({ ok: false, hadAsyncApi: false })
+    fireEvent.click(copy)
+    expect(await screen.findByTestId('mcp-copy-path-failed')).toHaveTextContent('Copy failed')
+  })
+
   it('shows a path holding markup or placeholders exactly as stored (#22834)', async () => {
     // The path is stored text: <Trans> must never parse it as markup or fill
-    // its placeholders, in the line or in its plain-text title twin.
+    // its placeholders.
     const odd = '~/<i>x</i>/{{file}}/mcp.json'
     mockApi.mcpServers.mockResolvedValue([disabledInConfig({ disabledInFile: odd })])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const where = within(row('figma')).getByTestId('mcp-disabled-in-config-where')
+    renderMcpTab()
+    const where = await whereOf('figma')
     expect(where).toHaveTextContent(`Disabled in ${odd}. Editing this file lifts its disable`)
     expect(within(where).getByTestId('mcp-disabled-in-config-path')).toHaveTextContent(odd)
     expect(where.querySelector('i')).toBeNull()
@@ -937,12 +1029,12 @@ describe('McpTab disabled-in-config rows', () => {
 
   it('names the shared MCP config when the backend cannot name the file', async () => {
     mockApi.mcpServers.mockResolvedValue([disabledInConfig({ disabledInFile: null })])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const where = within(row('figma')).getByTestId('mcp-disabled-in-config-where')
+    renderMcpTab()
+    // No path to copy, so neither the row nor the details offers to.
+    expect(within(await findRow('figma')).queryByRole('button', { name: 'Copy path' })).not.toBeInTheDocument()
+    const where = await whereOf('figma')
     expect(where).toHaveTextContent('Disabled in the shared MCP config. Editing that config lifts its disable; another config may still keep the server off.')
     expect(where).not.toHaveTextContent('~/')
-    // No path to copy, so no chip.
     expect(within(where).queryByTestId('mcp-disabled-in-config-path')).not.toBeInTheDocument()
   })
 
@@ -952,13 +1044,12 @@ describe('McpTab disabled-in-config rows', () => {
     // see and the agent can act on: it renders through `ErrorNotice` (the repo's
     // one error surface) WITH the standard hand-off, backed by a journaled report
     // whose code names the failure and whose detail is the raw reason. The chip
-    // stays out of its "Copied" state. Red under the silent `if (!ok) return`,
+    // stays out of its "Copied" state. Red under a silent `if (!ok) return`,
     // and red again under a notice without `askAgent`.
     mockCopy.mockResolvedValueOnce({ ok: false, hadAsyncApi: false })
     mockApi.mcpServers.mockResolvedValue([disabledInConfig()])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const where = within(row('figma')).getByTestId('mcp-disabled-in-config-where')
+    renderMcpTab()
+    const where = await whereOf('figma')
     const chip = within(where).getByTestId('mcp-disabled-in-config-path')
     fireEvent.click(chip)
     const notice = await within(where).findByTestId('mcp-disabled-in-config-path-copy-failed')
@@ -970,11 +1061,10 @@ describe('McpTab disabled-in-config rows', () => {
     // Dismiss -- no row carries more than two actions.
     expect(notice.tagName).toBe('DIV')
     expect(within(notice).getAllByRole('button').length).toBeLessThanOrEqual(2)
-    expect(notice.previousElementSibling === chip || notice.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+    expect(notice.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
     expect(chip).not.toHaveAttribute('data-copied')
     expect(chip.getAttribute('title')).toBe('Copy path')
     // The journal holds the structured report the hand-off carries.
-    const { recentErrors } = await import('../utils/errorReport')
     const report = recentErrors().find(r => r.message === 'Copy failed')
     expect(report?.code).toBe('clipboard_unavailable')
     expect(report?.source).toBe('system')
@@ -993,45 +1083,34 @@ describe('McpTab disabled-in-config rows', () => {
     // invalid value never launches a server -- and "set it to false" would be
     // the wrong instruction for a value that already reads "false". The row
     // says what is wrong and where, and it reads as an ERROR to repair, not as
-    // an off switch: a "Config error" chip and the status badge in the error
-    // tone, and no greying. The controls stay inert as for any shared-config
-    // disable -- the fix lives in the shared file.
+    // an off switch: in the error tone, with the servers that need someone, and
+    // not dimmed. The controls stay inert as for any shared-config disable -- the
+    // fix lives in the shared file.
     mockApi.mcpServers.mockResolvedValue([disabledInConfig({ disabledReason: 'invalid' })])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const tr = row('figma')
-    const where = within(tr).getByTestId('mcp-disabled-in-config-where')
+    renderMcpTab()
+    const status = await statusOf('figma')
+    expect(status).toHaveTextContent("Can't start")
+    expect(status.className).toContain('text-danger')
+    expect(status.className).not.toContain('text-muted')
+    expect(groupOf('figma')).toBe('attention')
+    expect(reasonOf('figma')).toBe('Its "disabled" setting is not true or false.')
+    expect(dimmedIcon('figma')).toBeNull()
+    expect(chatSwitch('figma')).toHaveAttribute('aria-disabled', 'true')
+
+    const where = await whereOf('figma')
     expect(where).toHaveTextContent(`Disabled: invalid "disabled" value in ${SHARED_FILE}. Set it to true or false there.`)
     expect(where).not.toHaveTextContent('To turn it back on')
     expect(where).toHaveAttribute('data-disabled-reason', 'invalid')
-    expect(tr).toHaveAttribute('data-disabled-in-config', 'true')
-    // The chip: "Config error" in the error tone, never the muted "Disabled in
-    // config" of a deliberate disable; its help is the repair line itself.
-    expect(within(tr).queryByText('Disabled in config')).not.toBeInTheDocument()
-    const chip = within(tr).getByTestId('mcp-config-error-chip')
-    expect(chip).toHaveTextContent('Config error')
-    expect(chip.className).toContain('text-danger')
-    expect(chip.className).not.toContain('var(--muted)')
-    expect(chip.getAttribute('title')).toBe(`Disabled: invalid "disabled" value in ${SHARED_FILE}. Set it to true or false there.`)
     // The repair line names the file as the same copyable chip.
     expect(within(where).getByTestId('mcp-disabled-in-config-path')).toHaveTextContent(SHARED_FILE)
-    // The status badge says "Invalid value" in the error tone -- words, not only
-    // colour and the chip, tell it apart from a deliberate "Disabled".
-    expect(within(tr).queryByText('Disabled')).not.toBeInTheDocument()
-    const status = within(tr).getByText('Invalid value')
-    expect(status.className).toContain('text-danger')
-    expect(status.className).not.toContain('var(--muted)')
-    // Not greyed: every cell keeps full opacity, so the row does not read as off.
-    for (const cell of Array.from(tr.querySelectorAll('td'))) expect(cell.style.opacity).toBe('')
-    // Still inert -- the panel cannot repair the value.
-    for (const scope of ['kirocrew', 'kiroGlobal']) expect(tr.querySelector(`button[data-scope="${scope}"]`)).toBeDisabled()
+    // Still inert -- this page cannot repair the value.
+    for (const scope of ['kirocrew', 'kiroGlobal']) expect(scopeSwitch(scope)).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('names the shared MCP config for an invalid value when the backend cannot name the file', async () => {
     mockApi.mcpServers.mockResolvedValue([disabledInConfig({ disabledReason: 'invalid', disabledInFile: null })])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const where = within(row('figma')).getByTestId('mcp-disabled-in-config-where')
+    renderMcpTab()
+    const where = await whereOf('figma')
     expect(where).toHaveTextContent('Disabled: invalid "disabled" value in the shared MCP config. Set it to true or false there.')
     expect(where).not.toHaveTextContent('~/')
   })
@@ -1039,53 +1118,48 @@ describe('McpTab disabled-in-config rows', () => {
   it('keeps the switch wording for a real disable, whatever else the row carries', async () => {
     // `disabledReason: null` is the backend's "a real true is the story".
     mockApi.mcpServers.mockResolvedValue([disabledInConfig({ disabledReason: null })])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const where = within(row('figma')).getByTestId('mcp-disabled-in-config-where')
+    renderMcpTab()
+    const where = await whereOf('figma')
     expect(where).toHaveTextContent(`Disabled in ${SHARED_FILE}. Editing this file lifts its disable; another config may still keep the server off.`)
     expect(where).not.toHaveTextContent('invalid')
     expect(where).not.toHaveAttribute('data-disabled-reason')
-    expect(within(row('figma')).getByText('Disabled')).toBeInTheDocument()
-    expect(within(row('figma')).queryByText('Invalid value')).not.toBeInTheDocument()
+    expect(statusIn(rowOf('figma'))).toHaveTextContent('Off')
   })
 
-  it('renders the scope toggles inert and Uninstall live and honest', async () => {
-    mockApi.mcpServers.mockResolvedValue([disabledInConfig()])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const tr = row('figma')
-    // Uninstall still purges the name from every config, the shared file
-    // included, so the button stays live and its hover text says exactly that
-    // rather than a greyed button implying it would do nothing.
-    const uninstall = within(tr).getByRole('button', { name: 'Uninstall' })
-    expect(uninstall).toBeEnabled()
-    expect(uninstall.getAttribute('title')).toBe('Removes this server from every MCP config, including the shared one it is disabled in.')
-    // Both scope badges are inert and say why -- and each keeps its OWN scope
-    // name in its title/aria-label. Under the label-free help sentence both
-    // badges read identically to a screen reader: two unnamed inert buttons.
-    // Not the pending-uninstall wording the same styling means on a staged row.
-    const names: string[] = []
-    for (const [scope, label] of [['kirocrew', 'Kiro Crew'], ['kiroGlobal', 'Kiro']] as const) {
-      const badge = tr.querySelector<HTMLButtonElement>(`button[data-scope="${scope}"]`)
-      expect(badge, scope).not.toBeNull()
-      expect(badge).toBeDisabled()
-      const title = badge?.getAttribute('title') ?? ''
-      expect(title).toBe(`${label}: off (disabled in the shared MCP config; change it there)`)
-      expect(badge?.getAttribute('aria-label')).toBe(title)
-      // #13076: the switch state and glyph agree with the "off" name even
-      // though the row's presence still reads on for this scope.
-      expect(badge).toHaveAttribute('aria-checked', 'false')
-      expect(badge?.querySelector('[data-testid="mcp-scope-switch-glyph"]')).toHaveAttribute('data-on', 'false')
-      expect(title).not.toMatch(/pending uninstall/)
-      names.push(title)
+  it('renders the switches inert and Remove live and honest', async () => {
+    mockApi.mcpApply.mockResolvedValue({ applied: 1 })
+    // Its presence still reads on in both places: the shared disable outranks it.
+    mockApi.mcpServers.mockResolvedValue([disabledInConfig({ presence: { kirocrew: true, kiroGlobal: true } })])
+    renderMcpTab()
+    await findRow('figma')
+    // The row's own switch is off (#13076) and a press stages nothing.
+    expect(chatSwitch('figma')).toHaveAttribute('aria-disabled', 'true')
+    expect(chatSwitch('figma')).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(chatSwitch('figma'))
+    expect(stagedBar()).toBeNull()
+
+    const details = await openDetails('figma')
+    // Both switches say why they are inert, and each keeps its OWN scope name:
+    // without it they read to a screen reader as two unnamed inert controls.
+    for (const [scope, label] of [['kirocrew', 'Kiro Crew'], ['kiroGlobal', 'Kiro CLI and IDE']] as const) {
+      const sw = scopeSwitch(scope)
+      expect(sw).toHaveAccessibleName(label)
+      expect(sw).toHaveAttribute('aria-disabled', 'true')
+      expect(sw).toHaveAttribute('aria-checked', 'false')
+      expect(sw.closest('[title]')?.getAttribute('title')).toBe(`${label}: off (disabled in the shared MCP config; change it there)`)
     }
-    expect(new Set(names).size).toBe(names.length)
-    // No re-enable control exists in this table for it (a separate decision).
-    expect(within(tr).queryByRole('button', { name: /Enable/ })).not.toBeInTheDocument()
-    // And the live Uninstall does what it says: it stages the removal.
-    fireEvent.click(uninstall)
-    await waitFor(() => expect(screen.getByText(/1 pending change/)).toBeInTheDocument())
-    expect(within(row('figma')).getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    // No re-enable control exists on this page for it (a separate decision).
+    expect(within(details).queryByRole('button', { name: /Enable|Reconnect/ })).not.toBeInTheDocument()
+
+    // Remove still purges the name from every config, the shared file included, so
+    // it stays live and its question says exactly that.
+    fireEvent.click(within(details).getByRole('button', { name: 'Remove' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove figma?' })
+    expect(dialog).toHaveTextContent('Removes this server from every MCP config, including the shared one it is disabled in.')
+    mockApi.mcpServers.mockResolvedValue([])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledExactlyOnceWith([{ name: 'figma', uninstall: true }]))
+    await waitFor(() => expect(queryRow('figma')).toBeNull())
   })
 
   it('renders a store-managed server that the shared config disables inert, not as a consent row', async () => {
@@ -1095,81 +1169,68 @@ describe('McpTab disabled-in-config rows', () => {
     // store's flag leaves the shared one — so the backend's `disabledIn`
     // decides, not `kirocrewManaged`.
     mockApi.mcpServers.mockResolvedValue([disabledInConfig({ kirocrewManaged: true })])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    const tr = row('figma')
-    expect(tr).toHaveAttribute('data-disabled-in-config', 'true')
-    expect(within(tr).getByText('Disabled in config')).toBeInTheDocument()
-    expect(within(tr).getByTestId('mcp-disabled-in-config-where')).toBeInTheDocument()
-    expect(tr.querySelector('button[data-scope="kirocrew"]')).toBeDisabled()
-    // Still the store's entry: the JSON editor keeps its action.
-    expect(within(tr).getByRole('button', { name: 'Edit JSON for figma' })).toBeEnabled()
+    renderMcpTab()
+    await findRow('figma')
+    expect(reasonOf('figma')).toBe('Turned off in a Kiro config file.')
+    expect(chatSwitch('figma')).toHaveAttribute('aria-disabled', 'true')
+    const details = await openDetails('figma')
+    expect(within(details).getByTestId('mcp-disabled-in-config-where')).toBeInTheDocument()
+    expect(scopeSwitch('kirocrew')).toHaveAttribute('aria-disabled', 'true')
+    // Still the store's entry: it keeps its setup form.
+    expect(within(details).getByRole('button', { name: 'Edit setup' })).toBeEnabled()
   })
 
-  it('shows no count when nothing is disabled', async () => {
-    mockApi.mcpServers.mockResolvedValue([server('alpha'), server('beta')])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('MCP Servers (2)')).toBeInTheDocument())
-    expect(screen.queryByTestId('mcp-disabled-count')).not.toBeInTheDocument()
-    expect(screen.queryByText('Disabled in config')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('mcp-disabled-in-config-where')).not.toBeInTheDocument()
-  })
-
-  it('leaves enabled rows exactly as before', async () => {
+  it('leaves enabled rows as they were', async () => {
     mockApi.mcpServers.mockResolvedValue([server('alpha'), disabledInConfig()])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('alpha', { selector: 'code' })).toBeInTheDocument())
-    const tr = row('alpha')
-    expect(tr).not.toHaveAttribute('data-disabled-in-config')
-    expect(tr).toHaveStyle({ opacity: '1' })
-    for (const cell of Array.from(tr.querySelectorAll('td'))) expect(cell.style.opacity).toBe('')
-    expect(within(tr).queryByText('Disabled in config')).not.toBeInTheDocument()
-    expect(within(tr).queryByTestId('mcp-disabled-in-config-where')).not.toBeInTheDocument()
-    const uninstall = within(tr).getByRole('button', { name: 'Uninstall' })
-    expect(uninstall).toBeEnabled()
-    expect(uninstall).not.toHaveAttribute('title')
-    expect(tr.querySelector('button[data-scope="kirocrew"]')).toBeEnabled()
-    expect(within(tr).getByText('Online')).toBeInTheDocument()
+    renderMcpTab()
+    expect(await statusOf('alpha')).toHaveTextContent('Connected')
+    expect(groupOf('alpha')).toBe('ready')
+    expect(dimmedIcon('alpha')).toBeNull()
+    expect(reasonOf('alpha')).toBe('1 tool')
+    expect(chatSwitch('alpha')).not.toHaveAttribute('aria-disabled')
+    const details = await openDetails('alpha')
+    expect(within(details).queryByTestId('mcp-disabled-in-config-where')).not.toBeInTheDocument()
+    expect(scopeSwitch('kirocrew')).not.toHaveAttribute('aria-disabled')
+    expect(scopeSwitch('kirocrew').closest('[title]')).toBeNull()
+    expect(within(details).getByRole('button', { name: 'Remove' })).toBeEnabled()
   })
 
   it('keeps the controls on a consent-disabled row from Kiro Crew\u2019s own store', async () => {
     // A registry install or custom add lands disabled in the Kiro Crew scope
-    // until the user enables it — through the Kiro Crew badge + Apply, in THIS
-    // table. That row is disabled too, and counts as such, but it is not
-    // "disabled in config" and must keep every control it had.
+    // until the user enables it — with its switch and Apply, on THIS page. That
+    // row is off too, and counts as such, but no config file outside Kiro Crew
+    // turned it off, so it keeps every control it had.
     mockApi.mcpServers.mockResolvedValue([consentDisabled(), disabledInConfig()])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('weather', { selector: 'code' })).toBeInTheDocument())
-    expect(screen.getByTestId('mcp-disabled-count')).toHaveTextContent('2 disabled')
-    const tr = row('weather')
-    expect(tr).not.toHaveAttribute('data-disabled-in-config')
-    expect(within(tr).queryByText('Disabled in config')).not.toBeInTheDocument()
-    expect(within(tr).queryByTestId('mcp-disabled-in-config-where')).not.toBeInTheDocument()
-    expect(within(tr).getByRole('button', { name: 'Uninstall' })).toBeEnabled()
-    const kirocrew = tr.querySelector<HTMLButtonElement>('button[data-scope="kirocrew"]')
-    expect(kirocrew).toBeEnabled()
-    // The consent step still stages a pending change.
-    fireEvent.click(kirocrew!)
-    await waitFor(() => expect(screen.getByText(/1 pending change/)).toBeInTheDocument())
+    renderMcpTab()
+    await findRow('weather')
+    expect(within(screen.getByRole('region', { name: 'Off' })).getByRole('heading')).toHaveTextContent('Off 2')
+    expect(reasonOf('weather')).toBe('')
+    expect(chatSwitch('weather')).not.toHaveAttribute('aria-disabled')
+    // The consent step still stages a change.
+    fireEvent.click(chatSwitch('weather'))
+    expect(stagedBar()).toHaveTextContent('1 change not applied yet')
+    const details = await openDetails('weather')
+    expect(within(details).queryByTestId('mcp-disabled-in-config-where')).not.toBeInTheDocument()
+    expect(within(details).getByRole('button', { name: 'Remove' })).toBeEnabled()
   })
 })
 
 /**
  * A probe that refused a spec-declared temp still answers `ok` (it ran
- * with the managed temp), so the row must say what was ignored and why rather
+ * with the managed temp), so the details must say what was ignored and why rather
  * than leaving that fact in the journal alone.
  */
 describe('McpTab declared-temp refusal', () => {
-  it('shows the refused key, path and cause on an ok row, and keeps the badge Online', async () => {
+  it('shows the refused key, path and cause on an ok server, and keeps it Connected', async () => {
     mockApi.mcpServers.mockResolvedValue([{
       ...server('tempy'),
       tempRefusals: [{ key: 'TMPDIR', path: '/data/run/custom-tmp', cause: 'sealed' }],
     }])
-    renderTab()
-    const note = await screen.findByText(/Declared TMPDIR=\/data\/run\/custom-tmp was ignored/)
+    renderMcpTab()
+    const note = within(await openDetails('tempy')).getByText(/Declared TMPDIR=\/data\/run\/custom-tmp was ignored/)
     expect(note).toHaveTextContent('it is inside the read-only runtime folder')
     expect(note).toHaveTextContent('managed temp folder instead')
-    expect(screen.getByText('Online')).toBeInTheDocument()
+    expect(statusIn(rowOf('tempy'))).toHaveTextContent('Connected')
   })
 
   it('renders a failed location check through ErrorNotice with the agent hand-off', async () => {
@@ -1177,162 +1238,175 @@ describe('McpTab declared-temp refusal', () => {
       ...server('tempy'),
       tempRefusals: [{ key: 'TMP', path: '/data/run/t', cause: 'check-failed' }],
     }])
-    renderTab()
-    const notice = await screen.findByTestId('mcp-temp-refusal-check-failed')
+    renderMcpTab()
+    const notice = within(await openDetails('tempy')).getByTestId('mcp-temp-refusal-check-failed')
     expect(notice).toHaveTextContent('Declared TMP=/data/run/t was ignored because the location check failed.')
     expect(within(notice).getAllByRole('button').length).toBeGreaterThan(0)
-    expect(screen.getByText('Online')).toBeInTheDocument()
+    expect(statusIn(rowOf('tempy'))).toHaveTextContent('Connected')
   })
 
-  it('renders nothing extra for a row with no refusal', async () => {
-    renderTab()
-    await waitFor(() => expect(screen.getByText('alpha', { selector: 'code' })).toBeInTheDocument())
-    expect(screen.queryByText(/was ignored because/)).not.toBeInTheDocument()
-  })
-})
-
-describe('McpTab badge hints are keyboard/AT-reachable (#8359)', () => {
-  // The needs_auth and ok hints already ride a focusable InfoTip (tested
-  // above). These pin the same reachability contract on the two remaining
-  // badges the issue named: a hover-only `title` is unreachable by keyboard,
-  // touch and AT, so each hint must live on an InfoTip button, not the Badge.
-
-  it('the "Declared" badge explains itself via a focusable InfoTip, not a badge title', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      { ...server('managed'), probeMode: 'declared', probedAt: 1_700_000_000 },
-    ])
-    renderTab()
-    const badge = await screen.findByText('Declared')
-    expect(badge).not.toHaveAttribute('title')
-    const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    fireEvent.click(trigger)
-    expect((await screen.findByRole('tooltip')).textContent).toBeTruthy()
-  })
-
-  it('the "Quarantined" badge explains itself via a focusable InfoTip, not a badge title', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      { ...server('airbnb'), status: 'error', error: 'timeout', probeFailures: 3, probeFailing: true },
-    ])
-    renderTab()
-    const badge = await screen.findByText('Quarantined')
-    expect(badge).not.toHaveAttribute('title')
-    const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    fireEvent.click(trigger)
-    expect((await screen.findByRole('tooltip')).textContent).toContain('3')
+  it('renders nothing extra for a server with no refusal', async () => {
+    renderMcpTab()
+    expect(await openDetails('alpha')).not.toHaveTextContent(/was ignored because/)
   })
 })
 
-describe('McpTab failed-probe row', () => {
+describe('McpTab: the tools of a server that failed its check', () => {
+  const localHttp = (over: Partial<McpServer>): McpServer => ({
+    ...server('local-http'), status: 'error', error: 'Cannot connect to host', probeFailures: 3, probeFailing: true, ...over,
+  })
+
   it('shows the error text and the last tool list together', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      { ...server('local-http'), status: 'error', error: 'Cannot connect to host', tools: ['a', 'b', 'c'], probeFailures: 3, probeFailing: true },
-    ])
-    renderTab()
-    const row = (await screen.findByText('local-http', { selector: 'code' })).closest('tbody')!
-    expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('Cannot connect to host')
-    const toggle = within(row).getByRole('button', { name: /3 tools/ })
-    // No "no tools" dash beside the count.
-    expect(toggle.closest('td')).not.toHaveTextContent('—')
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    mockApi.mcpServers.mockResolvedValue([localHttp({ tools: ['a', 'b', 'c'] })])
+    renderMcpTab()
+    const details = await openDetails('local-http')
+    expect(within(details).getByTestId('mcp-probe-error')).toHaveTextContent('Cannot connect to host')
+    for (const tool of ['a', 'b', 'c']) expect(toolRule(tool)).toBeEnabled()
   })
 
-  it('keeps focus on the tools button when a probe turns the row to an error', async () => {
+  it('keeps focus on a tool while a check turns the server to an error', async () => {
     const skipped = { ...server('slow'), status: 'outdated', tools: ['a', 'b'], probeFailures: 3, probeFailing: true }
     mockApi.mcpServers.mockResolvedValue([skipped])
-    mockApi.mcpProbeOne.mockResolvedValue({ ...skipped, status: 'error', error: 'timeout' })
-    renderTab()
-    const toggle = await screen.findByRole('button', { name: /2 tools/ })
-    fireEvent.click(screen.getByRole('button', { name: 'Test' }))
-    toggle.focus()
-    expect(await screen.findByTestId('mcp-probe-error')).toHaveTextContent('timeout')
-    expect(toggle).toHaveFocus()
+    mockApi.mcpResetProbeFailures.mockResolvedValue({ ok: true, name: 'slow', released: true })
+    const failed = { ...skipped, status: 'error', error: 'timeout' }
+    mockApi.mcpProbeOne.mockResolvedValue(failed)
+    renderMcpTab()
+    const details = await openDetails('slow')
+    const rule = toolRule('a')
+    // The check rewrites the gateway's cached row, so the read after it says the same.
+    mockApi.mcpServers.mockResolvedValue([failed])
+    fireEvent.click(within(details).getByRole('button', { name: 'Reconnect' }))
+    rule.focus()
+    expect(await within(details).findByTestId('mcp-probe-error')).toHaveTextContent('timeout')
+    expect(rule).toHaveFocus()
   })
 
-  it('shows a granted tool its switch in the row alone, not under the table too', async () => {
-    mockApi.mcpServers.mockResolvedValue([
-      { ...server('local-http'), status: 'error', error: 'Cannot connect to host', tools: ['a'], probeFailures: 3, probeFailing: true },
-    ])
+  it('shows a granted tool in its server alone, not under the list too', async () => {
+    mockApi.mcpServers.mockResolvedValue([localHttp({ tools: ['a'] })])
     mockApi.mcpToolGrants.mockResolvedValue({ grants: [{ ref: '@local-http/a' }, { ref: '@project-only/write' }] })
-    renderTab()
+    renderMcpTab()
     const other = await screen.findByTestId('mcp-other-tool-grants')
     expect(within(other).getByText('@project-only/write')).toBeInTheDocument()
     expect(within(other).queryByText('@local-http/a')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^1 tool\b/ }))
-    // One switch per grant: the row's own, and the one under the table.
-    await waitFor(() => expect(screen.getAllByRole('switch', { name: 'Always allow', checked: true })).toHaveLength(2))
+    await openDetails('local-http')
+    // One place per grant: the tool's own rule, and the switch under the list.
+    await waitFor(() => expect(toolRule('a')).toHaveValue('always'))
+    expect(screen.getAllByRole('switch', { name: 'Always allow', checked: true })).toHaveLength(1)
   })
 
   it.each([[['a']], [[]]])('shows a timeout with tools %j', async (tools: string[]) => {
-    mockApi.mcpServers.mockResolvedValue([
-      { ...server('slow'), status: 'error', error: 'timeout', tools, probeFailures: 3, probeFailing: true },
-    ])
-    renderTab()
-    const row = (await screen.findByText('slow', { selector: 'code' })).closest('tbody')!
-    expect(within(row).getByTestId('mcp-probe-error')).toHaveTextContent('timeout')
-    expect(within(row).queryAllByRole('button', { name: /^1 tool\b/ })).toHaveLength(tools.length)
+    mockApi.mcpServers.mockResolvedValue([localHttp({ error: 'timeout', tools })])
+    renderMcpTab()
+    const details = await openDetails('local-http')
+    expect(within(details).getByTestId('mcp-probe-error')).toHaveTextContent('timeout')
+    expect(within(details).queryAllByTestId('mcp-tools-panel')).toHaveLength(tools.length)
   })
 })
 
 /**
- * #13076: the Kiro Crew badge IS the per-server enable/disable for Kiro Crew
- * sessions, but a coloured word did not read as a control. Every scope badge
- * is now a switch: it says its state to assistive tech (role + aria-checked),
- * shows it with a glyph rather than colour alone, and its hover text names
- * the Apply step in the active language instead of hardcoded English.
+ * #13076: whether Kiro Crew sessions get a server is a control, and it has to read
+ * as one: a real switch that says its state to assistive tech, and words, not
+ * colour alone, for a change that waits for Apply.
  */
-describe('McpTab scope badges are on/off switches (#13076)', () => {
-  const row = (name: string): HTMLElement => {
-    const tr = screen.getByText(name, { selector: 'code' }).closest('tr')
-    if (!tr) throw new Error(`no row for ${name}`)
-    return tr
-  }
-  const switchFor = (name: string, scope: string) =>
-    row(name).querySelector<HTMLButtonElement>(`button[data-scope="${scope}"]`)!
-
-  it('reports on/off state as a switch and stages a pending change on click', async () => {
+describe('McpTab switches (#13076)', () => {
+  it('reports on/off state as a switch and stages a change on press', async () => {
     mockApi.mcpServers.mockResolvedValue([server('alpha')])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('alpha', { selector: 'code' })).toBeInTheDocument())
-    const kc = switchFor('alpha', 'kirocrew')
-    expect(kc).toHaveAttribute('role', 'switch')
-    expect(kc).toHaveAttribute('aria-checked', 'true')
-    expect(kc.getAttribute('title')).toBe('Kiro Crew: on (click to turn off, then Apply)')
-    expect(kc.querySelector('[data-testid="mcp-scope-switch-glyph"]')).toHaveAttribute('data-on', 'true')
-    expect(within(row('alpha')).getByRole('switch', { name: /^Kiro Crew: on/ })).toBe(kc)
+    renderMcpTab()
+    await findRow('alpha')
+    expect(chatSwitch('alpha')).toHaveAttribute('aria-checked', 'true')
+    expect(stagedBar()).toBeNull()
 
-    fireEvent.click(kc)
-    await waitFor(() => expect(switchFor('alpha', 'kirocrew')).toHaveAttribute('aria-checked', 'false'))
-    const off = switchFor('alpha', 'kirocrew')
-    expect(off.getAttribute('title')).toBe('Kiro Crew: turns off when you press Apply (click to revert)')
-    expect(off.querySelector('[data-testid="mcp-scope-switch-glyph"]')).toHaveAttribute('data-on', 'false')
-    expect(screen.getByText(/1 pending change/)).toBeInTheDocument()
+    fireEvent.click(chatSwitch('alpha'))
+    expect(chatSwitch('alpha')).toHaveAttribute('aria-checked', 'false')
+    expect(reasonOf('alpha')).toBe('Off after you apply.')
+    expect(stagedBar()).toHaveTextContent('1 change not applied yet')
+    // Staged, not written.
+    expect(mockApi.mcpApply).not.toHaveBeenCalled()
+
+    // Pressed back, there is nothing left to apply.
+    fireEvent.click(chatSwitch('alpha'))
+    expect(chatSwitch('alpha')).toHaveAttribute('aria-checked', 'true')
+    expect(stagedBar()).toBeNull()
+  })
+
+  it('shows the same staged change in the details', async () => {
+    renderMcpTab()
+    await findRow('alpha')
+    fireEvent.click(chatSwitch('alpha'))
+    await openDetails('alpha')
+    expect(scopeSwitch('kirocrew')).toHaveAttribute('aria-checked', 'false')
+    expect(scopeSwitch('kirocrew').closest('[title]')?.getAttribute('title')).toBe('Off after you apply.')
+    expect(scopeSwitch('kiroGlobal').closest('[title]')).toBeNull()
   })
 
   it('an off global scope reads as an unchecked switch', async () => {
     mockApi.mcpServers.mockResolvedValue([server('alpha')])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('alpha', { selector: 'code' })).toBeInTheDocument())
-    const kiro = switchFor('alpha', 'kiroGlobal')
-    expect(kiro).toHaveAttribute('aria-checked', 'false')
-    expect(kiro.getAttribute('title')).toBe('Kiro: off (click to turn on, then Apply)')
+    renderMcpTab()
+    await openDetails('alpha')
+    expect(scopeSwitch('kiroGlobal')).toHaveAccessibleName('Kiro CLI and IDE')
+    expect(scopeSwitch('kiroGlobal')).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('a disabled-in-config row staged for uninstall still reads off', async () => {
-    mockApi.mcpServers.mockResolvedValue([{
-      ...server('figma'), status: 'disabled', enabled: false, kirocrewManaged: false,
-      disabledIn: 'shared', disabledInFile: '~/.kiro/settings/mcp.json', tools: [],
-      presence: { kirocrew: true, kiroGlobal: true },
-    }])
-    renderTab()
-    await waitFor(() => expect(screen.getByText('figma', { selector: 'code' })).toBeInTheDocument())
-    fireEvent.click(within(row('figma')).getByRole('button', { name: 'Uninstall' }))
-    await waitFor(() => expect(screen.getByText(/1 pending change/)).toBeInTheDocument())
-    for (const scope of ['kirocrew', 'kiroGlobal']) {
-      const sw = switchFor('figma', scope)
-      expect(sw).toBeDisabled()
-      expect(sw).toHaveAttribute('aria-checked', 'false')
-      expect(sw.querySelector('[data-testid="mcp-scope-switch-glyph"]')).toHaveAttribute('data-on', 'false')
-    }
+  it('sends every staged switch and tool in one Apply', async () => {
+    mockApi.mcpApply.mockResolvedValue({ applied: 2 })
+    renderMcpTab()
+    await findRow('alpha')
+    fireEvent.click(chatSwitch('alpha'))
+    await openDetails('beta')
+    chooseToolRule('t1', 'off')
+    expect(stagedBar()).toHaveTextContent('2 changes not applied yet')
+    fireEvent.click(applyButton())
+    await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledExactlyOnceWith([
+      { name: 'alpha', kirocrew: false, kiroGlobal: false },
+      { name: 'beta', kirocrew: true, kiroGlobal: false, toolOverrides: { t1: false } },
+    ]))
+    await waitFor(() => expect(stagedBar()).toBeNull())
+  })
+
+  describe('a server switched on', () => {
+    const off = (name: string): McpServer => ({ ...server(name), status: 'disabled', enabled: false, disabledIn: 'kirocrew', presence: { kirocrew: false, kiroGlobal: false } })
+    // What the list read says while a round that started before the switch still runs.
+    const unread = (name: string): McpServer => ({ ...server(name), status: 'unknown', tools: [], probedAt: 0 })
+
+    it('is checked by itself, so it does not wait for the slowest server of a round', async () => {
+      mockApi.mcpServers.mockResolvedValueOnce([off('alpha'), server('beta')]).mockResolvedValue([unread('alpha'), server('beta')])
+      mockApi.mcpApply.mockResolvedValue({ applied: 1 })
+      mockApi.mcpProbeOne.mockResolvedValue({ ...server('alpha'), probedAt: 1_790_000_000 })
+      renderMcpTab()
+      await findRow('alpha')
+      fireEvent.click(chatSwitch('alpha'))
+      fireEvent.click(applyButton())
+      await waitFor(() => expect(statusIn(rowOf('alpha'))).toHaveTextContent('Connected'))
+      expect(mockApi.mcpProbeOne).toHaveBeenCalledExactlyOnceWith('alpha')
+      expect(mockApi.mcpProbe).not.toHaveBeenCalled()
+    })
+
+    it('shares one round with the others switched on in the same Apply', async () => {
+      mockApi.mcpServers.mockResolvedValueOnce([off('alpha'), off('beta')]).mockResolvedValue([unread('alpha'), unread('beta')])
+      mockApi.mcpApply.mockResolvedValue({ applied: 2 })
+      mockApi.mcpProbe.mockImplementation(async () => {
+        mockApi.mcpServers.mockResolvedValue([server('alpha'), server('beta')])
+        return [server('alpha'), server('beta')]
+      })
+      renderMcpTab()
+      await findRow('alpha')
+      fireEvent.click(chatSwitch('alpha'))
+      fireEvent.click(chatSwitch('beta'))
+      fireEvent.click(applyButton())
+      await waitFor(() => expect(statusIn(rowOf('beta'))).toHaveTextContent('Connected'))
+      expect(mockApi.mcpProbe).toHaveBeenCalledTimes(1)
+      expect(mockApi.mcpProbeOne).not.toHaveBeenCalled()
+    })
+
+    it('is left alone when the list already has a reading of it', async () => {
+      mockApi.mcpServers.mockResolvedValueOnce([off('alpha')]).mockResolvedValue([{ ...server('alpha'), probedAt: 1_790_000_000 }])
+      mockApi.mcpApply.mockResolvedValue({ applied: 1 })
+      renderMcpTab()
+      await findRow('alpha')
+      fireEvent.click(chatSwitch('alpha'))
+      fireEvent.click(applyButton())
+      await waitFor(() => expect(statusIn(rowOf('alpha'))).toHaveTextContent('Connected'))
+      expect(mockApi.mcpProbeOne).not.toHaveBeenCalled()
+    })
   })
 })

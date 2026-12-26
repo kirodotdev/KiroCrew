@@ -1,74 +1,142 @@
-import type { ReactNode } from 'react'
-import { motion } from 'framer-motion'
+import { useId, useState, type ReactNode } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { api } from '../../api/client'
+import type { McpToolGrants } from '../../api/client/mcp'
+import ErrorNotice from '../../components/ErrorNotice'
+import { Btn } from '../../components/ui'
+import { NativeSelect } from '../../components/ui/native-select'
+import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import McpToolAlwaysAllow, { McpToolGrantsCount, McpToolGrantsNote } from './McpToolAlwaysAllow'
+import { reportForError } from '../../utils/errorReport'
+import { refusalText } from '../../utils/toolGrantRefusal'
+import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import { McpToolGrantsNote, toolGrantRef, toolGrantsKey, toolGrantsPrefix, useToolGrants } from './McpToolAlwaysAllow'
 
-/** The `(N off)` note on a server's collapsed `N tools` button: the listed tools
- *  whose exact name its saved config turns off, the rule `enabledOf` below
- *  uses. A saved name the server no longer lists counts nothing. */
-export function McpToolsOffCount({ tools, disabledTools }: { tools: string[]; disabledTools?: string[] }) {
-  const count = disabledTools?.length ? tools.filter(t => disabledTools.includes(t)).length : 0
-  if (count === 0) return null
-  return <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count })}</span>
-}
+/** What one tool does when a chat calls it. */
+type ToolRule = 'always' | 'ask' | 'off'
 
-/** A server's open tool list: the full-width row under that server's row in the
- *  MCP Servers table, its tools in as many columns as the table is wide (one on
- *  a phone). The panel is pinned to the scroller's left edge at the scroller's
- *  own width (`100cqw` of the `@container` wrapping the scroller), so a table wider than the
- *  screen never pushes the tools sideways. */
-export default function McpToolsPanel({ id, labelledBy, edgeClassName, server, tools, disabledTools, pendingTools, serverOff, locked, notice, onToggleTool }: {
-  id: string
-  /** Ids naming the group: the server's name and its `N tools` button. */
-  labelledBy: string
-  /** The row's staged-change edge, as an inset shadow on the panel. */
-  edgeClassName?: string
+/** Tools shown before "Show all", so a server with 90 tools does not push the
+ *  rest of the page away. */
+const FIRST_TOOLS = 8
+
+/**
+ * A server's tools, one line each with the one choice there is to make: run it
+ * without asking, ask first, or turn it off.
+ *
+ * The choice writes to two places, because they are two different things on disk.
+ * Off is part of the server's setup, so it is staged with the page's other
+ * switches and lands with Apply. Always allow is the same `@server/tool` grant an
+ * approval card records, so it lands at once, as it does from a card. Whether a
+ * grant may be given at all is the gateway's answer (`refusal`), said once above
+ * the list.
+ */
+export default function McpToolsPanel({ server, tools, disabledTools, pendingTools, locked, notice, onToggleTool }: {
   server: string
   tools: string[]
   disabledTools: string[]
   /** Staged tool switches for this server, by tool, until Apply. */
   pendingTools: Record<string, boolean> | undefined
-  /** The server is off in its config: no Always allow switches. */
-  serverOff: boolean
-  /** A staged uninstall or an off server: the tool switches are inert. */
+  /** The server is off or blocked: its tools reach no chat, so nothing here changes. */
   locked: boolean
-  /** What one tool-off costs on this harness, read before any click. */
+  /** What turning one tool off costs on this harness, read before any choice. */
   notice: ReactNode
   onToggleTool: (tool: string, enabled: boolean) => void
 }) {
-  const enabledOf = (t: string) => pendingTools?.[t] ?? !disabledTools.includes(t)
+  const [all, setAll] = useState(false)
+  const headingId = useId()
+  // A staged tool stays in view when the list is short, or Apply would be about
+  // a choice that is not on the screen.
+  const shown = all ? tools : tools.filter((t, i) => i < FIRST_TOOLS || pendingTools?.[t] !== undefined)
   return (
-    <motion.div
-      id={id}
-      data-testid="mcp-tools-panel"
-      role="group"
-      aria-labelledby={labelledBy}
-      initial={{ height: 0, opacity: 0 }}
-      animate={{ height: 'auto', opacity: 1 }}
-      exit={{ height: 0, opacity: 0 }}
-      transition={{ duration: 0.2 }}
-      className={`sticky left-0 w-[100cqw] overflow-hidden ${edgeClassName ?? ''}`}
-    >
-      <div className="px-2.5 pt-1 pb-2.5">
-        {notice}
-        <McpToolGrantsNote server={server} />
-        {!serverOff && <McpToolGrantsCount server={server} tools={tools.filter(enabledOf)} />}
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,18rem),1fr))] items-start gap-x-6 gap-y-1">{tools.map(t => {
-          const effectivelyEnabled = enabledOf(t)
-          const hasPending = pendingTools?.[t] !== undefined
-          return <div key={t} className="grid grid-cols-[minmax(0,1fr)_auto] content-start items-center gap-x-2 gap-y-0.5 min-w-0"><button
-            type="button"
-            className={`flex items-center gap-1.5 min-w-0 text-[12px] font-mono break-all cursor-pointer transition-colors bg-transparent border-none p-0 text-left ${effectivelyEnabled ? 'text-text hover:text-accent' : 'text-muted line-through opacity-60 hover:opacity-100'} ${hasPending ? 'ring-1 ring-[var(--warn)] rounded px-1' : ''}`}
-            disabled={locked}
-            onClick={() => onToggleTool(t, !effectivelyEnabled)}
-            title={hasPending
-              ? (effectivelyEnabled ? i18nT('pages.overview.mcpTab.pending_enable_click_to_revert') : i18nT('pages.overview.mcpTab.pending_disable_click_to_revert'))
-              : effectivelyEnabled ? i18nT('pages.overview.mcpTab.click_to_disable_pending_until_apply') : i18nT('pages.overview.mcpTab.click_to_enable_pending_until_apply')}
-          ><span className={`w-1.5 h-1.5 rounded-full shrink-0 ${effectivelyEnabled ? 'bg-ok' : 'bg-muted'}`} />{t}</button>
-          {/* Beside Disable: stop asking for this one tool (the approval card's grant). */}
-          {!serverOff && <McpToolAlwaysAllow server={server} tool={t} toolOff={!effectivelyEnabled} />}</div>
-        })}</div>
+    <section data-testid="mcp-tools-panel" aria-labelledby={headingId}>
+      <h4 id={headingId} className="m-0 mb-1.5 text-[13px] font-semibold text-text-strong">
+        {i18nT('pages.mcpServers.tools')} <span className="ml-1 font-normal text-muted">{fmtNumber(tools.length)}</span>
+      </h4>
+      {notice}
+      <McpToolGrantsNote server={server} />
+      <div className="overflow-hidden rounded-lg border border-border">
+        {shown.map(t => (
+          <ToolLine
+            key={t}
+            server={server}
+            tool={t}
+            enabled={pendingTools?.[t] ?? !disabledTools.includes(t)}
+            staged={pendingTools?.[t] !== undefined}
+            locked={locked}
+            onToggle={enabled => onToggleTool(t, enabled)}
+          />
+        ))}
+        {shown.length < tools.length && (
+          <Btn className="w-full justify-start rounded-none border-0 border-t border-border text-accent" onClick={() => setAll(true)}>
+            {i18nT('pages.mcpServers.show_all_tools', { n: fmtNumber(tools.length) })}
+          </Btn>
+        )}
       </div>
-    </motion.div>
+    </section>
+  )
+}
+
+function ToolLine({ server, tool, enabled, staged, locked, onToggle }: {
+  server: string
+  tool: string
+  enabled: boolean
+  staged: boolean
+  locked: boolean
+  onToggle: (enabled: boolean) => void
+}) {
+  const qc = useQueryClient()
+  const { data } = useToolGrants(server)
+  const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
+  const handoffHint = useMcpHandoffHint()
+  const ref = toolGrantRef(server, tool)
+  const granted = !!ref && !!data?.grants.some(g => g.ref.toLowerCase() === ref.toLowerCase())
+  const held = useOwnerOnlyAction('security_policy.write')
+  const refusal = refusalText(data?.refusal)
+  // A grant that exists can be taken back even where a new one is refused; a list
+  // another file owns cannot be changed from here either way.
+  const canGrant = !!ref && !!data && (granted || (!refusal && !held))
+  const canRevoke = !granted || (data?.refusal !== 'set_elsewhere' && !held)
+  const grant = useMutation({
+    mutationFn: (next: boolean) => api.mcpToolGrantSet(ref, next),
+    onSuccess: (snap: McpToolGrants) => { qc.setQueryData(toolGrantsKey(server), snap) },
+    // Every copy re-reads after each write; the last read sees them all.
+    onSettled: () => qc.invalidateQueries({ queryKey: toolGrantsPrefix }),
+  })
+  const rule: ToolRule = !enabled ? 'off' : granted ? 'always' : 'ask'
+  const choose = (next: ToolRule) => {
+    if (next === rule || grant.isPending) return
+    if (next === 'off') { onToggle(false); return }
+    if (!enabled) onToggle(true)
+    if (granted !== (next === 'always')) grant.mutate(next === 'always')
+  }
+  return (
+    <div className="border-t border-border px-3 py-1.5 first:border-t-0" data-tool={tool} data-staged={staged ? 'true' : undefined}>
+      <div className="flex items-center justify-between gap-3">
+        <code className={`min-w-0 break-all font-mono text-[12px] ${enabled ? 'text-text' : 'text-muted'}`}>{tool}</code>
+        <div className={staged ? 'rounded-md ring-1 ring-warn' : undefined}>
+          <NativeSelect
+            aria-label={i18nT('pages.mcpServers.tool_rule_for', { tool })}
+            value={rule}
+            disabled={locked}
+            busy={grant.isPending}
+            aria-busy={grant.isPending || undefined}
+            onChange={e => choose(e.target.value as ToolRule)}
+            variant="compact"
+          >
+            <option value="always" disabled={!canGrant}>{i18nT('pages.mcpServers.tool_always')}</option>
+            <option value="ask" disabled={!canRevoke}>{i18nT('pages.mcpServers.tool_ask')}</option>
+            <option value="off">{i18nT('pages.mcpServers.tool_off')}</option>
+          </NativeSelect>
+        </div>
+      </div>
+      {!enabled && granted && (
+        <p className="m-0 mt-0.5 text-[12px] text-muted">{i18nT('pages.mcpServers.tool_off_keeps_always')}</p>
+      )}
+      {grant.isError && (
+        // No hand-off while edits are staged: navigating away would discard them.
+        <ErrorNotice variant="inline" message={i18nT('pages.overview.mcpTab.always_allow_failed')} report={reportForError(grant.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
+      )}
+    </div>
   )
 }

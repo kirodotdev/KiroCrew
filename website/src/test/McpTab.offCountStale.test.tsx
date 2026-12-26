@@ -1,23 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { screen, within } from '@testing-library/react'
 
 /* ── Mocks: must run before importing the component ── */
 const mockApi = vi.hoisted(() => ({
   mcpServers: vi.fn(),
   mcpGlobalScopes: vi.fn(),
-  mcpApply: vi.fn(),
-  mcpProbe: vi.fn(),
+  mcpToolGrants: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'ACP', labels: { pluginRegistryName: 'Packages' } }),
-}))
-// McpBrowserModal fires its own queries; not under test here.
-vi.mock('../components/McpBrowserModal', () => ({ default: () => null }))
 
-import McpTab from '../pages/overview/McpTab'
+import { openDetails, renderMcpTab, toolRule } from './McpTabTestUtils'
 
 // A server that lists two tools. Its config still turns off two tools that the
 // server removed after the user turned them off (`old_a`, `old_b`).
@@ -32,29 +24,32 @@ const SERVER = {
   presence: { kirocrew: true, kiroGlobal: true },
 }
 
-function renderTab() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  return render(<MemoryRouter><QueryClientProvider client={qc}><McpTab /></QueryClientProvider></MemoryRouter>)
-}
-
-// The server row's collapsed `N tools` button, once the row has rendered.
-const toolsToggle = () => screen.findByRole('button', { name: /2 tools/ })
+const toolsPanel = async () => within(await openDetails('notes-mcp')).getByTestId('mcp-tools-panel')
 
 beforeEach(() => {
-  Object.values(mockApi).forEach(m => 'mockReset' in m && m.mockReset())
+  Object.values(mockApi).forEach(m => m.mockReset())
   mockApi.mcpGlobalScopes.mockResolvedValue({ scopes: [] })
+  mockApi.mcpToolGrants.mockResolvedValue({ grants: [] })
 })
 
-describe('McpTab — off count on the collapsed tool list', () => {
-  it('shows no off count when the off tools were removed from the server', async () => {
+describe('McpTab — a tool the server removed after it was turned off', () => {
+  it('is neither listed nor counted', async () => {
     mockApi.mcpServers.mockResolvedValue([SERVER])
-    renderTab()
-    expect(await toolsToggle()).not.toHaveTextContent('off)')
+    renderMcpTab({ staleTime: Infinity })
+    const panel = await toolsPanel()
+    expect(within(panel).getByRole('heading', { name: 'Tools 2' })).toBeInTheDocument()
+    expect(within(panel).getAllByRole('combobox')).toHaveLength(2)
+    expect(within(panel).queryByText('old_a')).toBeNull()
+    expect(toolRule('read_file')).toHaveValue('ask')
+    expect(toolRule('write_file')).toHaveValue('ask')
   })
 
-  it('counts a listed off tool and skips a removed one', async () => {
+  it('leaves a tool the server still lists reading Off', async () => {
     mockApi.mcpServers.mockResolvedValue([{ ...SERVER, disabledTools: ['write_file', 'old_a'] }])
-    renderTab()
-    expect(await toolsToggle()).toHaveTextContent('(1 off)')
+    renderMcpTab({ staleTime: Infinity })
+    await toolsPanel()
+    expect(toolRule('write_file')).toHaveValue('off')
+    expect(toolRule('read_file')).toHaveValue('ask')
+    expect(screen.queryByText('old_a')).toBeNull()
   })
 })

@@ -1,26 +1,20 @@
 // An edit made on the MCP Servers list while an Apply is still running must stay staged
 // when that Apply finishes; only the draft the Apply submitted is cleared.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { screen, waitFor, fireEvent, within } from '@testing-library/react'
 
 const mockApi = vi.hoisted(() => ({
   mcpServers: vi.fn(),
   mcpGlobalScopes: vi.fn(),
   mcpApply: vi.fn(),
-  mcpProbe: vi.fn(),
+  mcpToolGrants: vi.fn(),
   kirocrewConfig: vi.fn(),
   acpBackends: vi.fn(),
   mcpGatewayStatus: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi, ApiError: class ApiError extends Error {} }))
-vi.mock('../providers', () => ({
-  useProvider: () => ({ displayName: 'kiro', labels: { pluginRegistryName: 'Packages' } }),
-}))
-vi.mock('../components/McpBrowserModal', () => ({ default: () => null }))
 
-import McpTab from '../pages/overview/McpTab'
+import { applyButton, chooseToolRule, openDetails, pressScope, renderMcpTab, scopeSwitch, stagedBar } from './McpTabTestUtils'
 import { MCP_STAGED_CHANGES_KEY } from '../hooks/useMcpStagedChangesMemory'
 
 const server = (name: string, presence = { kirocrew: true, kiroGlobal: false }) => ({
@@ -34,37 +28,37 @@ const server = (name: string, presence = { kirocrew: true, kiroGlobal: false }) 
   presence,
 })
 
-function renderTab() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  return render(
-    <MemoryRouter>
-      <QueryClientProvider client={qc}><McpTab /></QueryClientProvider>
-    </MemoryRouter>,
-  )
+const renderTab = () => renderMcpTab({ staleTime: Infinity })
+const storedDraft = () => JSON.parse(sessionStorage.getItem(MCP_STAGED_CHANGES_KEY) || '{}')
+
+/** Turns one tool of a server on ("ask") or off, in its details. */
+async function setTool(name: string, rule: 'ask' | 'off') {
+  await openDetails(name)
+  chooseToolRule('send', rule)
 }
 
-const row = (name: string) => screen.getByText(name, { selector: 'code' }).closest('tr')!
-const kiroSwitch = async (name: string) =>
-  within(await waitFor(() => row(name))).findByRole('switch', { name: /Kiro:/ })
-const kirocrewSwitch = async (name: string) =>
-  within(await waitFor(() => row(name))).findByRole('switch', { name: /Kiro Crew:/ })
+// Presses Apply and holds the request open; returns the finisher.
+async function holdApply() {
+  let finish: (v: { applied: number }) => void = () => {}
+  mockApi.mcpApply.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await screen.findByTestId('mcp-staged-bar')
+  fireEvent.click(applyButton())
+  await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledTimes(1))
+  return (v: { applied: number }) => finish(v)
+}
 
 // Starts an Apply of alpha's Kiro global scope and holds it open; returns the finisher.
 async function startHeldApply() {
-  let finish: (v: { applied: number }) => void = () => {}
-  mockApi.mcpApply.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-  fireEvent.click(await kiroSwitch('alpha'))
-  fireEvent.click(await screen.findByRole('button', { name: /^Apply/ }))
-  await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledTimes(1))
-  return (v: { applied: number }) => finish(v)
+  await pressScope('alpha', 'kiroGlobal')
+  return holdApply()
 }
 
 // Once the first Apply has settled and the list reloaded, presses Apply again and
 // returns what that second Apply sent.
 async function applyAgain() {
   await waitFor(() => expect(mockApi.mcpServers.mock.calls.length).toBeGreaterThan(1))
-  await waitFor(() => expect(screen.getByRole('button', { name: /^Apply/ })).toBeEnabled())
-  fireEvent.click(screen.getByRole('button', { name: /^Apply/ }))
+  await waitFor(() => expect(applyButton()).toBeEnabled())
+  fireEvent.click(applyButton())
   await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledTimes(2))
   return mockApi.mcpApply.mock.calls[1][0]
 }
@@ -81,6 +75,7 @@ beforeEach(() => {
   mockApi.mcpServers.mockResolvedValue([server('alpha'), server('beta')])
   mockApi.mcpGlobalScopes.mockResolvedValue({ scopes: [] })
   mockApi.mcpApply.mockResolvedValue({ applied: 1 })
+  mockApi.mcpToolGrants.mockResolvedValue({ grants: [] })
   mockApi.kirocrewConfig.mockResolvedValue({})
   mockApi.acpBackends.mockResolvedValue({ backends: [] })
   mockApi.mcpGatewayStatus.mockResolvedValue({ enabled: false })
@@ -90,7 +85,7 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
   it('keeps another server\'s scope toggle staged, and sends it on the next Apply', async () => {
     renderTab()
     const finish = await startHeldApply()
-    fireEvent.click(await kiroSwitch('beta'))
+    await pressScope('beta', 'kiroGlobal')
 
     mockApi.mcpServers.mockResolvedValue(listAfterFirstApply())
     finish({ applied: 1 })
@@ -100,37 +95,34 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
     ])
   })
 
-  it('keeps another server\'s staged uninstall, also after a reload', async () => {
+  it('keeps another server\'s scope toggle staged also after a reload', async () => {
     const first = renderTab()
     const finish = await startHeldApply()
-    fireEvent.click(await within(await waitFor(() => row('beta'))).findByRole('button', { name: 'Uninstall' }))
-    expect(await within(row('beta')).findByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    await pressScope('beta', 'kirocrew')
 
     mockApi.mcpServers.mockResolvedValue(listAfterFirstApply())
     finish({ applied: 1 })
 
     await waitFor(() => expect(mockApi.mcpServers.mock.calls.length).toBeGreaterThan(1))
-    expect(await within(row('beta')).findByRole('button', { name: 'Undo' })).toBeInTheDocument()
-    await waitFor(() =>
-      expect(JSON.parse(sessionStorage.getItem(MCP_STAGED_CHANGES_KEY) || '{}').pending).toEqual({ beta: { uninstall: true } }),
-    )
+    await waitFor(() => expect(storedDraft().pending).toEqual({ beta: { scopes: { kirocrew: false } } }))
+    expect(stagedBar()).toHaveTextContent('1 change not applied yet')
 
     first.unmount()
     renderTab()
-    expect(await within(await waitFor(() => row('beta'))).findByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    await openDetails('beta')
+    expect(scopeSwitch('kirocrew')).toHaveAttribute('aria-checked', 'false')
+    expect(stagedBar()).toHaveTextContent('1 change not applied yet')
   })
 
   it('keeps a second scope toggled on the same server, and drops the scope the Apply wrote', async () => {
     renderTab()
     const finish = await startHeldApply()
-    fireEvent.click(await kirocrewSwitch('alpha'))
+    fireEvent.click(scopeSwitch('kirocrew'))
 
     mockApi.mcpServers.mockResolvedValue(listAfterFirstApply())
     finish({ applied: 1 })
 
-    await waitFor(() =>
-      expect(JSON.parse(sessionStorage.getItem(MCP_STAGED_CHANGES_KEY) || '{}').pending).toEqual({ alpha: { scopes: { kirocrew: false } } }),
-    )
+    await waitFor(() => expect(storedDraft().pending).toEqual({ alpha: { scopes: { kirocrew: false } } }))
     expect(await applyAgain()).toEqual([
       expect.objectContaining({ name: 'alpha', kirocrew: false, kiroGlobal: true }),
     ])
@@ -139,7 +131,7 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
   it('builds an Apply pressed before the list reloads on what the first Apply wrote', async () => {
     renderTab()
     const finish = await startHeldApply()
-    fireEvent.click(await kirocrewSwitch('alpha'))
+    fireEvent.click(scopeSwitch('kirocrew'))
 
     let reload: (list: ReturnType<typeof listAfterFirstApply>) => void = () => {}
     mockApi.mcpServers.mockImplementation(() => new Promise(resolve => { reload = resolve }))
@@ -154,7 +146,7 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
   it('keeps a switch turned back while the Apply runs, so the next Apply undoes what it wrote', async () => {
     renderTab()
     const finish = await startHeldApply()
-    fireEvent.click(await kiroSwitch('alpha'))
+    fireEvent.click(scopeSwitch('kiroGlobal'))
 
     mockApi.mcpServers.mockResolvedValue(listAfterFirstApply())
     finish({ applied: 1 })
@@ -166,16 +158,11 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
 
   it('keeps a tool turned back while the Apply runs, so the next Apply undoes what it wrote', async () => {
     renderTab()
-    let finish: (v: { applied: number }) => void = () => {}
-    mockApi.mcpApply.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    fireEvent.click(within(await waitFor(() => row('beta'))).getByRole('button', { name: /1 tool/ }))
-    const send = () => within(row('beta').nextElementSibling as HTMLElement).findByRole('button', { name: 'send' })
-    fireEvent.click(await send())
+    await setTool('beta', 'off')
     // A scope in the same Apply, so the list it folds into really changes.
-    fireEvent.click(await kiroSwitch('alpha'))
-    fireEvent.click(await screen.findByRole('button', { name: /^Apply/ }))
-    await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledTimes(1))
-    fireEvent.click(await send())
+    await pressScope('alpha', 'kiroGlobal')
+    const finish = await holdApply()
+    await setTool('beta', 'ask')
 
     let reload: (list: unknown[]) => void = () => {}
     mockApi.mcpServers.mockImplementation(() => new Promise(resolve => { reload = resolve }))
@@ -190,8 +177,7 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
   it('keeps a tool toggled on another server, and sends it on the next Apply', async () => {
     renderTab()
     const finish = await startHeldApply()
-    fireEvent.click(within(row('beta')).getByRole('button', { name: /1 tool/ }))
-    fireEvent.click(await within(row('beta').nextElementSibling as HTMLElement).findByRole('button', { name: 'send' }))
+    await setTool('beta', 'off')
 
     mockApi.mcpServers.mockResolvedValue(listAfterFirstApply())
     finish({ applied: 1 })
@@ -201,19 +187,20 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
     ])
   })
 
-  it('keeps the whole draft staged when the Apply fails', async () => {
+  it('keeps the whole draft staged when the Apply fails, and says what failed', async () => {
     renderTab()
     let fail: (e: Error) => void = () => {}
     mockApi.mcpApply.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
-    fireEvent.click(await kiroSwitch('alpha'))
-    fireEvent.click(await screen.findByRole('button', { name: /^Apply/ }))
+    await pressScope('alpha', 'kiroGlobal')
+    fireEvent.click(applyButton())
     await waitFor(() => expect(mockApi.mcpApply).toHaveBeenCalledTimes(1))
-    fireEvent.click(await kiroSwitch('beta'))
+    await pressScope('beta', 'kiroGlobal')
     fail(new Error('write failed'))
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Apply/ })).toBeEnabled())
+    expect(await screen.findByTestId('mcp-apply-error')).toHaveTextContent('write failed')
+    await waitFor(() => expect(applyButton()).toBeEnabled())
     await waitFor(() =>
-      expect(JSON.parse(sessionStorage.getItem(MCP_STAGED_CHANGES_KEY) || '{}').pending).toEqual({
+      expect(storedDraft().pending).toEqual({
         alpha: { scopes: { kiroGlobal: true } },
         beta: { scopes: { kiroGlobal: true } },
       }),
@@ -225,7 +212,16 @@ describe('McpTab — an edit made while an Apply runs stays staged', () => {
     const finish = await startHeldApply()
     mockApi.mcpServers.mockResolvedValue(listAfterFirstApply())
     finish({ applied: 1 })
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Discard/ })).toBeNull())
-    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(MCP_STAGED_CHANGES_KEY) || '{}')).toEqual({ pending: {}, pendingTools: {} }))
+    await waitFor(() => expect(stagedBar()).toBeNull())
+    await waitFor(() => expect(storedDraft()).toEqual({ pending: {}, pendingTools: {} }))
+  })
+
+  it('offers no Remove while an Apply runs, so the two never write the config at once', async () => {
+    renderTab()
+    const finish = await startHeldApply()
+    const remove = () => within(screen.getByTestId('mcp-server-detail')).getByRole('button', { name: 'Remove' })
+    expect(remove()).toBeDisabled()
+    finish({ applied: 1 })
+    await waitFor(() => expect(remove()).toBeEnabled())
   })
 })

@@ -1313,7 +1313,7 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # so only a boolean leaves the function. The name is a sha256 the caller
     # derives from the url it already holds, so it cannot ask about another
     # server's entry by any other route. Audited on every answer, like the probe's
-    # kiro-cli lookup, because "missing" is what renders "Sign-in required";
+    # kiro-cli lookup, because "missing" is what renders "Sign in needed";
     # best-effort for the same reason (no bytes returned). The url is never
     # logged, only the hash.
     "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",

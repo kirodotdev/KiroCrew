@@ -5,7 +5,7 @@ written. The KAS engine keeps a remote MCP server's sign-in through Crew's
 ``_kiro/secret/*`` store instead, and the persisted ``tokens`` entry lands in the
 dedicated grant vault under ``<data_home>/kas/mcp-grants/.vault/`` (see
 :class:`kiro_crew.acp.kas_secret_storage.McpGrantStore`). A probe that looks only
-at kiro-cli's cache therefore reports "Sign-in required" for a server the engine
+at kiro-cli's cache therefore reports "Sign in needed" for a server the engine
 is signed in to.
 
 This module answers the same presence question for that vault, gated by the
@@ -204,7 +204,7 @@ def _store_entries(store_root: Path | None) -> dict[str, object] | None:
             return None
     # Stat the envelope here rather than trust ``_load_entries``'s ``exists()``:
     # from Python 3.14 that swallows every OSError and answers "no store", which
-    # would turn an unreadable vault into a definitive "Sign-in required".
+    # would turn an unreadable vault into a definitive "Sign in needed".
     try:
         (store_root / ".vault" / "secrets.enc").stat()
     except (FileNotFoundError, NotADirectoryError):

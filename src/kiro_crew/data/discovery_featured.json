@@ -1,5 +1,5 @@
 {
-  "_comment": "Featured rows shown in the Add Skill / Add Server dialogs before the user types a search. Each id must be installable through its provider's normal install path; the rows are rendered exactly like search results. Edit by hand; test_discovery_featured.py checks the shape.",
+  "_comment": "Featured rows shown in the Add Skill dialog and the MCP Servers Browse view before the user types a search. Each id must be installable through its provider's normal install path; the rows are rendered exactly like search results. Edit by hand; test_discovery_featured.py checks the shape.",
   "skills": [
     {
       "provider": "skillsh",

@@ -21,14 +21,14 @@ that page; it does not tell them to edit `kirocrew.json` or run `jq`/`sed` on it
 2. Mount it by adding its `@ref` to `tools`.
 3. Start a session — nothing useful is *printed*.
 4. Sign it in from the place its row on **MCP Servers** points to: the row's
-   **Sign in**, a card under **Settings → Connections** for a provider listed
+   **Sign in**, a card under **Settings → Connections & MCP** for a provider listed
    there, or, when the row offers neither, a Kiro Agent chat: send a message
    that names the server and click **Authorize** on the banner Kiro Crew
    raises. The full table of what each row state means is in
-   [Troubleshooting: a remote MCP server shows "Not verified"](../../src/kiro_crew/docs/troubleshooting.md#a-remote-mcp-server-shows-not-verified).
+   [Troubleshooting: a remote MCP server shows "Not checked"](../../src/kiro_crew/docs/troubleshooting.md#a-remote-mcp-server-shows-not-checked).
 5. Complete the browser flow. After an in-chat sign-in, try the tools again in
    that same chat: on Kiro Agent the sign-in resets the server in that session.
-   After a sign-in from the Connections card or the MCP table, check in a new
+   After a sign-in from the Connections card or the MCP Servers page, check in a new
    chat. If the tools are still missing, see
    [Tools register only in a fresh session](#tools-register-only-in-a-fresh-session).
 
@@ -172,13 +172,13 @@ engine signs in to gets its banner when a message names it.
 
 Two dashboard surfaces start the same sign-in outside chat:
 
-- The **MCP** table's per-row **Sign in** control (`McpRowSignIn`) renders on a
-  remote row when the Connections UI is unlocked, for a registry provider (Miro
+- The **MCP Servers** page's per-server **Sign in** (`McpRowSignIn`) renders for a
+  remote server when the Connections UI is unlocked, for a registry provider (Miro
   is present in `connections/registry.json`) and for a server you added from
-  the dashboard's **Add Custom** form. It uses the same headless mint,
+  the dashboard (**Add**, then **Add your own**). It uses the same headless mint,
   authorization, and paste-back relay as the Connections card. The dashboard
-  sends only the server's name, never a URL. Every other row gets a sentence
-  linking to chat instead: a local (stdio) server, a name containing `/`, a
+  sends only the server's name, never a URL. Every other server's details get a
+  sentence linking to chat instead: a local (stdio) server, a name containing `/`, a
   name that is a registry provider's slug, and any remote server added another
   way (by an agent, by a session, or by editing a config file).
 - A Connections provider card drives its own consent flow; a banner for one of
@@ -190,29 +190,30 @@ Miro, use **Connect** or **Sign in** and follow the authorization link shown on
 that surface. On success the chat banner, when used, flips in place to
 `miro authenticated.`.
 
-What "signed in" eventually looks like is visible in the dashboard MCP /
-Integrations panel, whose probe renders one of three badges for a remote server
+What "signed in" eventually looks like is visible on the dashboard's **MCP
+Servers** page, which shows one of three statuses for a remote server
 that answers with a `401` (or a `403` carrying `WWW-Authenticate`) and has no
 static `Authorization` header ([../architecture/mcp.md](../architecture/mcp.md),
 "Discovery and probing"):
 
-| Badge | Meaning |
+| Status | Meaning |
 |---|---|
-| **Sign-in required** | A challenge was seen and no grant artifact exists yet — nobody has signed in. |
-| **Signed in** (muted) | A grant artifact exists on disk. It reports that a sign-in happened, not that the token is still valid — the probe holds no token, so it cannot check validity. |
-| **Not verified** | A bare `401`, or an older gateway: the probe observed nothing it could name. |
+| **Sign in needed** | A challenge was seen and no grant artifact exists yet — nobody has signed in. |
+| **Signed in** | A grant artifact exists on disk. It reports that a sign-in happened, not that the token is still valid — the probe holds no token, so it cannot check validity. |
+| **Not checked** | A bare `401`, or an older gateway: the probe observed nothing it could name. |
 
-Reaching **Signed in** is what gives the flow an ending. Because the panel is
+Reaching **Signed in** is what gives the flow an ending. Because the page is
 served from the probe cache for its TTL, a row you just authenticated can still
-read "Sign-in required" until you re-probe it (the panel names that step).
+read "Sign in needed" until it is checked again. The page does that itself when
+the sign-in ends, and names the button to press if it does not.
 
 With the Connections UI on (the default), a remote row can start the sign-in in
 place, for a registry provider and for a server you added from the dashboard
 alike:
 
-- **Sign in** on a **Sign-in required** row opens the provider's approval link.
-- **Sign in again** on a **Signed in** row, or under an OAuth server's `401`
-  error, first checks the held grant and asks for consent only when it no longer
+- **Sign in** on a **Sign in needed** row opens the provider's approval link.
+- **Sign in again** in the details of a **Signed in** server, or of an OAuth
+  server that failed with `401`, first checks the held grant and asks for consent only when it no longer
   works (expired, revoked, or minted for other scopes).
 
 When you add or edit a remote server from the dashboard, the gateway records its
@@ -227,13 +228,12 @@ Agent engine that takes client secrets (one that announces
 `mcpOAuthClientSecret`, with MCP sign-in saving on): Kiro Crew then hands the
 secret to it directly and never writes it into the engine's config. An engine
 that does not take them cannot sign in to it. The row cannot tell which engine a
-chat gets, so it reads **Sign-in unavailable** and says so, and a new chat on an
+chat gets, so it says that it can't be signed in to from here, and a new chat on an
 engine that does not take secrets says the same in a notice that stays at the
 top of the chat. Saving the secret on the server's row (below) keeps it out of
 `mcp.json`. A server at the url of a vendor that has
 not admitted Kiro yet (Canva, Dropbox and Square, which the Connections page
-hides) reads **Sign-in unavailable** on Kiro Agent too, with a line naming the
-vendor, unless its `oauth` block names a `clientId` of your own.
+hides) says the same on Kiro Agent, with a line naming the vendor, unless its `oauth` block names a `clientId` of your own.
 
 On Kiro Agent, an `oauth` block may also set `mode` (`"browser"`, `"enterprise"`,
 `"auto"` or `"client-credentials"`) and `issuer`, and the engine uses them when
@@ -241,8 +241,8 @@ its version takes them: `enterprise` and `auto` from engine 0.66.109,
 `client-credentials` and `issuer` from 0.66.149. An older engine gets the block
 without them and signs in as before. A `client-credentials` server needs
 `clientId` and `issuer`, and a client secret, which reaches an engine that takes
-client secrets. Enter the secret on the server's row on the **MCP Servers** page:
-the row of any remote server whose `oauth` block names a `clientId` has a
+client secrets. Enter the secret in the server's details on the **MCP Servers**
+page: those of any remote server whose `oauth` block names a `clientId` has a
 **Client secret** line with a masked field. While no secret is saved, the line
 reads "optional, for a confidential client": a public client (PKCE, no secret)
 needs none. A `client-credentials` server always needs one, so its line reads
@@ -409,7 +409,7 @@ happens. The failure modes differ accordingly — a `401` on an entry whose sent
 (a supplied credential was rejected), whereas a `401` on an entry with **no**
 static header — or one whose reference did not resolve, because a missing or
 credential-filtered variable supplies nothing — is the `needs_auth` /
-"Sign-in required" path described above.
+"Sign in needed" path described above.
 
 A `secret://` vault reference is not resolved in a remote server's headers. The
 probe reports such a header as an error and does not contact the server; see
@@ -445,7 +445,7 @@ its MCP Servers row instead (above), which keeps it in the encrypted MCP sign-in
 vault for chats on Kiro Agent; a `clientSecret` in the entry still wins over it.
 For a provider in the registry, the supported path is a
 **Connections registry provider** with `auth.mode: "preregistered"` — the
-operator enters the client under **Settings → Connections**, the secret goes to
+operator enters the client under **Settings → Connections & MCP**, the secret goes to
 the encrypted vault, and Kiro Crew writes all three fields into the emitted
 spec itself (see
 [../system-specs/modules/connections.md](../system-specs/modules/connections.md),

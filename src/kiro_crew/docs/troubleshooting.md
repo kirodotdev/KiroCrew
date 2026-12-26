@@ -469,7 +469,7 @@ the Codex harness a server that finishes starting during a message is offered
 from your next message, not in that reply.) For a
 server in any other state it does not wait: it tells you what is true of the
 server and does what it can without it. For one that failed to start, it tells
-you that **Test** on that server's row of the **MCP Servers** page shows its error
+you that **Reconnect** on that server's row of the **MCP Servers** page shows its error
 if the page lists the server (one only a custom agent declares has no row there),
 and that in a dashboard chat the chat menu's **MCP servers** list shows the error
 from this chat's session. The error itself is never passed to the agent.
@@ -532,10 +532,10 @@ prints an `MCP Governance (enterprise)` section on Identity Center hosts with th
 current state. Full walkthrough, including the registry JSON your administrator
 needs: `docs/guides/enterprise-mcp-governance.md`.
 
-### A server from your organization's MCP registry shows "Not verified"
+### A server from your organization's MCP registry shows "Not checked"
 
 A server you installed from your organization's MCP registry (through Kiro IDE or
-the Kiro CLI) shows **Not verified** on the **MCP Servers** page, with no
+the Kiro CLI) shows **Not checked** on the **MCP Servers** page, with no
 command. That is expected. The Kiro CLI wrote it into `~/.kiro/settings/mcp.json`
 as a pointer, `{"type": "registry"}`, and loads the real server from the registry
 when a session starts. Kiro Crew cannot read the registry, so the dashboard does
@@ -550,41 +550,42 @@ its file (or `"useLegacyMcpJson": true` if it has that key; never both), and
 `tools` that reach it. Details: "Your own MCP servers in registry mode" in
 `docs/guides/enterprise-mcp-governance.md`.
 
-### A remote MCP server shows "Not verified"
+### A remote MCP server shows "Not checked"
 
 Remote MCP servers that authenticate with OAuth — Atlassian, for example — can
-show **Not verified** on the **MCP Servers** page while working perfectly in
-chat. Nothing is wrong with the server. The badge describes what the dashboard
+show **Not checked** on the **MCP Servers** page while working perfectly in
+chat. Nothing is wrong with the server. The status describes what the dashboard
 can see, not what the server can do.
 
 The agent engine runs the OAuth flow. On KAS, Kiro Crew keeps the resulting grant
 in its own encrypted vault (`agent.kas_persist_mcp_sign_in`, on by default; off, the
 grant stays in the engine's memory). The dashboard's status probe connects without
 a token, so the server answers `401`, and the page then checks separately whether a
-grant is held: it shows **Signed in** when one is, and **Sign-in required** when
-none is. **Sign-in unavailable** means the row cannot sign that entry in as it is set
-up (the row says why). **Not verified** means that check could not answer, for example because
+grant is held: it shows **Signed in** when one is, and **Sign in needed** when
+none is. A **Sign in needed** row that says it can't be signed in to from here
+cannot sign that entry in as it is set up (its details say why). **Not checked**
+means that check could not answer, for example because
 the entry sends its own headers or the vault could not be read; it does not
 tell you whether a chat can sign the server in. With persistence
 off, the page cannot see a grant held only in the engine's memory.
 
 To find out which one you have, first try one of the server's tools in a Kiro
 Agent chat: if it works, the server is authorized. If it fails, act on what the
-server's row on **MCP Servers** (or its card under **Settings → Connections**)
+server's row on **MCP Servers** (or its card under **Settings → Connections & MCP**)
 shows:
 
 | The row or card shows | What to do |
 |---|---|
-| A card under **Settings → Connections** | Follow the card: **Connect**, or **Disconnect** then **Connect** when its sign-in was refused. If the card says chats sign in separately, use the chat row below. |
+| A card under **Settings → Connections & MCP** | Follow the card: **Connect**, or **Disconnect** then **Connect** when its sign-in was refused. If the card says chats sign in separately, use the chat row below. |
 | A note that Kiro Agent chats do not use a sign-in made there | Skip the row's buttons and sign in from the chat (last row). |
-| **Sign in again** | Click it. For a sign-in Kiro CLI or Kiro Agent saved, it checks that sign-in first and asks for consent only when it stopped working. For one Kiro Crew holds, it always asks for consent and replaces the refused sign-in; the row can show it next to an **Error** such as `tools/list: HTTP 401`. Then retry one of the server's tools in a Kiro Agent chat: that is what uses the renewed sign-in. **Probe MCP servers** checks without a sign-in, so a server that answers it reads **Online** again, and one whose anonymous `tools/list` fails can keep showing that **Error**. |
-| **Sign-in required** with **Sign in** | Click **Sign in**. |
-| **Signed in**, no button, and tool calls fail with a reconnect error | Kiro Crew holds that sign-in and the provider refused it. The row offers **Sign in again** once a tool call has been refused since the gateway started, so retry the tool once, then re-probe the row. A chat cannot renew this sign-in. |
-| **Sign-in unavailable** | The row cannot sign that entry in as it is set up; the row says why. |
+| **Sign in needed** or **Can't connect**, with **Sign in** | Click **Sign in**. |
+| **Sign in again** in the server's details | Click it. For a sign-in Kiro CLI or Kiro Agent saved, it checks that sign-in first and asks for consent only when it stopped working. For one Kiro Crew holds, it always asks for consent and replaces the refused sign-in; the details can show it next to an error such as `tools/list: HTTP 401`. Then retry one of the server's tools in a Kiro Agent chat: that is what uses the renewed sign-in. **Check all** checks without a sign-in, so a server that answers it reads **Connected** again, and one whose anonymous `tools/list` fails can keep showing **Can't connect**. |
+| **Signed in**, no button, and tool calls fail with a reconnect error | Kiro Crew holds that sign-in and the provider refused it. The row offers a new sign-in once a tool call has been refused since the gateway started, so retry the tool once, then press **Reconnect** in the server's details. A chat cannot renew this sign-in. |
+| "It can't be signed in to from here." | The row cannot sign that entry in as it is set up; its details say why. |
 | No button and none of the above | Send a message in a Kiro Agent chat that names the server. A browser sign-in shows an **Authorize** banner; approve it, then try the tools again in that chat. An entry set to `oauth.mode: client-credentials` asks for no consent: check its configured client secret, then retry the tool. Other harnesses show no such banner. |
 
-A server that is genuinely broken reads **Error** with the reason next to it, not
-**Not verified**.
+A server that is genuinely broken reads **Can't connect** or **Can't start** with
+the reason under it, not **Not checked**.
 
 ### Atlassian says "Access denied: Your organization admin"
 

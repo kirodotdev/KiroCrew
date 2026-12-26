@@ -129,7 +129,7 @@ class ConnectionStatus(TypedDict, total=False):
     #: not yet entered a usable OAuth client. Present only when true. The card renders
     #: an instruction instead of Connect: a mint would fail at the vendor with a
     #: registration error no user can act on, so the row says what the missing step
-    #: is and where it lives (Settings → Connections).
+    #: is and where it lives (Settings → Connections & MCP).
     needsClientConfig: bool
     #: True for a provider whose client never leaves the vault
     #: (``oauth_clients.keeps_user_client``, Slack) while Crew's own sign-in is not
