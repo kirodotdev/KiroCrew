@@ -322,6 +322,33 @@ def test_a_dm_with_no_msgid_is_named_by_its_request_id(tmp_path: Path) -> None:
     anyio.run(main)
 
 
+def test_an_ack_past_the_feed_neither_sticks_nor_skips_the_next_dm(tmp_path: Path) -> None:
+    from kiro_crew.bot_channels import bot_id_tag
+
+    state = tmp_path / "servers" / "wecom-momo"
+    state.mkdir(parents=True)
+    # Saved ahead of the feed: the next DM is numbered 6, well under 99.
+    (state / f"inbox-{bot_id_tag(BOT_ID)}.json").write_text(
+        json.dumps({"fetched": 5, "acked": {"momo": 99}, "pending": []}), encoding="utf-8"
+    )
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(state, fake.url))
+            async with mcp.settings.lifespan(mcp):
+                assert (await _one_dm(fake, mcp, "m1"))["data"]["message_id"] == "m1"
+                # A cursor sent past the feed acks only what was fetched.
+                page = await poll(mcp, HARNESS, "500")
+                assert page["events"] == [] and int(page["cursor"]) <= 6
+                await _one_dm(fake, mcp, "m2")
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
 def test_the_queue_is_served_as_events_to_the_events_key_only(tmp_path: Path) -> None:
     from mcp.shared.exceptions import MCPError
 
