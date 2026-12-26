@@ -6945,7 +6945,7 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   confirmed command's; the terminal's own replies to queries do not count; when
   what came before the typing already shows the command ended, judged by the
   line editor's state at that key (`run_editor_reading_at_next`), the run is done). zsh takes no readiness barrier, so
-  a zsh run counts only from the line editor's bracketed-paste "off" mark, noted
+  without a mark of ours a zsh run counts only from the line editor's bracketed-paste "off" mark, noted
   as each PTY read is recorded (`run_output_accepted`), so a fast command's output
   cannot push it out of the scrollback first. One function decides that a run has
   ended (`collect`'s `ended`), by one of two rules: the tab's own end mark ("When a
@@ -7059,6 +7059,58 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
   changes `$!`, and then no mark is written for the rest of the tab. A job another
   program starts (`bash -c 'x &'`, a daemon) is not known. The mark has no exit code when a tool runs our line after its
   own code and keeps no status we know (starship and bash-preexec keep one).
+
+  **The dock's own zsh** marks its commands too, and the rules above hold for it but for
+  what follows (`handlers/terminal_zsh_prompt.py`; the start file is in
+  [learn-cron-dashboard.md](learn-cron-dashboard.md), "Terminal input readiness"). It
+  says its id before any file of the user's runs, so it needs no readiness step for it,
+  and a second word at any time ends all trust. It reads the 16 bytes itself
+  (`zsh/system`), so no program is called. Two hooks write the marks: `precmd` the end mark,
+  as Bash's, with the exit code, which zsh gives every hook, and `preexec` a start mark
+  (`C`, only the id: the command's text stays in the shell). So the output is what came
+  between start and end, one command after the other, without the prompts, the lines as
+  typed or what a prompt hook printed (`_zsh_output`, at most 50 KB, and `run_cut` says when
+  some was let go). A Bash tab reads neither zsh's start marks nor its rules.
+
+  | Command in zsh | Our end marks | Ended | Exit code |
+  |---|---|---|---|
+  | One line: plain, loop, `$(...)`, comment, `read` or `sudo` answered | 1 | at the mark | known |
+  | One line zsh refuses (a syntax error, `!x`) | 1 | at the mark | 1 |
+  | N lines, each a command or blank | N | at mark N | the last one's |
+  | A loop, function or here-document over several lines, or a block with a syntax error inside | fewer than N | the editor has taken all N lines and reads again | the last one's |
+  | One line that asks or is unfinished; a block where `read` takes a later line | none, or fewer | no | - |
+  | Ctrl-Z, or a stop's code | any | no | - |
+  | It exits its shell | none | with the shell | the shell's |
+  | Any in a state below | none, or not counted | by what the terminal shows, as before | not known |
+
+  In these states no mark is written or none counts, and the tab is as it was before it had
+  marks:
+
+  | State | For |
+  |---|---|
+  | The text may leave work behind: a lone `&`, `>(`, `<(` | the run |
+  | The text names a terminal device (`/dev/tty`, `/dev/pts`, `/dev/std…`, `/dev/fd`, `/proc/`): for `>log >/dev/tty` zsh copies the output with a helper it does not wait for | the run |
+  | The shell's own output or errors go elsewhere (`exec >file`) | the rest of the tab |
+  | Paste marks are off (`unset zle_bracketed_paste`, `unsetopt zle`): nothing tells the typed line from the output, and as before no turn starts | the rest of the tab |
+  | `PROMPT_EOL_MARK` is set, also to nothing, or `prompt_sp` or `prompt_cr` is off: the output's end cannot be told | the rest of the tab |
+  | A hook is lost: `precmd_functions=(...)`, `preexec_functions=()`, `exec zsh`, `disable printf` | the rest of the tab |
+  | The system's own start file (`/etc/zshenv`), which zsh reads before ours, is not missing, not comments alone and not Debian's own; or our start file is missing: ours is not used at all. So no marks where `/etc/zshenv` was edited, on Alpine and in some Nix setups | the tab |
+  | No `zsh/system` or no `/dev/urandom` | the tab |
+
+  Known limits: when one command sends the same output to a file and to the terminal
+  (`cmd > log >&2`), zsh copies it in the background, so the last lines can come after
+  the end mark. The terminal shows them and the exit code is right; the report lacks them. When one line of a block empties `preexec_functions` and a later line of it puts it back,
+  the report can miss the first line's output; the exit code is right. A function that starts a job
+  has ended when it returns: the run ends there with its exit code, and what the job prints
+  later shows in the terminal, or in the next command's output (Bash writes no mark then,
+  since it compares `$!`; zsh does not, as a prompt hook that starts a job would turn its
+  marks off). A `preexec` hook that puts itself last at every prompt and prints text adds
+  that text to the output; the end and the exit code stay right (powerlevel10k's is such a
+  hook and prints none). The user's `.zshenv` is read from ours with `source`, as kitty and
+  VS Code do it. Inside it, `$0`, `ZSH_EVAL_CONTEXT` and the call stack differ, so one that
+  picks its folder by one of these can load other files. (Turning `function_argzero` off
+  around it gives the right `$0` there and a wrong one in every plugin it loads.) Their
+  `DEBUG` trap fires for our hooks. `set` shows the id.
 - **One turn starts for it** (decided in `docs/decisions/2026-12-24-the-agent-continues-by-itself-when-a-terminal-command-the-user-ran-ends.md`;
   `dashboard/terminal_run_wake.py`, the same
   `enqueue_or_run_prompt` path as a workflow's follow-up: an `inject` row,
@@ -8602,6 +8654,8 @@ above each one says so. Tests: `test/test_worker_guidance.py`.
 | `test/test_mate_config_migration.py` | The upgrade migration carries a shared template's or a `crew-<hex>` copy's kit and nothing the worker base has, gives a default-template Bot a file that adds nothing, gives the conductor-bound first Bot what a default-template Bot gets, leaves a binding without a `member_id` alone without a log line above DEBUG, records the kit's source, skips and logs a Bot whose worker would differ (binding and disk untouched), changes nothing on a second run, leaves a hand-made rollback alone, and the carried capabilities read as already there |
 | `test/test_mate_user_actions.py` | A card's Apply, Decline, Undo and failed Apply each queue one line on the Bot thread that raised it, a replay none; a card answer that `[CHANGE CARD RESULTS]` reports is one line pointing at that block and never restates the card, and only a refused Undo or a repeated failed Apply names it; an apply that woke on its own (`REQ_CARD_OWN_WAKE`) sends no second note; a goal card's Apply and Undo send none; a milestones card's Decline sends none; a card in the main assistant's chat tells nobody; Run in terminal ran, copied and failed reach only the owning Bot thread; queued lines go out as one idle turn and wait out a busy one |
 | `test/test_terminal_bash_end_mark.py` | The table in "When a run has ended", fed through the real transport: which run our mark ends, with which exit code and output, and what falls back to the prompt; a mark split over two reads, another id or another tool's mark, output past the scrollback, typing after and into a run, Ctrl-Z. Then this host's real Bash through the real route: each kind of command, `$?`, `$_`, `PIPESTATUS`, history and environment under `set -u`, `set -a`, `set -x`, an odd `IFS`, traps and profile additions, a wrapping tool, and a lost hook |
+| `test/test_terminal_zsh_end_mark.py` | zsh's table there, fed through the real transport: the start mark, exact output, each state with no mark, a flood and the bound on what is kept, one id; that a Bash tab knows none of it; that the start file is shipped, and nothing is set without it |
+| `test/test_terminal_zsh_real_shell.py` | This host's real zsh through the real route: each kind of command, the user's own hooks, options, traps and aliases, a lost hook, no command text in a mark, every start file read and history, completion cache, sessions and compiled files written where they were, nothing in the start folder, no program run |
 | `test/test_terminal_run_output.py` | A run's output is cleaned (escapes, carriage returns, the echo, a two-line prompt with a clock, an erase-to-end-of-line redraw, the next prompt; output that ends like the command or looks like one prompt line is kept), scrubbed before the cut, and a key body without its header is dropped while commit ids stay; an exit mark inside the output is not the run's status; a line above the first prompt costs no output; output equal to the prompt is kept (bash's too) and a `cd` leaves only its changed line; the tab notes the paste-off mark as it records output; the first key typed after the command ends the read (the terminal's own replies do not), an unmarked builtin is not reported finished, a builtin waiting for input is not done, the terminal source keeps the per-source context limit, every line of a multi-line block keeps its output, and a zsh run waits for its line editor to take the command, cut to 200 lines and 16 KB, and its exit code read from OSC 133; the line says exit 0, non-zero, still running or no code, scrubs a secret and keeps injection text inside its fence; a Bot thread and a Bot's conductor chat hear it as their line, and a plain chat, a conductor mode root, a folder's conductor and a worker get it as context and a turn is scheduled, and a full queue says so in a notice; a run past the wait is queued with no turn and its end delivered once; a run that was typed into is delivered when it ends; a copied, failed or unreadable run says so in the chat; a tab closed mid-run starts no turn; another chat's tab is not read, a tab is read once; a chat opened again under the same key gets nothing; a tab closed mid-run is not reported finished; a child too quick for a poll ends on the prompt drawn again; typing at the returned prompt keeps the run done; a long first line whose mark the scrollback lost keeps its tail; a teammate and an app token are refused |
 | `test/test_terminal_run_wake.py` | On a real slot, an ended run starts one turn holding its output, as the gateway's own words; runs that end together or mid-turn share it; a message sent or queued first takes the output and no turn follows; an open approval is waited for; a Stop, a spent limit, a closed or replaced chat and a stopping gateway start none |
 | `test/test_mate_thread_wakes.py` | A worker's turn end wakes its Bot once; no wake for a session the Bot did not create or that this process did not witness; a busy thread gets one report (the latest, with the turn count) after its turn ends; a held report waits for the thread's next turn end; the excerpt's end marker cannot be forged; only the creator's send witnesses the link; a quiet worker end (`nothing_to_do`, no text) reports nothing and leaves a pending report as it was, while an empty reply without it or a reply with text still reports; every top-level turn end reaches the wake path with its quiet-end fact; after a person's dashboard Stop nothing held or newly arrived (a report, a user action, an app wake, a rebind or kept notice) starts a turn until the next turn that starts in the thread ends, an app token's Stop holds nothing, the turn that ends the hold delivers what was held at its end with no turn-end note of its own (a depth-1 turn's), and through real `_run_chat` turns (`turn_harness`) a synthetic recovery turn and a replay leave the hold while a person's message and a saved prompt's depth-1 turn (`/prompts get`) each end it |
