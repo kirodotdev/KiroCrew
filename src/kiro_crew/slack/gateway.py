@@ -171,7 +171,6 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     cancelled_wait_raises,
     current_job,
     effective_job_approval_mode,
-    job_session_approval_policy,
     reads_job_holds,
     settle_job_session_policy,
 )

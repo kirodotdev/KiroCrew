@@ -859,6 +859,7 @@ class TestCronDefaultAgent:
         gw._cfg.agent.default_agent = "configured-default"
         gw.sessions._get_session_agent = MagicMock(return_value="previous-default")
         job = _make_llm_job(agent_id="")
+        gw._cron_injecting = {f"cron:{job.id}": 1}
 
         result, stream = await _run_llm_callback(gw, job)
 
@@ -916,6 +917,7 @@ class TestCronDefaultAgent:
         gw._cfg.agent.default_agent = "configured-default"
         gw.sessions._get_session_agent = MagicMock(return_value="previous-agent")
         job = _make_llm_job(agent_id="pinned-agent")
+        gw._cron_injecting = {f"cron:{job.id}": 1}
 
         result, stream = await _run_llm_callback(gw, job)
 

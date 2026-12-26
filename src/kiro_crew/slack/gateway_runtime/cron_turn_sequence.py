@@ -212,7 +212,15 @@ async def _cron_run_sequence(
             _live_agent = self._retained_session_agent_mismatch(
                 job, step.session_key, step.dispatch_agent
             )
+            _kept_reason = ""
             if _live_agent is not None:
+                # Imported here: this function runs on the gateway's globals.
+                from kiro_crew.cron_service.foreign_session import end_idle_foreign_session
+
+                _kept_reason = await end_idle_foreign_session(
+                    self, job, step.session_key, step.dispatch_agent, _live_agent
+                )
+            if _kept_reason:
                 logger.warning(
                     "Cron '%s' (%s): sequence step %r session retained under agent %r "
                     "but this fire resolves it to %r; deferring the whole sequence "
@@ -224,11 +232,7 @@ async def _cron_run_sequence(
                     step.dispatch_agent,
                 )
                 _defer_cron_before_dispatch(
-                    job,
-                    f"sequence step {step.alias!r} session retained under agent "
-                    f"{_live_agent!r} with work pending; this fire resolves the "
-                    f"step to {step.dispatch_agent!r} and will not run a partial "
-                    "sequence",
+                    job, f"sequence step {step.alias!r}: {_kept_reason}. No step ran"
                 )
                 return None
             _live = self.sessions.get_provider(step.session_key) if self.sessions else None
@@ -732,10 +736,13 @@ async def _cron_run_sequence(
                         # The step ends. As on the single-agent site, a failed re-run is
                         # reported by the error that caused it, its alert opens with how
                         # the re-run ended, and a sign-in expiry is read from the step's
-                        # own last error; a closing gateway is the run's.
+                        # own last error; a closing gateway is the run's, and so is a
+                        # claim that met another agent's session.
+                        from kiro_crew.cron_service.foreign_session import ForeignSessionClaimed
+
                         _seq_exc_for_auth = _seq_reported_exc = _seq_exc
                         if _seq_reload_cause is not None and not isinstance(
-                            _seq_exc, SessionClosingError
+                            _seq_exc, (SessionClosingError, ForeignSessionClaimed)
                         ):
                             _seq_reported_exc = _seq_reload_cause
                             _seq_failing_provider = _seq_reload_provider
@@ -990,6 +997,21 @@ async def _cron_run_sequence(
             job.last_error = (
                 f"the gateway stopped admitting turns at sequence step "
                 f"{_seq_failing_agent!r} after this run had sent a prompt; it is not retried"
+            )
+            return None
+        # Imported here: this function runs on the gateway's globals.
+        from kiro_crew.cron_service.foreign_session import ForeignSessionClaimed
+
+        if isinstance(exc, ForeignSessionClaimed):
+            # As for a closing gateway: deferred while nothing ran, else ended uncharged.
+            logger.warning("Cron '%s' (%s): step not started: %s", job.name, job.id, exc)
+            if not (_seq_steps_ran or _seq_dispatched):
+                _defer_cron_before_dispatch(job, f"sequence step {_seq_failing_agent!r}: {exc}")
+                return None
+            job.last_status = "error"
+            job.last_error = (
+                f"the agent was changed in the job's chat, so sequence step {_seq_failing_agent!r} did "
+                "not start after this run had sent a prompt; this run is not retried automatically"
             )
             return None
         logger.exception("Cron job '%s' failed", job.name)

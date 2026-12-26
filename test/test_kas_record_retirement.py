@@ -149,6 +149,7 @@ class TestTheCronClaimRegistersTheRunsSession:
         monkeypatch.setattr(mate_worker, "note_worker_session", MagicMock())
         gw = SimpleNamespace(sessions=MagicMock(), ctx_builder=SimpleNamespace(), _cfg=MagicMock())
         gw.sessions.get_or_create = AsyncMock(return_value=(provider, True, False))
+        gw._retained_session_agent_mismatch = lambda *_args: None
         # Composed onto the orchestrator, whose module globals its body runs on.
         await GatewayOrchestrator._acquire_with_model_fallback(
             gw, _make_llm_job(model=""), MagicMock(), key, "default"

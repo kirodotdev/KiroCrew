@@ -846,11 +846,12 @@ async def test_one_retained_step_defers_the_whole_sequence_before_any_dispatch(
     fire: _Fire,
 ) -> None:
     fire.gw.sessions._get_session_agent = lambda key: "old-agent" if key.endswith(":beta") else ""
+    fire.pending = True
     job = _sequence_job()
 
     assert await fire.fire(job) is None
 
-    assert fire.names() == []
+    assert fire.names() == ["pending?"]
     assert job.run_never_started is True
 
 

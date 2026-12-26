@@ -177,6 +177,9 @@ class TestCronApprovalModeExtraEnv:
         gw.sessions = MagicMock()
         gw.sessions.get_pid = MagicMock(return_value=None)
         gw.sessions.get_or_create = fake_get_or_create
+        gw.sessions.set_approval_policy = lambda _key, policy: captured_kwargs.update(
+            approval_policy=policy
+        )
         gw.sessions.release = MagicMock()
         gw.sessions.reset = AsyncMock()
         gw.sessions.cancel_current = AsyncMock()

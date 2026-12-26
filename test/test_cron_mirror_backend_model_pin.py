@@ -199,7 +199,7 @@ async def test_a_refused_pin_is_visible_and_not_billed(backend, pin, build, tmp_
     assert job.last_result == result
 
     # The approval policy the job asked for reaches the session and the turn.
-    assert gw.sessions.get_or_create.await_args.kwargs["approval_policy"] == "auto"
+    gw.sessions.set_approval_policy.assert_called_once_with("cron:mirror1", "auto")
     assert stream.await_args.kwargs["approval_policy"] is ToolApprovalPolicy.AUTO_APPROVE
 
     # Visible: the same line a caught model-unavailable error produces.

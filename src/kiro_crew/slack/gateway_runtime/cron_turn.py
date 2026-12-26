@@ -279,10 +279,11 @@ async def _cron_run_single(
         # (`recapture_cron_template`). An unchanged agent compares equal.
         # Dispatching sequences use the pre-loop sweep in ``cron_turn_sequence.py``.
         #
-        # DEFER, never reset: a retained session means sub-agent work in
-        # flight. The retention is temporary (`_subagent_done` resets, and the
-        # reaper targets this key). `_defer_cron_before_dispatch` counts the run
-        # as neither success nor failure, and `run_never_started` keeps a
+        # An idle session (an agent picked in the job's chat leaves one) is
+        # ended and the run goes on. One with work in flight DEFERS the fire,
+        # never resets: that retention is temporary (`_subagent_done` resets,
+        # and the reaper targets this key). `_defer_cron_before_dispatch` counts
+        # the run as neither success nor failure, and `run_never_started` keeps a
         # delete_after_run job. The active-session-key registration stays,
         # since a session really is live under this key.
         #
@@ -291,7 +292,15 @@ async def _cron_run_single(
         # leaves the dispatch alone, or a silent reader would stall every
         # agent-less cron. `session.agent` stores the `agent` kwarg verbatim.
         _live_agent = self._retained_session_agent_mismatch(job, session_key, _dispatch_agent)
+        _kept_reason = ""
         if _live_agent is not None:
+            # Imported here: this function runs on the gateway's globals.
+            from kiro_crew.cron_service.foreign_session import end_idle_foreign_session
+
+            _kept_reason = await end_idle_foreign_session(
+                self, job, session_key, _dispatch_agent, _live_agent
+            )
+        if _kept_reason:
             logger.warning(
                 "Cron '%s' (%s): session retained under agent %r but this fire "
                 "dispatches %r; deferring rather than reusing its runtime",
@@ -300,12 +309,7 @@ async def _cron_run_single(
                 _live_agent,
                 _dispatch_agent or "",
             )
-            _defer_cron_before_dispatch(
-                job,
-                f"session retained under agent {_live_agent!r} with work "
-                f"pending; this fire dispatches "
-                f"{_dispatch_agent or ''!r} and will not reuse it",
-            )
+            _defer_cron_before_dispatch(job, _kept_reason)
             return None
         # After an agent change the session record a previous run left
         # under the stable key still names the template captured before,
@@ -900,6 +904,14 @@ async def _cron_run_single(
                 job.name,
             )
             _defer_cron_before_dispatch(job, "gateway admission is closed")
+            return None
+        # Imported here: this function runs on the gateway's globals.
+        from kiro_crew.cron_service.foreign_session import ForeignSessionClaimed
+
+        if isinstance(exc, ForeignSessionClaimed):
+            # Raised by a claim, and every claim of this frame precedes its prompt.
+            logger.warning("Cron '%s' (%s): deferring: %s", job.name, job.id, exc)
+            _defer_cron_before_dispatch(job, str(exc))
             return None
         # A run the reaper or a Cancel took is theirs to end: their kill is what
         # made the turn raise, so neither retry below runs the job again.

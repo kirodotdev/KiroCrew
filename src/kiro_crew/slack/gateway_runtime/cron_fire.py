@@ -47,7 +47,6 @@ if TYPE_CHECKING:
         effective_job_approval_mode,
         effective_wake_budget,
         inject_cron_run_ending_to_dashboard,
-        job_session_approval_policy,
         live,
         logger,
         provider_model_pin_refused,
@@ -1270,22 +1269,30 @@ async def _acquire_with_model_fallback(
             expected=bound_execution,
         )
 
+    # Imported here: this function runs on the gateway's globals.
+    from kiro_crew.cron_service.foreign_session import (
+        ForeignSessionClaimed,
+        claim_is_own,
+    )
+
     # The acquire runs the Kiro account check first
     # (chat_turn.account_identity.install_acquire_identity_check), which
     # retires a session this job kept alive past an earlier fire when the
     # account that session holds is not the signed-in one.
     try:
-        client, is_new, resumed = await self.sessions.get_or_create(
-            key,
-            agent=agent_id,
-            crew_agent=crew_agent,
-            channel_id=job.channel,
-            approval_policy=job_session_approval_policy(job.approval_mode),
-            model=job.model or None,
-            extra_env=_cron_extra_env(job),
-            cwd=cwd,
-        )
-        # A retained session keeps an earlier fire's Trust otherwise.
+        for last in (False, True):
+            client, is_new, resumed = await self.sessions.get_or_create(
+                key,
+                agent=agent_id,
+                crew_agent=crew_agent,
+                channel_id=job.channel,
+                model=job.model or None,
+                extra_env=_cron_extra_env(job),
+                cwd=cwd,
+            )
+            if await claim_is_own(self, job, key, agent_id, (client, is_new, resumed), last=last):
+                break
+        # Only now: the claims above name no policy, so a chat's session given back keeps its own.
         settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted the instant the claim returns, BEFORE the rebind await below: a
         # hard Stop and a successor claim during that await cannot make the token
@@ -1304,7 +1311,7 @@ async def _acquire_with_model_fallback(
             _token,
         )
     except Exception as model_exc:
-        if not job.model:
+        if not job.model or isinstance(model_exc, ForeignSessionClaimed):
             raise
         # Only fall back when the failure plausibly implicates the
         # pinned model; unrelated session-creation errors (provider
@@ -1319,15 +1326,17 @@ async def _acquire_with_model_fallback(
             job.model,
             model_exc,
         )
-        client, is_new, resumed = await self.sessions.get_or_create(
-            key,
-            agent=agent_id,
-            crew_agent=crew_agent,
-            channel_id=job.channel,
-            approval_policy=job_session_approval_policy(job.approval_mode),
-            extra_env=_cron_extra_env(job),
-            cwd=cwd,
-        )
+        for last in (False, True):
+            client, is_new, resumed = await self.sessions.get_or_create(
+                key,
+                agent=agent_id,
+                crew_agent=crew_agent,
+                channel_id=job.channel,
+                extra_env=_cron_extra_env(job),
+                cwd=cwd,
+            )
+            if await claim_is_own(self, job, key, agent_id, (client, is_new, resumed), last=last):
+                break
         settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted before the rebind await, as on the primary arm.
         _token = _claim_token(self.sessions, key)
