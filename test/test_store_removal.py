@@ -12,13 +12,17 @@ unit is written into a data home of the test's own.
 
 from __future__ import annotations
 
+import errno
 import logging
+import os
 from pathlib import Path
 
 import pytest
+from windows_sim import readonly_unlink_refused
 
 from conftest import requires_symlinks
 from kiro_crew import crew_log as lg
+from kiro_crew import platform_compat
 from kiro_crew.crew_log import CrewLog, store
 
 CREW = "crew-held"
@@ -211,6 +215,113 @@ def test_a_directory_that_cannot_be_listed_counts_one_failure_and_no_history(
     tmp_path: Path,
 ) -> None:
     assert store._remove_unit_contents(tmp_path / "missing") == (1, 0)
+
+
+class _HandlePin:
+    def __init__(self, directory: Path, unlinked: list[str], real_unlink: object) -> None:
+        self._directory = directory
+        self._unlinked = unlinked
+        self._real_unlink = real_unlink
+
+    def __enter__(self) -> "_HandlePin":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def unlink(self, name: str) -> None:
+        self._unlinked.append(name)
+        path = self._directory / name
+        if not path.is_symlink():
+            path.chmod(0o644)
+        self._real_unlink(path)  # type: ignore[operator]
+
+
+def _pin_through_handle(monkeypatch: pytest.MonkeyPatch, real_unlink: object) -> list[str]:
+    unlinked: list[str] = []
+    monkeypatch.setattr(
+        platform_compat,
+        "pinned_directory",
+        lambda directory: _HandlePin(Path(directory), unlinked, real_unlink),
+    )
+    return unlinked
+
+
+def test_a_read_only_entry_is_cleared_and_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    segment = tmp_path / "log.2.jsonl"
+    nested = tmp_path / "carry" / "state.json"
+    nested.parent.mkdir()
+    for path in (segment, tmp_path / "meta.json", nested):
+        path.write_text("x", encoding="utf-8")
+        os.chmod(path, 0o444)
+    unlinked = _pin_through_handle(monkeypatch, os.unlink)
+    with readonly_unlink_refused() as sim:
+        assert store._remove_unit_contents(tmp_path) == (0, 1)
+    assert sim["refused"]
+    assert sorted(unlinked) == ["log.2.jsonl", "meta.json"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_refused_pinned_retry_counts_one_failure_and_keeps_the_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    segment = tmp_path / "log.2.jsonl"
+    segment.write_text("x", encoding="utf-8")
+    os.chmod(segment, 0o444)
+    unlinked: list[str] = []
+
+    class _HeldPin(_HandlePin):
+        def unlink(self, name: str) -> None:
+            unlinked.append(name)
+            raise PermissionError(errno.EACCES, "[WinError 32] held", name)
+
+    monkeypatch.setattr(
+        platform_compat,
+        "pinned_directory",
+        lambda directory: _HeldPin(Path(directory), unlinked, os.unlink),
+    )
+    with readonly_unlink_refused():
+        assert store._remove_unit_contents(tmp_path) == (1, 0)
+    assert unlinked == ["log.2.jsonl"]
+    assert segment.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to delete a read-only file")
+def test_a_read_only_entry_is_removed_on_windows(tmp_path: Path) -> None:
+    for name in ("log.2.jsonl", "meta.json"):
+        path = tmp_path / name
+        path.write_text("x", encoding="utf-8")
+        os.chmod(path, 0o444)
+    assert store._remove_unit_contents(tmp_path) == (0, 1)
+    assert list(tmp_path.iterdir()) == []
+
+
+@requires_symlinks
+def test_a_refused_link_is_retried_through_the_pinned_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unit = tmp_path / "unit"
+    unit.mkdir()
+    target = tmp_path / "target.txt"
+    target.write_text("kept", encoding="utf-8")
+    link = unit / "linked.json"
+    link.symlink_to(target)
+    real_unlink = os.unlink
+
+    def refusing(path: object, *args: object, **kwargs: object) -> None:
+        if os.fspath(path) == str(link):  # type: ignore[call-overload]
+            raise PermissionError(errno.EACCES, "[WinError 5] read-only link", str(link))
+        real_unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    unlinked = _pin_through_handle(monkeypatch, real_unlink)
+    monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+    monkeypatch.setattr(os, "unlink", refusing)
+    assert store._remove_unit_contents(unit) == (0, 0)
+    assert unlinked == ["linked.json"]
+    assert not os.path.lexists(link)
+    assert target.read_text(encoding="utf-8") == "kept"
 
 
 def test_a_companion_cleanup_that_raises_is_a_refusal_logged_as_text(

@@ -36,6 +36,7 @@ from kiro_crew.platform_compat_links import (
     _WIN_OPEN_EXISTING,
     is_link_or_junction,
     lstat_is_name_surrogate,
+    pinned_directory,
     unlink_link_or_junction,
 )
 from kiro_crew.platform_compat_native import IS_LINUX, IS_MACOS, IS_POSIX, IS_WINDOWS
@@ -576,9 +577,13 @@ def _clear_readonly_and_retry(
     cannot be unlinked on Windows even when its directory is writable.
 
     On Windows the chmod goes on the entry, and only on an entry that is not a
-    link. On POSIX the entry's own mode never decides whether it can be
-    removed, and ``os.chmod`` follows a symlink: a tree an agent wrote could aim
-    one at any file this process can reach and have its mode rewritten. So on
+    link. A link is retried through a handle on the link itself
+    (``PinnedDirectory.unlink``), so a read-only clear lands on the link and
+    never on its target. If that retry raises ``OSError``, the original call is
+    retried by path with no chmod. On POSIX the entry's own mode never decides
+    whether it can be removed, and ``os.chmod`` follows a symlink: a tree an agent
+    wrote could aim one at any file this process can reach and have its mode
+    rewritten. So on
     POSIX the write bit goes on the PARENT directory instead (a Go module cache
     is ``0555`` directories), and only when the removal was refused
     (``EACCES``/``EPERM``), *root* names the tree being removed, *root_fd* is
@@ -611,6 +616,13 @@ def _clear_readonly_and_retry(
             info = os.lstat(path)
             if not (stat.S_ISLNK(info.st_mode) or lstat_is_name_surrogate(info)):
                 os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IWRITE)
+            elif IS_WINDOWS:
+                try:
+                    with pinned_directory(os.path.dirname(path) or os.curdir) as pinned:
+                        pinned.unlink(os.path.basename(path))
+                    return
+                except OSError:
+                    pass
         elif (
             root is not None
             and root_fd is not None

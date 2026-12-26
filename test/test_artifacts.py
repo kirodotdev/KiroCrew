@@ -580,6 +580,16 @@ class TestDelete:
         with pytest.raises(ArtifactNotFoundError):
             store.delete("nope")
 
+    @pytest.mark.skipif(os.name != "nt", reason="only Windows refuses to unlink a read-only file")
+    def test_a_read_only_file_does_not_block_the_delete(self, store: ArtifactStore) -> None:
+        store.create(name="x", content="a")
+        for entry in (store.root / "x").iterdir():
+            if entry.is_file():
+                os.chmod(entry, 0o444)
+        os.chmod(store.root / "x", 0o444)
+        store.delete("x")
+        assert not (store.root / "x").exists()
+
 
 # ── Path traversal / sensitive paths ───────────────────────────────────────
 

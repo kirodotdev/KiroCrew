@@ -23,7 +23,9 @@ from typing import Any
 import pytest
 from platform_compat_coverage_helpers import _POSIX_ONLY, _const, _fake_windows, _Fn
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat as pc
+from kiro_crew import platform_compat_files as pcf
 
 # The whole-module skip ``test_platform_compat_coverage.py`` applies, for the reasons given
 # there, and the libc-handle reset every test of that suite runs under (see conftest.py).
@@ -120,6 +122,85 @@ class TestRmtreeForce:
         # rmdir on a symlink fails, so only the hook's own handling is observed.
         pc._clear_readonly_and_retry(os.rmdir, str(link), OSError("denied"))
         assert stat.S_IMODE(victim.stat().st_mode) == 0o640
+
+    @requires_symlinks
+    def test_readonly_hook_retries_a_windows_link_through_a_handle_on_the_link(
+        self, tmp_path, monkeypatch
+    ):
+        victim = tmp_path / "victim"
+        victim.write_text("x")
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        link = sub / "link"
+        link.symlink_to(victim)
+        unlinked: list[tuple[str, str]] = []
+
+        class _Pin:
+            def __init__(self, directory: str) -> None:
+                self._directory = directory
+
+            def __enter__(self) -> "_Pin":
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                return None
+
+            def unlink(self, name: str) -> None:
+                unlinked.append((self._directory, name))
+                os.unlink(os.path.join(self._directory, name))
+
+        chmods: list[Any] = []
+        monkeypatch.setattr(pcf, "IS_POSIX", False)
+        monkeypatch.setattr(pcf, "IS_WINDOWS", True)
+        monkeypatch.setattr(pcf, "pinned_directory", _Pin, raising=False)
+        monkeypatch.setattr(os, "chmod", lambda *args, **_kw: chmods.append(args))
+        failed: list[str] = []
+
+        pcf._clear_readonly_and_retry(os.rmdir, str(link), OSError("denied"), failed=failed)
+
+        assert unlinked == [(str(sub), "link")]
+        assert failed == []
+        assert not os.path.lexists(link)
+        assert victim.read_text() == "x"
+        assert chmods == []
+
+    @requires_symlinks
+    def test_readonly_hook_falls_back_to_the_path_when_the_link_pin_is_refused(
+        self, tmp_path, monkeypatch
+    ):
+        victim = tmp_path / "victim"
+        victim.write_text("x")
+        link = tmp_path / "link"
+        link.symlink_to(victim)
+
+        pinned: list[str] = []
+
+        def refused(directory: str) -> Any:
+            pinned.append(directory)
+            raise PermissionError(13, "pin refused", directory)
+
+        chmods: list[Any] = []
+        monkeypatch.setattr(pcf, "IS_POSIX", False)
+        monkeypatch.setattr(pcf, "IS_WINDOWS", True)
+        monkeypatch.setattr(pcf, "pinned_directory", refused, raising=False)
+        monkeypatch.setattr(os, "chmod", lambda *args, **_kw: chmods.append(args))
+        failed: list[str] = []
+
+        pcf._clear_readonly_and_retry(os.unlink, str(link), OSError("denied"), failed=failed)
+
+        assert pinned == [str(tmp_path)]
+        assert failed == []
+        assert not os.path.lexists(link)
+        assert victim.read_text() == "x"
+
+        link.symlink_to(victim)
+        pcf._clear_readonly_and_retry(os.rmdir, str(link), OSError("denied"), failed=failed)
+
+        assert pinned == [str(tmp_path), str(tmp_path)]
+        assert failed == [str(link)]
+        assert os.path.lexists(link)
+        assert victim.read_text() == "x"
+        assert chmods == []
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
     def test_readonly_hook_leaves_a_failed_directory_listable_on_posix(self, tmp_path):

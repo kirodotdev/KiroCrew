@@ -613,9 +613,10 @@ def _eager_folder_paused() -> "AbstractContextManager[bool]":
 def _remove_unit_contents(directory: Path) -> "tuple[int, int]":
     """Delete everything in *directory* except the lease. ``(failures, history_gone)``.
 
-    Ordered, and every failure counted: ``rmtree(ignore_errors=True)`` reports
-    success over a subtree it left standing, and on Windows a sharing violation
-    on one held file is exactly that case. Segments go first because they are the
+    Ordered, and every failure counted. On Windows a sharing violation on one
+    held file leaves its subtree standing, and a refused direct child is retried
+    through a handle on the entry before it counts.
+    Segments go first because they are the
     history; the lease stays for the caller to remove last, under its own hold.
     Call while holding the lease.
 
@@ -625,6 +626,8 @@ def _remove_unit_contents(directory: Path) -> "tuple[int, int]":
     already gone and something else would not go, which is not the same event as
     a removal that got nowhere.
     """
+    from kiro_crew import platform_compat
+
     failures = 0
     history_gone = 0
     try:
@@ -641,22 +644,29 @@ def _remove_unit_contents(directory: Path) -> "tuple[int, int]":
         # A linked entry is unlinked as a NAME, never followed: ``is_dir`` is true
         # through a link to a directory, and walking it would delete the target.
         if child.is_dir() and not is_link(child):
-            # ``ignore_errors`` rather than a callback: ``onerror`` is deprecated
-            # since 3.12 and slated for removal, and ``onexc`` does not exist on
-            # every version this runs on. Neither is needed, because the
-            # correctness here does not come from the callback -- it comes from the
-            # existence check below. That is the same reason this cannot simply
-            # trust ``rmtree``: it reports success over a subtree it left standing,
-            # which on Windows is exactly what a sharing violation produces.
-            shutil.rmtree(child, ignore_errors=True)
-            if child.exists():
+            if platform_compat.IS_POSIX:
+                shutil.rmtree(child, ignore_errors=True)
+                gone = not child.exists()
+            else:
+                gone = platform_compat.rmtree_force(child, failures=[])
+            if not gone:
                 failures += 1
             continue
         try:
             child.unlink()
+        except PermissionError:
+            if platform_compat.IS_POSIX:
+                failures += 1
+                continue
+            try:
+                with platform_compat.pinned_directory(directory) as pinned:
+                    pinned.unlink(child.name)
+            except OSError:
+                failures += 1
+                continue
         except OSError:
             failures += 1
-        else:
-            if was_history:
-                history_gone += 1
+            continue
+        if was_history:
+            history_gone += 1
     return (failures, history_gone)
