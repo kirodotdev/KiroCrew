@@ -11,6 +11,8 @@ import { api } from '../api/client'
 import '../i18n/all'
 import { i18next } from '../i18n'
 import { i18nT } from '../i18n/t'
+import { LANG_STORAGE_KEY } from '../i18n/detect'
+import { LanguageContext, type LanguageContextValue } from '../i18n/LanguageProvider'
 import { useState } from 'react'
 import { PREVIEW_EXPLORE, PREVIEW_FIRST_RUN_CARDS, cachePreviewFlag } from '../utils/previewFlags'
 import { CONFIRM_DEAD_TIME_MS } from '../components/useOverLimitSendConfirm'
@@ -302,19 +304,209 @@ describe('WelcomeView with the first_run_cards preview on', () => {
 
   it('draws the cards again in the new language after a language switch, and a click sends the new text', async () => {
     serve([])
-    onTestFinished(async () => { await act(async () => { await i18next.changeLanguage('en') }) })
+    onTestFinished(async () => { localStorage.removeItem(LANG_STORAGE_KEY); await act(async () => { await i18next.changeLanguage('en') }) })
     const onSend = vi.fn()
     const { rerender } = renderWithProviders(<WelcomeView setInput={vi.fn()} onSend={onSend} chatKey="chat-a" />)
     const english = text(FIRST_RUN[0])
     await screen.findByRole('button', { name: english })
+    // The choice, then its texts: the answer was written for no language, so the cards wait their second.
+    localStorage.setItem(LANG_STORAGE_KEY, 'de')
     await act(async () => { await i18next.changeLanguage('de') })
     rerender(<WelcomeView setInput={vi.fn()} onSend={onSend} chatKey="chat-a" />)
     const german = text(FIRST_RUN[0])
     expect(german).not.toBe(english)
+    await screen.findByRole('button', { name: german }, { timeout: 3000 })
     expect(cardNames()).toEqual(FIRST_RUN.map(text))
     later()
     fireEvent.click(screen.getByRole('button', { name: german }))
     expect(onSend.mock.calls).toEqual([[german]])
+  })
+
+  describe('after a change of the language', () => {
+    const OLD = ['zzq old one', 'zzq old two', 'zzq old three']
+    const NEW = ['zzq neu eins', 'zzq neu zwei', 'zzq neu drei']
+    const answer = (language: string | undefined, suggestions: string[]) => ({ suggestions, generated_at: 1, stale: false, language })
+    /** The page's own choice of language, as the picker stores it; '' is Auto. */
+    const choose = (code: string) => { if (code) localStorage.setItem(LANG_STORAGE_KEY, code); else localStorage.removeItem(LANG_STORAGE_KEY) }
+    /** The chosen language's texts arrive on the page, as after the catalog's load. */
+    const texts = (code: string) => act(async () => { await i18next.changeLanguage(code) })
+    const flush = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    beforeEach(() => {
+      vi.useFakeTimers()
+      onTestFinished(async () => { vi.useRealTimers(); choose(''); await texts('en') })
+    })
+
+    it('holds back the old language\'s suggestions, asks again every 15 seconds, and shows the new ones in the next new chat', async () => {
+      choose('en')
+      // Every answer is queued before the first render: the first read's, the two
+      // after the change (one fails, one still brings the old set), then the new set.
+      const read = vi.spyOn(api, 'suggestions')
+        .mockResolvedValueOnce(answer('en', OLD))
+        .mockRejectedValueOnce(new Error('zzq down'))
+        .mockResolvedValueOnce(answer('en', OLD))
+        .mockResolvedValue(answer('de', NEW))
+      const onSend = vi.fn()
+      const page = (chat: string) => <WelcomeView setInput={vi.fn()} onSend={onSend} chatKey={chat} />
+      const { rerender } = renderWithProviders(page('chat-a'))
+      await flush(0)
+      // Before the change: the set written for the chosen language shows.
+      expect(cardNames()).toEqual(OLD)
+
+      // The change: no card is drawn while the page still has the English texts,
+      // however long the German ones take.
+      choose('de')
+      rerender(page('chat-a'))
+      expect(screen.queryAllByRole('button')).toEqual([])
+      await flush(2000)
+      expect(screen.queryAllByRole('button')).toEqual([])
+      // They arrive: the answer the browser stored is for English, so the card
+      // area is empty for a second more, then the first-run cards show in German.
+      await texts('de')
+      rerender(page('chat-a'))
+      expect(text(FIRST_RUN[0])).toBe('Ein GitHub-Repo verbinden und Fehler finden')
+      expect(screen.queryAllByRole('button')).toEqual([])
+      await flush(1000)
+      expect(cardNames()).toEqual(FIRST_RUN.map(text))
+      // The fake timers own the clock here: past the cards' first moments a click sends the new text.
+      await flush(CONFIRM_DEAD_TIME_MS)
+      fireEvent.click(screen.getByRole('button', { name: text(FIRST_RUN[0]) }))
+      expect(onSend.mock.calls).toEqual([[text(FIRST_RUN[0])]])
+      expect(read).toHaveBeenCalledTimes(1)
+
+      // 15 seconds after the change the gateway is asked again; that read fails,
+      // and the next one, 15 seconds on, still brings the old set.
+      await flush(14_000 - CONFIRM_DEAD_TIME_MS)
+      expect(read).toHaveBeenCalledTimes(2)
+      await flush(15_000)
+      expect(read).toHaveBeenCalledTimes(3)
+      // A new chat waits its second too, and shows no old text.
+      rerender(page('chat-b'))
+      expect(screen.queryAllByRole('button')).toEqual([])
+      await flush(1000)
+      expect(cardNames()).toEqual(FIRST_RUN.map(text))
+
+      // The set for the new language arrives: the open start screen keeps its
+      // cards, the next new chat shows the set, and the reads go back to 10 minutes.
+      await flush(14_000)
+      expect(read).toHaveBeenCalledTimes(4)
+      expect(cardNames()).toEqual(FIRST_RUN.map(text))
+      rerender(page('chat-c'))
+      expect(cardNames()).toEqual(NEW)
+      await flush(60_000)
+      expect(read).toHaveBeenCalledTimes(4)
+      await flush(9 * 60_000)
+      expect(read).toHaveBeenCalledTimes(5)
+    })
+
+    it.each([
+      ['a first choice', undefined, '', 'de'],
+      ['taking the language away', 'de', 'de', ''],
+    ])('%s counts as a change, and draws the open start screen\'s cards again', async (_name, writtenFor, before, after) => {
+      choose(before)
+      await texts(before || 'en')
+      vi.spyOn(api, 'suggestions').mockResolvedValue(answer(writtenFor, OLD))
+      const { rerender } = renderWithProviders(<WelcomeView setInput={vi.fn()} chatKey="chat-a" />)
+      await flush(0)
+      // No language set and none when the set was written (or the same one): it shows.
+      expect(cardNames()).toEqual(OLD)
+      choose(after)
+      await texts(after || 'en')
+      rerender(<WelcomeView setInput={vi.fn()} chatKey="chat-a" />)
+      expect(screen.queryAllByRole('button')).toEqual([])
+      await flush(1000)
+      expect(cardNames()).toEqual(FIRST_RUN.map(text))
+    })
+
+    it('asks again every 15 seconds after a change when the first read fails with no answer stored', async () => {
+      let fail = (_: Error) => {}
+      const read = vi.spyOn(api, 'suggestions').mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+        .mockResolvedValue(answer('de', NEW))
+      const { rerender } = renderWithProviders(<WelcomeView setInput={vi.fn()} chatKey="chat-a" />)
+      // The change comes while the first read is on its way, and that read fails.
+      choose('de')
+      await texts('de')
+      rerender(<WelcomeView setInput={vi.fn()} chatKey="chat-a" />)
+      fail(new Error('zzq down'))
+      await flush(0)
+      expect(cardNames()).toEqual(FIRST_RUN.map(text))
+      expect(read).toHaveBeenCalledTimes(1)
+      await flush(15_000)
+      expect(read).toHaveBeenCalledTimes(2)
+      // The answer for the new language is there: the reads go back to 10 minutes.
+      await flush(60_000)
+      expect(read).toHaveBeenCalledTimes(2)
+    })
+
+    /** The start screen under a language state the provider can be in, stated outright. */
+    const under = (state: Partial<LanguageContextValue>) => renderWithProviders(
+      <LanguageContext.Provider value={{ language: '', resolved: 'en', detected: 'en', setLanguage: () => {}, syncFailed: false, catalogFailed: false, ...state }}>
+        <WelcomeView setInput={vi.fn()} chatKey="chat-a" />
+      </LanguageContext.Provider>,
+    )
+
+    it('draws no card in the old language when the chosen language\'s texts fail to load', async () => {
+      const read = vi.spyOn(api, 'suggestions').mockResolvedValue(answer('en', OLD))
+      under({ language: 'de', resolved: 'de', catalogFailed: true })
+      await flush(5000)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(screen.queryAllByRole('button')).toEqual([])
+    })
+
+    it('shows a failed read\'s line while the cards still wait for the chosen language\'s texts', async () => {
+      vi.spyOn(api, 'suggestions').mockRejectedValue(new Error('zzq down'))
+      under({ language: 'de', resolved: 'de', catalogFailed: true })
+      await flush(5000)
+      expect(screen.getByRole('alert')).toHaveTextContent(text('suggestions_failed_to_load'))
+      expect(screen.getByTestId('suggestions-error-place')).not.toHaveAttribute('aria-hidden')
+      expect(screen.getAllByRole('button').filter(b => b.hasAttribute('data-kind') || b === moreButton())).toEqual([])
+    })
+
+    it('reads a saved tag the gateway ships no texts for as no language set', async () => {
+      const read = vi.spyOn(api, 'suggestions').mockResolvedValue(answer('', OLD))
+      under({ language: 'pt-BR' })
+      await flush(0)
+      expect(cardNames()).toEqual(OLD)
+      await flush(60_000)
+      expect(read).toHaveBeenCalledTimes(1)
+    })
+
+    it('a padded choice of " de " draws English, so a German answer is held back and asked for again', async () => {
+      const read = vi.spyOn(api, 'suggestions').mockResolvedValue(answer('de', NEW))
+      under({ language: ' de ' })
+      await flush(1000)
+      expect(cardNames()).toEqual(FIRST_RUN.map(text))
+      await flush(15_000)
+      expect(read).toHaveBeenCalledTimes(2)
+    })
+
+    it('a change from Auto to a choice without shipped texts hides the held cards until its texts are there', async () => {
+      vi.spyOn(api, 'suggestions').mockResolvedValue(answer(undefined, OLD))
+      const value = (state: Partial<LanguageContextValue>): LanguageContextValue =>
+        ({ language: '', resolved: 'en', detected: 'en', setLanguage: () => {}, syncFailed: false, catalogFailed: false, ...state })
+      const page = (state: Partial<LanguageContextValue>) => <LanguageContext.Provider value={value(state)}><WelcomeView setInput={vi.fn()} chatKey="chat-a" /></LanguageContext.Provider>
+      const { rerender } = renderWithProviders(page({}))
+      await flush(0)
+      expect(cardNames()).toEqual(OLD)
+      // The choice changes; the page still has the old texts, so the held cards go and none is drawn.
+      rerender(page({ language: 'en-XA', resolved: 'en-XA' }))
+      expect(screen.queryAllByRole('button')).toEqual([])
+      await flush(5000)
+      expect(screen.queryAllByRole('button')).toEqual([])
+      // Its texts are on the page: the cards are drawn again.
+      rerender(page({ language: 'en-XA', resolved: i18next.resolvedLanguage || 'en' }))
+      expect(cardNames()).toEqual(OLD)
+    })
+
+    it('with the preview off the suggestions show whatever language they were written for, read every 10 minutes', async () => {
+      localStorage.removeItem(PREVIEW_FIRST_RUN_CARDS)
+      choose('de')
+      const read = vi.spyOn(api, 'suggestions').mockResolvedValue(answer('en', OLD))
+      renderWithProviders(<WelcomeView setInput={vi.fn()} chatKey="chat-a" />)
+      await flush(0)
+      expect(cardNames()).toEqual(OLD)
+      await flush(60_000)
+      expect(read).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('with the preview off a click still fills the message box', () => {
