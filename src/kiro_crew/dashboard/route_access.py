@@ -1084,6 +1084,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"): RouteAccess(
         "kas_bundle.kiro_cli_notice.dismiss", UNSTABLE
     ),
+    # Owner dashboard only (handlers/kas_bundle.py). Writes the one marker that the
+    # banner about the kiro-cli sign-in a gateway start copied was closed
+    # (auth/kiro_cli_adopt.py).
+    ("POST", "/api/kas-bundle/kiro-cli-copied/dismiss"): RouteAccess(
+        "kas_bundle.kiro_cli_copied.dismiss", UNSTABLE
+    ),
     # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
     # like the channel list; the write takes the channel settings gate (owner or
     # teammate, never another dashboard session).

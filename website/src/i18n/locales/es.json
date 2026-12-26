@@ -4024,7 +4024,7 @@
       "how_to_fix": "Cómo solucionarlo",
       "if_this_keeps_happening": "Si esto continúa",
       "if_you_are_diagnosing_this_from_a_terminal_kiro": "Si estás diagnosticando esto desde un terminal, ten en cuenta que kiro-cli diagnostic no informa nada hasta que la propia aplicación Kiro CLI esté en ejecución — iníciala primero con kiro-cli launch. Ese rechazo no es la causa de esto.",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Instala Kiro CLI, inicia sesión una vez y {{productName}} se encarga del resto.",
+      "install_kiro_cli_and_sign_in_to_it": "Instala Kiro CLI e inicia sesión en él. {{productName}} se encarga del resto.",
       "kiro_cli_is_installed_but_too_old": "Kiro CLI está instalado, pero esta versión es anterior al comando acp que {{productName}} usa en cada sesión. Actualízalo y esta página continuará por sí sola.",
       "the_agent_sandbox_could_not_be_started": "No se pudo iniciar el sandbox del agente",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "Kiro CLI está instalado. Completa el inicio de sesión para continuar.",
@@ -7797,6 +7797,12 @@
       "config_unavailable_detail": "Recarga la página para volver a intentarlo o pide al agente que lo revise.",
       "load_failed": "No se pudo cargar una parte del panel. Recarga la página para volver a intentarlo."
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "Sesión iniciada con tu cuenta de Kiro CLI ({{host}}).",
+      "message_builder_id": "Sesión iniciada con tu cuenta de Kiro CLI (AWS Builder ID).",
+      "switch_account": "Cambiar de cuenta",
+      "dismiss_failed": "No se pudo guardar que cerraste este aviso. Volverá a aparecer."
+    },
     "kiroSignInPrompt": {
       "copy_request_id": "Copiar ID de solicitud",
       "use_crew_sign_in": "Usar el inicio de sesión de {{productName}}",
@@ -7804,7 +7810,7 @@
       "copy_request_id_failed": "No se pudo copiar. Selecciona el ID de la solicitud y cópialo tú: {{id}}",
       "keep_title": "Inicia sesión en Kiro para seguir chateando",
       "sign_in": "Iniciar sesión",
-      "title_engine": "Inicia sesión en {{productName}} una vez"
+      "title_engine": "Inicia sesión en {{productName}} para chatear"
     },
     "concurrencyCutChip": {
       "exec_reduced": "<0>Con carga:</0> <1>hasta {{cap}} agentes a la vez por carril, en vez de {{configured}}</1>",

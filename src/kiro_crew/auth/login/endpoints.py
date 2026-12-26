@@ -35,6 +35,11 @@ CALLBACK_PORTS: tuple[int, ...] = (
     53153,
 )
 
+# AWS region names: two-letter partition, one or more dash-joined words, numeric
+# suffix (us-east-1, us-gov-west-1, ap-southeast-3). Anchored and character-tight
+# so no URL metacharacter ('/', '@', ':', '.') can survive into the hostname.
+AWS_REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+
 # AWS SSO-OIDC (Builder ID / IAM Identity Center).
 BUILDER_ID_REGION = "us-east-1"
 BUILDER_ID_START_URL = "https://view.awsapps.com/start"
@@ -110,6 +115,22 @@ def edition_idc_profiles() -> dict[str, IdcProfile]:
     is dropped; a contributor that raises is logged and read as ``{}``, so every
     start URL keeps the public sign-in. Blocking (reads config); never raises.
     """
+    return _read_edition_idc_profiles() or {}
+
+
+def edition_manages(start_url: str | None) -> bool | None:
+    """Whether the edition has a profile for *start_url*; ``None`` when that is unknown.
+
+    Unknown when the contributor raised or answered something that is not a map, so
+    a caller that must never touch a managed portal's sign-in can refuse instead of
+    reading the failure as "unmanaged". Blocking (reads config); never raises.
+    """
+    profiles = _read_edition_idc_profiles()
+    return None if profiles is None else _key(start_url) in profiles
+
+
+def _read_edition_idc_profiles() -> dict[str, IdcProfile] | None:
+    """:func:`edition_idc_profiles`, or ``None`` when the contributor failed."""
     from kiro_crew.edition_locks import preview_on
 
     if not preview_on(CREW_CLIENT_PREVIEW):
@@ -126,7 +147,7 @@ def edition_idc_profiles() -> dict[str, IdcProfile]:
         log_message="dashboard.idc_sign_in_profiles failed; no edition sign-in profile",
     )
     if not isinstance(raw, dict):
-        return {}
+        return None
     out: dict[str, IdcProfile] = {}
     for url, entry in raw.items():
         if not isinstance(url, str) or not _key(url) or not isinstance(entry, dict):

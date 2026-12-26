@@ -13,6 +13,7 @@ vi.mock('../api/client', async importOriginal => {
       kirocrewConfig: vi.fn(),
       kasBundleStatus: vi.fn(),
       kasLoginStatus: vi.fn(),
+      chatSlotSelectionCapabilities: vi.fn(),
     },
   }
 })
@@ -20,6 +21,7 @@ vi.mock('../api/client', async importOriginal => {
 const kirocrewConfig = vi.mocked(api.kirocrewConfig)
 const kasBundleStatus = vi.mocked(api.kasBundleStatus)
 const kasLoginStatus = vi.mocked(api.kasLoginStatus)
+const chatSlotSelectionCapabilities = vi.mocked(api.chatSlotSelectionCapabilities)
 
 /**
  * Ceiling for a wait behind the prompt's chained reads: config, then (enabled
@@ -34,7 +36,13 @@ const SIGNED_OUT = { authenticated: false, provider: null, identity: null, trans
 function setup({ backend = 'kas', needs = true, moves = false, signedIn = false, keyIgnored = false } = {}) {
   kirocrewConfig.mockResolvedValue({ agent: { acp_backend: backend } } as never)
   kasBundleStatus.mockResolvedValue(
-    { chat_needs_sign_in: needs, sign_in_moves_to_engine: moves, api_key_ignored: keyIgnored } as never,
+    // As the gateway answers: chat_needs_sign_in also asks that KAS is the main harness.
+    {
+      chat_needs_sign_in: needs && backend === 'kas',
+      kas_needs_sign_in: needs,
+      sign_in_moves_to_engine: moves,
+      api_key_ignored: keyIgnored,
+    } as never,
   )
   kasLoginStatus.mockResolvedValue(
     (signedIn ? { ...SIGNED_OUT, authenticated: true, provider: 'Google', identity: 'social' } : SIGNED_OUT) as never,
@@ -52,6 +60,7 @@ describe('KiroSignInPrompt', () => {
     kirocrewConfig.mockReset()
     kasBundleStatus.mockReset()
     kasLoginStatus.mockReset()
+    chatSlotSelectionCapabilities.mockReset()
   })
 
   it('still needed: offers one Sign in button that opens the sign-in dialog', async () => {
@@ -61,7 +70,7 @@ describe('KiroSignInPrompt', () => {
     renderWithProviders(<KiroSignInPrompt />)
     // Config -> engine status: the prompt's frame.
     expect(await screen.findByTestId('kiro-sign-in-prompt', {}, { timeout: CHAIN_TIMEOUT_MS })).toBeInTheDocument()
-    expect(screen.getByTestId('kiro-sign-in-prompt')).toHaveTextContent('Sign in to Kiro Crew once')
+    expect(screen.getByTestId('kiro-sign-in-prompt')).toHaveTextContent('Sign in to Kiro Crew to chat')
     // No KIRO_API_KEY set: nothing about a key.
     expect(screen.queryByTestId('kiro-sign-in-prompt-api-key-ignored')).toBeNull()
     // One button; the four choices live in the shared dialog it opens.
@@ -83,7 +92,7 @@ describe('KiroSignInPrompt', () => {
       'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.',
     )
     // The sign-in stays offered beside it.
-    expect(screen.getByTestId('kiro-sign-in-prompt')).toHaveTextContent('Sign in to Kiro Crew once')
+    expect(screen.getByTestId('kiro-sign-in-prompt')).toHaveTextContent('Sign in to Kiro Crew to chat')
     expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
   })
 
@@ -113,6 +122,27 @@ describe('KiroSignInPrompt', () => {
     const last = opts.backend === undefined ? kasBundleStatus : kirocrewConfig
     await waitFor(() => expect(last).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
     expect(screen.queryByTestId('kiro-sign-in-prompt')).toBeNull()
+  })
+
+  it('a chat on another harness shows nothing, even with KAS as the main harness', async () => {
+    // #59304: the strip read only the main harness, so a chat that runs on
+    // another one showed a sign-in it does not need.
+    setup()
+    chatSlotSelectionCapabilities.mockResolvedValue({ known: true, backend: 'claude' } as never)
+    renderWithProviders(<KiroSignInPrompt slot="chat-1" />)
+    await waitFor(() => expect(chatSlotSelectionCapabilities).toHaveBeenCalledWith('chat-1'), { timeout: CHAIN_TIMEOUT_MS })
+    await waitFor(() => expect(kirocrewConfig).toHaveBeenCalled(), { timeout: CHAIN_TIMEOUT_MS })
+    expect(kasBundleStatus).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('kiro-sign-in-prompt')).toBeNull()
+  })
+
+  it('a KAS chat shows it, even with another main harness', async () => {
+    setup({ backend: 'claude' })
+    chatSlotSelectionCapabilities.mockResolvedValue({ known: false, backend: 'kas' } as never)
+    renderWithProviders(<KiroSignInPrompt slot="chat-2" />)
+    expect(await screen.findByTestId('kiro-sign-in-prompt', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent(
+      'Sign in to Kiro Crew to chat',
+    )
   })
 
   it('goes away once the stored sign-in reads as signed in', async () => {

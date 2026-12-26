@@ -448,6 +448,7 @@ POST /api/hosts/attached
 POST /api/hosts/attached/{job_id}/check
 POST /api/hosts/attached/{job_id}/detach
 POST /api/instances/{id}/crew-turn
+POST /api/kas-bundle/kiro-cli-copied/dismiss
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
 POST /api/knowledge/agent-remove-source

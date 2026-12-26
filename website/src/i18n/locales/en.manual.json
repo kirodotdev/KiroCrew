@@ -4691,6 +4691,12 @@
       "signs_in_with_api_key": "Chats sign in with the KIRO_API_KEY set on this gateway.",
       "continue_with_kiro": "Continue with Kiro"
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "Signed in with your Kiro CLI account ({{host}}).",
+      "message_builder_id": "Signed in with your Kiro CLI account (AWS Builder ID).",
+      "switch_account": "Switch account",
+      "dismiss_failed": "Couldn’t save that you closed this notice. It will show again."
+    },
     "kiroSignInPrompt": {
       "copy_request_id": "Copy request ID",
       "use_crew_sign_in": "Use the {{productName}} sign-in",
@@ -4698,7 +4704,7 @@
       "copy_request_id_failed": "Couldn’t copy. Select the request ID and copy it yourself: {{id}}",
       "keep_title": "Sign in to Kiro to keep chatting",
       "sign_in": "Sign in",
-      "title_engine": "Sign in to {{productName}} once"
+      "title_engine": "Sign in to {{productName}} to chat"
     },
     "crew": {
       "crewEditorNextDialog": {

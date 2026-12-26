@@ -124,6 +124,7 @@ const KiroSignInNotice = lazy(() => import('./components/KiroSignInNotice'))
 const KasEngineNotice = lazy(() => import('./components/KasEngineNotice'))
 const YoloMigrationNotice = lazy(() => import('./components/YoloMigrationNotice'))
 const KiroCliRemovedNotice = lazy(() => import('./components/KiroCliRemovedNotice'))
+const KiroCliCopiedNotice = lazy(() => import('./components/KiroCliCopiedNotice'))
 
 // Route-level code splitting for the App Store split (PR1): Discover and
 // Library are independent surfaces, and neither belongs in the app-core
@@ -858,6 +859,15 @@ export default function App() {
           >
             <Suspense fallback={null}>
               <YoloMigrationNotice />
+            </Suspense>
+          </ErrorBoundary>
+          {/* One-time, the owner's: a gateway start signed in with the Kiro CLI account. */}
+          <ErrorBoundary
+            scope="kiro-cli-copied-notice"
+            fallback={error => <KiroSignInNoticeFallback error={error} />}
+          >
+            <Suspense fallback={null}>
+              <KiroCliCopiedNotice />
             </Suspense>
           </ErrorBoundary>
           {/* The rail renderer reaches the chat page through context rather than

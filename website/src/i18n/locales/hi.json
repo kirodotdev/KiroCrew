@@ -3952,7 +3952,7 @@
       "how_to_fix": "ठीक करने का तरीका",
       "if_this_keeps_happening": "यदि यह बार-बार होता है",
       "if_you_are_diagnosing_this_from_a_terminal_kiro": "यदि इसका निदान टर्मिनल से किया जा रहा है, तो ध्यान दो कि kiro-cli diagnostic तब तक कुछ नहीं बताता जब तक Kiro CLI ऐप स्वयं चल न रहा हो — पहले उसे kiro-cli launch से शुरू करो। वह इनकार इसका कारण नहीं है।",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Kiro CLI इंस्टॉल करो, एक बार साइन इन करो, और आगे का काम {{productName}} संभाल लेगा।",
+      "install_kiro_cli_and_sign_in_to_it": "Kiro CLI इंस्टॉल करो और उसमें साइन इन करो। आगे का काम {{productName}} संभाल लेगा।",
       "kiro_cli_is_installed_but_too_old": "Kiro CLI इंस्टॉल है, लेकिन यह संस्करण उस acp कमांड से पुराना है जिसके ज़रिए {{productName}} हर सत्र चलाता है। इसे अपडेट करो और यह पेज स्वयं आगे बढ़ जाएगा।",
       "the_agent_sandbox_could_not_be_started": "एजेंट सैंडबॉक्स शुरू नहीं किया जा सका",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "Kiro CLI इंस्टॉल है। जारी रखने के लिए साइन-इन पूरा करो।",
@@ -7659,6 +7659,12 @@
       "config_unavailable_detail": "फिर से कोशिश करने के लिए पेज रीलोड करो, या एजेंट से इसकी जाँच करने को कहो।",
       "load_failed": "डैशबोर्ड का एक हिस्सा लोड नहीं हो सका। फिर से कोशिश करने के लिए पेज रीलोड करो।"
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "तुम्हारे Kiro CLI खाते से साइन इन किया गया ({{host}})।",
+      "message_builder_id": "तुम्हारे Kiro CLI खाते से साइन इन किया गया (AWS Builder ID)।",
+      "switch_account": "खाता बदलो",
+      "dismiss_failed": "यह सूचना बंद करना सहेजा नहीं जा सका। यह फिर से दिखेगी।"
+    },
     "kiroSignInPrompt": {
       "copy_request_id": "अनुरोध ID कॉपी करो",
       "use_crew_sign_in": "{{productName}} साइन-इन इस्तेमाल करो",
@@ -7666,7 +7672,7 @@
       "copy_request_id_failed": "कॉपी नहीं हो सका। अनुरोध ID चुनकर खुद कॉपी करो: {{id}}",
       "keep_title": "चैट जारी रखने के लिए Kiro में साइन इन करो",
       "sign_in": "साइन इन करो",
-      "title_engine": "{{productName}} में एक बार साइन इन करो"
+      "title_engine": "चैट करने के लिए {{productName}} में साइन इन करो"
     },
     "concurrencyCutChip": {
       "exec_reduced": "<0>भार में:</0> <1>प्रति लेन एक साथ अधिकतम {{cap}} एजेंट, {{configured}} से घटकर</1>",

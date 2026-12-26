@@ -298,6 +298,16 @@ export interface KasBundleStatus {
    */
   chat_needs_sign_in?: boolean
   /**
+   * The same for a chat that runs on KAS, whatever the main harness is: its
+   * next spawn takes the bundle route with no usable sign-in. False for a
+   * non-owner, when unknown, and from an older gateway.
+   */
+  kas_needs_sign_in?: boolean
+  /** Machine owner only: a gateway start copied kiro-cli's sign-in into Kiro Crew's; the one-time banner is owed. */
+  kiro_cli_sign_in_copied?: boolean
+  /** Which account was copied: a company sign-in's host, or "" for an AWS Builder ID. */
+  kiro_cli_sign_in_copied_company?: string
+  /**
    * A deployment policy denies every agent harness here, so no chat can start;
    * `policy_refusal` is the spawn's own sentence, shown verbatim.
    */
@@ -656,6 +666,9 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
     kasBundleInstall: () => post('/api/kas-bundle/install').then(j) as Promise<KasBundleStatus>,
     kiroCliRemovedNoticeDismiss: () =>
       post('/api/kas-bundle/kiro-cli-notice/dismiss').then(j) as Promise<{ kiro_cli_removed_notice: boolean }>,
+    // Closes the one-time banner that Kiro Crew signed in with the Kiro CLI account.
+    kiroCliCopiedNoticeDismiss: () =>
+      post('/api/kas-bundle/kiro-cli-copied/dismiss').then(j) as Promise<{ kiro_cli_sign_in_copied: boolean }>,
     onboardingImportScan: () =>
       get('/api/onboarding/import/scan').then(j) as Promise<AgentImportScanResponse>,
     onboardingImportApply: (body: AgentImportApplyRequest) =>

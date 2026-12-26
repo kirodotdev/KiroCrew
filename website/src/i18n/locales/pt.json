@@ -4024,7 +4024,7 @@
       "how_to_fix": "Como corrigir",
       "if_this_keeps_happening": "Se isso continuar",
       "if_you_are_diagnosing_this_from_a_terminal_kiro": "Se você está diagnosticando isso em um terminal, observe que o kiro-cli diagnostic não informa nada até que o próprio aplicativo do Kiro CLI esteja em execução — inicie-o primeiro com kiro-cli launch. Essa recusa não é a causa deste problema.",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Instale o Kiro CLI, entre uma vez e o {{productName}} cuida do resto.",
+      "install_kiro_cli_and_sign_in_to_it": "Instale o Kiro CLI e entre nele. O {{productName}} cuida do resto.",
       "kiro_cli_is_installed_but_too_old": "O Kiro CLI está instalado, mas esta versão é anterior ao comando acp que o {{productName}} usa em cada sessão. Atualize-o e esta página continuará sozinha.",
       "the_agent_sandbox_could_not_be_started": "Não foi possível iniciar o sandbox do agente",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "O Kiro CLI está instalado. Conclua o login para continuar.",
@@ -7797,6 +7797,12 @@
       "config_unavailable_detail": "Recarregue a página para tentar novamente ou peça ao agente para verificar.",
       "load_failed": "Não foi possível carregar uma parte do painel. Recarregue a página para tentar novamente."
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "Conectado com sua conta do Kiro CLI ({{host}}).",
+      "message_builder_id": "Conectado com sua conta do Kiro CLI (AWS Builder ID).",
+      "switch_account": "Trocar de conta",
+      "dismiss_failed": "Não foi possível salvar que você fechou este aviso. Ele aparecerá de novo."
+    },
     "kiroSignInPrompt": {
       "copy_request_id": "Copiar ID da solicitação",
       "use_crew_sign_in": "Usar o login do {{productName}}",
@@ -7804,7 +7810,7 @@
       "copy_request_id_failed": "Não foi possível copiar. Selecione o ID da solicitação e copie você mesmo: {{id}}",
       "keep_title": "Entre no Kiro para continuar conversando",
       "sign_in": "Entrar",
-      "title_engine": "Entre no {{productName}} uma vez"
+      "title_engine": "Entre no {{productName}} para conversar"
     },
     "concurrencyCutChip": {
       "exec_reduced": "<0>Sob carga:</0> <1>até {{cap}} agentes ao mesmo tempo por faixa, em vez de {{configured}}</1>",

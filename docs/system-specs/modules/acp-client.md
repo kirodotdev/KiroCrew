@@ -7626,12 +7626,14 @@ route (`host_auth.kas_sentence_route` reads back only `OWN_ENGINE`).
 `kas_route.note_spawn_route` logs the route once per process and keeps the last
 spawn's route in a process slot that `GET /api/kas-bundle` returns as `route` and
 that leads a KAS sign-in message written with no runtime in hand
-(`host_auth._with_kas_route`). The dashboard polls that reply, and its sign-in
-questions read the sign-in resolver inside `lts_sign_in.one_kiro_cli_store_read`
-(`test/test_kas_bundle_sign_in_reads.py`), as before. `GET /api/acp-backends` asks its
-sign-in questions (`acp_backend_status._sign_in_fields`) and `GET /api/models` its
-relay check (`models_kas_bundle._crew_sign_in_starts_spawn`) inside one such block
-each, under the same test. A message for a runtime's
+(`host_auth._with_kas_route`). The dashboard polls that reply. Whether Kiro
+Crew's own sign-in can serve a spawn (`kas_route._crew_holds_usable_sign_in`)
+reads the vault alone (`lts_sign_in.vault_selection`), since kiro-cli's sign-in
+can never be the answer, so no status question of that reply, of
+`GET /api/acp-backends` (`acp_backend_status._sign_in_fields`) or of
+`GET /api/models`' relay check (`models_kas_bundle._crew_sign_in_starts_spawn`)
+reads kiro-cli's store (`test/test_kas_bundle_sign_in_reads.py`). Each still
+runs inside `lts_sign_in.one_kiro_cli_store_read`, for any other reader. A message for a runtime's
 own failure names the route that runtime's harness recorded
 (`KasHarness.spawn_route`, read as `AcpRuntime.kas_spawn_route`); `kirocrew doctor`
 prints a `route:` row computed fresh. **The gateway installs a missing engine.** `acp/kas_engine_install.install_pinned_engine`

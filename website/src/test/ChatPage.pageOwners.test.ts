@@ -73,7 +73,8 @@ describe('pages/chat/page owners', () => {
       .some(m => resolve(dirname(file), m[1]).startsWith(OWNER_DIR + '/'))
     const importers = walk(SRC).filter(p => !p.startsWith(OWNER_DIR + '/') && importsOwner(p))
     // components/ChatPaneCrewModeChip.tsx: a pane's chip shares the main chat's crewModeSwitch hook.
-    expect(importers.map(p => relative(SRC, p)).sort()).toEqual(['components/ChatPaneCrewModeChip.tsx', 'pages/ChatPage.tsx'])
+    // components/KiroSignInPrompt.tsx: the sign-in strip reads the chat's harness from the same selection-capabilities query.
+    expect(importers.map(p => relative(SRC, p)).sort()).toEqual(['components/ChatPaneCrewModeChip.tsx', 'components/KiroSignInPrompt.tsx', 'pages/ChatPage.tsx'])
   })
 
   it('never switch slots themselves', () => {

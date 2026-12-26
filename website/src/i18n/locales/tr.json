@@ -5047,7 +5047,7 @@
       "install_command_windows": "Windows (PowerShell)",
       "install_kiro_cli_run_for_platform": "Kurmak için ağ geçidi ana makinesinin platformuna uygun komutu çalıştırın.",
       "install_kiro_cli_run_on_host": "Kurmak için bunu {{platform}} ağ geçidi ana makinesinde çalıştırın.",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Kiro CLI'yi kurun ve bir kez giriş yapın; gerisini {{productName}} halleder.",
+      "install_kiro_cli_and_sign_in_to_it": "Kiro CLI'yi kurun ve oturum açın. Gerisini {{productName}} halleder.",
       "install_kiro_cli_then_run_on_host": "Ardından Kiro CLI'yi kurmak için bunu {{platform}} ağ geçidi ana makinesinde çalıştırın.",
       "kiro_cli_is_installed_but_too_old": "Kiro CLI kurulu, ancak bu sürüm {{productName}} tarafından her oturumu başlatmak için kullanılan acp komutundan daha eski. Güncelleyin; bu sayfa kendiliğinden devam eder.",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "Kiro CLI kurulu. Devam etmek için giriş işlemini tamamlayın.",
@@ -5169,13 +5169,19 @@
       "sign_in_expired": "Girişin süresi doldu.",
       "status_unavailable_detail": "Kiro girişiniz çalışmıyorsa yeniden giriş yapın veya ajandan durumu incelemesini isteyin."
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "Kiro CLI hesabınızla oturum açıldı ({{host}}).",
+      "message_builder_id": "Kiro CLI hesabınızla oturum açıldı (AWS Builder ID).",
+      "switch_account": "Hesap değiştir",
+      "dismiss_failed": "Bu bildirimi kapattığınız kaydedilemedi. Yeniden gösterilecek."
+    },
     "kiroSignInPrompt": {
       "check_or_crew": "<check/><or>veya</or><signin/>",
       "copy_request_id": "İstek kimliğini kopyala",
       "copy_request_id_failed": "Kopyalanamadı. İstek kimliğini seçip kendiniz kopyalayın: {{id}}",
       "keep_title": "Sohbete devam etmek için Kiro'da oturum açın",
       "sign_in": "Oturum aç",
-      "title_engine": "{{productName}} için bir kez oturum açın",
+      "title_engine": "Sohbet etmek için {{productName}} oturumunu açın",
       "use_crew_sign_in": "{{productName}} oturumunu kullan"
     },
     "lessonSaved": {

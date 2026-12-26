@@ -1567,7 +1567,59 @@ started in a new process, runs on whatever account the vault holds then.
   (`ApiKeyIgnoredText` in `pages/developer/KiroSignInSources.tsx`): set
   `agent.kas_api_key_sign_in` to true and restart, since the dialog has no way to
   enter a key (Settings > Kiro account has the form).
+  The strip shows only in a chat that runs on KAS: it reads the chat's own
+  harness (`backend` of `GET /api/chat/slots/{slot}/selection-capabilities`, the
+  entry the model picker reads), and the main harness only where no chat is
+  named, so a chat on another harness never shows it (#59304).
   It leaves as soon as the shared status reads authenticated.
+- **Kiro CLI's sign-in is copied once per install, at gateway start.**
+  `dashboard/server_runtime/maintenance._kick_kiro_cli_carry_over` calls
+  `auth/kiro_cli_adopt.copy_at_gateway_start` once per start, off the loop; no
+  request, timer or file watch reaches it
+  (`docs/request-for-change/rfc-use-the-kiro-cli-sign-in-once.md`). It copies only
+  while the vault has never held a sign-in: `kas/.vault/secrets.enc` has never
+  existed (`TokenStore.never_written`; a sign-out leaves the file) and neither
+  generation marker has been written. It also needs the default data home
+  (`beacon.is_default_home`; a test gateway, preview or pod never takes the
+  owner's account), `agent_sdk.kas_bundle.chat_needs_sign_in` (KAS main harness,
+  bundle route, no usable sign-in, no `KIRO_API_KEY` signing in),
+  `platform.context.current_context()` answering (an edition profile without its
+  context copies nothing), and a host whose engine takes the vault (not LTS, KAS
+  machine mode, a workload identity or a pod that borrows its host's sign-in).
+  A start that copies nothing writes nothing, so the next start tries again.
+  It copies only an SSO-OIDC sign-in (`<prefix>:odic:token` with
+  `:device-registration`, prefix `kirocli` or `codewhisperer`) that can renew: a
+  refresh token, a client registration of the token's own OAuth flow whose secret
+  is in date, and for a company sign-in the `api.codewhisperer.profile` ARN. Its
+  region must be an AWS region name (`endpoints.AWS_REGION_RE`, the grammar
+  `KasLoginService` checks), since it names the refresh host. Its start URL is
+  first put in the canonical form every sign-in stores
+  (`service._canonical_start_url`; one that is not a start URL is not copied), and
+  a start URL an edition manages (`endpoints.edition_manages`) is never copied,
+  nor any company start URL while the edition's contributor fails to answer. Nor
+  is a relocated kiro-cli store (`kas_bundle.kiro_cli_identity_store_is_relocated`),
+  whose fixed path may hold another account's leftover. The token, registration
+  and profile are read in one SQLite read transaction; kiro-cli's store is opened
+  read-only, each read is audited as `kiro_cli_adopt.kiro_cli_store`, and no value
+  is logged. Under the vault's sign-out lock the never-held check runs again, the
+  sign-in generation is bumped and the token saved, as every sign-in does, and
+  `kas/kiro-cli-sign-in-copied` is created with `O_EXCL`, holding the banner's
+  label and the sign-in generation the copy wrote. A sign-in or sign-out that
+  lands meanwhile wins. Stated limit: a `kirocrew kas login` whose approval lands
+  in the same seconds keeps both accounts, and the store's ranking picks one.
+  Unverified risk, the merge gate: whether a renewal by Kiro Crew signs kiro-cli
+  out (refresh-token rotation); nothing re-copies.
+- **The copy is announced once.** `GET /api/kas-bundle` answers
+  `kiro_cli_sign_in_copied` and `kiro_cli_sign_in_copied_company` (a company
+  sign-in's host, `""` for an AWS Builder ID) to the machine owner's own request
+  only (never a teammate, never a pane the relay forwards), from
+  `kiro_cli_adopt.copied_notice`: true after a real copy, while the vault's
+  sign-in generation still equals the one the marker recorded, until
+  `kas/kiro-cli-sign-in-copied-closed` exists. `components/KiroCliCopiedNotice.tsx`
+  shows "Signed in with your Kiro CLI account (…)." with **Switch account**, which
+  opens `KiroSignInDialog reauth`, the dialog Settings > Kiro's Switch account
+  opens. Closing it sends `POST /api/kas-bundle/kiro-cli-copied/dismiss` (machine
+  owner only; deny-other for the pane relay), which creates the closed marker.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with
   their own screen) reported `initial_setup_complete: false`, `KiroPrerequisiteGate`

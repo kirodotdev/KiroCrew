@@ -20,6 +20,7 @@ import { useObservedEngineStatus } from '../pages/developer/KiroSignInSources'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { SignInOwnerOnly } from './KasLoginGate'
+import { APP_NOTICE_CLASS } from './appNoticeLayout'
 
 /**
  * How often the notice re-reads the stored sign-in.
@@ -171,7 +172,7 @@ export default function KiroSignInNotice() {
     if (dismissedFailure === 'config') return null
     return (
       <ErrorNotice
-        className="mx-3 md:mx-6 mt-4 mb-2"
+        className={APP_NOTICE_CLASS}
         title={i18nT('components.kiroSignInNotice.config_unavailable')}
         message={i18nT('components.kiroSignInNotice.config_unavailable_detail')}
         report={reportForError(cfgQuery.error)}
@@ -194,7 +195,7 @@ export default function KiroSignInNotice() {
     if (dismissedFailure === 'schema') return null
     return (
       <ErrorNotice
-        className="mx-3 md:mx-6 mt-4 mb-2"
+        className={APP_NOTICE_CLASS}
         title={i18nT('components.kiroSignInNotice.config_unavailable')}
         message={i18nT('components.kiroSignInNotice.config_unavailable_detail')}
         report={reportForError(offeredQuery.error)}
@@ -217,7 +218,7 @@ export default function KiroSignInNotice() {
     if (dismissedFailure === failedRead.key) return null
     return (
       <ErrorNotice
-        className="mx-3 md:mx-6 mt-4 mb-2"
+        className={APP_NOTICE_CLASS}
         title={i18nT('components.kasLogin.sign_in_status_unavailable')}
         // What to do, in words: the server's text ("token_store_failed: ...")
         // is no instruction. The hand-off still gets it, with the endpoint and
@@ -284,7 +285,7 @@ export default function KiroSignInNotice() {
       ? 'components.kiroSignInNotice.expired_detail_account'
       : 'components.kiroSignInNotice.expired_detail')
   const lapsed = {
-    className: 'mx-3 md:mx-6 mt-4 mb-2',
+    className: APP_NOTICE_CLASS,
     title,
     message: detail,
     messagePlacement: 'below',

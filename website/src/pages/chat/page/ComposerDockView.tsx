@@ -490,7 +490,7 @@ export default function ComposerDockView({
                   gateway decides when a new chat needs it, and the flow inside
                   is the same one Settings renders. In this capped stack so the
                   Company SSO form stays scrollable on a short phone pane. */}
-              <KiroSignInPrompt />
+              <KiroSignInPrompt slot={activeSlot} />
               {/* Topmost, furthest from the composer: it is about the session's
                   setup, not about the work in hand, and is gone once every MCP
                   server has connected. */}

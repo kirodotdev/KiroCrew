@@ -119,11 +119,14 @@ def test_the_usage_reader_and_its_key_follow_a_session_on_kas(
 #: Config reads that decide on the MAIN harness being KAS, per file, with why the
 #: main harness is the question there. A new read fails the scan below.
 _MAIN_HARNESS_READS: dict[str, tuple[int, str]] = {
-    "agent_sdk/kas_bundle.py": (1, "kas_bundle_route: the next MAIN spawn's route"),
+    "agent_sdk/kas_bundle.py": (
+        2,
+        "kas_bundle_route: the next MAIN spawn's route; chat_needs_sign_in: whether a"
+        " NEW chat (the main harness) needs sign-in",
+    ),
     "connections/status.py": (1, "the connection card for the default harness"),
     "crewmate_harness.py": (1, "the installation's own harness for a query with no backend"),
     "dashboard/agent_admin/agent_detail.py": (1, "the default harness's agent detail"),
-    "dashboard/handlers/kas_bundle.py": (1, "whether a NEW chat (the main harness) needs sign-in"),
     "dashboard/handlers/kiro_prerequisite.py": (
         1,
         "the LTS sign-in screen's route for a NEW chat (the main harness)",

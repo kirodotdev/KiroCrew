@@ -4024,7 +4024,7 @@
       "how_to_fix": "Comment corriger",
       "if_this_keeps_happening": "Si le problème persiste",
       "if_you_are_diagnosing_this_from_a_terminal_kiro": "Si vous diagnostiquez ce problème depuis un terminal, notez que kiro-cli diagnostic ne signale rien tant que l'application Kiro CLI elle-même n'est pas en cours d'exécution — lancez-la d'abord avec kiro-cli launch. Ce refus n'en est pas la cause.",
-      "install_kiro_cli_sign_in_once_and_kiro_crew_will": "Installez Kiro CLI, connectez-vous une fois, et {{productName}} prend le relais.",
+      "install_kiro_cli_and_sign_in_to_it": "Installe Kiro CLI et connecte-toi dessus. {{productName}} prend le relais.",
       "kiro_cli_is_installed_but_too_old": "Kiro CLI est installé, mais cette version est antérieure à la commande acp que {{productName}} utilise pour chaque session. Mets-le à jour et cette page continuera d'elle-même.",
       "the_agent_sandbox_could_not_be_started": "Impossible de démarrer le bac à sable de l'agent",
       "kiro_cli_is_installed_finish_signing_in_to_conti": "Kiro CLI est installé. Termine la connexion pour continuer.",
@@ -7797,6 +7797,12 @@
       "config_unavailable_detail": "Recharge la page pour réessayer, ou demande à l’agent d’examiner le problème.",
       "load_failed": "Une partie du tableau de bord n’a pas pu se charger. Recharge la page pour réessayer."
     },
+    "kiroCliCopiedNotice": {
+      "message_company": "Connecté avec ton compte Kiro CLI ({{host}}).",
+      "message_builder_id": "Connecté avec ton compte Kiro CLI (AWS Builder ID).",
+      "switch_account": "Changer de compte",
+      "dismiss_failed": "Impossible d’enregistrer la fermeture de cet avis. Il s’affichera à nouveau."
+    },
     "kiroSignInPrompt": {
       "copy_request_id": "Copier l’ID de requête",
       "use_crew_sign_in": "Utiliser la connexion {{productName}}",
@@ -7804,7 +7810,7 @@
       "copy_request_id_failed": "Copie impossible. Sélectionne l’ID de la requête et copie-le toi-même : {{id}}",
       "keep_title": "Connecte-toi à Kiro pour continuer à discuter",
       "sign_in": "Se connecter",
-      "title_engine": "Connecte-toi une fois à {{productName}}"
+      "title_engine": "Connecte-toi à {{productName}} pour discuter"
     },
     "concurrencyCutChip": {
       "exec_reduced": "<0>Sous charge :</0> <1>jusqu’à {{cap}} agents à la fois par voie, au lieu de {{configured}}</1>",

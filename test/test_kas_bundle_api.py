@@ -72,6 +72,7 @@ def test_the_switch_is_patchable_as_a_bool():
 @pytest.mark.asyncio
 async def test_status_reports_the_pin_and_nothing_installed(cfg, monkeypatch):
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: False)
     body = _body(await handler.api_kas_bundle_status(_FakeRequest()))
     assert body == {
         "enabled": True,
@@ -89,6 +90,9 @@ async def test_status_reports_the_pin_and_nothing_installed(cfg, monkeypatch):
         "api_key_first": False,
         "api_key_can_take_priority": False,
         "chat_needs_sign_in": False,
+        "kas_needs_sign_in": False,
+        "kiro_cli_sign_in_copied": False,
+        "kiro_cli_sign_in_copied_company": "",
         "engine_choice": "engine",
         "choice_saved": True,
         "engine_only": True,
@@ -207,6 +211,8 @@ async def test_status_says_when_a_new_chat_needs_crews_sign_in(
     monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: lacks)
     body = _body(await handler.api_kas_bundle_status(_FakeRequest(owner=owner)))
     assert body["chat_needs_sign_in"] is expected
+    # A chat that runs on KAS asks whatever the main harness is: the owner's route only.
+    assert body["kas_needs_sign_in"] is (owner and lacks)
 
 
 @pytest.mark.asyncio
