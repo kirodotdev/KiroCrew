@@ -543,6 +543,12 @@ def _list_tools() -> list[dict[str, Any]]:
     return _tool_definitions()
 
 
+def _redeem_pickup() -> None:
+    from kiro_crew.agent_ipc_client import redeem_server_pickup
+
+    redeem_server_pickup()
+
+
 #: The server as ``initialize`` describes it. ``kiro_crew.mcp_mate.run_mcp_server``
 #: passes the loop these same values, so the answers written before the handlers load
 #: and the ones the loop writes after cannot differ.
@@ -551,4 +557,5 @@ SERVER = StdioServer(
     version=SERVER_VERSION,
     list_tools=_list_tools,
     advertise_caller_identity=True,
+    before_first_request=_redeem_pickup,
 )
