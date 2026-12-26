@@ -1182,3 +1182,95 @@ async def test_a_teammates_words_to_an_unknown_run_get_the_routes_own_answer(
         resp = await api_spawn_steer(_teammates_request(world, "gone1", message="x", mode=mode))
     assert resp.status == (400 if route == "continue" else 404), resp.text
     assert deny_override.teammate_wrote_in_slot(world, chat) is False
+
+
+def _kas_router(monkeypatch, **fields: Any) -> Any:
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = SimpleNamespace(**fields)
+    monkeypatch.setattr(router_mod, "get_router", lambda: router)
+    monkeypatch.setattr(router_mod, "_ROUTER", router, raising=False)
+    monkeypatch.setattr(kas_workflows, "_refusal", _no_refusal)
+    monkeypatch.setattr(kas_workflows, "_audit_authorization", lambda *_a: None)
+    return router
+
+
+@pytest.mark.asyncio
+async def test_a_second_answer_to_an_answered_question_gets_the_routers_409(monkeypatch) -> None:
+    """No question waits under the key: nothing is noted, and the router says so."""
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.kas_workflows.router import KasWorkflowError
+
+    async def answered(*_a, **_k):
+        raise KasWorkflowError("this question is no longer waiting")
+
+    _kas_router(monkeypatch, _questions={}, answer_question=answered)
+    state = _state()
+    req = _Req(state, body={"answers": {"q": "a"}})
+    req.app = {"state": state}
+    req.match_info = {"key": "k1"}
+    publish_teammate(req)
+    resp = await kas_workflows.api_kas_question_answer(req)
+    assert resp.status == 409, resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["reply", "control", "retry"])
+async def test_words_to_a_kiro_workflows_run_nobody_knows_get_the_routers_409(
+    monkeypatch, route
+) -> None:
+    """A run the router does not hold is refused by the router, not as a chat that could
+    not be saved."""
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.kas_workflows.router import KasWorkflowError
+
+    async def unknown(*_a, **_k):
+        raise KasWorkflowError("no such run")
+
+    _kas_router(
+        monkeypatch,
+        slot_of=lambda _w: None,
+        run_row=lambda _w: None,
+        reply_to_step=unknown,
+        control=unknown,
+        retry=unknown,
+    )
+    monkeypatch.setattr(
+        "kiro_crew.kas_workflows.router.CONTROL_METHODS", {"resume": "resume"}, raising=False
+    )
+    state = _state()
+    req = _Req(state, body={"text": "go"})
+    req.app = {"state": state}
+    req.match_info = {"workflow_id": "gone", "node_id": "n1", "action": "resume"}
+    publish_teammate(req)
+    handler = {
+        "reply": kas_workflows.api_kas_step_reply,
+        "control": kas_workflows.api_kas_run_control,
+        "retry": kas_workflows.api_kas_run_retry,
+    }[route]
+    resp = await handler(req)
+    assert resp.status == 409, resp.text
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_revoked_while_their_note_saves_is_refused(monkeypatch) -> None:
+    """Their access was checked before the note; a revoke while it saved ends it before
+    the words go (``deny_override.note_or_refusal``)."""
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    state = _state(chat)
+
+    async def saved_then_revoked(*_a: Any, **_k: Any) -> bool:
+        ssm_invites._cache.pop(TEAMMATE_INVITE)  # type: ignore[union-attr]
+        return True
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_persistence_parts.save_transaction.save_slot_off_loop",
+        saved_then_revoked,
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    req = _Req(state)
+    publish_teammate(req)
+    resp = await deny_override.note_or_refusal(state, req, "", KEY)
+    assert resp is not None and resp.status == 403

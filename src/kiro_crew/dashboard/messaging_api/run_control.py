@@ -470,12 +470,10 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
     # chat then asks (``deny_override.continuation_senders_known``). Only a live run takes
     # text; a missing or finished one is refused below as it is, noting nobody.
     target = state.subagents.get(agent_id)
-    if (
-        target is not None
-        and not target.done
-        and not await deny_override.note_asking(state, request, agent_id, arrived=asking)
-    ):
-        return deny_override.note_refused()
+    if target is not None and not target.done:
+        not_noted = await deny_override.note_or_refusal(state, request, agent_id, arrived=asking)
+        if not_noted is not None:
+            return not_noted
     if mode == "follow_up":
         # Only the asker's: the dispatch adds whoever the run rests on by then
         # (``turn_sender.of_follow_ups``), so a steer refused meanwhile adds nobody.
@@ -947,8 +945,11 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
         from kiro_crew.shared_crew.turn_sender import merge as merge_senders
 
         retry_senders = merge_senders(getattr(old, "_spawn_senders", ()), retry_asking)
-        if not await deny_override.note_asking(state, request, agent_id, arrived=retry_asking):
-            return deny_override.note_refused()
+        not_noted = await deny_override.note_or_refusal(
+            state, request, agent_id, arrived=retry_asking
+        )
+        if not_noted is not None:
+            return not_noted
         with deny_override.spawn_mode(state, follows, retry_senders):
             return await _retry_failed_run(state, agent_id, old, admission=child_admission)
     finally:

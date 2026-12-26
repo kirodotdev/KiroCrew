@@ -1179,6 +1179,32 @@ def note_refused() -> Any:
     )
 
 
+async def note_or_refusal(
+    state: Any, request: Any, run_id: str, *also: str, arrived: Any = None
+) -> Any:
+    """:func:`note_asking` as a route's answer: ``None`` to go on, :func:`note_refused`
+    when nothing could be noted, and a 403 ``teammate_access_ended`` for a teammate whose
+    access ended while the note saved (the owner gate checked it before). Every route that notes a
+    teammate before their words go calls this, then rechecks what else its own wait
+    could change (a Pause all, a closed chat) before the effect."""
+    from kiro_crew.shared_crew import turn_sender
+
+    mine = turn_sender.sender_of(request)
+    if not await note_asking(state, request, run_id, *also, arrived=arrived):
+        return note_refused()
+    if mine and not turn_sender.still_admitted(mine):
+        from aiohttp import web
+
+        return web.json_response(
+            {
+                "error": "your access to this Crew ended, so nothing was delivered",
+                "code": "teammate_access_ended",
+            },
+            status=403,
+        )
+    return None
+
+
 async def note_asking(
     state: Any, request: Any, run_id: str, *also: str, arrived: Any = None
 ) -> bool:

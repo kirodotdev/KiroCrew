@@ -259,10 +259,11 @@ def launch_on_arrival(
             # Noted in the chat the run reports to; a run with no chat could be noted
             # nowhere.
             chat = noted(request) if noted is not None else None
-            if not await deny_override.note_asking(
+            not_noted = await deny_override.note_or_refusal(
                 state, request, "", key if chat is None else chat
-            ):
-                return cast(_T, deny_override.note_refused())
+            )
+            if not_noted is not None:
+                return cast(_T, not_noted)
             arrived = _Arrival(key, RunLaunch(state, key, teammates=True))
         elif launches is not None:
             arrived = _Arrival(key, launches.read(key))

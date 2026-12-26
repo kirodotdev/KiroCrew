@@ -1663,3 +1663,54 @@ async def test_model_route_maps_an_unknown_step_and_a_refusal(kas):
         assert refused.status == 409
         assert "does not offer that model" in (await refused.json())["error"]
     assert not any(m == wire.METHOD_SESSION_SET_CONFIG_OPTION for m, _ in rt.calls)
+
+
+async def test_a_pause_pressed_while_the_teammate_note_saves_refuses_the_launch(
+    kas, tmp_path, monkeypatch
+):
+    from kiro_crew import crew_pause
+
+    # Given: an idle open chat on a live session, and Pause all pressed while the
+    # teammate's note in it saves
+    rt, sessions = _kas_session()
+    chat = _Chat(str(tmp_path))
+    held: list[object] = []
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot in held)
+
+    async def noted_while_paused(_request, workflow_id="", slot_key=""):
+        held.append(chat)
+        return None
+
+    monkeypatch.setattr(kas_handlers, "_noted", noted_while_paused)
+
+    # When: a run is launched in it
+    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+
+    # Then: main's paused-crew refusal, and nothing reached Kiro Agent or the chat
+    assert (resp.status, body["code"]) == (409, "crew_paused")
+    assert rt.calls == [] and chat.rows == []
+
+
+async def test_a_chat_closed_while_the_teammate_note_saves_refuses_the_launch(
+    kas, tmp_path, monkeypatch
+):
+    rt, sessions = _kas_session()
+    chat = _Chat(str(tmp_path))
+    chats = {"chat-1": chat}
+
+    async def noted_then_closed(_request, workflow_id="", slot_key=""):
+        chats.pop("chat-1")
+        return None
+
+    monkeypatch.setattr(kas_handlers, "_noted", noted_then_closed)
+    async with TestClient(TestServer(_app_with(chats, sessions))) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
+        )
+        body = await resp.json()
+    assert (resp.status, body["code"]) == (400, "invalid_slot")
+    assert rt.calls == []

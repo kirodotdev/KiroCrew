@@ -144,21 +144,22 @@ def _keeps_its_mode(request: web.Request) -> bool:
 async def _noted(request: web.Request, workflow_id: str = "", slot_key: str = "") -> Any:
     """Note the teammate behind *request* in the chat run *workflow_id* (or the chat
     *slot_key*) belongs to, before their words or orders reach the run
-    (``deny_override.note_asking``): what comes through a restart from that chat then
-    asks. ``None``, or the refusal to send when the chat could not be saved."""
+    (``deny_override.note_or_refusal``): what comes through a restart from that chat then
+    asks. ``None`` to go on, also for a run the router does not hold (it refuses that
+    itself); else the refusal to send. The caller rechecks what the wait could change."""
     from kiro_crew.dashboard import deny_override
 
     if not slot_key and workflow_id:
         from kiro_crew.kas_workflows.router import get_router
 
         try:
-            slot_key = get_router().slot_of(workflow_id) or ""
-        except Exception:  # noqa: BLE001 -- no chat: what comes through a restart asks
+            router = get_router()
+            if router.run_row(workflow_id) is None:
+                return None  # a run nobody here holds: the router refuses it, unsent
+            slot_key = router.slot_of(workflow_id) or ""
+        except Exception:  # noqa: BLE001 -- no chat: the words are refused
             slot_key = ""
-    state = request.app.get("state")
-    if await deny_override.note_asking(state, request, "", slot_key):
-        return None
-    return deny_override.note_refused()
+    return await deny_override.note_or_refusal(request.app.get("state"), request, "", slot_key)
 
 
 def _router_error(exc: Exception) -> web.Response:
@@ -1240,6 +1241,12 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
             not_noted = await _noted(request, slot_key=slot.key)
             if not_noted is not None:
                 return not_noted
+            # The note waited on a save: a close or a Pause all meanwhile holds the run.
+            if state.get_slot(slot_key) is not slot:
+                return _error("slot must name an open chat", "invalid_slot", 400)
+            paused = _paused_refusal(slot)
+            if paused is not None:
+                return paused
             row = await router.start_in_session(*binding, launch, owners=owners)
         except Exception as exc:  # noqa: BLE001
             return _router_error(exc)
@@ -1338,7 +1345,7 @@ async def api_kas_run_control(request: web.Request) -> web.Response:
     router = get_router()
     not_noted = await _noted(request, workflow_id)
     if not_noted is not None:
-        if action == "resume":
+        if action == "resume" or not_noted.status != 503:
             return not_noted
         # Stopping work carries no words once its reason is dropped: a teammate can
         # still stop a run whose chat is closed.
@@ -1701,7 +1708,8 @@ async def api_kas_question_answer(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     asked = get_router()._questions.get(request.match_info["key"])
-    not_noted = await _noted(request, getattr(asked, "workflow_id", "") or "")
+    # No question waits under the key: the router answers that, and nothing is noted.
+    not_noted = await _noted(request, asked.workflow_id or "") if asked is not None else None
     if not_noted is not None:
         return not_noted
     try:
