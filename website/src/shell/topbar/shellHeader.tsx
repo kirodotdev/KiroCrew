@@ -44,6 +44,7 @@ import { useExplorePreview } from '../../hooks/usePreviewFlag'
 import { isEmbeddedPane } from '../../lib/embedded'
 import { useAppSelector } from '../../store'
 import { relayHeaderInFront } from '../../store/instancesSlice'
+import { DecisionBarSlot } from '../../decisionCards/tray/barSlot'
 
 // Lazy, like App.tsx's update-found popup: the pill renders nothing without an update,
 // so its code rides the on-demand chunk instead of the app core.
@@ -530,6 +531,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               reader gets the state from the control instead of from copy that
               would have to be kept in step with the icon. Not drawn on a touch
               screen (`focusModeOffered`): nothing there could bring it back. */}
+          {focusModeOffered && <DecisionBarSlot place="focus" off={focusActive} />}
           {focusModeOffered && (
           <HoverTip label={i18nT(IS_MAC ? 'app.focus_mode_title_mac' : 'app.focus_mode_title')}>
           <button
@@ -895,6 +897,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               no readout capsule, the Explore ring sits just before it; with the
               update pill up the group would hold three controls, so it stands
               down (the chat page's ⋯ menu carries an Explore row). */}
+          {isMobile && <DecisionBarSlot place="phone" off={tabStripOnly} />}
           {explore && isMobile && !updatePillShown && !tabStripOnly && <MilestonesIndicator compact />}
           <NotificationsBellButton hidden={tabStripOnly} />
           </div>
@@ -910,6 +913,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             leading cell. */}
         {mobileSingle && (
           <div className="tb-trail relative h-full flex items-center gap-1.5 shrink-0">
+            <DecisionBarSlot place="phone" off={tabStripOnly} />
             {/* The Crewmates page has no overflow menu to carry the update,
                 and this cell holds only the bell there, so the pill itself
                 goes first: still two controls. It keeps its text on the

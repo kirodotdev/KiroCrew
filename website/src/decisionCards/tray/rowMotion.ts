@@ -30,7 +30,8 @@ import { phoneRow } from './openFit'
 import { LAST_WITHDRAW } from './dockReserve'
 import { drawCard, liftCard, readCard, settleCard, type CardDraw, type CardFrame } from './cardFrame'
 import { besideEvidence, clearStretch, drawStretch } from './stretchFace'
-import { drawTray, holdTray, readTray, releaseTray, rowRoom, trayLeftAt, trayWidth, type TrayHold } from './trayHold'
+import { drawTray, holdTray, readTray, releaseTray, restLeft, rowRoom, trayLeftAt, trayWidth, type TrayHold } from './trayHold'
+import { inView, rowSight } from './rowSight'
 import { faces, holdOpen, laterLines, rest, titleEnds, titleOnHeading, withdrawFrame, withdrawLastFrame, type CardParts, type Motion, type TitleBox } from './trayMotion'
 
 export { titleSize } from './cardFrame'
@@ -137,15 +138,16 @@ const LEAVE_WAIT_MS = CLOSE_MS + 400
 const ended = (q: Path | null, T: number) => !q || T >= q.t0 + q.ms
 /** A card the row hides is out of the tab order and takes no taps (`inert`); one it shows is back in both. */
 const shown = (card: HTMLElement, on: boolean) => { card.style.opacity = on ? '' : '0'; card.style.pointerEvents = ''; card.inert = !on }
-/** A small card the phone's resting row cuts at an end: not drawn and takes no taps, but focusable (focusing it scrolls the row to it). */
-/** The fade each phone card the row brings back into view is running. */
-const reveals = new WeakMap<HTMLElement, Animation>()
-/** Ends a card's fade back into view: whatever draws it next sets its opacity. */
-const endReveal = (card: HTMLElement) => { reveals.get(card)?.cancel(); reveals.delete(card) }
-const cutAway = (card: HTMLElement) => {
-  // A fade that was bringing it back would draw over the cut, so it ends here.
-  endReveal(card)
-  card.dataset.cut = '1'; card.style.opacity = '0'; card.style.pointerEvents = 'none'; card.inert = false
+/**
+ * A small card the phone's resting row cuts at an end, drawn at *o*: less than half in view it takes no
+ * taps, but it stays focusable (focusing it scrolls the row to it).
+ */
+const cutTo = (card: HTMLElement, o: number, half: boolean) => {
+  if (o >= 1) { if (card.dataset.cut) { delete card.dataset.cut; shown(card, true) } return }
+  card.dataset.cut = '1'; card.inert = false
+  const op = o <= 0 ? '0' : o.toFixed(3), taps = half ? '' : 'none'
+  if (card.style.opacity !== op) card.style.opacity = op
+  if (card.style.pointerEvents !== taps) card.style.pointerEvents = taps
 }
 /** A card the motion draws is no longer cut: it takes taps again (focusing a cut card may open it). */
 const uncut = (card: HTMLElement) => { if (!card.dataset.cut) return; delete card.dataset.cut; card.style.pointerEvents = '' }
@@ -198,6 +200,8 @@ export class RowMotion {
   private stretching: Stretch | null = null
   /** The window's width, read when the row is given. */
   private vw = 0
+  /** A finger holds the phone's row (`grab`): where the open card's centre was when it took it. */
+  private pulled: { id: string; c0: number } | null = null
 
   /** Whether a motion runs now. */
   get busy(): boolean { return this.raf !== 0 }
@@ -210,6 +214,7 @@ export class RowMotion {
     // The motions a crossing ends report their end with this one's: it takes them over.
     this.useHost(host, false)
     const T = now()
+    this.pulled = null
     this.leaveStretch()
     // A motion taken over is laid out as it is drawn now, so the page is read where its cards stand.
     this.commit(host)
@@ -338,6 +343,8 @@ export class RowMotion {
     const ti = idx(target?.id ?? null), pi = idx(prev)
     const from = this.takeover ? this.scrollEnd : strip.scrollLeft
     if (target && ti >= 0) this.scrollEnd = revealScroll(from, cx(ti) - ROW_BLEED_PX, endW[ti], view - 2 * ROW_BLEED_PX, max)
+    // It closes to the scroll it opened at; one reached by a switch from there may lie past the row's end, and the row then ends on it.
+    else if (prev && pi >= 0) this.scrollEnd = revealScroll(clamp(this.movers.get(prev)?.scroll ?? from, 0, max), cx(pi) - ROW_BLEED_PX, endW[pi], view - 2 * ROW_BLEED_PX, max)
     else if (prev) this.scrollEnd = clamp(this.movers.get(prev)?.scroll ?? from, 0, max)
     else this.scrollEnd = clamp(from, 0, max)
     this.scrolls = total > view + 0.5 || host.content.scrollWidth > view + 0.5
@@ -428,7 +435,7 @@ export class RowMotion {
     const view1 = viewOf(items.map(q => q.w)), W1 = trayWidth(hd, view1)
     // The tray on its path; what the area's edge still moves it past that path, the open card moves with.
     let left = hd.L0, drift = 0
-    if (this.pin) left = hd.C - W1 / 2 + at(this.pin, T)
+    if (this.pin) left = restLeft(hd, W1) + at(this.pin, T)
     else if (this.trayLeft != null) {
       const want = this.trayPath ? at(this.trayPath, T) : this.trayLeft
       left = trayLeftAt(hd, want, W1)
@@ -497,7 +504,6 @@ export class RowMotion {
 
   /** A card the motion draws is not under the resting row's fade (that fade is for the cards it does not draw). */
   private unfade(card: HTMLElement): void {
-    endReveal(card)
     if (!this.rowFades.length) return
     this.rowFades = this.rowFades.filter(a => {
       if ((a.effect as KeyframeEffect | null)?.target !== card) return true
@@ -557,6 +563,10 @@ export class RowMotion {
         // It goes back to its slot; the row is scrolled to where the slot shows first.
         const back = this.movers.get(prev)?.scroll ?? Number(p.slot.dataset.scroll ?? host.strip.scrollLeft)
         host.strip.scrollLeft = back
+        // One reached by a switch may lie past the row's end there: the row is brought to it, unseen under the open card.
+        const S = host.strip.getBoundingClientRect(), b = p.slot.getBoundingClientRect(), from = host.strip.scrollLeft
+        const to = revealScroll(from, b.left - S.left + from - ROW_BLEED_PX, b.width, S.width - 2 * ROW_BLEED_PX, host.strip.scrollWidth - S.width)
+        if (Math.abs(to - from) > 1) host.strip.scrollLeft = to
         this.scroll0 = host.strip.scrollLeft
         const slotL = p.slot.getBoundingClientRect().left
         if (!fromPeek(prev, false, host.w0, slotL)) {
@@ -585,23 +595,26 @@ export class RowMotion {
     for (const a of this.rowFades) a.cancel()
     this.rowFades = []
     const S = host.strip.getBoundingClientRect(), rl = S.left + ROW_BLEED_PX, rr = S.right - ROW_BLEED_PX
+    const see = rowSight(rr - rl, host.w0, host.gap)
     for (const o of host.order) {
       // A card still drawn where it stood (an answered one holding its done face) is not one of
       // the resting row, whatever its slot shows: only its flight takes it away (`cutRow` too).
       if (this.movers.has(o.id) || this.peeks.has(o.id) || o.parts.card.dataset.leaving || o.parts.card.style.position === 'absolute') continue
       const c = o.parts.card, from = +getComputedStyle(c).opacity
-      if (!out) {
-        // Coming back: a small card the row shows less than half of stays hidden (`phoneCut`).
-        // It stays in reach: focusing it scrolls the row to it, and the row then shows it.
-        const b = o.parts.slot.getBoundingClientRect()
-        if (Math.min(b.right, rr) - Math.max(b.left, rl) < b.width / 2) { cutAway(c); continue }
-        delete c.dataset.cut
-      }
       // Hidden under an open card it is out of reach at once; coming back it is in reach at once.
+      delete c.dataset.cut
       shown(c, !out)
+      let to = out ? 0 : 1
+      if (!out) {
+        // Coming back: as much of it as the row shows where it stands (`phoneCut`).
+        const f = inView(o.parts.slot.getBoundingClientRect(), rl, rr)
+        to = see(f)
+        cutTo(c, to, f >= 0.5)
+        if (to <= 0) continue
+      }
       // Reduced motion: the same states, with no fade.
       if (host.reduced) continue
-      this.rowFades.push(c.animate([{ opacity: from }, { opacity: out ? 0 : 1 }], { duration: ROW_FADE_MS, easing: 'ease-out', fill: out ? 'forwards' : 'none' }))
+      this.rowFades.push(c.animate([{ opacity: from }, { opacity: to }], { duration: ROW_FADE_MS, easing: 'ease-out', fill: out ? 'forwards' : 'none' }))
     }
   }
 
@@ -880,6 +893,57 @@ export class RowMotion {
     this.stretching = null
   }
 
+  // ── A finger on a phone's row ──
+
+  /**
+   * A finger takes the phone's row where it is drawn, also in the middle of a switch: the row then
+   * follows it (`pull`) until it lets go (`letGo`, or a `go` to the card it was pulled to, which goes
+   * on from where the row is drawn and how fast it moves). False when no open card stands in the row.
+   */
+  grab(host: RowHost): boolean {
+    this.useHost(host, false)
+    const id = this.open, k = id ? this.peeks.get(id) : undefined
+    if (!host.narrow || !id || !k || k.gone || this.movers.size > 0 || this.stretching) return false
+    const T = now()
+    const c = this.anchor?.id === id ? at(this.anchor.x, T) : this.vw / 2
+    // A switch it takes over is told of its end with the motion that runs when the finger lets go.
+    this.settling = false
+    this.pulled = { id, c0: c }
+    this.pull(host, 0)
+    return true
+  }
+
+  /** The row under the finger, *dx* from where it was taken; the open card and the one it nears trade sizes as in a switch. */
+  pull(host: RowHost, dx: number): void {
+    const q = this.pulled
+    if (!q || this.open !== q.id) return
+    const T = now(), c = q.c0 + dx, off = c - this.vw / 2, pitch = this.pitch
+    const p = clamp(Math.abs(off) / pitch, 0, 1)
+    this.anchor = { id: q.id, x: path(T, 0, c, c) }
+    const row = host.order.filter(o => this.peeks.has(o.id)), i = row.findIndex(o => o.id === q.id)
+    row.forEach((o, j) => {
+      const k = this.peeks.get(o.id) as Peek
+      const s = j === i ? 1 - (1 - PEEK_SCALE) * p : j === i - Math.sign(off) ? PEEK_SCALE + (1 - PEEK_SCALE) * p : PEEK_SCALE
+      k.s = path(T, 0, s, s)
+    })
+    this.start()
+  }
+
+  /** The finger lets go and the open card stays: the row goes back under it. */
+  letGo(host: RowHost): Motion {
+    const q = this.pulled
+    this.pulled = null
+    if (!q || this.open !== q.id) return { stop: () => {}, finished: Promise.resolve() }
+    this.settling = true
+    const finished = new Promise<void>(res => { this.settled.push(res) })
+    this.phoneSwitch(host, { id: q.id, W: this.phoneW, H: 0 }, q.id, now(), host.reduced ? 0 : SWITCH_MS)
+    this.start()
+    return { stop: () => this.drop(q.id), finished }
+  }
+
+  /** From one card's centre to the next in a phone's row, one of them open. */
+  get pitch(): number { return ((this.phoneW || phoneRow(this.vw).card) * (1 + PEEK_SCALE)) / 2 + phoneRow(this.vw).gap }
+
   // ── The clock ──
 
   /**
@@ -1110,6 +1174,7 @@ export class RowMotion {
    */
   rowGone(): void {
     this.stopAll()
+    this.pulled = null
     for (const a of this.rowFades) a.cancel()
     this.rowFades = []
     this.peeks.clear()
@@ -1145,7 +1210,7 @@ export class RowMotion {
 
   private place(host: RowHost, id: string, W: number, H: number): void {
     this.useHost(host)
-    if (this.busy && (this.settling || this.movers.size > 0 || this.stretching)) return
+    if (this.pulled || (this.busy && (this.settling || this.movers.size > 0 || this.stretching))) return
     const o = host.order.find(x => x.id === id)
     if (!o) return
     this.open = id
@@ -1181,9 +1246,9 @@ export class RowMotion {
   }
 
   /**
-   * A phone's resting row shows a small card only when at least half of it is in view: one the
-   * row's ends cut further is hidden at once, and one that comes clear fades back in (the mock's
-   * `cut`), so no sliver of a card stands at the row's ends or under a card that moves.
+   * A phone's resting row shows no sliver of a small card at its ends or under a card that moves
+   * (the mock's `cut`). A card goes and comes with how much of it is in view, so it follows the
+   * finger: as one fades out at an end the next fades in, and some card shows in every frame (`rowSight`).
    */
   phoneCut(host: RowHost): void {
     if (!host.narrow) {
@@ -1198,20 +1263,11 @@ export class RowMotion {
   /** `phoneCut` on a phone row with no card open, whatever moves it: a leave runs it every frame. */
   private cutRow(host: RowHost): void {
     const S = host.strip.getBoundingClientRect(), l = S.left + ROW_BLEED_PX, r = S.right - ROW_BLEED_PX
-    for (const o of host.order) {
-      const c = o.parts.card, b = o.parts.slot.getBoundingClientRect()
-      if (c.style.position === 'absolute' || c.dataset.leaving) continue
-      const cut = Math.min(b.right, r) - Math.max(b.left, l) < b.width / 2
-      const was = c.dataset.cut === '1'
-      if (cut === was) continue
-      // A cut card is not drawn but stays in reach: focusing it scrolls the row to it.
-      if (cut) cutAway(c)
-      else {
-        delete c.dataset.cut
-        shown(c, true)
-        if (!host.reduced) reveals.set(c, c.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROW_FADE_MS, easing: 'ease-out' }))
-      }
-    }
+    const see = rowSight(r - l, host.w0, host.gap)
+    const row = host.order.filter(o => o.parts.card.style.position !== 'absolute' && !o.parts.card.dataset.leaving)
+    // Every slot read before a card is written: one layout for the row, whatever its length.
+    const f = row.map(o => inView(o.parts.slot.getBoundingClientRect(), l, r))
+    row.forEach((o, i) => cutTo(o.parts.card, see(f[i]), f[i] >= 0.5))
   }
 
   /** The row as the page lays it out now; a page that crossed the phone breakpoint ends the old layout's motions and leaves. */
@@ -1283,9 +1339,9 @@ export function trayEnd(host: Pick<RowHost, 'tray' | 'strip'>, total: number, ke
   const w = T.width + (view - view0)
   const want = keep ?? T.left
   const lo = page.areaLeft + TRAY_SIDE, hi = page.areaRight - TRAY_SIDE - w
-  // A tray the area cannot hold off its centre stands centred, as `pinOffset` puts it.
-  const centred = T.left - page.pin + (T.width - w) / 2
-  return { view, room, left: hi >= lo ? clamp(want, lo, hi) : centred, left0: T.left, keep: want }
+  // A tray the area cannot hold anywhere else stands where it rests, as `pinOffset` puts it.
+  const resting = T.left - page.pin + (page.align ?? 0.5) * (T.width - w)
+  return { view, room, left: hi >= lo ? clamp(want, lo, hi) : resting, left0: T.left, keep: want }
 }
 
 /** A drawn left edge's speed over its last two frames, when they are recent. */

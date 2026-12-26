@@ -17,6 +17,7 @@ import Glass from '../../components/Glass'
 import HeaderControl from './HeaderControl'
 import BotLinkedChannels from './BotLinkedChannels'
 import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
+import { DecisionBarSlot } from '../../decisionCards/tray/barSlot'
 import { fmtList } from '../../i18n/format'
 import { createPortal } from 'react-dom'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -428,6 +429,7 @@ export function MembersPageThreadHeader({
             Behind a linked channel's chip it is the menu's first row. */}
         {/* In the Bot's own chat Back to messages is a button; beside the
             panel opener it stands alone (`headerTrail`: two at most). */}
+        {headerInBar && <DecisionBarSlot place="phone-page" clearOf={pillFaceRef} />}
         {home.ownChat && <OwnChatBackOpener inBar={headerInBar} />}
         {trailLeadShown(home.ownChat, showOpener) && (
         <BotLinkedChannels

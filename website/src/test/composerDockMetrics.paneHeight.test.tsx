@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { useRef } from 'react'
 import { act, render, screen } from '@testing-library/react'
+import { HEIGHT_REST_MS } from '../utils/afterQuiet'
 import { CHAT_DOCK_REST_VAR, CHAT_PANE_HEIGHT_VAR, DOCK_CARD_ATTR, DOCK_CARD_MAX_H, useComposerDockMetrics } from '../pages/chat/composerDockMetrics'
 
 // happy-dom lays nothing out, so the observer's delivery and the frame after
@@ -31,16 +32,19 @@ function Host({ card }: { card: boolean }) {
 const setHeight = (testId: string, prop: 'clientHeight' | 'offsetHeight', px: number) =>
   Object.defineProperty(screen.getByTestId(testId), prop, { configurable: true, value: px })
 const mount = (card: boolean) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.stubGlobal('ResizeObserver', HandFiredResizeObserver)
   vi.stubGlobal('requestAnimationFrame', (cb: () => void) => frames.push(cb))
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames[id - 1] = () => {} })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => { if (frames[id - 1]) frames[id - 1] = () => {} })
   render(<Host card={card} />)
 }
 const nextFrame = () => { for (const cb of frames.splice(0)) cb() }
-const measure = () => { act(() => deliver()); nextFrame() }
+const rest = () => { vi.advanceTimersByTime(HEIGHT_REST_MS) }
+const measure = () => { act(() => deliver()); nextFrame(); rest() }
 const dockVar = (name: string) => screen.getByTestId('dock').style.getPropertyValue(name)
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   observed = []
   frames = []
@@ -70,6 +74,38 @@ describe('useComposerDockMetrics pane and dock variables', () => {
     setHeight('scroller', 'clientHeight', 0)
     measure()
     expect(dockVar(CHAT_PANE_HEIGHT_VAR)).toBe('')
+  })
+
+  it.each([[false, 1], [true, 4]])('writes a pane that opens over some frames once it rests, or on each while a card reads it (card: %s)', (card, writes) => {
+    mount(card)
+    setHeight('scroller', 'clientHeight', 360)
+    measure()
+    const set = vi.spyOn(screen.getByTestId('dock').style, 'setProperty')
+    for (const h of [380, 420, 460, 480]) {
+      setHeight('scroller', 'clientHeight', h)
+      act(() => deliver())
+      nextFrame()
+      vi.advanceTimersByTime(16)
+    }
+    rest()
+    expect(set.mock.calls.filter(([name]) => name === CHAT_PANE_HEIGHT_VAR)).toHaveLength(writes)
+    expect(dockVar(CHAT_PANE_HEIGHT_VAR)).toBe('480px')
+  })
+
+  it('writes a height still waiting for the pane to rest on the next frame once a card comes to read it', () => {
+    mount(false)
+    setHeight('scroller', 'clientHeight', 360)
+    measure()
+    setHeight('scroller', 'clientHeight', 480)
+    act(() => deliver())
+    nextFrame()
+    expect(dockVar(CHAT_PANE_HEIGHT_VAR)).toBe('360px')
+    // A card as high as what it takes the place of: no measurement changes.
+    const card = screen.getByTestId('dock').appendChild(document.createElement('div'))
+    card.setAttribute(DOCK_CARD_ATTR, '')
+    act(() => deliver())
+    nextFrame()
+    expect(dockVar(CHAT_PANE_HEIGHT_VAR)).toBe('480px')
   })
 
   it('publishes what the dock holds besides its card, follows the composer growing, and watches the card', () => {

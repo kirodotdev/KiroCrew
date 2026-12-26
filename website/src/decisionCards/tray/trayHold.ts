@@ -44,10 +44,11 @@ export interface TrayHold {
   /** The controls at the tray's right end, and the copy of its plate. */
   ctrl: HTMLElement | null
   plate: PlateCopy | null
-  /** The tray's left edge and width when the motion began, and its centre with no pin. */
+  /** The tray's left edge and width when the motion began, its centre with no pin, and the side it rests at (`PageRead.align`). */
   L0: number
   W0: number
   C: number
+  align: number
   /** The strip's left edge when the motion began. */
   S0: number
   /** The row's view then, the widest it may be, and the one the tray is laid out at for the motion. */
@@ -68,13 +69,16 @@ export function readTray(host: { tray: HTMLElement; strip: HTMLElement; content:
     tray: host.tray, content: host.content,
     ctrl: box && box !== host.tray && box.nextElementSibling instanceof HTMLElement ? box.nextElementSibling : null,
     plate: plate ? new PlateCopy(plate) : null,
-    L0: T.left, W0: T.width, C: T.left - page.pin + T.width / 2, S0: host.strip.getBoundingClientRect().left,
+    L0: T.left, W0: T.width, C: T.left - page.pin + T.width / 2, align: page.align ?? 0.5, S0: host.strip.getBoundingClientRect().left,
     view0, most, view: view0, lo: page.areaLeft + TRAY_SIDE, hi: page.areaRight - TRAY_SIDE,
   }
 }
 
 /** The tray's width with its row's view *view* wide. */
 export const trayWidth = (h: TrayHold, view: number) => h.W0 + view - h.view0
+
+/** Where a tray *w* wide stands with no pin: grown from the edge (or the centre) it rests at. */
+export const restLeft = (h: TrayHold, w: number) => h.C - h.W0 / 2 + h.align * (h.W0 - w)
 
 /** Lay the tray out for the motion, its row's view as wide as the wider of now and *viewEnd*; it is drawn as it stands. */
 export function holdTray(h: TrayHold, viewEnd: number): void {
@@ -84,19 +88,19 @@ export function holdTray(h: TrayHold, viewEnd: number): void {
   drawTray(h, h.L0, h.W0)
 }
 
-/** Where a tray *w* wide stands with its left edge wanted at *want*: inside its area, centred when the area cannot hold it off centre (`pinTray`). */
+/** Where a tray *w* wide stands with its left edge wanted at *want*: inside its area, or where it rests when the area cannot hold it anywhere else (`pinTray`). */
 export function trayLeftAt(h: TrayHold, want: number, w: number): number {
   const hi = h.hi - w
-  return hi >= h.lo ? clamp(want, h.lo, hi) : h.C - w / 2
+  return hi >= h.lo ? clamp(want, h.lo, hi) : restLeft(h, w)
 }
 
 /** The tray drawn *w* wide with its left edge at *left*. */
 export function drawTray(h: TrayHold, left: number, w: number): void {
   const laid = trayWidth(h, h.view)
-  const tx = left - (h.C - laid / 2)
+  const tx = left - restLeft(h, laid)
   h.tray.style.transform = Math.abs(tx) > 0.01 ? `translateX(${tx.toFixed(2)}px)` : ''
-  // Its pin is its offset from the centred place of a tray as wide as it is drawn.
-  h.tray.dataset.pin = String(left - (h.C - w / 2))
+  // Its pin is its offset from where a tray as wide as it is drawn rests.
+  h.tray.dataset.pin = String(left - restLeft(h, w))
   h.plate?.draw(w)
   if (h.ctrl) h.ctrl.style.translate = Math.abs(w - laid) > 0.01 ? `${(w - laid).toFixed(2)}px 0px` : ''
 }
@@ -106,7 +110,7 @@ export function releaseTray(h: TrayHold, left: number, w: number): void {
   h.content.style.minWidth = ''
   h.plate?.remove()
   if (h.ctrl) h.ctrl.style.translate = ''
-  const pin = left - (h.C - w / 2)
+  const pin = left - restLeft(h, w)
   h.tray.dataset.pin = String(pin)
   h.tray.style.transform = Math.abs(pin) > 0.01 ? `translateX(${pin.toFixed(2)}px)` : ''
 }

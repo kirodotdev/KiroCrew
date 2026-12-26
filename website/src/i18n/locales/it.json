@@ -24196,8 +24196,20 @@
     "send": "Invia",
     "sending": "Invio…",
     "sent_to": "Inviato a {{name}}",
+    "settings": "Impostazioni delle decisioni",
+    "settings_expand_on_new": "Apri quando arriva una scheda",
+    "settings_minimize_to": "Riduci in",
+    "settings_new_cards": "Nuove schede",
+    "settings_new_first": "All’inizio",
+    "settings_new_last": "Alla fine",
+    "settings_to_bar": "Barra in alto",
+    "settings_to_corner": "Angolo in basso a destra",
+    "settings_to_focus": "Accanto al pulsante Modalità concentrazione",
+    "settings_to_place": "Dove si trova",
     "show_all": "Mostra tutto",
     "show_less": "Mostra meno",
+    "tray_card_of": "Scheda {{n}} di {{total}}",
+    "tray_count": "Decisioni che ti aspettano: {{n}}",
     "tray_failed": "Non è stato possibile mostrare le schede di decisione. Ricarica la pagina per riprovare."
   }
 }

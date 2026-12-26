@@ -10380,8 +10380,20 @@
     "send": "Send",
     "sending": "Sending…",
     "sent_to": "Sent to {{name}}",
+    "settings": "Decision settings",
+    "settings_expand_on_new": "Open when a new card comes",
+    "settings_minimize_to": "Minimize to",
+    "settings_new_cards": "New cards",
+    "settings_new_first": "First",
+    "settings_new_last": "Last",
+    "settings_to_bar": "Top bar",
+    "settings_to_corner": "Bottom right corner",
+    "settings_to_focus": "Beside the Focus mode button",
+    "settings_to_place": "Where it is",
     "show_all": "Show all",
     "show_less": "Show less",
+    "tray_card_of": "Card {{n}} of {{total}}",
+    "tray_count": "Decisions waiting for you: {{n}}",
     "tray_failed": "The decision cards could not be shown. Reload the page to try again."
   }
 }

@@ -23669,8 +23669,20 @@
     "send": "পাঠাও",
     "sending": "পাঠানো হচ্ছে…",
     "sent_to": "{{name}}-কে পাঠানো হয়েছে",
+    "settings": "সিদ্ধান্তের সেটিংস",
+    "settings_expand_on_new": "নতুন কার্ড এলে খোলো",
+    "settings_minimize_to": "ছোট করে রাখো",
+    "settings_new_cards": "নতুন কার্ড",
+    "settings_new_first": "শুরুতে",
+    "settings_new_last": "শেষে",
+    "settings_to_bar": "উপরের বার",
+    "settings_to_corner": "নিচের ডান কোণ",
+    "settings_to_focus": "ফোকাস মোড বোতামের পাশে",
+    "settings_to_place": "যেখানে আছে",
     "show_all": "সব দেখাও",
     "show_less": "কম দেখাও",
+    "tray_card_of": "{{total}}টির মধ্যে {{n}} নম্বর কার্ড",
+    "tray_count": "তোমার সিদ্ধান্ত বাকি: {{n}}",
     "tray_failed": "সিদ্ধান্ত কার্ড দেখানো যায়নি। আবার চেষ্টা করতে পেজটি রিলোড করো।"
   }
 }

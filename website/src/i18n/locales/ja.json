@@ -23142,8 +23142,20 @@
     "send": "送信",
     "sending": "送信中…",
     "sent_to": "{{name}} に送信しました",
+    "settings": "決定カードの設定",
+    "settings_expand_on_new": "新しいカードが来たら開く",
+    "settings_minimize_to": "最小化する場所",
+    "settings_new_cards": "新しいカード",
+    "settings_new_first": "先頭",
+    "settings_new_last": "末尾",
+    "settings_to_bar": "上部バー",
+    "settings_to_corner": "右下の隅",
+    "settings_to_focus": "フォーカスモードボタンの横",
+    "settings_to_place": "今の場所",
     "show_all": "すべて表示",
     "show_less": "折りたたむ",
+    "tray_card_of": "カード {{n}} / {{total}}",
+    "tray_count": "決定待ち {{n}} 件",
     "tray_failed": "判断カードを表示できませんでした。ページを再読み込みして、もう一度試してください。"
   }
 }

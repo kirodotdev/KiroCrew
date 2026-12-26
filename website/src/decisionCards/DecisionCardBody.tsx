@@ -225,6 +225,9 @@ export interface DecisionCardBodyProps {
   sending?: string
   /** The answer last pressed, on its way or refused: picked again when the card opens again. */
   pressed?: string
+  /** The answer picked here before and not sent, and a new pick: the tray keeps it while the row is open. */
+  kept?: string
+  onPick?: (answerId: string) => void
   /** Why the last press did not go out: said beside Send, since the open card covers the page's line. */
   refused?: { text: string; onDismiss: () => void }
   onAsk: () => void
@@ -233,11 +236,11 @@ export interface DecisionCardBodyProps {
 /** A busy button's words are the news here ("Sending…"), so they are not dimmed (`focus-and-state-cues.css`). */
 const SENDING_LOOK = { opacity: 1, color: 'var(--text)' }
 
-export function DecisionCardBody({ card, botName, titleId, evidenceNow, box = '', all, onAll, onAnswer, sending, pressed, refused, onAsk }: DecisionCardBodyProps) {
+export function DecisionCardBody({ card, botName, titleId, evidenceNow, box = '', all, onAll, onAnswer, sending, pressed, kept, onPick, refused, onAsk }: DecisionCardBodyProps) {
   const { t } = useTranslation()
   const evidence = useEvidenceShown(evidenceNow)
   const loading = useDetailsLoading(card, evidence)
-  const [picked, setPicked] = useState<string | null>(null)
+  const [picked, setPicked] = useState<string | null>(kept ?? null)
   const chosen = chosenAnswer(card, picked ?? pressed ?? null)
   const sendBusy = sending !== undefined && sending !== LATER_ANSWER_ID
   return (
@@ -254,7 +257,7 @@ export function DecisionCardBody({ card, botName, titleId, evidenceNow, box = ''
         {card.subtitle && <p className="text-[13px] text-muted break-words">{card.subtitle}</p>}
       </div>
       {/* The padding keeps an answer's focus ring inside the box that clips it. */}
-      <div className="flex flex-col gap-2 min-h-0 -m-1 p-1 overflow-y-auto overscroll-contain">
+      <div data-card-answers="" className="flex flex-col gap-2 min-h-0 -m-1 p-1 overflow-y-auto overscroll-contain">
         {evidence && (card.has_body || card.chart) && <CardEvidence card={card} box={box} all={all} onAll={onAll} />}
         <RadioChipGroup ariaLabelledBy={titleId} className="flex flex-wrap gap-2 shrink-0">
           {card.answers.map(a => (
@@ -264,7 +267,7 @@ export function DecisionCardBody({ card, botName, titleId, evidenceNow, box = ''
               {...radioChip(a.id === chosen?.id)}
               title={a.send}
               aria-disabled={sending !== undefined || undefined}
-              onClick={() => { if (sending === undefined) setPicked(a.id) }}
+              onClick={() => { if (sending === undefined) { setPicked(a.id); onPick?.(a.id) } }}
               className={`flex flex-col items-start justify-center gap-0 min-w-0 max-w-full text-left ${a.id === chosen?.id ? 'border-accent bg-accent/10 text-text' : 'border-border-strong text-text hover:border-accent'}`}
             >
               {/* The name keeps the chip's whole width: the badge has its own line, so it

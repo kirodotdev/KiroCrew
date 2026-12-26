@@ -21,6 +21,7 @@ import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
 import { foldersForListedKey, listedFoldersKey } from '../../../utils/mateFolders'
+import { useRestedHeight } from '../../../hooks/useRestedHeight'
 
 /**
  * Strip of screen the mobile sessions drawer deliberately leaves uncovered, so a
@@ -389,17 +390,8 @@ export function useSessionsDrawer({
   const chatContainerRef = useRef<HTMLDivElement>(null)
   // Measured container height — sizes the sidebar border-box morph (the panel
   // rect the box shrinks from on collapse and grows back to on expand).
-  const [containerH, setContainerH] = useState(0)
-  useEffect(() => {
-    const el = chatContainerRef.current
-    if (!el) return
-    const measure = () => setContainerH(el.clientHeight)
-    // The observer's first delivery measures it; reading here as well forced a
-    // layout of the page inside the task that mounts the chat page.
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
+  // The morph and the flyout need only where it ends up, so it is the height at rest.
+  const containerH = useRestedHeight(chatContainerRef)
   // Full-height activity bar slot in the App shell grid (desktop dashboard
   // only): the Activity panel portals into it so it spans the window
   // top-to-bottom. The header row ends at the slot's left edge,

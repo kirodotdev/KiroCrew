@@ -17,7 +17,8 @@ const DecisionTray = lazy(() => import('./DecisionTray'))
 function TrayFailed() {
   const { t } = useTranslation()
   return (
-    <div className="flex-none px-4 pb-3 flex justify-center">
+    // On a computer it takes no room from the page, as the tray does not.
+    <div className="flex-none px-4 pb-3 flex justify-center md:fixed md:bottom-0 md:right-0 md:z-[64]">
       <div className="rounded-lg border border-border bg-bg-elevated px-3 py-2">
         {/* No hand-off: what the page above the tray holds (a chat draft, a form) is unsaved local state. */}
         <ErrorNotice message={t('decisionCards.tray_failed')} variant="inline" />

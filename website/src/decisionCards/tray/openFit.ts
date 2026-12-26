@@ -23,6 +23,8 @@ export interface PageRead {
   trayWidth: number
   trayBottom: number
   pin: number
+  /** Which side of its area the tray rests at (`trayPlace`): 0 left, 0.5 centre (when not given), 1 right. */
+  align?: number
   /** The top of the page's main content and the window's height. */
   mainTop: number
   viewH: number
@@ -52,7 +54,7 @@ export interface OpenGeometry {
   H: number
   room: number
   roomAll: number
-  /** The pinned tray's offset bounds, from its centred place, inside the area. */
+  /** The pinned tray's offset bounds, from the place it rests at, inside the area. */
   pinLo: number
   pinHi: number
   /** How far past the row's end, at most, the open card reaches where the page leaves the tray little room. */
@@ -80,6 +82,7 @@ export function readPage(tray: HTMLElement, narrow: boolean, face?: HTMLElement 
     trayWidth: T.width,
     trayBottom: T.bottom,
     pin: Number(tray.dataset.pin || 0),
+    align: Number(tray.dataset.align ?? 0.5),
     mainTop: main?.getBoundingClientRect().top ?? 0,
     viewH: window.innerHeight,
     faceH: face?.offsetHeight ?? 0,

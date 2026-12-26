@@ -23669,8 +23669,20 @@
     "send": "Senden",
     "sending": "Wird gesendet…",
     "sent_to": "An {{name}} gesendet",
+    "settings": "Einstellungen für Entscheidungen",
+    "settings_expand_on_new": "Bei neuer Karte öffnen",
+    "settings_minimize_to": "Minimieren nach",
+    "settings_new_cards": "Neue Karten",
+    "settings_new_first": "Zuerst",
+    "settings_new_last": "Zuletzt",
+    "settings_to_bar": "Obere Leiste",
+    "settings_to_corner": "Ecke unten rechts",
+    "settings_to_focus": "Neben der Fokusmodus-Taste",
+    "settings_to_place": "Wo sie sind",
     "show_all": "Alles anzeigen",
     "show_less": "Weniger anzeigen",
+    "tray_card_of": "Karte {{n}} von {{total}}",
+    "tray_count": "Entscheidungen, die auf dich warten: {{n}}",
     "tray_failed": "Die Entscheidungskarten konnten nicht angezeigt werden. Lade die Seite neu, um es noch einmal zu versuchen."
   }
 }
