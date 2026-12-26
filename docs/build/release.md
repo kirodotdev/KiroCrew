@@ -658,12 +658,13 @@ the signed wheel by direct URL with `#sha256=`
 ([install guide](../guides/install.md#installing-a-published-wheel-with-pip)):
 
 ```bash
-# kirocrew-uv.toml: [[index]] url = ".../feed/stable/simple/", ignore-error-codes = [403]
+# kirocrew-uv.toml: [[index]] url = ".../feed/stable/simple/"
 uv tool install --config-file kirocrew-uv.toml kirocrew
 ```
 
-The CDN answers 403 for a package it does not host, which is why the index needs
-`ignore-error-codes`. Each link carries a `#sha256=` fragment that the installer
+The CDN answers 404 for a project the index does not host (a CloudFront Function
+on `feed/*`; S3 alone would answer 403), so uv moves on to PyPI for the
+dependencies. Each link carries a `#sha256=` fragment that the installer
 verifies, giving the same fail-closed integrity as the feed. Because CloudFront with OAC does not resolve directory
 indexes, the workflow uploads both `.../simple/kirocrew/index.html` and the
 literal trailing-slash key `.../simple/kirocrew/` that pip requests, using
