@@ -10002,7 +10002,10 @@ whose other routes work.
 **Owner gate.** `AppContext.require_owner(request, operation)` is
 `require_owner_dashboard_request` with the audit operation `<ctx.name>.<operation>`.
 It returns `None` for the owner and the host's own refusal (403 `owner_only`, or the
-stale-session 401) for everyone else, app tokens included. The app chooses where to
+stale-session 401) for everyone else, app tokens included. On a Shared Crew a teammate
+passes, as on core's routes; `host_only=True` (level 115) hands the same argument on and
+refuses them, for an app's action that `OWNER_RULES` would keep for the owner if core had
+it ([shared-crew](shared-crew.md#adding-a-feature-that-needs-a-permission)). The app chooses where to
 call it. A non-identifier `operation` is audited as `<app>.unnamed`, and the request is
 still denied, so an app cannot write free text into the audit log or attribute a row
 to another app. A refusal of an app token also names the token's app in the row's

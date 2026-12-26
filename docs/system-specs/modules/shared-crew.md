@@ -771,7 +771,9 @@ Bot. No handler lists paths of its own.
    the owner-only part a query flag or a route of its own. When a body field decides it,
    the handler asks for the owner alone once it reads that field, under the row's action:
    `require_owner_dashboard_request(request, "<action>", host_only=True)`, as an app
-   update does for `trustRepository`, which moves the app's trust grant.
+   update does for `trustRepository`, which moves the app's trust grant. An app's own route
+   gets no row, because the table names no app: it asks
+   `ctx.require_owner(request, "<operation>", host_only=True)` for the same two reasons.
 4. **Add its case** to `REFUSED` in `test/test_teammate_rules.py` (a `held_in` row is
    tested with its handler), and its name to the table above.
 5. **In the dashboard**, wrap the control in `<OwnerOnly action="…">`, or read
