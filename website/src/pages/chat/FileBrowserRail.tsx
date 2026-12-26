@@ -11,6 +11,7 @@ import { fileGrep, type FileGrepHit } from '../../api/fileGrep'
 import ChatDropOverlay, { useChatFileDrop } from '../../components/ChatDropOverlay'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
+import { UploadAnywayButton } from '../../components/UploadAnyway'
 import {
   gitFilterRefusalCause,
   gitFilterRefusalCopyKey,
@@ -569,7 +570,7 @@ export default function FileBrowserRail({ projectDir, onFileOpen, onAddToContext
 
   const {
     uploadFiles, pickAndUpload, createFile, folderLabel, progress: uploadProgress, error: uploadError, dismissError,
-    success: uploadSuccess, dismissSuccess, fileInput,
+    success: uploadSuccess, dismissSuccess, fileInput, oversize: uploadOversize, uploadAnyway, dismissOversize,
   } = useDirectoryUpload(projectDir, root)
   // The directory a row's "New file…" asked for, while its dialog is open.
   const [newFileDir, setNewFileDir] = useState<string | null>(null)
@@ -885,6 +886,18 @@ export default function FileBrowserRail({ projectDir, onFileOpen, onAddToContext
               message={uploadSuccess}
               onDismiss={dismissSuccess}
               testId="file-browser-rail-upload-success"
+            />
+          </div>
+        )}
+        {/* Files held back before upload for their size: nothing was sent, so
+            a status hint, not an error. */}
+        {uploadOversize && (
+          <div className="px-2 pt-1.5 shrink-0">
+            <StatusNotice
+              message={uploadOversize.message}
+              onDismiss={dismissOversize}
+              testId="file-browser-rail-upload-too-large"
+              footer={uploadOversize.anyway ? <UploadAnywayButton onClick={uploadAnyway} testId="file-browser-rail-upload-anyway" /> : undefined}
             />
           </div>
         )}

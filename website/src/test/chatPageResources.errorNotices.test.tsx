@@ -17,6 +17,7 @@ import { useChatPageResourcesController } from '../pages/chat/useChatPageResourc
 import { i18nT } from '../i18n/t'
 import { forgetSlotSuccession, recordSlotSuccession } from '../utils/slotSuccession'
 import { clearSlotUploadFailures, takeSlotUploadFailure } from '../utils/slotUploadFailures'
+import { handOverComposerUploads, isComposerSendHeld } from '../utils/composerSendHolds'
 
 afterEach(() => { vi.restoreAllMocks() })
 
@@ -115,7 +116,9 @@ describe('dropping a space-named folder (#30416)', () => {
         composerLockedRef: ref(false),
       },
       capture: {
-        setUploading: noop, setUploadError, setUploadHint, setResizedInfo: noop,
+        // One chat here, so a hint keyed to it is the hint on screen.
+        setUploading: noop, setUploadError, setUploadHint,
+        setUploadHintFor: (_slot: string | null, hint: string) => setUploadHint(hint), setResizedInfo: noop,
         snipSlotRef: ref(null), setSnipFrame: noop,
       },
     } as unknown as Parameters<typeof useChatPageResourcesController>[0]
@@ -164,7 +167,10 @@ describe('dropping a space-named folder (#30416)', () => {
     dropOn(result, dirDrop('/Users/me/p251 folder', [plainFile()]))
     // Set within the drop handler's synchronous run, before any upload await.
     expect(setUploadHint).toHaveBeenLastCalledWith(i18nT('components.chatInput.tree_drop_folder_refused'))
-    expect(uploadSpy).toHaveBeenCalledTimes(1)
+    // The file goes once its size is checked: the drop came before the limits
+    // were read, so the upload waits for them instead of going unchecked.
+    await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1))
+    expect(setUploadHint).toHaveBeenLastCalledWith(i18nT('components.chatInput.tree_drop_folder_refused'))
   })
 
   it('clears a stale upload-error banner on a refused-folder-only drop', async () => {
@@ -209,8 +215,11 @@ describe('a failed upload reports to the chat it started in', () => {
   function render(
     activeSlotRef: { current: string | null }, setUploadError: (v: string) => void, dispatch: (a: unknown) => void,
     showActionError: (m: string) => void = vi.fn(),
+    { config = { upload_max_mb: 50 }, setUploadHint = vi.fn(), setUploadHintFor = vi.fn() }: {
+      config?: Record<string, number>; setUploadHint?: (v: string) => void; setUploadHintFor?: (...args: unknown[]) => void
+    } = {},
   ) {
-    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ upload_max_mb: 50 } as never)
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue(config as never)
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: queryClient }, createElement(ThemeProvider, null, children))
@@ -224,12 +233,60 @@ describe('a failed upload reports to the chat it started in', () => {
         composerLockedRef: ref(false),
       },
       capture: {
-        setUploading: noop, setUploadError, setUploadHint: noop, setResizedInfo: noop,
+        setUploading: noop, setUploadError, setUploadHint, setUploadHintFor, setResizedInfo: noop,
         snipSlotRef: ref(null), setSnipFrame: noop,
       },
     } as unknown as Parameters<typeof useChatPageResourcesController>[0]
-    return renderHook(() => useChatPageResourcesController(props), { wrapper })
+    return { ...renderHook(() => useChatPageResourcesController(props), { wrapper }), queryClient }
   }
+
+  it('keeps a size refusal and its Upload anyway with the chat an annotation was for', async () => {
+    // A Browser panel annotation names the chat it came from, and the person
+    // has since switched chats. The limits are already read, so the size check
+    // refuses at once, before any await.
+    const uploadSpy = vi.spyOn(api, 'uploadFiles').mockResolvedValue({ paths: [] } as never)
+    const setUploadHint = vi.fn()
+    const setUploadHintFor = vi.fn()
+    const { result, queryClient } = render(ref<string | null>('slot-b'), vi.fn(), vi.fn(), vi.fn(), {
+      config: { upload_max_mb: 50, upload_anyway_max_mb: 512 }, setUploadHint, setUploadHintFor,
+    })
+    await waitFor(() => expect(queryClient.getQueryData(['dashboardConfig'])).toBeDefined())
+    const shot = new File(['x'], 'marker.png', { type: 'image/png' })
+    Object.defineProperty(shot, 'size', { value: 51 * 1024 * 1024 })
+    let refused: boolean | undefined
+    await act(async () => { refused = await result.current.uploadFiles([shot], 'slot-a') })
+    expect(refused).toBe(true)
+    expect(uploadSpy).not.toHaveBeenCalled()
+    expect(setUploadHintFor).toHaveBeenLastCalledWith('slot-a', expect.stringContaining('marker.png'), { files: [shot], target: 'slot-a' })
+    // Nothing reaches the hint bound to the chat on screen.
+    expect(setUploadHint).not.toHaveBeenCalled()
+  })
+
+  it('gives a late size refusal and its Upload anyway to the chat a memory-mode switch handed the file to', async () => {
+    // The limits have not loaded when the file is picked, so its check waits.
+    // Meanwhile a memory-mode switch replaces slot-a with slot-a2, hands the
+    // upload and its Send hold to slot-a2, and deletes slot-a.
+    let answer!: (v: unknown) => void
+    const limits = new Promise(r => { answer = r })
+    const uploadSpy = vi.spyOn(api, 'uploadFiles').mockResolvedValue({ paths: [] } as never)
+    const setUploadHintFor = vi.fn()
+    const activeSlotRef = ref<string | null>('slot-a')
+    const { result } = render(activeSlotRef, vi.fn(), vi.fn(), vi.fn(), { config: limits as never, setUploadHintFor })
+    const big = new File(['x'], 'big.zip', { type: 'application/zip' })
+    Object.defineProperty(big, 'size', { value: 51 * 1024 * 1024 })
+    let pending: Promise<boolean> | undefined
+    act(() => { pending = result.current.uploadFiles([big]) })
+    handOverComposerUploads('slot-a', 'slot-a2')
+    activeSlotRef.current = 'slot-a2'
+    let refused: boolean | undefined
+    await act(async () => { answer({ upload_max_mb: 50, upload_anyway_max_mb: 512 }); refused = await pending })
+    expect(refused).toBe(true)
+    expect(uploadSpy).not.toHaveBeenCalled()
+    expect(setUploadHintFor).toHaveBeenLastCalledWith('slot-a2', expect.stringContaining('big.zip'), { files: [big], target: 'slot-a2' })
+    expect(setUploadHintFor).not.toHaveBeenCalledWith('slot-a', expect.stringContaining('big.zip'), expect.anything())
+    // The refusal released the hold the switch moved, so slot-a2 can send.
+    expect(isComposerSendHeld('slot-a2')).toBe(false)
+  })
 
   it('holds the failure for the started chat when another chat is on screen', async () => {
     let settle!: (v: unknown) => void

@@ -127,13 +127,131 @@ async def test_zip_over_the_configured_cap_is_413_naming_the_limit(
     assert status == 413, body
     assert body["code"] == "file_too_large"
     assert "max_mb" not in body
-    assert "(max 1 MB)" in body["error"]
-    assert (
-        "To share it anyway, type @ followed by its location on the computer running "
-        "Kiro Crew, for example @~/Downloads/project.zip." in body["error"]
-    )
-    assert "project.zip" in body["error"]
+    assert body["error"] == "File too large: project.zip (max 1 MB)"
+    # A path names a file on the gateway's machine, not the browser's, so the
+    # refusal must not suggest sharing the file by typing its path with @.
+    assert "@" not in body["error"]
     assert list(upload_dir.glob("*")) == []
+
+
+async def _post_upload_to(
+    url: str, payload: bytes, filename: str, content_type: str, headers: dict | None = None
+) -> tuple[int, dict]:
+    """POST through the owner's dashboard session (``as_owner``); an
+    ``X-Test-App`` header makes the caller an app token instead."""
+    from kiro_crew.dashboard.handlers.files import api_upload_file
+
+    app = web.Application()
+    app["state"] = SimpleNamespace(owner_id="")
+    app.router.add_post("/api/upload/file", api_upload_file)
+    as_owner(app)
+    form = aiohttp.FormData()
+    form.add_field("file", payload, filename=filename, content_type=content_type)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(url, data=form, headers=headers or {})
+        return resp.status, await resp.json()
+
+
+#: An MP4 ``ftyp`` box: enough for the upload handler's container check.
+_MP4_HEADER = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00"
+
+
+@pytest.mark.asyncio
+async def test_upload_anyway_admits_a_file_over_the_configured_limit(
+    cfg_file, upload_dir, files_sel
+) -> None:
+    """``over_limit=1`` admits for one request what the limit refuses; the
+    setting itself is untouched."""
+    _set_limit(cfg_file, 1)
+    payload = _zip_bytes(pad=MB + 1024)
+    status, body = await _post_upload_to("/api/upload/file", payload, "big.zip", "application/zip")
+    assert status == 413, body
+    status, body = await _post_upload_to(
+        "/api/upload/file?over_limit=1", payload, "big.zip", "application/zip"
+    )
+    assert status == 200, body
+    assert Path(body["paths"][0]).read_bytes() == payload
+    assert KiroCrewConfig.load().dashboard.upload_max_mb == 1
+    success = [
+        c for c in files_sel.log_api_access.call_args_list if c.kwargs["outcome"] == "success"
+    ]
+    assert success[-1].kwargs["resources"] == "files:1 over_limit"
+
+
+@pytest.mark.asyncio
+async def test_upload_anyway_stops_at_its_own_ceiling(
+    cfg_file, upload_dir, files_sel, monkeypatch
+) -> None:
+    """Scaled down: past the buffered "Upload anyway" ceiling the request is still
+    refused, and the refusal names that ceiling, not the configured limit."""
+    _set_limit(cfg_file, 1)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files.UPLOAD_ANYWAY_MAX_BYTES", 2 * MB)
+    status, body = await _post_upload_to(
+        "/api/upload/file?over_limit=1",
+        _zip_bytes(pad=2 * MB + 1024),
+        "huge.zip",
+        "application/zip",
+    )
+    assert status == 413, body
+    assert body["code"] == "file_too_large"
+    assert "(max 2 MB)" in body["error"]
+    assert list(upload_dir.glob("*")) == []
+
+
+@pytest.mark.asyncio
+async def test_upload_anyway_raises_a_video_to_the_video_ceiling(
+    cfg_file, upload_dir, files_sel, monkeypatch
+) -> None:
+    """Scaled down: a video over its own limit is refused, lands with
+    ``over_limit=1``, and the video ceiling still bounds that request."""
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files._MAX_VIDEO_UPLOAD_BYTES", MB)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.files.VIDEO_UPLOAD_ANYWAY_MAX_BYTES", 2 * MB)
+    payload = _MP4_HEADER + b"\x00" * (MB + 1024)
+    status, body = await _post_upload_to("/api/upload/file", payload, "clip.mp4", "video/mp4")
+    assert status == 413, body
+    assert body["code"] == "video_too_large"
+    status, body = await _post_upload_to(
+        "/api/upload/file?over_limit=1", payload, "clip.mp4", "video/mp4"
+    )
+    assert status == 200, body
+    status, body = await _post_upload_to(
+        "/api/upload/file?over_limit=1",
+        _MP4_HEADER + b"\x00" * (2 * MB + 1024),
+        "long.mp4",
+        "video/mp4",
+    )
+    assert status == 413, body
+    assert "max 2MB" in body["error"]
+
+
+@pytest.mark.asyncio
+async def test_an_app_token_cannot_lift_the_limit(cfg_file, upload_dir, files_sel) -> None:
+    """An app token passes the upload route's owner gate without being judged, so
+    ``over_limit=1`` from one changes nothing: the configured limit still holds."""
+    _set_limit(cfg_file, 1)
+    status, body = await _post_upload_to(
+        "/api/upload/file?over_limit=1",
+        _zip_bytes(pad=MB + 1024),
+        "big.zip",
+        "application/zip",
+        headers={"X-Test-App": "some-app"},
+    )
+    assert status == 413, body
+    assert body["code"] == "file_too_large"
+    assert list(upload_dir.glob("*")) == []
+
+
+@pytest.mark.parametrize("value", ["0", "true", "yes", ""])
+@pytest.mark.asyncio
+async def test_only_over_limit_1_lifts_the_limit(cfg_file, upload_dir, files_sel, value) -> None:
+    _set_limit(cfg_file, 1)
+    status, body = await _post_upload_to(
+        f"/api/upload/file?over_limit={value}",
+        _zip_bytes(pad=MB + 1024),
+        "big.zip",
+        "application/zip",
+    )
+    assert status == 413, body
 
 
 @pytest.mark.asyncio
@@ -350,6 +468,35 @@ async def test_dashboard_config_serves_the_limit_read_only(config_app, cfg_file)
         resp = await client.put("/api/dashboard/config", json=body)
         assert resp.status == 200, await resp.text()
     assert KiroCrewConfig.load().dashboard.upload_max_mb == 250
+
+
+@pytest.mark.asyncio
+async def test_dashboard_config_serves_the_video_limit_and_the_anyway_ceilings(
+    config_app, cfg_file
+) -> None:
+    """Every composer checks a video against ``video_upload_max_mb`` before
+    sending it, and offers "Upload anyway" only up to the ``_anyway_`` ceilings."""
+    from kiro_crew.dashboard.handlers import files as files_mod
+
+    async with TestClient(TestServer(config_app)) as client:
+        resp = await client.get("/api/dashboard/config")
+        body = await resp.json()
+        assert body["video_upload_max_mb"] == files_mod._MAX_VIDEO_UPLOAD_BYTES // MB == 512
+        assert body["upload_anyway_max_mb"] == UPLOAD_MAX_MB_MAX
+        assert body["video_upload_anyway_max_mb"] == 4096
+        # Read-only through the settings PUT, as upload_max_mb is.
+        body["quick_send"] = True
+        for key in ("video_upload_max_mb", "upload_anyway_max_mb", "video_upload_anyway_max_mb"):
+            body[key] = 1
+        resp = await client.put("/api/dashboard/config", json=body)
+        assert resp.status == 200, await resp.text()
+
+
+def test_the_anyway_ceilings_are_at_or_above_the_limits_they_lift() -> None:
+    from kiro_crew.dashboard.handlers import files as files_mod
+
+    assert upload_limits.UPLOAD_ANYWAY_MAX_BYTES >= UPLOAD_MAX_MB_MAX * MB
+    assert upload_limits.VIDEO_UPLOAD_ANYWAY_MAX_BYTES > files_mod._MAX_VIDEO_UPLOAD_BYTES
 
 
 # ---------- knowledge ingest ----------

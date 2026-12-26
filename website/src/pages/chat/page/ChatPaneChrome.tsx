@@ -1,5 +1,5 @@
 import type { NavigateFunction } from 'react-router-dom'
-import type { Dispatch, SetStateAction } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import type { SessionTabsApi } from '../../../hooks/useSessionTabs'
 import type { ProviderAdapter } from '../../../providers/types'
 import type { AppDispatch } from '../../../store'
@@ -54,6 +54,8 @@ interface ChatPaneChromeProps {
   snipFrame: HTMLCanvasElement | null
   uploadError: string
   uploadHint: string
+  /** A control under the upload hint: the too-large hint's raise button. */
+  uploadHintFooter: ReactNode
   handleSnipCancel: () => void
   handleSnipComplete: (file: File) => void
   closeSessionTab: (key: string) => void
@@ -82,7 +84,7 @@ interface ChatPaneChromeProps {
  */
 export default function ChatPaneChrome({
   embedded, activeSlot, connected, dispatch, isMobile, navigate, provider, setVoiceRecoverySlot, switchSlotGone, retryOpen, titleInTopbar, undeletableHistory, unresumableResume, crewWindow, messages,
-  slotRunning, splitMode, selectionCapabilitiesQ, actionError, setActionError, setUploadError, setUploadHint, snipFrame, uploadError, uploadHint, handleSnipCancel, handleSnipComplete, closeSessionTab,
+  slotRunning, splitMode, selectionCapabilitiesQ, actionError, setActionError, setUploadError, setUploadHint, snipFrame, uploadError, uploadHint, uploadHintFooter, handleSnipCancel, handleSnipComplete, closeSessionTab,
   openShortNameMatch, resumeSidClosed, ownsSessionTabs, selectSessionTab, sessionTabs, setSidError, setSidMatches, sidError, sidMatches, splitFeatureEnabled, chipDefault, dismissPinStatus, pinError, pinStatus,
   inlineSidePanelShowing, openSidebar, sidebarOpen, COLLAPSED_SESSION_TABS_INSET,
 }: ChatPaneChromeProps) {
@@ -115,6 +117,7 @@ export default function ChatPaneChrome({
       )}
       <ChatPaneNotices
         uploadHint={uploadHint}
+        uploadHintFooter={uploadHintFooter}
         setUploadHint={setUploadHint}
         uploadError={uploadError}
         setUploadError={setUploadError}

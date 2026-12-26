@@ -1,9 +1,11 @@
 import { useState, useCallback, useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useChatFileDrop } from './ChatDropOverlay'
 import { api } from '../api/client'
 import { classifyDrop } from '../utils/dropClassify'
-import { spliceDirTokens, servedUploadMb, VIDEO_EXT } from '../utils/fileTokens'
+import { spliceDirTokens, servedUploadMb } from '../utils/fileTokens'
+import { loadUploadLimits, oversizeHint, oversizeRefusal, type ServedUploadLimits } from '../utils/uploadLimits'
+import type { UploadAnywayOffer } from './UploadAnyway'
 import {
   holdComposerSend,
   registerComposerUpload,
@@ -14,6 +16,7 @@ import {
   useComposerSendHeld,
 } from '../utils/composerSendHolds'
 import { holdSlotUploadFailure, onSlotUploadFailureHeld, takeSlotUploadFailure } from '../utils/slotUploadFailures'
+import { holdSlotUploadHint, onSlotUploadHintHeld, takeSlotUploadHint, type HeldUploadHint } from '../utils/slotUploadHints'
 import { runQueuedUpload } from '../utils/uploadQueue'
 import { i18nT } from '../i18n/t'
 
@@ -26,15 +29,16 @@ import { i18nT } from '../i18n/t'
  */
 
 /** Variables of the composer upload mutation: one file (as a one-file set),
- *  the slot it was picked in, and the AbortController that can end its request. */
-type UploadVars = { files: File[]; forSlot: string; controller: AbortController }
+ *  the slot it was picked in, the AbortController that can end its request,
+ *  and whether it is an "Upload anyway" past the configured limits. */
+type UploadVars = { files: File[]; forSlot: string; controller: AbortController; overLimit: boolean }
 
 export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, dashCfg, dashCfgError }: {
   slotKey: string
   slotKeyRef: MutableRefObject<string>
   mountedRef: MutableRefObject<boolean>
   setInput: Dispatch<SetStateAction<string>>
-  dashCfg: { upload_max_mb?: number } | undefined
+  dashCfg: ServedUploadLimits | undefined
   dashCfgError: unknown
 }) {
   // Upload failures shown as a banner, keyed by the slot they were shown for.
@@ -50,12 +54,23 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
   // StatusNotice, keyed per slot exactly like the banner below.
   const [uploadHints, setUploadHints] = useState<Record<string, string>>({})
   const uploadHint = uploadHints[slotKey] ?? ''
-  const setUploadHint = useCallback((message: string) => {
+  // The "Upload anyway" a too-large hint offers, keyed and cleared with the
+  // hint: any other hint, or none, withdraws it.
+  const [uploadOffers, setUploadOffers] = useState<Record<string, UploadAnywayOffer>>({})
+  const uploadOffer = uploadHint ? uploadOffers[slotKey] ?? null : null
+  const setUploadHintFor = useCallback((forSlot: string, message: string, offer: UploadAnywayOffer | null = null) => {
     setUploadHints(prev => {
-      if (!message) { if (!(slotKey in prev)) return prev; const next = { ...prev }; delete next[slotKey]; return next }
-      return { ...prev, [slotKey]: message }
+      if (!message) { if (!(forSlot in prev)) return prev; const next = { ...prev }; delete next[forSlot]; return next }
+      return { ...prev, [forSlot]: message }
     })
-  }, [slotKey])
+    setUploadOffers(prev => {
+      if (!offer || !message) { if (!(forSlot in prev)) return prev; const next = { ...prev }; delete next[forSlot]; return next }
+      return { ...prev, [forSlot]: offer }
+    })
+  }, [])
+  const setUploadHint = useCallback((message: string) => {
+    setUploadHintFor(slotKey, message)
+  }, [slotKey, setUploadHintFor])
   const setUploadError = useCallback((message: string, forSlot: string = slotKey) => {
     setUploadErrors(prev => {
       if (!message) { if (!(forSlot in prev)) return prev; const next = { ...prev }; delete next[forSlot]; return next }
@@ -80,6 +95,20 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
     show(takeSlotUploadFailure(slotKey))
     return onSlotUploadFailureHeld(slot => { if (slot === slotKey) show(takeSlotUploadFailure(slot)) })
   }, [slotKey, setUploadError])
+  // The same for a size-check refusal a pane decided after it unmounted (see
+  // showUploadHint): showing its chat takes the hint and its Upload anyway.
+  useEffect(() => {
+    const show = (held: HeldUploadHint | undefined) => { if (held) setUploadHintFor(slotKey, held.message, held.offer) }
+    show(takeSlotUploadHint(slotKey))
+    return onSlotUploadHintHeld(slot => { if (slot === slotKey) show(takeSlotUploadHint(slot)) })
+  }, [slotKey, setUploadHintFor])
+  // A size-check refusal for `forSlot`. Decided after the limits loaded, it can
+  // outlive this pane: a memory-mode switch in Split View mounts a new pane for
+  // the replacement chat. Then it is held for that chat, whose pane takes it.
+  const showUploadHint = useCallback((forSlot: string, message: string, offer: UploadAnywayOffer | null) => {
+    if (mountedRef.current) { setUploadHintFor(forSlot, message, offer); return }
+    holdSlotUploadHint(forSlot, { message, offer })
+  }, [mountedRef, setUploadHintFor])
 
   // File upload as a mutation (isPending replaces a manual `uploading` flag).
   //
@@ -99,6 +128,7 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
   // Shared per-slot holds survive a pane remount. Mutation callbacks still
   // release their hold after the pane that started the upload unmounts.
   const sendHeld = useComposerSendHeld(slotKey)
+  const queryClient = useQueryClient()
   const uploadMutation = useMutation({
     // 'always', not the default 'online': an offline browser would PAUSE the
     // mutation before mutationFn, so onSettled (the only release of the shared
@@ -107,8 +137,8 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
     networkMode: 'always',
     // Through the shared in-flight limit: a file waiting its turn has sent
     // nothing, and a cancel while it waits drops it unsent (an AbortError).
-    mutationFn: ({ files, controller }: UploadVars) => runQueuedUpload(controller.signal, () => api.uploadFiles(files, controller.signal,
-      (loaded, total) => reportComposerUploadProgress(controller, loaded, total))),
+    mutationFn: ({ files, controller, overLimit }: UploadVars) => runQueuedUpload(controller.signal, () => api.uploadFiles(files, controller.signal,
+      (loaded, total) => reportComposerUploadProgress(controller, loaded, total), { overLimit })),
     // api.uploadFiles does NOT throw on a server refusal (unsupported type,
     // signature mismatch, over-cap): it resolves with { paths: [], error }.
     // So a refusal lands here in onSuccess, not onError — surface res.error
@@ -139,46 +169,84 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
       finishComposerAttachment(landing, data && !data.error ? data.paths ?? [] : [])
     },
   })
+  // One request per file, each with its own Send hold and chip, all taken
+  // before any request starts, so Send stays held until the last file settles.
+  const registerUploads = useCallback((files: File[], forSlot: string, overLimit: boolean): UploadVars[] => files.map(file => {
+    const controller = new AbortController()
+    holdComposerSend(forSlot)
+    registerComposerUpload(forSlot, controller, file.name)
+    return { files: [file], forSlot, controller, overLimit }
+  }), [])
+  // The size check before any byte is sent: a file over its limit would
+  // otherwise upload in full, a long wait for a large video, only for the
+  // server to refuse it. A video is held to the video limit, anything else to
+  // `dashboard.upload_max_mb`. True when it refused the set and set its hint,
+  // which offers "Upload anyway" when every file over its limit fits that.
+  const sizeRefused = useCallback((files: File[], forSlot: string, limits: ServedUploadLimits | undefined): boolean => {
+    const refusal = oversizeRefusal(files, limits)
+    if (refusal) {
+      showUploadHint(forSlot, oversizeHint(refusal), refusal.anyway ? { files, target: forSlot } : null)
+      return true
+    }
+    // No limit could be read, so the server checks each file alone. Said
+    // beside the attempt it affects, not in every pane; the server's 413
+    // replaces it if a file is refused. No hand-off: same unsaved draft.
+    // Held for its chat when this pane is gone, as a failure would be.
+    if (servedUploadMb(limits?.upload_max_mb) === null && (dashCfgError || limits === undefined)) {
+      const message = i18nT('pages.chatPage.upload_limit_unavailable')
+      if (mountedRef.current) setUploadError(message, forSlot)
+      else holdSlotUploadFailure(forSlot, message)
+    }
+    return false
+  }, [showUploadHint, setUploadError, dashCfgError, mountedRef])
   // Returns true when a client-side pre-check refused the files and set its own
   // hint (too many, or one over the cap), so a caller that also wants to show a
-  // hint (a mixed drop carrying a refused folder) does not overwrite it.
+  // hint (a mixed drop carrying a refused folder) does not overwrite it. A set
+  // that waits for the limits returns false; its refusal, if any, then replaces
+  // the caller's hint, which is the precedence the caller wants (#30416).
   const uploadFiles = useCallback((files: File[]): boolean => {
     if (!files.length) return false
+    const forSlot = slotKeyRef.current
     // Clear FIRST, so a refusal from the previous attempt cannot stay on
     // screen and read as the reason this one failed.
-    setUploadError('')
-    setUploadHint('')
-    if (files.length > 20) { setUploadHint(i18nT('pages.chatPage.too_many_files_max_20')); return true }
-    // Video is deliberately exempt from this pre-check, exactly as in
-    // ChatPage: the server's video ceiling is far higher than the per-file
-    // cap, so the figure this message states would be a lie for a recording.
-    // An over-cap recording's own 413 carries the real cap and surfaces
-    // through the res.error branch above -- the route every other server-side
-    // refusal already takes. The cap is the gateway's `dashboard.upload_max_mb`;
-    // until the config has served a usable figure there is nothing to check
-    // against, so the server's own 413 is the only check.
-    const maxMb = servedUploadMb(dashCfg?.upload_max_mb)
-    const big = maxMb === null ? undefined : files.find((f) => !VIDEO_EXT.test(f.name) && f.size > maxMb * 1024 * 1024)
-    if (big) { setUploadHint(i18nT('pages.chatPage.file_too_large', { name: big.name, max: maxMb })); return true }
-    // A failed settings read is reported beside the attempt it affects, not in
-    // every pane: the files still go to the server, whose 413 replaces this
-    // banner if one is refused. The copy stays true once the upload finishes.
-    // No hand-off: same unsaved composer draft.
-    if (maxMb === null && dashCfgError) setUploadError(i18nT('pages.chatPage.upload_limit_unavailable'))
-    // Every hold is taken here, before any request starts, so Send stays held
-    // until the last file of the set settles.
-    const forSlot = slotKeyRef.current
-    const runs = files.map(file => {
-      const controller = new AbortController()
-      holdComposerSend(forSlot)
-      registerComposerUpload(forSlot, controller, file.name)
-      return { files: [file], forSlot, controller }
+    setUploadError('', forSlot)
+    setUploadHintFor(forSlot, '')
+    if (files.length > 20) { setUploadHintFor(forSlot, i18nT('pages.chatPage.too_many_files_max_20')); return true }
+    if (dashCfg !== undefined) {
+      if (sizeRefused(files, forSlot, dashCfg)) return true
+      for (const vars of registerUploads(files, forSlot, false)) uploadMutation.mutate(vars)
+      return false
+    }
+    // The limits have not been read yet (a page just loaded) or the read
+    // failed: wait for them instead of sending the files unchecked. The files'
+    // chips and Send holds are taken now, so Send stays held meanwhile; a
+    // refusal releases them where they live then, as a finished upload would.
+    const runs = registerUploads(files, forSlot, false)
+    void loadUploadLimits(queryClient).then(limits => {
+      // A file cancelled from its chip during the wait is neither checked nor
+      // offered again: "Upload anyway" must never send it.
+      const kept = runs.filter(vars => !vars.controller.signal.aborted).flatMap(vars => vars.files)
+      // Where the set lives now, read before any file is unregistered: a
+      // memory-mode switch during the wait hands every upload of forSlot, with
+      // its hold, to the replacement chat, and deletes forSlot's chat.
+      const at = composerUploadSlot(runs[0].controller) ?? forSlot
+      const refused = kept.length > 0 && sizeRefused(kept, at, limits)
+      for (const vars of runs) {
+        if (!refused) { uploadMutation.mutate(vars); continue }
+        const landing = composerUploadSlot(vars.controller) ?? forSlot
+        unregisterComposerUpload(landing, vars.controller)
+        finishComposerAttachment(landing, [])
+      }
     })
-    for (const vars of runs) uploadMutation.mutate(vars)
-    // The files were sent (a server-side refusal surfaces through the mutation,
-    // not a local pre-check hint), so no local-refusal hint was set.
     return false
-  }, [uploadMutation, setUploadError, setUploadHint, dashCfg, dashCfgError, slotKeyRef])
+  }, [sizeRefused, registerUploads, uploadMutation, setUploadError, setUploadHintFor, dashCfg, slotKeyRef, queryClient])
+  // The too-large hint's "Upload anyway": the same files, to the slot they were
+  // picked in, once, past the configured limits. No setting changes.
+  const uploadAnyway = useCallback((offer: UploadAnywayOffer) => {
+    setUploadError('', offer.target)
+    setUploadHintFor(offer.target, '')
+    for (const vars of registerUploads(offer.files, offer.target, true)) uploadMutation.mutate(vars)
+  }, [registerUploads, uploadMutation, setUploadError, setUploadHintFor])
 
   // Classify BEFORE acting (issue #743): a dropped folder inserts its path
   // into the composer as an `@path/` token instead of taking the upload
@@ -216,5 +284,6 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
   return {
     uploadError, setUploadError, uploadHint, setUploadHint, sendHeld, uploadMutation,
     uploadFiles, dragOver, dropTargetProps,
+    uploadOffer, uploadAnyway,
   }
 }
