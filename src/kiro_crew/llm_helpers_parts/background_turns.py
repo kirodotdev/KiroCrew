@@ -799,6 +799,28 @@ def _background_backend_override(sessions: Any) -> str | None:
     return override if isinstance(override, str) else None
 
 
+def background_session_model() -> str:
+    """The model a ``kirocrew-lite`` background start names, from the settings in force.
+
+    The session ladder reads the spec's ``"auto"`` as inherit and would start on the
+    Default Model, so these starts name their model: ``templates.kirocrew-lite.model``
+    when it is set, the tier that outranks the template's own pin in the ladder, else
+    the Background Model the spec is written with, Auto included
+    (``agent._background_agent_model``). BLOCKING: reads the config files.
+    """
+    from kiro_crew.agent import _background_agent_model
+    from kiro_crew.config import live
+    from kiro_crew.config.loader_config import template_model_pin
+    from kiro_crew.session import BACKGROUND_AGENT  # circular import
+
+    try:
+        pin = template_model_pin(live.load_last_valid(live.snapshot()), BACKGROUND_AGENT)
+    except Exception:
+        logger.debug("templates.%s.model unreadable", BACKGROUND_AGENT, exc_info=True)
+        pin = ""
+    return pin or _background_agent_model()
+
+
 async def _lite_spec_unconfirmed(
     sessions: Any,
     key: str,
@@ -883,7 +905,10 @@ async def background_turn(
 
     ``agent`` is forwarded to ``get_or_create`` ONLY when supplied: it decides
     what the session is created AS, so a default here would change that for
-    callers that pass none. The recorded row still names the background agent.
+    callers that pass none. The recorded row still names the background agent. A
+    caller that names the background agent also names :func:`background_session_model`
+    for the session it starts; ``_bg`` takes it only when the shared start path
+    (``_ensure_background``) did not start that session first.
 
     ``fresh_conversation`` ends the turn's conversation before the permit is
     released, so the next caller on the key starts from an empty context (see
@@ -1005,6 +1030,8 @@ async def background_turn(
     if spawn_override is not None:
         create_kwargs["backend_override"] = spawn_override
     try:
+        if agent == BACKGROUND_AGENT:
+            create_kwargs["model"] = await asyncio.to_thread(background_session_model)
         client, _new, _resumed = await sessions.get_or_create(key, **create_kwargs)
     except BaseException:
         if memory_store:
