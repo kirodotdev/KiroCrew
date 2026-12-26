@@ -342,12 +342,12 @@ class TestStaleCloneDeletionFailsClosed:
                 return _Proc(b"ssh://git.example.com/team/OldRepo\n")
             return _Proc()
 
-        original_rename = Path.rename
+        original_rename = os.rename
 
-        def _failing_rename(self_path, target):
+        def _failing_rename(source, target, *args, **kwargs):
             if ".stale-" in str(target):
                 raise OSError("Permission denied: locked files")
-            return original_rename(self_path, target)
+            return original_rename(source, target, *args, **kwargs)
 
         log_lines: list = []
         with (
@@ -359,7 +359,7 @@ class TestStaleCloneDeletionFailsClosed:
             patch("kiro_crew.apps.registry.cgroup_scope_argv", side_effect=lambda a: a),
             patch("kiro_crew.apps.registry.create_subprocess_limited", new=_spawn),
             # rename fails (Windows lock / permissions)
-            patch.object(Path, "rename", _failing_rename),
+            patch.object(os, "rename", _failing_rename),
         ):
             err = await reg._git_clone_or_pull(
                 "ssh://git.example.com/team/NewRepo", "main", dest, log_lines
@@ -540,12 +540,12 @@ class TestOriginMismatchDeleteOrder:
         )
         (dest / "intact.txt").write_text("do not touch", encoding="utf-8")
 
-        original_rename = Path.rename
+        original_rename = os.rename
 
-        def _failing_rename(self_path, target):
+        def _failing_rename(source, target, *args, **kwargs):
             if ".stale-" in str(target):
                 raise OSError("Permission denied: locked files")
-            return original_rename(self_path, target)
+            return original_rename(source, target, *args, **kwargs)
 
         def _fake_wrap_argv(argv, mode="standard", **_kwargs):
             return list(argv), None
@@ -566,7 +566,7 @@ class TestOriginMismatchDeleteOrder:
                 "kiro_crew.apps.registry.create_subprocess_limited",
                 side_effect=AsyncMock(return_value=_OriginProc()),
             ),
-            patch.object(Path, "rename", _failing_rename),
+            patch.object(os, "rename", _failing_rename),
         ):
             err = await reg._git_clone_or_pull(
                 new_url,

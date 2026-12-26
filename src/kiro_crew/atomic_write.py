@@ -1907,6 +1907,18 @@ def atomic_write_at(
         raise
 
 
+def _open_existing_record(path: Path, flags: int) -> int:
+    named = os.lstat(path)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if stat.S_ISLNK(named.st_mode) or (getattr(named, "st_file_attributes", 0) & reparse):
+        raise OSError(
+            f"refusing to rewrite {path.name}: it is a link; replace it with a regular file"
+        ) from None
+    if not stat.S_ISREG(named.st_mode):  # a FIFO or device is never opened
+        raise OSError(f"refusing to rewrite {path.name}: not a regular file") from None
+    return os.open(path, flags)
+
+
 def rewrite_in_place(
     path: Path | str, content: str | bytes, *, restrict_to_owner: bool = False
 ) -> None:
@@ -1941,15 +1953,7 @@ def rewrite_in_place(
         fd = os.open(path, base | os.O_CREAT | os.O_EXCL, OWNER_ONLY_FILE_MODE)
         created = True
     except FileExistsError:
-        named = os.lstat(path)
-        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-        if stat.S_ISLNK(named.st_mode) or (getattr(named, "st_file_attributes", 0) & reparse):
-            raise OSError(
-                f"refusing to rewrite {path.name}: it is a link; replace it with a regular file"
-            ) from None
-        if not stat.S_ISREG(named.st_mode):  # a FIFO or device is never opened
-            raise OSError(f"refusing to rewrite {path.name}: not a regular file") from None
-        fd = os.open(path, base)
+        fd = retry_read_sharing_window(lambda: _open_existing_record(path, base), path)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
