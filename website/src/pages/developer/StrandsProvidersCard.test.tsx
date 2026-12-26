@@ -14,6 +14,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
 import { mergeFetchedModels, StrandsProvidersCard, strandsModelsRemedy, strandsTestRemedy } from './StrandsProvidersCard'
+import { findStrandsPreset, strandsPresetEndpoints, strandsPresetUnverified } from './strandsPresets'
 import type { StrandsProviderEntry } from './strandsProviders'
 
 vi.mock('./strandsPresets', async importOriginal => {
@@ -458,5 +459,17 @@ describe('StrandsProvidersCard', () => {
     expect(merged.text.split('\n')[0]).toBe('typed')
     expect(merged).toMatchObject({ added: true, full: true })
     expect(mergeFetchedModels(merged.text, ['x'])).toMatchObject({ added: false, full: true })
+  })
+
+  it('lists DeepSeek with a verified openai-responses endpoint and no doubled path', () => {
+    const deepseek = findStrandsPreset('deepseek')
+    expect(deepseek.id).toBe('deepseek')
+    expect(deepseek.name).toBe('DeepSeek')
+    expect(deepseek.wire).toBe('openai-responses')
+    expect(deepseek.baseUrls).toEqual(['https://api.deepseek.com'])
+    expect(deepseek.models).toEqual(['deepseek-chat', 'deepseek-reasoner', 'deepseek-flash', 'deepseek-v4-pro'])
+    expect(deepseek.lastVerified).toEqual({ date: '2026-12-25', crewVersion: '0.18.0', strandsVersion: '0.7.0' })
+    expect(strandsPresetEndpoints(deepseek)).toEqual(['https://api.deepseek.com/responses'])
+    expect(strandsPresetUnverified(deepseek)).toBe(false)
   })
 })
