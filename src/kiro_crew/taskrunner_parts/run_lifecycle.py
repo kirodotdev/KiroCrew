@@ -195,6 +195,7 @@ async def run(
     await self._grant_run_trust(run, bool(auto_approve))
     self._runs[task_id] = run
     watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+    duration_s = 0.0  # the attempt's awake-clock age, taken as it completes
     history_key = await self._bound_history_key(run, f"taskrunner:run:{spec_path.stem}")
     try:
         await self._workflow_begin(run)
@@ -271,6 +272,7 @@ async def run(
         if run.status == "running" and not self._stopping():
             run.status = "completed"
             run.finished_at = time.time()
+            duration_s = _MonotonicAge.of_run_start(run).age(run.started_at)
             await self._apersist_runs()
             await self._notify("Task completed", format_completion_summary(run), run=run)
     except asyncio.CancelledError:
@@ -327,7 +329,7 @@ async def run(
                         await git_coord.finalize(run)
                     except Exception:
                         logger.debug("Git finalize failed", exc_info=True)
-                await self._workflow_finalize(run)
+                await self._workflow_finalize(run, duration_s=duration_s)
                 if self._consolidator:
                     self._consolidator.maybe_consolidate(history_key)
         finally:

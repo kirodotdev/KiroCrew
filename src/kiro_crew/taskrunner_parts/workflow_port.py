@@ -79,11 +79,11 @@ class WorkflowRunPublisher(Protocol):
         error: str = "",
     ) -> None: ...
 
-    async def pause(self, run_id: str) -> bool: ...
+    async def pause(self, run_id: str, *, reopen_task_id: str | None = None) -> bool: ...
 
     async def rebind(self, run_id: str, task: asyncio.Task[Any], *, task_id: str = "") -> bool: ...
 
-    async def finish(self, run_id: str, result: Any) -> None: ...
+    async def finish(self, run_id: str, result: Any, *, duration_s: float = 0.0) -> None: ...
 
     async def fail(self, run_id: str, error: str, *, where: str = "host") -> None: ...
 
@@ -220,10 +220,28 @@ async def _workflow_set_plan(
                 rendered_source,
                 source_format="task-plan",
             )
-        if pause:
+        # A Run started during ``set_source`` has bound its driver: a pause would detach it.
+        if pause and run.status == "planned":
             await service.pause(run.workflow_run_id)
     except Exception:
         logger.warning("TaskRunner workflow plan publication failed", exc_info=True)
+
+
+async def _workflow_reopen_ended(self: TaskRunner, run: Project) -> None:
+    """After ``update_plan``'s save, reopen a failed/cancelled record paused; unsaved: retryable."""
+    service = self._workflow_service
+    if service is None or not run.workflow_run_id or run.status != "planned":
+        return
+    try:
+        if (service.status(run.workflow_run_id) or {}).get("status") in ("failed", "cancelled"):
+            await service.pause(run.workflow_run_id, reopen_task_id=run.task_id)
+    except OSError as exc:
+        message = (
+            "Plan saved, but not its workflow record; check storage, then save the plan again."
+        )
+        raise WorkflowInitializing(message, code="workflow_checkpoint_failed") from exc
+    except Exception:
+        logger.warning("TaskRunner workflow plan reopen failed", exc_info=True)
 
 
 def _mark_workflow_adapted(run: Project) -> None:
@@ -268,14 +286,14 @@ async def _workflow_rebind(self: TaskRunner, run: Project) -> None:
         logger.warning("TaskRunner workflow publication failed to bind", exc_info=True)
 
 
-async def _workflow_finalize(self: TaskRunner, run: Project) -> None:
+async def _workflow_finalize(self: TaskRunner, run: Project, *, duration_s: float = 0.0) -> None:
     service = self._workflow_service
     if service is None or not run.workflow_run_id:
         return
     try:
         result = {"task_id": run.task_id, "status": run.status}
         if run.status == "completed":
-            await service.finish(run.workflow_run_id, result)
+            await service.finish(run.workflow_run_id, result, duration_s=duration_s)
         elif run.status == "paused":
             await service.pause(run.workflow_run_id)
         elif run.status == "cancelled":

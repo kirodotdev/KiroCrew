@@ -174,6 +174,7 @@ class RunHandle:
         default=None, init=False, repr=False, compare=False
     )
     _persist_generation: int = field(default=0, init=False, repr=False, compare=False)
+    _reopen: bool = field(default=False, init=False, repr=False, compare=False)  # no eviction
     # Live durability health, separate from the workflow function's outcome.
     _persistence_error: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # ``(events, length, last event, status, (phase, last_log, ended_at))`` as
@@ -554,7 +555,11 @@ class RunRegistry:
     async def _evict_async(self) -> None:
         while len(self._runs) > self._max_runs:
             rid = next(
-                (rid for rid, h in self._runs.items() if h.status not in ACTIVE_STATUSES),
+                (
+                    r
+                    for r, h in self._runs.items()
+                    if not (h.status in ACTIVE_STATUSES or h._reopen)
+                ),
                 None,
             )
             if rid is None:
@@ -817,6 +822,36 @@ class RunRegistry:
         if persist:
             self._persist(handle)
         return True
+
+    async def reopen_host_run_paused_async(self, run_id: str, *, task_id: str) -> bool:
+        """Reopen an ended host run paused, saved before memory shows it (``OSError`` if not)."""
+        if (handle := self._runs.get(run_id)) is None:
+            return False
+        ended = (list(handle.events), handle.status, handle.result, handle.error, handle.task_id)
+        if not self.reopen_host_run(run_id, task_id=task_id, persist=False):
+            return False
+        handle.status = STATUS_PAUSED
+        new = (list(handle.events), handle.status, handle.result, handle.error, handle.task_id)
+        record = handle.to_store_json()
+        handle.events[:], handle.status, handle.result, handle.error, handle.task_id = ended
+        handle._persist_generation += 1
+        lock = handle._persist_lock = handle._persist_lock or asyncio.Lock()
+
+        async def _commit() -> bool:
+            async with lock:
+                if self._store is not None and handle.allows_persistence:
+                    error = await asyncio.to_thread(self._persist_snapshot, run_id, record)
+                    if error is not None:
+                        raise OSError(error)
+                    handle._persistence_error = None
+                handle.events[:], handle.status, handle.result, handle.error, handle.task_id = new
+                return self._runs.get(run_id) is handle
+
+        handle._reopen = True
+        try:
+            return bool(await _await_owned(asyncio.create_task(_commit())))
+        finally:
+            handle._reopen = False
 
     def load_persisted(self) -> int:
         """Rehydrate runs from the store on startup. Returns the count loaded.
