@@ -383,10 +383,9 @@ def _builtin_identifiers() -> set[str]:
 
     The pinned names keep the census whole once a wheel copy is deleted and its pin row kept.
     """
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
     from kiro_crew.apps.execution import _shipped_builtin_apps
 
-    names = set(BUILTIN_NAMES)
+    names: set[str] = set()
     for root, name in _shipped_builtin_apps():
         names |= {name, root.name}
     document = json.loads((_SRC / "apps" / "adoption-pins.json").read_text(encoding="utf-8"))

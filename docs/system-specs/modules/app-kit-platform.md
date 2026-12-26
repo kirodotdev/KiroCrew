@@ -6176,18 +6176,6 @@ written its record self-managed, even if a later step fails or the update is can
 For an adopted backend, where we hold no handle to poll, "we still track it"
 is the only honest answer and `healthy` is the load-bearing signal.
 
-**A built-in app skipped at boot is reported as unavailable.** When
-`dashboard.routes.system.register` cannot import a built-in app because reading
-its files raises `OSError`, it logs the warning, skips the app's routes and
-records the skip with `apps.builtin_unavailable.record_unavailable_builtin`, on
-the aiohttp application, keyed by the installed-app name (`builtin_app_name`: the
-package name with `_` spelled `-`, pinned for every shipped built-in). `GET /api/apps` and `GET /api/apps/{name}` then carry
-`unavailable: {"reason": "<ExceptionType>: <message>"}` (redacted) on that app's
-built-in record, and the Library tile and the app detail page show it as
-unavailable with the reason (an `ErrorNotice` with the agent hand-off) instead of
-as a working app. A record that loaded
-carries no `unavailable` key. Only `origin == "builtin"` records are stamped.
-
 Writers: `apps/backend_runtime/supervision.py` (`_health_check_loop`,
 `_watch_backend_health`, `_supervise_backend_health`, `_start_health_supervisor`,
 `_start_adopted_health_watch`), `apps/backend_runtime/registration.py` (`_demote`,
@@ -8815,30 +8803,22 @@ this repository without core changing.
 | `stopped_loop_tombstone` | `StoppedLoopTombstone`: `keeps_stopped_loop(slot_key, app_id)` | `dashboard/session_directive_apply_monitor.py` `_keeps_stopped_loop` (the stop of a legacy autonudge loop) | the loop row is removed, as for every other legacy loop (see `knowledge.md`, "Repository boundary") |
 | worker slot modes | `register_worker_slot_mode(app_id)`, one per app | `dashboard/chat_handlers.py` `_CREATABLE_MODES` (section 23a) | the chat create paths accept `""` alone, plus an installed app's own id when it declares `permissions.hiddenSessions` (section 23a) |
 
-A builtin app registers from a `seams.py` at its package root. The first lookup of any
-seam, or a `seams.release_app` that runs before any lookup, imports every such module
-once, for each name in `BUILTIN_NAMES`, found by file so that no other app's package is
-imported. A seam therefore answers the same in the gateway, a CLI process and a test.
-That module is imported by core callers that never load the app's backend, so it binds
-paths and small provider objects, and each provider
-method imports what it delegates to at call time. No app that ships has such a module
-(`BUILTIN_NAMES` is empty). Any other in-process code, such as
-an installed app's `on_startup` hook, calls `seams.register` itself.
+The first lookup of any seam, or a `seams.release_app` that runs before any lookup, runs
+one load: the seams hook of each adopted former built-in's tree and the worker slot modes
+the pin rows froze (below). A seam therefore answers the same in the gateway, a CLI process
+and a test. Any other in-process code, such as an installed app's `on_startup` hook, calls
+`seams.register` itself.
 
-An installed copy of a builtin (an adopted former built-in, section 33) registers under
-the builtin's id from its `on_startup`, so its provider answers while it is loaded,
-whether its `on_startup` runs before or after the one-time load: a load that finds the
-seam already held by the same id keeps the builtin's provider for the hand-back only.
-Its provider imports the copy's own modules at call time, and a disable, an update or an
-uninstall unloads them (`module_loader.unload_app_modules`), after which it could only
-raise. The unload therefore calls `seams.release_app(name)`. It first runs the one-time
-load if no lookup has run it yet, then hands each seam that app holds back to the
-provider its builtin's `seams.py` registered during that load (kept in
-`_builtin_providers`). The core feature then answers from the wheel copy exactly as it
-did before adoption, whether or not the app is enabled. A seam no builtin provides stays
-with its app, and a builtin's own provider is never touched. A CLI process, and a
-gateway that boots with the app disabled, never run the copy's `on_startup`, so the
-builtin's provider answers there throughout.
+An adopted former built-in (section 33) may also register from its `on_startup`, under its
+own id: a one-time load that finds the seam already held by the same id keeps its provider
+for the hand-back only. Its `on_startup` provider imports the app's own modules at call
+time, and a disable, an update or an uninstall unloads them
+(`module_loader.unload_app_modules`), after which it could only raise. The unload therefore
+calls `seams.release_app(name)`. It first runs the one-time load if no lookup has run it
+yet, then hands each seam that app holds back to the provider its tree's hook registered
+during that load (kept in `_builtin_providers`). A seam no hook provides stays with its
+app. A CLI process, and a gateway that boots with the app disabled, never run
+`on_startup`, so the hook's provider answers there throughout.
 
 A provider answers whether or not its app is enabled, because the core features above
 work with the app switched off. The one exception is a provider an
@@ -11044,28 +11024,13 @@ ordinary registry install. A record that cannot be read, a path occupied by some
 else, or a swap in flight (`_update_in_progress`) keeps today's behaviour. It can
 only remove first-party status, never grant it. It gates:
 
-- the `BUILTIN_NAMES` route loop (`dashboard/routes/system.py`): no route,
-  `on_startup` or `on_cleanup` from a released package. The loop reads the set from
-  the app key `RELEASED_BUILTIN_PACKAGES`, which `_apply_builtin_adoptions` fills
-  right after APPLY, off the event loop, from `released_builtin_packages` (every
-  package dir mapped to its manifest name in one walk of the shipped manifests,
-  without importing a package, and only a pinned or marked name asked, so a host
-  with no pin and no marker walks nothing); with the key absent every package
-  registers;
-- the `on_disable` import of `apps/routes_enable.py` (the check awaited off the
-  loop), and the `mcp-<pkg>` CLI verb (refused with a pointer to
-  `kirocrew app mcp <name>`), through the one-package form
-  `builtin_package_released`;
 - `execution.shipped_builtin_app_root`, so every root chooser
   (`hooks_integration._app_hook_root`, `bridges_sources`, `lifecycle`,
   `manager_lookup`, `manager_activation`, `bridges_crons`, `bridges_mcp`,
   `backend_runtime.startup`, `backend_runtime.restart`, `cron_sdk`, `backend`, `bridges`,
 `manager`, `app_agent_tools`, `webhook_sources`) resolves the data-home tree for
   a released name, and `is_builtin_app` and the PreToolUse first-party sets drop
-  it; the same answer keeps the wheel's `agent_placeholders` module unimported for
-  any template naming only the host placeholder set
-  (`bridges_agents._shipped_builtin_placeholder_values`, §34), so the adopted
-  agents render from that set;
+  it;
 - the core's packaged skill copies (`builtin_skills/`, `app: <name>` frontmatter),
   through `released_builtin_names` (only a pinned or marked name asked):
   `skills_builtin_sync._ensure_builtin_skills` neither installs nor updates a copy
@@ -11412,7 +11377,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
+| 5 | the built-in seam providers (a deleted copy's `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
 | 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
@@ -12207,14 +12172,8 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   call, so an app that states the contract reads what is rendered. Every value is
   computed in the gateway and none is read from a file, and rendering grants nothing:
   the rendered config passes through the same MCP policy, tool ceiling and
-  auto-approve strip as one naming no placeholder. A built-in may also ship
-  `agent_placeholders.py` with a `placeholder_values()` that adds its own; a result
-  that is not a `{"{NAME}": str}` mapping is refused whole. While its wheel copy is the
-  one registering, every value is taken. For a released name (§33) the module is
-  imported only when a template names a placeholder outside the host set, and only
-  those names are taken from it, and a tree naming the host set alone never imports
-  it, so it keeps registering once the package leaves core. No shipped built-in has
-  the module today: PPTX Maker's, the one that did, left core with its package. Its
+  auto-approve strip as one naming no placeholder. PPTX
+  Maker's core package also had a module of its own that added names. Its
   adopted tree names the host set alone; a tree adopted at its earlier pin `8fa8a42`
   (pinned on main for under a day, in no release tag) names the built-in's own
   `{ENGINE_ROOT}` family. The module spelled those four in host placeholders
@@ -12222,8 +12181,7 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   row, so a record adopted under pin trust takes them from the row and keeps its
   agents (§ 33, "The row carries the copy's own agent placeholders"). A placeholder no
   source computes leaves the template unrendered and the agent unregistered. Tests:
-  `test/test_app_bridges_agent_configs.py` (`TestABuiltinsOwnPlaceholderModule`, on a
-  fixture package, and `TestATreeAdoptedAtAnEarlierPinOnceThePackageLeft`) and
+  `test/test_app_bridges_agent_configs.py` (`TestATreeAdoptedAtAnEarlierPinOnceThePackageLeft`) and
   `test/test_builtin_adoption_placeholder_spellings.py`. App authors:
   `docs/app-kit/manifest-reference.md` "Host paths in an agent file".
 
