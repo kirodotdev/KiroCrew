@@ -114,6 +114,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/aws_access.py). It confirms an
     # AWS identity only against an approval the permission gate recorded.
     ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
+    # Strict internal path, Unix socket only, the gateway owner's own processes: an
+    # agent runtime's stdio bridge relays one MCP message over the gateway's shared
+    # upstream session, or forgets its downstream session (mcp_gateway/remote_share.py).
+    ("POST", "/api/remote-mcp-share"): RouteAccess("mcp.remote_share.relay", UNSTABLE),
+    ("DELETE", "/api/remote-mcp-share"): RouteAccess("mcp.remote_share.forget", UNSTABLE),
     # Strict internal path: the ``permissions`` tool's gateway leg, called with the
     # internal secret for an attested session (handlers/permissions.py). It posts a
     # card and stores nothing; only the owner's press in Slack stores a role or a line.

@@ -472,6 +472,26 @@ def main(argv: list[str] | None = None) -> NoReturn:
         from kiro_crew.kas_connection_bridge import run_connection_bridge
 
         raise SystemExit(run_connection_bridge(doc, server=server))
+    if "share" in doc:
+        # A remote server the gateway shares across runtimes: this process relays to
+        # the gateway, which holds the one upstream session (kas_share_bridge).
+        port, share, token = doc.get("port"), doc.get("share"), doc.get("share_token")
+        if not (
+            isinstance(port, int)
+            and isinstance(share, str)
+            and share
+            and isinstance(token, str)
+            and token
+        ):
+            _refuse(server, "its launch snapshot names no shared session")
+        resolve_bridge(server, {"url": doc.get("url"), "headers": {}})
+        resolve_headers_helper(server, doc)
+        from kiro_crew._ssl_compat import _ensure_ssl_certs
+        from kiro_crew.kas_share_bridge import run_share_bridge
+
+        _ensure_ssl_certs()
+        windows_bind_children_to_self()
+        raise SystemExit(run_share_bridge(doc, server=server))
     if "url" in doc:
         # A remote server whose headers stayed local: this process becomes the
         # stdio server the engine talks to, and adds them to every request.

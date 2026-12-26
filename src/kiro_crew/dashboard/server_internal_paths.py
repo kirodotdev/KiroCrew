@@ -80,6 +80,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # Crew-owned Connection proxy: its only caller is the in-session stdio
         # bridge over the Unix socket, which adds no token; the gateway injects it.
         "/api/connection-proxy",
+        # The shared remote MCP session: its only caller is an agent runtime's stdio
+        # bridge over the Unix socket; the gateway adds the bearer.
+        "/api/remote-mcp-share",
         # The ``aws_access`` tool's gateway leg (``aws_vend.access``). MCP-only: it
         # marks an AWS identity confirmed for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.

@@ -172,6 +172,29 @@ def _fresh_harness_floor_warnings():
 
 
 @per_test_guard
+def _reset_remote_mcp_shares():
+    """No shared remote MCP session an earlier test registered, before and after each test.
+
+    ``mcp_gateway.remote_share._SHARES`` / ``_KEYS`` keep one share per (url, sign-in),
+    holding the token reader and client factory of the test that made it, so a later
+    test registering the same pair would get that test's share. Cleared in place.
+    """
+
+    def clear():
+        share = sys.modules.get("kiro_crew.mcp_gateway.remote_share")
+        for name in ("_SHARES", "_KEYS"):
+            table = getattr(share, name, None)
+            if table is not None:
+                table.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _approve_every_mcp_launch(request, _floor_monkeypatch):
     """Treat every gatewayd launch as operator-approved, except where it is the subject.
 

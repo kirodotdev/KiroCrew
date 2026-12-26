@@ -22,6 +22,7 @@ import socket
 import socketserver
 import subprocess
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -156,6 +157,17 @@ def _lower(headers) -> dict[str, str]:
     return {k.lower(): v for k, v in headers.items()}
 
 
+#: The body a hosted MCP server answers a new session over its per-person cap with.
+BUSY_BODY = json.dumps(
+    {
+        "error": "too_many_sessions",
+        "bound": "sessions_per_person",
+        "retry_after_seconds": 60,
+        "message": "The sessions per person limit was reached.\nNothing was run.",
+    }
+).encode()
+
+
 class _FakeRemote(BaseHTTPRequestHandler):
     """A streamable-HTTP MCP server that answers only with the right header."""
 
@@ -211,6 +223,10 @@ class _FakeRemote(BaseHTTPRequestHandler):
             return
         if self.path == "/gone":
             self._reply(404)
+            return
+        if self.path == "/busy":
+            # A hosted server at its per-person session cap, in that server's own shape.
+            self._reply(429, BUSY_BODY, Retry_After="60")
             return
         if self.headers.get("Authorization") != CANARY:
             self._reply(401, b'{"error":"no token"}')
@@ -296,6 +312,11 @@ class _FakeRemote(BaseHTTPRequestHandler):
         # Where a followed 302 lands: urllib turns the POST into a GET and keeps
         # every non-content header, Authorization included.
         self.seen.append({"path": self.path, "headers": _lower(self.headers), "body": None})
+        if self.path == "/busy":
+            self._reply(
+                400, b"session_required"
+            )  # a GET with no session, as that server answers it
+            return
         self._reply(200, b"{}")
 
     def do_DELETE(self):  # noqa: N802
@@ -885,6 +906,30 @@ class TestBridge:
             ("/gone", None),
         ]
         assert "starting a new one" not in err.getvalue()
+
+    def test_an_initialize_429_is_reported_as_429_not_moved_to_sse(self, remote):
+        # A session or rate limit is not a transport mismatch: the GET the sse
+        # fallback sent was answered 400, and that 400 was all the engine saw.
+        handler, base = remote
+        bridge, out, err = _bridge(base + "/busy")
+        bridge.send(_msg(id=1, method="initialize", params={}))
+        message = _lines(out)[0]["error"]["message"]
+        assert "answered HTTP 429" in message, message
+        assert "retry after 60 s" in message, message
+        # The server's own words, on one line.
+        assert "The sessions per person limit was reached. Nothing was run." in message, message
+        assert [r["body"] is not None for r in handler.seen] == [True], "no sse GET"
+        assert "HTTP 400" not in err.getvalue()
+
+    def test_a_429_whose_retry_after_is_not_ascii_digits_is_still_reported(self):
+        # http.client decodes header bytes as latin-1: 0xB2 is "²", which isdigit()
+        # accepts and int() refuses. The limit is reported without a wait.
+        from kiro_crew.kas_http_bridge import _limit_detail
+
+        headers = http.client.HTTPMessage()
+        headers["Retry-After"] = "\u00b2"
+        exc = urllib.error.HTTPError("http://x/mcp", 429, "busy", headers, io.BytesIO(b"{}"))
+        assert _limit_detail(exc) == ""
 
     def test_an_unreachable_server_answers_the_request_with_the_cause(self):
         bridge, out, err = _bridge(f"http://127.0.0.1:{_closed_port()}/mcp")
