@@ -552,6 +552,18 @@ def _live_plan_host(
         broken_names=broken_hook_names,
         refuse_hard_links=True,
     )
+    configured_hook_roots = [
+        folder for folder in configured_hooks if os.path.isdir(folder) and folder not in hook_roots
+    ]
+    if configured_hook_roots:
+        _linked_kiro_hook_files(
+            configured_hook_roots,
+            _resolution_entries,
+            replaceable,
+            is_scanned=None,
+            refuse_hard_links=True,
+            follow_symlinks=False,
+        )
     # A hook link that stops at a name that is not there: Seatbelt denies creating the
     # name, and the namespace plan decides whether its existing holding folder can be
     # sealed after every mount in the plan is known.

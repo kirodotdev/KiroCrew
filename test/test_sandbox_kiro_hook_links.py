@@ -1746,3 +1746,44 @@ def test_the_link_warning_record_keeps_only_the_most_recent(
         caplog.clear()
         sandbox._warn_link_once("%s links to a gone revision", "/home/me/rev0")
     assert [r.levelno for r in caplog.records if r.name == "kiro_crew.sandbox"] == [logging.WARNING]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_hard_linked_file_in_configured_hooks_dir_refuses_linux_spawn(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writable second hard link on a regular file in agent.kiro_hooks_dir refuses spawn."""
+    from kiro_crew import sandbox_argv
+
+    configured = hooks.parents[2] / "custom-hooks"
+    configured.mkdir()
+    hook = configured / "gate.json"
+    hook.write_text("{}", encoding="utf-8")
+    os.link(hook, hooks.parents[2] / "second-custom-gate.json")
+    monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+
+    message = str(raised.value)
+    assert str(hook) in message
+    assert "has another hard link" in message
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_a_configured_hooks_dir_without_hard_links_or_with_symlink_starts(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regular files with one link pass, and symlinks inside configured hooks are not followed."""
+    from kiro_crew import sandbox_argv
+
+    configured = hooks.parents[2] / "custom-hooks"
+    configured.mkdir()
+    (configured / "ok.json").write_text("{}", encoding="utf-8")
+    outside = hooks.parents[2] / "outside-hook.json"
+    outside.write_text("{}", encoding="utf-8")
+    os.link(outside, hooks.parents[2] / "outside-hook-copy.json")
+    (configured / "linked.json").symlink_to(outside)
+    monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+
+    _namespace_plan()
