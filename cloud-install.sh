@@ -54,6 +54,11 @@ OS="$(uname -s)"
 ARCH="$(uname -m)"
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 
+# The app expands a leading ~ in KIROCREW_HOME, and a quoted value reaches this
+# script unexpanded, so expand it once here for every read below (as install.sh does).
+# With HOME unset the value is left as it is, rather than rooted at /.
+case "${KIROCREW_HOME:-}" in "~" | "~/"*) [ -z "${HOME:-}" ] || KIROCREW_HOME="$HOME${KIROCREW_HOME#?}" ;; esac
+
 # Privilege prefix for package installs: empty when already root (a minimal
 # CentOS / container image often has no `sudo` binary, and invoking it would
 # abort the installer under `set -e` with command-not-found), empty when sudo
