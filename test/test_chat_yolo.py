@@ -1217,7 +1217,7 @@ class TestAllChatsYieldsToANewerPick:
         async def _body(request):
             return request.body, None
 
-        async def _noop(_mode):
+        async def _noop(_mode, **_kw):
             return True
 
         monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)

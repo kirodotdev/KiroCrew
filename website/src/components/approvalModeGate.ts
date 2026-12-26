@@ -8,15 +8,18 @@ import { useAppSelector } from '../store'
  * Settings > Chat > Sessions, so both change together.
  *
  * A remote session belongs to the other machine, so it never passes here.
- * The machine owner only, as the All chats route and the default's save require.
+ * The machine owner, and a Shared Crew teammate the gateway says it admits
+ * (`/api/auth/me`'s `teammate_admitted`), as the All chats route and the default's
+ * save take them; the gateway checks it again at the write.
  */
 export function useCanSetApprovalModes(
   remote = false,
   /** `false` reads only the cached answer: the Command Bar's root issues no request. */
   { fetch = true }: { fetch?: boolean } = {},
 ): boolean {
-  const { owner } = useViewerIsNotOwner(dashboardQueryClient, fetch)
-  return !remote && owner
+  const { owner, notOwner } = useViewerIsNotOwner(dashboardQueryClient, fetch)
+  const teammate = useViewerIsAdmittedTeammate(dashboardQueryClient, !remote && notOwner && fetch)
+  return !remote && (owner || (notOwner && teammate.admitted))
 }
 
 /**

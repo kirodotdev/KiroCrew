@@ -390,15 +390,15 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     expect(screen.getByTestId('where')).toHaveTextContent('/settings/security/approval')
   })
 
-  it("offers a teammate in a session the YOLO row, never the default link", async () => {
+  it("offers an admitted teammate in a session the YOLO row and the default link", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.viewerTeammateAdmitted).mockResolvedValue(true)
     renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
     await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'teammate-admitted'])).toBe(true))
     open('Normal')
     expect(modeRows().some(r => rowName(r) === 'YOLO')).toBe(true)
-    // The new-chat default and All chats stay the machine owner's.
-    expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
+    // The new-chat default is a whole-Crew setting an admitted teammate may set.
+    expect(screen.getByTestId('approval-mode-default-link')).toBeInTheDocument()
   })
 
   it("says so when a teammate's access check fails, and reads it again on the next open", async () => {
@@ -444,14 +444,14 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
   it.each([
     ["a Bot's chat", [{ key: 'dashboard:1', mode: 'member', teammate_session: false }]],
     ['a chat the slot list does not name yet', []],
-  ])('offers a teammate no YOLO row and no default link in %s', async (_name, slots) => {
+  ])('offers a teammate no YOLO row in %s, but the default link', async (_name, slots) => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
     vi.mocked(api.viewerTeammateAdmitted).mockResolvedValue(true)
     renderScoped({ status: { yolo_scope: 'chat' }, slots })
     await ownerAnswered()
     open('Normal')
     expect(modeRows().some(r => r.textContent?.includes('YOLO'))).toBe(false)
-    expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
+    await waitFor(() => expect(screen.getByTestId('approval-mode-default-link')).toBeInTheDocument())
   })
 })
 

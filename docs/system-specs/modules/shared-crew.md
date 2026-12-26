@@ -1010,8 +1010,14 @@ turn keeps them (`deny_override.teammate_steer_keeps_rights`) and still marks th
 job wake, while any other steer that is not the owner's (a cron's `ctx.notify(steer=True)`
 included) ends them for the rest of the turn, as it ends the owner's. A teammate's Trust or YOLO pick in a session is owner-set
 (`slot_approval._teammate_outside_session`). The All chats press and the new-chat
-default stay the machine owner's, as on main (a follow-up aligns them with the owner-only
-table, #59945).
+default's save are the owner's and an admitted teammate's, from anywhere the owner gate
+admits them, since the owner-only table names no row for either
+(`dashboard/teammate_writes.teammate_admission`): each write asks the admission again
+under the config lock, the audit names the teammate (`dashboard:all_chats:<subject>`,
+`dashboard:default_approval_mode:<subject>`, recorded by the worker that wrote the file),
+and a drop of the old-YOLO move whose default never landed is put back under the All
+chats lock unless something changed it since, with a boot mark it turned away
+meanwhile (`yolo_migration.restore`).
 A session a Bot opened loses that mark once a person picks its mode by hand (Trust,
 Trust reads or Normal from its own pane, or a card's Trust: `slot_approval`,
 `slot_approve`, `permission_prompt` among others), and from then on both presses reach it as they
@@ -1126,10 +1132,9 @@ in memory sees it (#57644, below).
 
 `/api/auth/me`'s `teammate_admitted` (the owner gate's own test,
 `teammate_access.is_shared_crew_teammate`) tells the chat menu to offer a teammate in a
-session the chat's own YOLO row (`useChatYoloGate`). The "Change default mode" link,
-Settings' Default Approval Mode row and the All chats pills stay the owner's
-(`useCanSetApprovalModes`): a teammate sees none of them, and the gateway refuses their
-save and press as on main.
+session the chat's own YOLO row (`useChatYoloGate`), and an admitted teammate anywhere
+the "Change default mode" link and Settings' Default Approval Mode row with its "Apply to
+open chats" switch (`useCanSetApprovalModes`). The trust-default tip stays the owner's.
 A teammate's turn names who sent it (`_turn_teammate_who`, `turn_sender.Senders`),
 carried through the queue, steers, retries, the drain, a Continue and a Regenerate beside
 the mark (a row's senders are kept in memory by its `mid`, `_ChatSlot._row_senders`; the
