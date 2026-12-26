@@ -4875,6 +4875,10 @@ use it.
   item's Anchor names a `residual/` class, a security rule or one of four other rules, or
   its Trigger or Outcome says so (`data loss`, `credential`). A test keeps the lists in
   `is_dangerous` equal to the fence.
+- **After round 5 (`ROUND_LIMIT`)** only a dangerous class blocks. Every other item moves
+  to `Later`, and the author lists what is left in one follow-up issue. An open item
+  still blocks while the author has not changed its file since the last review, so a push
+  that ignores it does not wait it out.
 - **`fixed` is a claim.** The lane opens the code for each open item. An item that still
   fails stays open, whatever the disposition says. A rebuttal or an override closes it.
 - **An open item is known by its id**, which the lane is told to keep. Without the id, the
@@ -7073,7 +7077,14 @@ long as before. The Opus lane and `gpt-review-core.md` are unchanged.
 GPT runs two passes. Pass 1 discovers candidates, in eight calls when it reads much new
 code and in one otherwise (see "Review rounds"); pass 2 attempts to falsify each
 candidate and emits the only GPT verdict exposed to the comment and gate. Blocking candidates may then receive a
-separate, conditional Opus 5.5 adjudication. Pass 2 also drops or downgrades a
+separate, conditional Opus 5.5 adjudication. It rules on two sets. An ordinary finding is
+downgraded when its remedy costs more than the harm it prevents. A security-class finding
+is never downgraded for cost. On a pull request from this repository it is released only
+by a `FLAG`: the adjudicator confirmed the finding, and every condition that reaches it is
+so extreme that it does not block. The comment lists it with the reason and the commit,
+also on every later push. A finding that
+another person can trigger on purpose is never a `FLAG`. A fork pull request releases
+none, because its author is not a writer here. Pass 2 also drops or downgrades a
 candidate that fails the IMPACT FLOOR, a BLOCKING candidate that lacks a
 Trigger or an Outcome it re-derived, and a
 relocated variant of a ledger-adjudicated class; an adjudication goes stale
