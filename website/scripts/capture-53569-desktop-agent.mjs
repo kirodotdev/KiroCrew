@@ -49,7 +49,9 @@
  * words heard fill the field, the utterance that names the agent goes as a
  * request, the run answers, the session listens on, and two Escapes close it;
  * and the rest orb's (`rest-orb`, `lib/desktop-agent-rest-video.mjs`).
- * `DA_ONLY=hands-free` or `DA_ONLY=rest-orb` records only that one.
+ * and the pointer on the button that hides it (`rest-orb-hover`,
+ * `lib/desktop-agent-hide-scenes.mjs`). `DA_ONLY=hands-free`, `DA_ONLY=rest-orb` or
+ * `DA_ONLY=rest-orb-hover` records only that one.
  *
  * Runs the REAL built SPA (website/dist) on loopback with every /api/** call and
  * the desktop app's bridge (`window.desktopAgentAPI`) answered from fixtures: no
@@ -66,6 +68,7 @@ import { execFileSync } from 'node:child_process'
 import { serveDist } from './lib/serve-dist.mjs'
 import { json, logPageProblems, stubDashboardApi } from './lib/stub-dashboard-api.mjs'
 import { orbScenes, pausedWordsFit } from './lib/desktop-agent-orb-scenes.mjs'
+import { hideScenes, hideVideos } from './lib/desktop-agent-hide-scenes.mjs'
 import { armScenes } from './lib/desktop-agent-arm-scenes.mjs'
 import { holdPresses, pressScenes } from './lib/desktop-agent-press-scenes.mjs'
 import { reachScenes } from './lib/desktop-agent-reach-scenes.mjs'
@@ -866,14 +869,14 @@ const PANEL_SCENES = [
     routes: (path, route) => (path === '/api/computer-use/desktop-agent/ask'
       ? json(route, { error: 'desktop_agent_busy' }, 409).then(() => true) : false),
     act: async page => {
-      await page.getByTestId('desktop-agent-field').fill('Add milk to my groceries note')
+      await page.getByTestId('desktop-agent-field').fill('Add milk to my groceries')
       await page.getByTestId('desktop-agent-send').click()
       await page.getByTestId('desktop-agent-error').waitFor({ timeout: 5_000 })
       await page.getByTestId('desktop-agent-field').blur()
     },
     check: async page => {
       const field = page.getByTestId('desktop-agent-field')
-      assert('the words stay in the field', (await field.inputValue()) === 'Add milk to my groceries note')
+      assert('the words stay in the field', (await field.inputValue()) === 'Add milk to my groceries')
       assert('the words show whole', await field.evaluate(el => el.scrollWidth <= el.clientWidth), JSON.stringify(await field.evaluate(el => [el.scrollWidth, el.clientWidth])))
       assert('no hand-off', (await page.getByTestId('desktop-agent-error').innerText()).includes('Ask the agent') === false)
       assert('the error on one line, as the panel has room for it', (await textLines(page.getByTestId('desktop-agent-error'))) === 1)
@@ -1559,6 +1562,7 @@ const ALL_PANEL_SCENES = [
   ...pressScenes(KIT),
   ...stopsScenes(KIT),
   ...PANEL_SCENES,
+  ...hideScenes(KIT),
   ...orbScenes({
     assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKING, CLICKED, TYPE_CARD, OVERRIDE_ROWS, QUESTION, SLOT, onSlot,
     panelOf, viewIs, ghostMoodOf, listen, sttOpened, speechPosts, endRun, REFUSED_ROWS, said, call, assertDangerStop,
@@ -1594,8 +1598,9 @@ async function main() {
       }
       await transitionsVideo(browser, base)
     }
-    if (!process.env.DA_SCENES && process.env.DA_ONLY !== 'rest-orb') await handsFreeVideo(browser, base)
-    if (!process.env.DA_SCENES && process.env.DA_ONLY !== 'hands-free') await restOrbVideos({ record: (scene, theme) => recordPanel(browser, base, scene, theme), save: saveVideo, assert, viewIs, agentState })
+    if (!process.env.DA_SCENES && (!process.env.DA_ONLY || process.env.DA_ONLY === 'hands-free')) await handsFreeVideo(browser, base)
+    if (!process.env.DA_SCENES && (!process.env.DA_ONLY || process.env.DA_ONLY === 'rest-orb-hover')) await hideVideos({ record: (scene, theme) => recordPanel(browser, base, scene, theme), save: saveVideo, assert, viewIs, state: { state: agentState({ state: 'idle', reason: 'done' }), input: 'typing', view0: 'pill', rows: [REQUEST, LAUNCHED, DONE_REPLY], bridge: { config: { enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true, registered: 'Alt+Space', menuBarIcon: true } } } })
+    if (!process.env.DA_SCENES && (!process.env.DA_ONLY || process.env.DA_ONLY === 'rest-orb')) await restOrbVideos({ record: (scene, theme) => recordPanel(browser, base, scene, theme), save: saveVideo, assert, viewIs, agentState })
   } finally {
     await browser.close()
     srv.close()

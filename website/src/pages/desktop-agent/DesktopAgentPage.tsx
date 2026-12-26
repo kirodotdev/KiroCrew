@@ -21,6 +21,7 @@ import { actAs } from './desktopAgentActs'
 import { OrbButton, SurfaceGhost } from './DesktopAgentGhost'
 import { PauseControl, StopButton } from './DesktopAgentSlot'
 import { FIELD_FACE_GRANTS, FieldRow } from './DesktopAgentFieldRow'
+import { HideTipContext, HideTipLine, useHideTip } from './DesktopAgentHide'
 import { KeptRow, VoiceBar } from './DesktopAgentVoiceRow'
 import { buttonIn, faceRuling, faceState } from './faceRuling'
 import DesktopAgentSurface from './DesktopAgentSurface'
@@ -47,13 +48,16 @@ const UNPLACED: CSSProperties = { opacity: 0, pointerEvents: 'none' }
 
 /** Marks every click and key down in this window as the panel's own, so the
  *  run's takeover check does not read it as the person taking the target app
- *  back. A mark that fails is dropped: the next input sends another. */
+ *  back. So is the press that activated the window, of which only the app has an
+ *  event. A mark that fails is dropped: the next input sends another. */
 function usePanelInputMarks() {
   useEffect(() => {
     const mark = () => { api.noteDesktopAgentPanelInput().catch(() => {}) }
     window.addEventListener('pointerdown', mark, true)
     window.addEventListener('keydown', mark, true)
+    const off = desktopAgentBridge()?.onFirstClick?.(({ down }) => { if (down) mark() })
     return () => {
+      off?.()
       window.removeEventListener('pointerdown', mark, true)
       window.removeEventListener('keydown', mark, true)
     }
@@ -69,7 +73,8 @@ function usePanelInputMarks() {
  * whose window keeps its center on a new size (no `pinsPanelOrigin`), the
  * surface keeps the window's center instead, as it did.
  *
- * - At rest it is the orb (`RestOrb`); summoned, the typing face or a
+ * - At rest it is the orb (`RestOrb`), with the button that hides the panel
+ *   beside it on a hover or while the panel has the keyboard; summoned, the typing face or a
  *   listening face (`FieldRow`).
  * - A live run is a one-row face around the orb (`Mark`), with Stop first.
  *   A hover or a Tab into the working face reveals its newest step
@@ -262,11 +267,14 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   else ghost = cardUp ? 'waiting' : markMood(mood, ran)
   // A Stop on its way: this panel's, or one the State reports for the live run.
   const stopping = live && (panel.stopping || mood === 'stopped')
-  // The working face's reveal. The frame hears it, so the pointer over the
+  // The working face's reveal, and the resting orb's. The frame hears it, so the pointer over the
   // still copy the surface shows while the face grows still counts.
-  // Only a run that runs, with nothing of its own to say, reveals.
+  // Of the runs only one that runs, with nothing of its own to say, reveals.
   const revealed = faceRuling(faceState('mark', panel, { stopping, revealed: true })).run
-  const reveal = useOrbReveal(inView && face === 'mark' && panel.run === 'running' && revealed?.line === 'step')
+  const reveal = useOrbReveal(inView && ((face === 'orb' && pinned) || (face === 'mark' && panel.run === 'running' && revealed?.line === 'step')), face === 'orb')
+  // The button that hides the panel is on this face, as each face draws it.
+  const hides = face === 'orb' ? pinned && !panel.sendsHeard : faceRuling(faceState(opened ? 'opened' : face, panel, { notDone: view.ending === 'not-done' })).hide
+  const hideTip = useHideTip(inView && hides, face)
   const orb: OrbState = {
     live,
     sending: panel.sending,
@@ -339,8 +347,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // on. On a one-row face they take at least the typing face's width, and
   // the face's. A notice line widens the face up to the panel's widest
   // before it wraps.
-  const below = opened ? 'w-full' : grantsShow ? 'w-75 min-w-full' : 'w-59 min-w-full'
-  const notesWidth = opened ? 'w-full' : `w-max max-w-full ${grantsShow ? 'min-w-75' : 'min-w-59'}`
+  const below = opened ? 'w-full' : grantsShow ? 'w-75 min-w-full' : 'w-68 min-w-full'
+  const notesWidth = opened ? 'w-full' : `w-max max-w-full ${grantsShow ? 'min-w-75' : 'min-w-68'}`
   const extras = (
     <>
       {cards && !cardFace && questionNotice && <div className={below}>{questionCard}</div>}
@@ -409,7 +417,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
       </div>
     )
   } else if (face === 'orb') {
-    content = <RestOrb onOpen={openTyping} orbRef={orbRef} />
+    content = <RestOrb panel={panel} revealed={reveal.shown} closes={hides} onOpen={openTyping} orbRef={orbRef} />
   } else if (face === 'mark') {
     content = <Mark panel={panel} view={view} slot={slotHolds} status={status} step={stepNow} stopping={stopping} still={still} press={capsulePress} revealed={reveal.shown} alert={alert} orbRef={orbRef} />
   } else if (opened) {
@@ -448,6 +456,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         <FieldRow panel={panel} failed={voiceFailedFace} fieldRef={carryField} orbRef={orbRef} atLeast={grantsShow ? FIELD_FACE_GRANTS : 0} />
         {kept && <KeptRow panel={panel} />}
         {extras}
+        <HideTipLine panel={panel} />
         {orbControl}
       </div>
     )
@@ -481,7 +490,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
           fading={view.fading && !panel.handsFree.open}
           onShow={view.show}
         >
-          {content}
+          <HideTipContext.Provider value={hideTip}>{content}</HideTipContext.Provider>
         </DesktopAgentSurface>
       </div>
     </div>

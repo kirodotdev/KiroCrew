@@ -120,6 +120,11 @@ test("the desktop agent's tray items: none while off, Ask with its chord, Stop d
   assert.deepEqual(running.map((item) => item.label), ["Ask Kiro Crew", "Stop"]);
   assert.equal(running[0].accelerator, "Cmd+Shift+Space");
   assert.equal(running[0].registerAccelerator, false);
+  // On screen with nothing live the item hides, with no chord: the shortcut listens.
+  const onHide = () => {};
+  const shown = desktopAgentTrayItems({ shown: true, accelerator: "Cmd+Shift+Space", live: false, onScreen: true, onAsk, onHide, onStop });
+  assert.deepEqual(shown.map((item) => [item.label, "accelerator" in item]), [["Hide Ask Kiro Crew", false]]);
+  assert.deepEqual(desktopAgentTrayItems({ shown: false, accelerator: "", live: false, onScreen: true, onAsk, onHide, onStop }), []);
 });
 
 // --- the menu bar face and the tray's Ask ------------------------------------
@@ -277,7 +282,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 
 const API_METHODS = [
   "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
-  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onStopOtherVoice", "claimMic",
+  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onPanelShown", "onFirstClick", "onStopOtherVoice", "claimMic",
   "setPanelSize", "openInApp",
 ];
 
@@ -288,6 +293,17 @@ test("the preload exposes desktopAgentAPI with exactly the contract's methods, o
   assert.equal(loadPreload({ remote: undefined }).api, undefined, "an unanswered check is remote");
   assert.equal(loadPreload({ platform: "linux" }).api, undefined);
   assert.equal(loadPreload({ platform: "win32" }).api, undefined);
+});
+
+test("the preload tells where the activating click went down and came up, and unsubscribes", () => {
+  const { api, emit, listening } = loadPreload();
+  const heard = [];
+  const off = api.onFirstClick((at) => heard.push(at));
+  emit("desktop-agent:first-click", { down: true, x: 52.5, y: 18, extra: "x" });
+  emit("desktop-agent:first-click", undefined);
+  assert.deepEqual(heard, [{ down: true, x: 52.5, y: 18 }, { down: false, x: NaN, y: NaN }]);
+  off();
+  assert.equal(listening("desktop-agent:first-click"), 0);
 });
 
 test("the preload declares the pinned origin this shell keeps, as a literal true", () => {

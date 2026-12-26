@@ -5,7 +5,8 @@
  * - `orb`: the face the panel rests as, the ghost alone in a 36 pt circle.
  *   The typing face folds to it when its field loses the keys while it holds
  *   nothing but an empty field (`fold`, `IslandViewInputs.foldable`), with no
- *   timer; it stays until Escape or a summons, and a press on it opens typing
+ *   timer; it stays until the person hides it (Escape, its close button, the
+ *   menu bar item) or a summons, and a press on it opens typing
  *   again (`unfold`). A listening face never folds.
  * - `pill`: nothing runs. The one-row input (the ghost, the field, the voice
  *   switch), the listening faces of a hands-free session, and any notice.
@@ -16,7 +17,7 @@
  *   REPLY_CAPTION_MS, held while the pointer is over it (`hold`, which takes
  *   back a fade that began), after which the face fades and the panel hides.
  *   An ending that is not done (a refused or failed step, the run's own
- *   error) keeps its face until the person opens it. The caption is the
+ *   error) keeps its face until the person opens it or hides the panel. The caption is the
  *   reply, or else the failed step's words: an error shown at the end is the
  *   face's error line (`Mark`, through `ErrorNotice`), never the caption. A
  *   capture's error shows the same way, and never makes a run not done.
