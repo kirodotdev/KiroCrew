@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -329,8 +330,13 @@ async def test_a_wake_waits_while_the_holders_are_still_loading(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
-async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(tmp_path: Path) -> None:
+async def test_a_flood_of_updates_is_bounded_and_says_some_were_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew.events import resource_source
+
+    # A small bound: the rule is the same, and each stored update costs a write.
+    monkeypatch.setattr(resource_source, "INTAKE_MAX", 8)
 
     rig = Rig(tmp_path)
     rig.holders.hold("chat-1", "files", "file:///a", "rs1")
@@ -403,8 +409,13 @@ async def test_an_update_the_store_refused_once_is_kept_and_stored(
 
 
 @pytest.mark.asyncio
-async def test_a_removal_past_the_intake_bound_is_still_taken(tmp_path: Path) -> None:
+async def test_a_removal_past_the_intake_bound_is_still_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from kiro_crew.events import resource_source
+
+    # A small bound: the rule is the same, and each stored update costs a write.
+    monkeypatch.setattr(resource_source, "INTAKE_MAX", 8)
 
     rig = Rig(tmp_path)
     rig.holders.hold("chat-1", "files", "file:///a", "rs1")
@@ -625,3 +636,185 @@ async def test_updates_a_stopped_drainer_still_held_are_kept_for_the_next_start(
     await rig.settle(again)
     assert [e["data"]["text"] for e in rig.drain()] == ["rs1 file:///a may "]
     await again.close()
+
+
+@pytest.mark.asyncio
+async def test_a_wake_is_charged_once_when_the_store_fails_after_the_charge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    charges = {"n": 0}
+    real_charge = rig.holders.charge_wake
+
+    async def counted(*a: Any, **k: Any) -> Any:
+        charges["n"] += 1
+        return await real_charge(*a, **k)
+
+    rig.holders.charge_wake = counted  # type: ignore[method-assign]
+    real = rig.source._events.prepare
+    fails = {"n": 1}
+
+    def flaky(*a: Any, **k: Any) -> Any:
+        if fails["n"]:
+            fails["n"] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return real(*a, **k)
+
+    monkeypatch.setattr(rig.source._events, "prepare", flaky)
+    rig.source.handle(update())
+    await rig.settle()
+    assert len(rig.drain()) == 1
+    assert charges["n"] == 1
+    await rig.source.close()
+
+
+def test_server_text_held_for_one_uri_stays_under_the_window_bound(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source._text_max = 100
+    rig.source._drainers[("chat-1", "files", "file:///a")] = None  # type: ignore[assignment]
+    for _ in range(10):
+        rig.source.handle(update(text="x" * 40))
+    held = rig.source._intake[("chat-1", "files", "file:///a")]
+    assert sum(len(getattr(e, "text", "") or "") for e, _id in held) <= 100
+    assert len(held) == 10
+    assert sum(1 for e, _id in held if getattr(e, "lost", False)) == 8
+
+
+@pytest.mark.asyncio
+async def test_a_store_failure_making_the_row_keeps_one_mark_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    real = rig.source._events.put
+    fails = {"n": 2}
+
+    def flaky(*a: Any, **k: Any) -> Any:
+        if fails["n"]:
+            fails["n"] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return real(*a, **k)
+
+    # The first update must make the row, and the store refuses twice.
+    monkeypatch.setattr(rig.source._events, "put", flaky)
+    rig.source.handle(update(text="kept"))
+    await rig.settle()
+    # One bounded mark, tried again with backoff: the wake says it may have changed.
+    assert [e["data"]["text"] for e in rig.drain()] == ["rs1 file:///a may "]
+    assert rig.source._unrowed == {}
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_pause_never_strands_a_send_already_written_ahead(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source.handle(update())
+    await rig.settle()
+    rig.drain()
+    # A send is written ahead and its inbox did not answer yet.
+    row = rig.source._events.get("rs1")
+    owed = {"to": row["to"], "event": {"id": "evt_rs1_9", "type": "kiro.event.match", "data": {}}}
+    with rig.source._events._db() as db:
+        db.execute("UPDATE subscription SET pending=? WHERE id='rs1'", (json.dumps(owed),))
+    rig.holders.paused_servers.add("files")
+    rig.source.handle(update(kind="paused", reason="the server stopped answering"))
+    await rig.settle()
+    assert [e["id"] for e in rig.drain()] == ["evt_rs1_9"]
+    assert rig.source._events.pending_of("rs1") is None
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_row_refused_at_the_limit_is_tried_again_while_its_subscription_is_held(
+    tmp_path: Path,
+) -> None:
+    from kiro_crew.events import api
+
+    rig = Rig(tmp_path)
+    for n in range(api.ROWS_PER_MAKER["resource"]):
+        rig.holders.hold("chat-1", "files", f"file:///{n}", f"rs{n:02}")
+        rig.source.handle(update(uri=f"file:///{n}"))
+    await rig.settle()
+    rig.drain()
+    # A new URI swaps in before the old one's removal frees its row.
+    rig.holders.hold("chat-1", "files", "file:///new", "rsnew")
+    rig.source.handle(update(uri="file:///new", text="many"))
+    rig.source.handle(update(uri="file:///new", text="updates"))
+    from kiro_crew.testing.wait import async_wait_until
+
+    await async_wait_until(lambda: bool(rig.source._unrowed))
+    assert list(rig.source._unrowed) == [("chat-1", "files", "file:///new")]
+    del rig.holders.held[("chat-1", "files", "file:///0")]
+    rig.source.handle(update(uri="file:///0", kind="removed"))
+    await rig.settle()
+    assert [e["data"]["text"] for e in rig.drain()] == ["rsnew file:///new may "]
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_a_charge_belongs_to_its_window_not_to_the_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    charges: list[str] = []
+    real_charge = rig.holders.charge_wake
+
+    async def counted(*a: Any, **k: Any) -> Any:
+        charges.append(k["day"])
+        return await real_charge(*a, **k)
+
+    rig.holders.charge_wake = counted  # type: ignore[method-assign]
+    real = rig.source._events.prepare
+    fails = {"n": 1}
+
+    def flaky(*a: Any, **k: Any) -> Any:
+        if fails["n"]:
+            fails["n"] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return real(*a, **k)
+
+    monkeypatch.setattr(rig.source._events, "prepare", flaky)
+    # T0 is ten minutes before UTC midnight; the retry 60 s later... and past midnight.
+    rig.clock.now = T0 + 599
+    rig.source.handle(update())
+    await rig.settle()
+    assert len(rig.drain()) == 1
+    assert len(charges) == 1
+    await rig.source.close()
+
+
+@pytest.mark.asyncio
+async def test_sending_an_older_wake_keeps_the_holders_pause(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    rig.source.handle(update())
+    await rig.settle()
+    rig.drain()
+    row = rig.source._events.get("rs1")
+    owed = {"to": row["to"], "event": {"id": "evt_rs1_9", "type": "kiro.event.match", "data": {}}}
+    with rig.source._events._db() as db:
+        db.execute("UPDATE subscription SET pending=? WHERE id='rs1'", (json.dumps(owed),))
+    rig.holders.paused_servers.add("files")
+    rig.source.handle(update(kind="paused", reason="the server stopped answering"))
+    await rig.settle()
+    assert [e["id"] for e in rig.drain()] == ["evt_rs1_9"]
+    row = rig.source._events.get("rs1")
+    assert (row["health"], row["reason"]) == (HEALTH_RETRYING, "the server stopped answering")
+    # The holder comes back: the next sent wake makes the row healthy again.
+    rig.holders.paused_servers.clear()
+    rig.clock.now += 61
+    rig.source.handle(update())
+    await rig.settle()
+    assert len(rig.drain()) == 1
+    assert rig.source._events.get("rs1")["health"] == "ok"
+    await rig.source.close()
