@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, memo, useMemo, useCallback, useContext, useId, type SyntheticEvent, type Dispatch, type SetStateAction } from 'react'
-import { readsOffline } from '../lib/offlineReading'
+import { readsOffline, readsOfflineNow } from '../lib/offlineReading'
 import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -1122,7 +1122,9 @@ function ChatSidebarBody({
       body: i18nT('pages.chatSidebar.clear_closed_sessions_active_tabs_and_pinned_ses'),
       confirmLabel: i18nT('pages.chatSidebar.clear'),
     })
-    if (ok) {
+    // The link can drop while the confirm is open: a delete sent then would
+    // fail against the unreachable gateway.
+    if (ok && !readsOfflineNow(store.getState().dashboard)) {
       const action = await dispatch(clearHistorySessions())
       if (clearHistorySessions.fulfilled.match(action)) historyOlder.reset()
       dispatch(fetchHistory(false))
@@ -1138,7 +1140,7 @@ function ChatSidebarBody({
         : i18nT('pages.chatSidebar.are_you_sure_you_want_to_delete_this_history_ses'),
       confirmLabel: i18nT('pages.chatSidebar.delete_history_session'),
     }).then(async ok => {
-      if (!ok) return
+      if (!ok || readsOfflineNow(store.getState().dashboard)) return
       const action = await dispatch(deleteHistorySession(key))
       if (deleteHistorySession.fulfilled.match(action)) historyOlder.drop(key)
     })

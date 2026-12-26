@@ -41,6 +41,10 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
   // and none is running or unread, so under Manual, "In progress, then newest" and
   // "Unread, then newest" this pane keeps its own newest-first order and date groups.
   const sortKey = listSortKey === 'manual' || liftsRows(listSortKey) ? 'date-desc' : listSortKey
+  // Offline, opening the pane (a read) and deleting closed sessions (a write)
+  // are held; collapsing an open pane is local and stays available.
+  const paneOffline = readsOffline() && !connected && !gatewayConnecting
+  const deleteOffline = paneOffline ? offlineProps(false, i18nT('utils.offline.delete_sessions')) : {}
   return (
     <>
       {historyOpen ? (
@@ -69,7 +73,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
       <div
         role="button"
         tabIndex={0}
-        {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.list_older_sessions')) : {})}
+        {...(paneOffline && !historyOpen ? offlineProps(false, i18nT('utils.offline.list_older_sessions')) : {})}
         {...uiLocation('chat.older-sessions')}
         onClick={() => { if (historyOpen) setHistoryOpen(false); else openHistoryPane() }}
         onKeyDown={e => {
@@ -117,6 +121,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
           {historyOpen && history.length > 0 && !searchScope.folder && (
             <button
               className="px-2 py-0.5 rounded-md border border-border bg-transparent text-muted text-[12px] cursor-pointer hover:text-danger hover:border-danger transition-all"
+              {...deleteOffline}
               onClick={async e => { e.stopPropagation(); await clearClosedSessionsWithConfirm() }}
             >{i18nT('pages.chatSidebar.clear')}</button>
           )}
@@ -361,7 +366,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                           LOCAL session file, which for a remote row is at best a
                           same-keyed unrelated conversation. */}
                       {!remoteInstanceId && <div className="absolute top-1/2 -translate-y-1/2 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 transition-all flex items-center gap-0.5 rounded-md p-1 bg-card border border-border shadow-sm">
-                        <button type="button" title={i18nT('pages.chatSidebar.delete_history_session')} aria-label={i18nT('pages.chatSidebar.delete_history_session')} className="text-[12px] text-muted cursor-pointer p-[4px] rounded hover:text-danger-text hover:bg-danger-subtle transition-all bg-transparent border-none" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); deleteHistorySessionWithConfirm(s.key) }}><X size={12} /></button>
+                        <button type="button" title={i18nT('pages.chatSidebar.delete_history_session')} aria-label={i18nT('pages.chatSidebar.delete_history_session')} {...deleteOffline} className="text-[12px] text-muted cursor-pointer p-[4px] rounded hover:text-danger-text hover:bg-danger-subtle transition-all bg-transparent border-none" onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); deleteHistorySessionWithConfirm(s.key) }}><X size={12} /></button>
                       </div>}
                     </div>
                   )
