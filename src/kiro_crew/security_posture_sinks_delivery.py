@@ -959,4 +959,10 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "can post with its own key past the facade's scrub, before it is folded and "
         "indented into the turn.",
     ),
+    (
+        "Wakes a chat sets for itself",
+        "channel_host/wakes.py",
+        "The text of a `wake_me` call passes the URL and credential redactors before it is "
+        "signed and stored, since the store may be a service on another machine.",
+    ),
 )

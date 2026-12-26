@@ -256,6 +256,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # session only. It answers a card request only for a turn the owner's own Slack
     # message opened; the owner's press on the card is what stores anything.
     app.router.add_post("/api/slack/permissions", _deferred("permissions", "api_slack_permissions"))
+    # The schedule tools' gateway leg: strict internal, the caller's attested chat only.
+    app.router.add_post("/api/automation", _deferred("automation", "api_automation"))
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
