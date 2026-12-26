@@ -315,7 +315,8 @@ def test_dev_extra_pins_agree_with_the_dev_dependency_group():
     ``kiro_crew.config.validation`` imports jsonschema behind a try/except, so
     an install without it silently skips the 11 config-validation guard tests
     (pytest scores a skip as a pass), and ``test_teams_client.py``'s
-    ``importorskip`` does the same for the Teams token gate. A missing entry
+    ``importorskip`` does the same for the Teams token gate, as
+    ``test_whatsapp_setup.py`` does with segno for the real QR encoder. A missing entry
     means a locally green pytest that never ran those guards; a version skew is
     quieter still -- both sides run, against different behavior.
 
@@ -330,7 +331,7 @@ def test_dev_extra_pins_agree_with_the_dev_dependency_group():
     assert group_pins, "pyproject.toml [dependency-groups] dev declares no == pins"
 
     # The enablers must be present in the extra, not merely consistent-if-present.
-    for enabler in ("jsonschema", "pyjwt", "imageio-ffmpeg"):
+    for enabler in ("jsonschema", "pyjwt", "imageio-ffmpeg", "segno"):
         assert enabler in extra_pins, (
             f"setup.cfg [options.extras_require] dev must pin {enabler!r} in sync "
             "with pyproject's [dependency-groups] dev -- without it a `.[dev]` "
