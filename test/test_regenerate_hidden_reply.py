@@ -391,12 +391,12 @@ async def test_the_shown_reply_survives_the_swap_as_a_variant(state):
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
 
     async def _turn(*a, **kw):
         # A reply the turn recorded, then the turn's own append-only save.
         chat_runner._append_command_reply(slot, "Stage one ships to beta on Tuesday.")
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         await chat_runner.settle_regenerate(state, slot)
 
     with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=_turn):
@@ -420,7 +420,7 @@ async def test_switching_back_shows_the_kept_replys_stats(state):
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     new = "Stage one ships to beta on Tuesday."
     new_stats = {"elapsed_ms": 1500, "ttft_ms": 500}
 
@@ -428,7 +428,7 @@ async def test_switching_back_shows_the_kept_replys_stats(state):
         chat_runner._append_command_reply(slot, new)
         # The runner's attach stamps the new turn's reply before the swap settles.
         slot.messages[-1].setdefault("meta", {})["turn_stats"] = dict(new_stats)
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         await chat_runner.settle_regenerate(state, slot)
 
     with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=_turn):
@@ -520,13 +520,13 @@ async def _press_and_rerun(state, slot, rerun, then=None) -> list[dict]:
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
-    _save_slot_to_history(state, slot)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
     stash: list[dict] = []
 
     async def _turn(*_a, **_kw):
         stash.extend(dict(v) for v in slot._pending_variants)
         rerun(slot)
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         await chat_runner.settle_regenerate(state, slot)
 
     with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=_turn):
