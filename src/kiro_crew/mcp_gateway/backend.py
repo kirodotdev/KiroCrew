@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Mapping, Optional  # noqa: F40
 from kiro_crew import _facade_mirror
 from kiro_crew import mcp_structured_text as _structured_text  # noqa: F401
 from kiro_crew import platform_compat
+from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV as _SPAWN_INSTANCE_ENV
 from kiro_crew.constants import (  # noqa: F401
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
@@ -65,6 +66,7 @@ from kiro_crew.mcp_gateway import backend_mcp_apps as _backend_mcp_apps
 from kiro_crew.mcp_gateway import backend_routing as _backend_routing
 from kiro_crew.mcp_gateway import backend_stubs as _backend_stubs
 from kiro_crew.mcp_gateway import hazards, lifecycle_log  # noqa: F401
+from kiro_crew.mcp_gateway import resolve_once as _resolve_once  # noqa: F401
 from kiro_crew.mcp_gateway.apps import (  # noqa: F401
     WithheldTools,
     append_marker,
@@ -750,6 +752,9 @@ async def spawn_backend(
     # identity (unlike a per-session value, which would be a correctness bug).
     spawn_env = dict(env)
     spawn_env[KIROCREW_SPAWNED_ENV] = KIROCREW_SPAWNED_VALUE
+    # What teardown finds this spawn's own processes by once the root is gone.
+    # Set on the child only, after the PoolKey was made, so it cannot split one.
+    spawn_env[_SPAWN_INSTANCE_ENV] = generation_id
     # Tells a first-party server it may exit to be replaced (its install was
     # pruned): this pool respawns it. Constant, so PoolKey-safe like the above.
     spawn_env[POOLED_BACKEND_ENV] = POOLED_BACKEND_VALUE
@@ -1358,7 +1363,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         HEARTBEAT_TIMEOUT_SECS,
         PING_STALE_SECS,
         PROGRESS_WEDGE_CEILING_SECS,
+        _end_exited_group,
+        _exited_root_group,
         _is_heartbeat_id,
+        _kill_exited_group,
+        _wait_root_exit,
         has_recyclable_in_flight,
     )
     from kiro_crew.mcp_gateway.backend_mcp_apps import (  # noqa: F401
