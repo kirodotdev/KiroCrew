@@ -190,6 +190,7 @@ def _git(
     budget: float = BUILD_SECS,
     transport: bool = False,
     keep: bytes = b"",
+    wrap: tuple = (),
 ) -> tuple[int, bytes, bytes]:
     """Run one git call in *checkout*; return ``(code, stdout, stderr)``, stdout capped.
 
@@ -203,7 +204,8 @@ def _git(
     set no transport may start at all (``GIT_ALLOW_PROTOCOL`` empty), which also holds on
     a git too old to read ``GIT_NO_LAZY_FETCH``: reading a checkout contacts no remote,
     an object it lacks reads as missing, and the one fetch is :func:`fill_missing`'s,
-    from the checked upstream.
+    from the checked upstream. *wrap* is an argv that execs git as its last words (the
+    fill's file-size limit, :func:`_size_limit`).
     """
     from kiro_crew.bounded_read import bounded_read
     from kiro_crew.sandbox import sandboxed_spawn_argv
@@ -217,7 +219,9 @@ def _git(
     if not git:
         raise BundleRefused("git_unavailable", "no trusted git on this computer")
     try:
-        argv, env, cleanup = sandboxed_spawn_argv([git, *args], "standard", env=git_command_env())
+        argv, env, cleanup = sandboxed_spawn_argv(
+            [*wrap, git, *args], "standard", env=git_command_env()
+        )
     except RuntimeError as exc:
         raise BundleRefused("git_unavailable", f"the sandbox could not start git ({exc})") from None
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -910,13 +914,30 @@ def _probe_run(deadline: float) -> Any:
     return run
 
 
+def _size_limit(limit: int) -> tuple:
+    """An argv prefix that runs a command with no file it writes over *limit* bytes, or ``()``.
+
+    POSIX ``sh``'s ``ulimit -f`` counts 512-byte blocks, and the kernel refuses a write
+    past it, so the bound holds for the command and every child it starts (``git fetch``'s
+    ``index-pack``). There is none where no trusted ``sh`` is.
+    """
+    sh = platform_compat.trusted_system_bin("sh") if os.name == "posix" else None
+    if not sh:
+        return ()
+    return (sh, "-c", 'ulimit -f "$1" || exit 125; shift; exec "$@"', "sh", str(limit // 512))
+
+
 def fill_missing(checkout: str, missing: list, url: str) -> str:
     """Fetch *missing* from the upstream at *url*; ``""`` or why it did not.
 
     Read-only against that repository: only the listed objects are asked for, by id, from
     the URL the checkout's upstream remote names, with no ref written or pruned. Bounded by
-    :data:`MAX_FILL_OBJECTS`, :data:`MAX_FILL_BYTES` (estimated from the current
-    versions) and :data:`FILL_SECS`.
+    :data:`MAX_FILL_OBJECTS`, :data:`FILL_SECS`, and :data:`MAX_FILL_BYTES` twice: by the
+    estimate from the current versions before it starts, and by what git receives, since
+    the earlier versions it fetches can be far larger. git keeps everything it receives
+    as one pack file (``fetch.unpackLimit=1``), and that file may not grow past the cap
+    (:func:`_size_limit`), so a fetch over it fails and the bundle goes whole. Where no
+    such limit can be set nothing is fetched.
     """
     if not hpu.allowed(url):
         # Never a URL off the upstream rules: git reads an argument that starts with `-`
@@ -933,6 +954,9 @@ def fill_missing(checkout: str, missing: list, url: str) -> str:
             f"not fetched: {len(missing)} version(s), about {_mib(estimate)}, is over the "
             f"{MAX_FILL_OBJECTS} or {_mib(MAX_FILL_BYTES)} an up fetches"
         )
+    limited = _size_limit(MAX_FILL_BYTES)
+    if not limited:
+        return "not fetched: this computer has no sh to bound what git downloads"
     end = time.monotonic() + FILL_SECS
     # The fetch runs in the checkout, where its own config still applies: a
     # `url.<x>.insteadOf` there moves the request below the URL argument, so the URL just
@@ -955,6 +979,14 @@ def fill_missing(checkout: str, missing: list, url: str) -> str:
             # refs, from a URL other than the one checked.
             "-c",
             "fetch.bundleURI=",
+            # One pack whatever the count, the one file the size limit bounds (loose objects
+            # would each be a file of their own), and no repack or maintenance after it.
+            "-c",
+            "fetch.unpackLimit=1",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
             "fetch",
             "--no-tags",
             # A checkout's `fetch.prune` or `fetch.pruneTags` would delete its own refs.
@@ -970,12 +1002,14 @@ def fill_missing(checkout: str, missing: list, url: str) -> str:
             deadline=end,
             budget=FILL_SECS,
             transport=True,
+            wrap=limited,
         )
     except BundleRefused as exc:
         # A fill that times out or cannot run leaves the bundle whole, as any failed fill.
         return f"not fetched: {exc.detail or exc.code}"
     if code != 0:
-        return "not fetched: " + (err.decode("utf-8", "replace").strip()[-200:] or "git failed")
+        reason = err.decode("utf-8", "replace").strip()[-200:] or "git failed"
+        return f"not fetched: {reason} (a fetch stops past {_mib(MAX_FILL_BYTES)} received)"
     return ""
 
 
