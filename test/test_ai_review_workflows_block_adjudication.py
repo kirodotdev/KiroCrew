@@ -149,34 +149,31 @@ class TestBlockAdjudicationContract:
             assert code in prompt, code
         assert _step_env("fork-gpt-review.yml", ADJ_GATE)["REASONS"] == "|".join(reasons)
 
-    def test_fenced_findings_get_an_annotate_only_pass_that_cannot_unblock(self) -> None:
-        """A fence on its own costs a blind block: no role in the machine
-        channel can say "this combination is too rare". The fenced
-        block gives the arbiter a voice with NO downgrade authority: a FLAG
-        only pre-drafts the override rationale a repository writer must
-        verify, and the gate never reads it."""
+    def test_a_fenced_finding_is_released_only_as_an_extreme_case(self) -> None:
+        """A fence on its own costs a blind block: nothing can say "this combination
+        is too rare". A FLAG says it, on a pull request from this repository only,
+        and never because the remedy is expensive."""
         prompt = _review_prompt("gpt-block-adjudication")
         flat = _flat(prompt)
         assert "FENCED FINDINGS" in flat
-        assert "no downgrade authority exists here" in flat
-        assert "nothing you write about a fenced finding can stop it blocking" in flat
-        assert "A FLAG changes NOTHING in the gate" in flat
-        assert "posted by a repository writer" in flat
-        # Same evidence bar as a downgrade, same lean when torn -- a wrong FLAG
-        # hands a persuasive wrong argument to a hurried human.
+        assert "The cost of the remedy is no argument here" in flat
+        assert "from this repository a FLAG RELEASES the finding" in flat
+        assert "from a fork the finding keeps blocking" in flat
+        assert "Never FLAG a finding that another person can trigger on purpose" in flat
+        # Same evidence bar as a downgrade, same lean when torn.
         assert "The evidence bar for FLAG is the SAME record required to downgrade" in flat
         assert "When torn, UPHOLD-FENCED" in flat
         # Machine-followable second footer, same arithmetic discipline.
-        assert "[ADJUDICATION-FENCED] __HEAD_SHA__ fenced=<n> flagged=<k>" in prompt
+        assert "[ADJUDICATION-FENCED] __HEAD_SHA__ fenced=<n> released=<k>" in prompt
         assert "<UPHOLD-FENCED|FLAG> <Fn> <file>:<line> -- <one-sentence rationale>" in prompt
         assert "[GPT-ADJUDICATED-FENCED] __HEAD_SHA__" in prompt
-        assert "a mismatched fenced footer discards every annotation" in flat
+        assert "a mismatched fenced footer discards every FLAG" in flat
 
-    def test_flags_render_in_the_comment_and_never_in_the_gate(self) -> None:
-        """The pre-drafted override is a human aid, not an input to anything
-        automated: the gate reads only `decision`, and the rendered draft
-        carries the writer-verification warning. The flags file lives in
-        $RUNNER_TEMP so a PR checkout cannot pre-commit a forged one."""
+    def test_flags_render_in_the_comment_and_the_gate_reads_the_decision(self) -> None:
+        """The comment shows each FLAG with its reason; the gate reads only `decision`.
+        The fork lane releases nothing, so its comment asks a writer to verify. The
+        flags file lives in $RUNNER_TEMP so a PR checkout cannot pre-commit a forged
+        one."""
         gates = {
             "codex-review.yml": ("Gate on findings", "Post/update review comment"),
             "fork-gpt-review.yml": (
@@ -189,16 +186,12 @@ class TestBlockAdjudicationContract:
             assert "codex-adjudication-flags.md" not in _step_script(workflow, gate_step), lane
             comment = _step_script(workflow, comment_step)
             assert "codex-adjudication-flags.md" in comment, lane
-            assert "must independently verify" in comment, lane
             if lane == "codex-review.yml":
-                # Only the same-repo lane advertises the ready-to-paste command;
-                # the fork lane's comment carries no override command by
-                # standing design, and the `else` arm below is what pins that.
-                assert "/ai-review override gpt $HEAD <class>: $rtxt" in comment, lane
-                # The finding is real, so the draft must not file it as a rule mismatch.
-                assert "override gpt $HEAD not-applicable" not in comment, lane
-                assert "owner-decision" in comment and "deferred #<N>" in comment, lane
+                # The memory keeps the reason, and its footer prints it on every later push.
+                kept = 'codex-adjudication-flags.md" "$round/released.md"'
+                assert comment.index(kept) < comment.index('review_rounds.py" record'), lane
             else:
+                assert "must independently verify" in comment, lane
                 assert "/ai-review override" not in comment, lane
             adj = _step_script(workflow, ADJ_GATE)
             assert '"$RUNNER_TEMP/codex-adjudication-flags.md"' in adj, lane
@@ -284,9 +277,8 @@ class TestBlockAdjudicationContract:
         """Defense in depth, deliberately redundant with the prompt's unbounded
         harm rung: a fence that depends on the model classifying correctly is not
         a fence. This one is `grep`, it runs before the call, and a match keeps
-        the finding blocking whatever Opus would have said -- the annotate-only
-        pass gives the arbiter a voice on fenced findings, never a
-        vote."""
+        the finding blocking whatever Opus would have said -- a downgrade
+        for the cost of the remedy never reaches a fenced finding."""
         for lane in self.LANES:
             regex = _step_env(lane, ADJ_EXTRACT)["SECURITY_RE"]
             for token in (
@@ -311,16 +303,16 @@ class TestBlockAdjudicationContract:
                 assert token in regex, (lane, token)
             # A match short-circuits BEFORE the finding is written into the
             # ADJUDICABLE section; it reaches the model only inside the
-            # separate annotate-only FENCED section.
+            # separate FENCED section.
             script = _step_script(_workflow(lane), ADJ_EXTRACT)
-            fence = script[script.index('if grep -qE -- "$CHAIN_RE"') :]
+            fence = script[script.index('if grep -qiE -- "$CHAIN_RE"') :]
             assert fence.index("continue") < fence.index("'=== F%s ==="), lane
             assert "ADJUDICATION_FENCED_BEGIN::%s" in script, lane
             # The fence needs a consequence chain and a security signal on the chain
             # line or the Anchor: line; a whole-block grep is a bare keyword match.
             # No -q downstream: under pipefail it can SIGPIPE the upstream grep and
             # misread a real security finding as unfenced.
-            chain_line = 'grep -E -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null'
+            chain_line = 'grep -iE -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null'
             assert chain_line in fence, lane
             assert "Anchor:" in fence, lane
             # The Anchor branch accepts a bare `security` token: a
@@ -333,9 +325,10 @@ class TestBlockAdjudicationContract:
                 in fence
             ), lane
             assert 'grep -qEi "$SECURITY_RE" "$f"' not in script, lane
-            # ...and the gate refuses to clear at all when anything was fenced,
+            # ...and the gate refuses to clear while any fenced finding is held,
             # so a fenced finding cannot ride along with an otherwise clean sweep.
-            assert 'if [ "$fenced" -gt 0 ]; then' in _step_script(_workflow(lane), ADJ_GATE), lane
+            held = '"$fenced" -gt "$flagged"' if lane == "codex-review.yml" else '"$fenced" -gt 0'
+            assert f"elif [ {held} ]; then" in _step_script(_workflow(lane), ADJ_GATE), lane
 
     @pytest.mark.parametrize("lane", LANES)
     def test_the_fence_reads_only_the_consequence_chain_line(
@@ -350,7 +343,7 @@ class TestBlockAdjudicationContract:
         if bash is None:
             pytest.skip("the fence executes only under Bash")
         script = _step_script(_workflow(lane), ADJ_EXTRACT)
-        start = script.index('if grep -qE -- "$CHAIN_RE"') + len("if ")
+        start = script.index('if grep -qiE -- "$CHAIN_RE"') + len("if ")
         cond = script[start : script.index("; then", start)]
         regex = _step_env(lane, ADJ_EXTRACT)["SECURITY_RE"]
         chain_re = _step_env(lane, ADJ_EXTRACT)["CHAIN_RE"]
@@ -591,7 +584,7 @@ FOOTER = "[ADJUDICATION] deadbeef total={total} uphold={uph} downgrade={dwn}"
 MARKER = "[GPT-ADJUDICATED] deadbeef"
 DOWN = "DOWNGRADE {fid} kirocrew/x.py:10 reason=disproportionate-remedy"
 UP = "UPHOLD {fid} kirocrew/x.py:10 reason=harm-warrants-remedy"
-FFOOTER = "[ADJUDICATION-FENCED] deadbeef fenced={n} flagged={k}"
+FFOOTER = "[ADJUDICATION-FENCED] deadbeef fenced={n} released={k}"
 FMARKER = "[GPT-ADJUDICATED-FENCED] deadbeef"
 FLAGLINE = (
     "FLAG {fid} kirocrew/x.py:10 -- requires a timestamp collision "
@@ -663,6 +656,7 @@ class TestBlockAdjudicationArithmetic:
             FENCED=str(fenced),
             IDS=ids,
             FENCED_IDS=fenced_ids,
+            AT=" ".join(f"{fid} kirocrew/x.py:10" for fid in f"{ids} {fenced_ids}".split()),
             RUNNER_TEMP=str(tmp_path),
             GITHUB_OUTPUT=str(outputs),
         )
@@ -727,18 +721,17 @@ class TestBlockAdjudicationArithmetic:
             count=2,
             adjudicable=1,
             fenced=1,
-            ids="F2",
+            ids="F1",
         )
         assert decision == "uphold"
-        assert "security-class" in note
+        assert "for 2 blocking finding(s), so GPT's verdict stands" in note
 
     @pytest.mark.parametrize("lane", LANES)
-    def test_a_reconciled_flag_is_extracted_but_never_clears(
+    def test_a_reconciled_flag_clears_on_the_same_repo_lane_only(
         self, tmp_path: Path, lane: str
     ) -> None:
-        """The annotate-only pass on fenced findings: a fully
-        reconciled fenced footer surfaces the FLAG lines for the comment step,
-        and the decision is exactly what it was without them -- uphold."""
+        """A fully reconciled fenced footer surfaces the FLAG lines for the comment
+        step. It releases the finding, except on a fork, whose author is not a writer."""
         output = _adjudication(
             "[ADJUDICATION] deadbeef total=0 uphold=0 downgrade=0",
             MARKER,
@@ -749,10 +742,31 @@ class TestBlockAdjudicationArithmetic:
         decision, note = self._run(
             tmp_path, lane, output, count=1, adjudicable=0, fenced=1, ids="", fenced_ids="F2"
         )
-        assert decision == "uphold"
+        assert decision == ("cleared" if lane == "codex-review.yml" else "uphold")
         assert "security-class" in note
         flags = (tmp_path / "codex-adjudication-flags.md").read_text(encoding="utf-8")
         assert "monotonic writer" in flags
+
+    @pytest.mark.parametrize(
+        ("ordinary", "want"), [(DOWN, "cleared"), (UP, "uphold")], ids=["downgraded", "upheld"]
+    )
+    def test_a_flag_releases_only_its_own_finding(
+        self, tmp_path: Path, ordinary: str, want: str
+    ) -> None:
+        output = _adjudication(
+            FOOTER.format(total=1, uph=int(want == "uphold"), dwn=int(want == "cleared")),
+            ordinary.format(fid="F1"),
+            MARKER,
+            FFOOTER.format(n=1, k=1),
+            FLAGLINE.format(fid="F2"),
+            FMARKER,
+        )
+        lane = "codex-review.yml"
+        decision, note = self._run(
+            *(tmp_path, lane, output), count=2, adjudicable=1, fenced=1, ids="F1", fenced_ids="F2"
+        )
+        assert decision == want
+        assert ("1 downgraded" in note and "1 security-class" in note) == (want == "cleared")
 
     @pytest.mark.parametrize("lane", LANES)
     def test_uphold_fenced_lines_are_not_rendered_as_flags(self, tmp_path: Path, lane: str) -> None:
@@ -806,6 +820,69 @@ class TestBlockAdjudicationArithmetic:
                 "a fenced line per finding is missing",
                 [FFOOTER.format(n=2, k=1), FLAGLINE.format(fid="F2"), FMARKER],
                 "F1 F2",
+            ),
+            (
+                "a flag with no reason beside a row that upholds the finding",
+                [
+                    FFOOTER.format(n=1, k=1),
+                    UPFENCED.format(fid="F2"),
+                    "FLAG F2 kirocrew/x.py:10",
+                    FMARKER,
+                ],
+                "F2",
+            ),
+            (
+                "a flag beside a row that upholds the finding, with two spaces",
+                [
+                    FFOOTER.format(n=1, k=1),
+                    FLAGLINE.format(fid="F2"),
+                    UPFENCED.format(fid=" F2"),
+                    FMARKER,
+                ],
+                "F2",
+            ),
+            (
+                "a flag beside a row that upholds the finding with no reason",
+                [
+                    FFOOTER.format(n=1, k=1),
+                    FLAGLINE.format(fid="F2"),
+                    "UPHOLD-FENCED F2 kirocrew/x.py:10",
+                    FMARKER,
+                ],
+                "F2",
+            ),
+            (
+                "a count that is no whole number",
+                [FFOOTER.format(n=1, k="1/2"), FLAGLINE.format(fid="F2"), FMARKER],
+                "F2",
+            ),
+            (
+                "a second footer",
+                [
+                    FFOOTER.format(n=1, k=1),
+                    FFOOTER.format(n=1, k=0),
+                    FLAGLINE.format(fid="F2"),
+                    FMARKER,
+                ],
+                "F2",
+            ),
+            (
+                "a flag at the place of another finding",
+                [
+                    FFOOTER.format(n=1, k=1),
+                    FLAGLINE.format(fid="F2").replace("x.py:10", "y.py:44"),
+                    FMARKER,
+                ],
+                "F2",
+            ),
+            (
+                "the footer of the contract whose flags released nothing",
+                [
+                    FFOOTER.format(n=1, k=1).replace("released=", "flagged="),
+                    FLAGLINE.format(fid="F2"),
+                    FMARKER,
+                ],
+                "F2",
             ),
         ],
     )
@@ -861,6 +938,12 @@ class TestBlockAdjudicationArithmetic:
                 "footer for deadbeef is malformed",
             ),
             (
+                "a count that is no whole number",
+                {},
+                _cleared_output(2).replace("downgrade=2", "downgrade=2/2"),
+                "footer for deadbeef is malformed",
+            ),
+            (
                 "total disagrees with what was sent",
                 {},
                 _cleared_output(1),
@@ -893,6 +976,24 @@ class TestBlockAdjudicationArithmetic:
                     MARKER,
                 ),
                 "was asked about",
+            ),
+            (
+                "a ruling at the place of another finding",
+                {},
+                _cleared_output(2).replace("F2 kirocrew/x.py:10", "F2 kirocrew/y.py:44"),
+                "was asked about",
+            ),
+            (
+                "a second row on one finding, with two spaces",
+                {},
+                _cleared_output(2) + "\nUPHOLD  F2 kirocrew/x.py:10 reason=harm-warrants-remedy",
+                "3 verdict line(s) of any form for 2",
+            ),
+            (
+                "a row that withholds a finding no fence withheld",
+                {},
+                _cleared_output(2) + "\n" + UPFENCED.format(fid="F2"),
+                "3 verdict line(s) of any form for 2",
             ),
             (
                 "a downgrade wearing an uphold reason code",
@@ -1093,7 +1194,80 @@ class TestBlockAdjudicationArithmetic:
             fenced_ids="F2",
         )
         assert decision == "uphold"
-        assert "withheld from adjudication" in note
+        held = "were not released" if lane == "codex-review.yml" else "withheld from adjudication"
+        assert held in note
+        settled = (tmp_path / "github-output").read_text(encoding="utf-8").splitlines()
+        assert "downgraded=F1" in settled, "the next round must not ask for it again"
+
+    @pytest.mark.parametrize("lane", LANES)
+    @pytest.mark.parametrize("k", [0, 1], ids=["withheld", "released"])
+    @pytest.mark.parametrize(
+        ("broken", "of", "to"),
+        [
+            ("no footer", FOOTER.format(total=1, uph=0, dwn=1), ""),
+            ("no marker", MARKER, ""),
+            ("a row for a fenced finding", MARKER, f"DOWNGRADE F2 kirocrew/x.py:10\n{MARKER}"),
+            ("no fenced footer", "[ADJUDICATION-FENCED]", "[ADJUDICATION-FENCED"),
+            ("no fenced marker", FMARKER, ""),
+            ("a fenced row at another place", "F2 kirocrew/x.py:10", "F2 kirocrew/y.py:44"),
+        ],
+    )
+    def test_a_ruling_that_does_not_add_up_settles_nothing(
+        self, tmp_path: Path, lane: str, k: int, broken: str, of: str, to: str
+    ) -> None:
+        """One incomplete half of the ruling leaves both halves for the next round."""
+        whole = _adjudication(
+            FOOTER.format(total=1, uph=0, dwn=1),
+            DOWN.format(fid="F1"),
+            MARKER,
+            FFOOTER.format(n=1, k=k),
+            (FLAGLINE if k else UPFENCED).format(fid="F2"),
+            FMARKER,
+        )
+        asked = {"count": 2, "adjudicable": 1, "fenced": 1, "ids": "F1", "fenced_ids": "F2"}
+        same_repo = lane == "codex-review.yml"
+
+        def settled(name: str, text: str) -> tuple[str, str, bool]:
+            home = tmp_path / name
+            home.mkdir()
+            decision, _ = self._run(home, lane, text, **asked)
+            lines = (home / "github-output").read_text(encoding="utf-8").splitlines()
+            ids = next(line for line in lines if line.startswith("downgraded="))
+            return decision, ids, (home / "codex-adjudication-flags.md").exists()
+
+        good = settled("whole", whole)
+        assert good == (
+            "cleared" if k and same_repo else "uphold",
+            "downgraded=F2 F1" if k and same_repo else "downgraded=F1",
+            bool(k),
+        )
+        assert whole.count(of) == 1, broken
+        decision, ids, published = settled("broken", whole.replace(of, to))
+        assert (decision, ids) == ("uphold", "downgraded="), broken
+        assert not published, "published a reason from a ruling that was rejected"
+
+    @pytest.mark.parametrize("lane", LANES)
+    @pytest.mark.parametrize("ordinary", [True, False], ids=["both-footers", "fenced-footer-only"])
+    def test_a_partial_release_of_fenced_findings_settles_only_a_complete_ruling(
+        self, tmp_path: Path, lane: str, ordinary: bool
+    ) -> None:
+        """With every finding fenced, the contract still asks for the ordinary footer."""
+        output = _adjudication(
+            *([FOOTER.format(total=0, uph=0, dwn=0), MARKER] if ordinary else []),
+            FFOOTER.format(n=2, k=1),
+            UPFENCED.format(fid="F1"),
+            FLAGLINE.format(fid="F2"),
+            FMARKER,
+        )
+        asked = {"count": 2, "adjudicable": 0, "fenced": 2, "ids": "", "fenced_ids": "F1 F2"}
+        decision, note = self._run(tmp_path, lane, output, **asked)
+        assert decision == "uphold"
+        assert (
+            ("1 of 2" in note or "2 of 2" in note) if ordinary else "nothing was released" in note
+        )
+        lines = (tmp_path / "github-output").read_text(encoding="utf-8").splitlines()
+        released = ordinary and lane == "codex-review.yml"
+        assert ("downgraded=F2" if released else "downgraded=") in lines
 
 
 class TestAdjudicatorVersionFloor:
@@ -1273,7 +1447,7 @@ class TestBlockAdjudicationExtraction:
             "the session outlives its grant.",
             "Fix: verify the expiry.",
             "",
-            "**BLOCKING — kirocrew/tools/registry.py:9**",
+            "**BLOCKING — `kirocrew/tools/registry.py`:9**",
             '`name = spec["name"]`',
             "A spec with no name raises KeyError at registration.",
             "Fix: use .get with a default.",
@@ -1342,6 +1516,10 @@ class TestBlockAdjudicationExtraction:
         assert parsed["adjudicable"] == "3"
         assert parsed["ids"] == "F1 F3 F4"
         assert parsed["fenced_ids"] == "F2"
+        assert parsed["at"] == (
+            "F1 kirocrew/session/replay.py:120 F2 kirocrew/gateway/app.py:44"
+            " F3 kirocrew/tools/registry.py:9 F4 kirocrew/store/rotate.py:77"
+        )
         findings = (tmp_path / ".review-adjudication/findings.md").read_text(encoding="utf-8")
         begin = findings.index(f"ADJUDICATION_INPUT_BEGIN::{parsed['nonce']}")
         end = findings.index(f"ADJUDICATION_INPUT_END::{parsed['nonce']}")
@@ -1359,7 +1537,7 @@ class TestBlockAdjudicationExtraction:
         fend = findings.index(f"ADJUDICATION_FENCED_END::{parsed['nonce']}")
         assert end < fbegin
         fenced_section = findings[fbegin:fend]
-        assert "=== F2 (fenced -- annotate-only) ===" in fenced_section
+        assert "=== F2 (fenced) ===" in fenced_section
         assert "access token" in fenced_section
         # GPT's punchline, its advisory finding and its markers stay out of the
         # adjudicator's context entirely.

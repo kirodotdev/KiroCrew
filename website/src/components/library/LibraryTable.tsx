@@ -455,7 +455,7 @@ export function LibraryTableHead({ sort, onSort, edgeRight = false, columns = AR
 export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pinningSlug = null, indent = 0, dropFolderId, dropHighlight = false, edgeRight = false }: {
   a: Artifact
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   /** Toggle the artifact's pin/favorite mark. */
   onTogglePin: (a: Artifact) => void
@@ -582,6 +582,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
                 <ExternalLink size={13} />
               </button>
               )}
+              {onDelete && (
               <button
                 type="button"
                 disabled={deletingSlug === a.slug}
@@ -593,6 +594,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
               >
                 {deletingSlug === a.slug ? <Loader2 size={13} className="animate-spin" /> : <X size={13} />}
               </button>
+              )}
             </div>
           </td>
         </tr>
@@ -766,7 +768,7 @@ export function LibraryTable({
   sort: SortState
   onSort: (key: SortKey) => void
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   onTogglePin: (a: Artifact) => void
   pinningSlug: string | null
@@ -913,7 +915,7 @@ export function LibraryTree({ items, sort, onSort, folders, expandedIds, onToggl
   onToggleExpand: (id: string) => void
   folderActions: FolderActions
   onOpen: (slug: string) => void
-  onDelete: (a: Artifact) => void
+  onDelete?: (a: Artifact) => void
   deletingSlug: string | null
   onTogglePin: (a: Artifact) => void
   pinningSlug: string | null

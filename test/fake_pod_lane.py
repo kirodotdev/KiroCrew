@@ -107,9 +107,21 @@ if verb == "up":
     with open(os.path.join(HOME, ".kirocrew-last-pod"), "w") as fh:
         fh.write(name)
     sign_in = "key" if os.environ.get("KIRO_API_KEY") else "none"
-    # ``--sign-in none`` is the pod CLI's signed-out mode: no key reaches the pod.
-    if "--sign-in" in args and args[args.index("--sign-in") + 1] == "none":
+    # What a real pod up reads for ``api_key`` (``pod/sign_in.py``): the key line in its
+    # data home's ``.env`` and the mode in its ``config.json``.
+    crew = os.environ.get("KIROCREW_HOME") or ""
+    try:
+        with open(os.path.join(crew, ".env")) as fh:
+            saved = [l for l in fh.read().splitlines() if l.startswith("POD_KIRO_API_KEY=")]
+        with open(os.path.join(crew, "config.json")) as fh:
+            mode = (json.load(fh).get("pods") or {}).get("sign_in")
+    except (OSError, ValueError):
+        saved, mode = [], ""
+    flag = args[args.index("--sign-in") + 1] if "--sign-in" in args else ""
+    if flag == "none":
         sign_in = "none"
+    elif sign_in == "none" and saved and mode == "api_key":
+        sign_in = "pod_key"
     with open(os.path.join(STATE, name + ".sign-in"), "w") as fh:
         fh.write(sign_in)
     probe = socket.socket(); probe.bind(("127.0.0.1", 0)); port = probe.getsockname()[1]; probe.close()

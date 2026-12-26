@@ -1430,7 +1430,11 @@ AL2023-compatible image of the size tier's architecture), `--extra-packages`
 Settings or with `kirocrew cloud login`). `iam-boundary --ssm-kms` also creates
 the KMS-session boundary `--ssm-kms-key` uses, `iam-boundary --upgrade` upgrades
 an existing boundary an earlier build created, and `iam-policy --host-policies`
-prints the second policy for this build's host policies.
+prints the second policy for this build's host policies. `iam-policy --lane
+aws_lightsail` prints the Lightsail lane's launcher policy instead, and with
+`--part node-trust` or `--part node-policy` the trust and inline policy of the
+role its hosts' agents register under (`cloud/iam_lightsail.py`); the trust
+policy names the profile's account, so that part reads `sts get-caller-identity`.
 
 ## Config Command
 
@@ -4365,6 +4369,14 @@ folder.
 The macOS missing-launcher repair uses that override or the console script beside
 the running interpreter, with the same stable-link rewrite for the latter; it
 never consults PATH.
+On macOS, `service install` and that repair also name a program in the
+installer's fixed venv (`crew-venv`) through `crew-venv-current`
+(`macos._legacy_through_link`) when the link resolves to a tree of the managed
+layout holding the same executable: an in-app update installs beside that venv
+and repoints only the link, so a launcher naming the venv itself would keep
+starting the installer's version. With no link, a real directory at its name, a
+cyclic link, a link leaving the layout, or `KIROCREW_SERVICE_BIN` set, the path
+is kept.
 The program a service definition starts (`service.common.service_exec_path`) is
 that resolver's answer, except that a path inside a Toolbox tool-version folder
 (`~/.toolbox/tools/<tool>/<version>/`) is named through the Toolbox launcher

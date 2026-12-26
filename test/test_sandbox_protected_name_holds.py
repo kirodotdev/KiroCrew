@@ -43,14 +43,14 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def _no_host_ssh_probe(monkeypatch):
+def _no_host_ssh_probe(_floor_monkeypatch):
     """A namespace plan asks the HOST's ``ssh -V`` for accept-new support.
 
     The protected-name populations read out of the plan do not depend on that
     answer, and a real ssh spawned from the test process is a host dependency this
     module is not about. Pinned so no binary runs.
     """
-    monkeypatch.setattr(sandbox, "_ssh_supports_accept_new", lambda: True)
+    _floor_monkeypatch.setattr(sandbox, "_ssh_supports_accept_new", lambda: True)
 
 
 TIERS = ("standard", "cc", "strict")
@@ -520,6 +520,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/oauth_endpoints.json": "standard",
         "<crew>/ops_mission_control_policy.json": "standard",
         "<crew>/ops_mission_control_secrets.json": "standard",
+        "<crew>/owner-action-grants": "standard",
         "<crew>/panel-dismissals": "standard",
         "<crew>/panel-templates": "standard",
         "<crew>/pi-gate": "standard",

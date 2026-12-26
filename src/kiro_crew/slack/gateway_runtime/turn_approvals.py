@@ -784,6 +784,7 @@ def _interactive_approval(
                 if not channel:
                     channel = await self.slack.open_dm(self._owner_id)
                     thread_ts = None
+                from kiro_crew.late_approvals import card_secs
                 from kiro_crew.slack.handler import (
                     _build_approval_blocks,
                     _pending_approvals,
@@ -856,8 +857,8 @@ def _interactive_approval(
 
                 # Wait for either Slack or dashboard approval. Background
                 # sources (no human present) deny-fast on a short window
-                # instead of burning the full 2h human window.
-                approval_timeout = (
+                # instead of burning the full 2h human window, unless the run goes on.
+                approval_timeout = card_secs(
                     DashboardState._BACKGROUND_APPROVAL_TIMEOUT_SECS
                     if is_background
                     else DashboardState._APPROVAL_TIMEOUT

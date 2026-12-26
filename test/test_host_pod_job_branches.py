@@ -345,6 +345,7 @@ def test_pod_up_refuses_a_host_with_no_driver_and_reports_a_plain_failure(
         run=lambda argv, **kw: _done(1, "", "the pod would not start"),
         INCAPABLE_RE=job_mod.INCAPABLE_RE,
         TAIL=job_mod.TAIL,
+        job_key=None,
     )
     with pytest.raises(JobError) as exc:
         job_up.up_pod(j, "p", str(tmp_path), 0.0)

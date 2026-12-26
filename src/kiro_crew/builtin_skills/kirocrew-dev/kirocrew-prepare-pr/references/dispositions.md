@@ -20,15 +20,24 @@ resolve what you addressed.
 
 ## Review rounds
 
-The GPT lane remembers what it reviewed (`docs/ci/ci-and-reviews.md`, *Review rounds*).
-Its comment ends with the round and what the run read.
+The GPT and Opus lanes remember what they reviewed (`docs/ci/ci-and-reviews.md`, *Review
+rounds*). The comment ends with the round and what the run read.
 
-- **First review:** eight passes over the whole diff. Its items are the list.
+- **First review:** the whole diff (GPT: eight passes). Its items are the list.
 - **Later review:** it settles each open item in the code, then reads only what you
   changed. A new item on a part of your patch you did not touch (no changed line within
   10 lines) does not block, unless it is about security, a crash, data loss or a removed
   guard.
+- **After round 5:** only those four classes block. Every other item is a `- LATER` line,
+  but an open item in a file you did not change since the last review still blocks.
 - **Rebase with nothing open:** no model runs and the verdict carries over.
+
+**Design and First Principles keep a pass.** They judge again when the goal changes (the
+title, or the description above `## What changed`), or when you change more than 100
+lines and more than half as many as the judged patch has. A maintainer's override
+counts as a pass, so never ask for the same decision again after a push. After a `BLOCK`
+they judge the next push in full. So write each fix below `## What changed`, and touch the goal text only
+when the goal is different.
 
 What to do:
 
@@ -36,7 +45,7 @@ What to do:
    list costs one round.
 2. Keep the push small. Each line you change is a line the next review can block on, so
    leave out cleanup nobody asked for.
-3. Write `fixed` only when the code is fixed. The lane opens the code, and an item that
+3. Write `fixed` only when the code is fixed. Each lane opens the code, and an item that
    still fails stays open with the same id (`[R1-2]`).
 4. For a `- LATER ...` line, no disposition is needed. Fix it when it costs a few lines
    in a file you already change. Otherwise list all of them in **one** follow-up issue

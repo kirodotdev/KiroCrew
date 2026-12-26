@@ -678,10 +678,20 @@ def test_bind_allowed_port_skips_a_busy_port_and_listens_on_the_next(monkeypatch
     busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     busy.bind(("127.0.0.1", 0))
     busy.listen(1)
-    free = _free_port()
-    monkeypatch.setattr(portal, "CALLBACK_PORTS", (busy.getsockname()[1], free))
     try:
-        sock, port = portal.bind_allowed_port()
+        # The binder takes a fixed list of ports, so the free one is picked and released
+        # first; another process can take it meanwhile, and then every candidate is busy.
+        # That is a lost race, not the subject, so a fresh port is picked (D9).
+        for attempt in range(5):
+            free = _free_port()
+            monkeypatch.setattr(portal, "CALLBACK_PORTS", (busy.getsockname()[1], free))
+            try:
+                sock, port = portal.bind_allowed_port()
+            except portal.PortalAuthError:
+                if attempt == 4:
+                    raise
+                continue
+            break
         try:
             assert port == free
             assert not _port_is_closed(port)

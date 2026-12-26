@@ -72,6 +72,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/webhooks/tokens/{token_id}/rotate"): RouteAccess(
         "webhooks.tokens.rotate", UNSTABLE
     ),
+    # The owner gate, which a Shared Crew teammate passes too (handlers/event_watches.py).
+    # A watch may hold a command the gateway runs, so no agent or app reaches these.
+    ("GET", "/api/watches"): RouteAccess("watches.list", UNSTABLE),
+    ("POST", "/api/watches"): RouteAccess("watches.create", UNSTABLE),
+    ("GET", "/api/watches/tools"): RouteAccess("watches.tools", UNSTABLE),
+    ("POST", "/api/watches/test"): RouteAccess("watches.test", UNSTABLE),
+    ("PATCH", "/api/watches/{watch_id}"): RouteAccess("watches.update", UNSTABLE),
+    ("DELETE", "/api/watches/{watch_id}"): RouteAccess("watches.delete", UNSTABLE),
     # Strict internal paths: the ``webhook_connection`` tool's gateway legs, called with
     # the internal secret for an attested session (same module). A session reaches only
     # connections it made, each bound to its own chat.
@@ -97,9 +105,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
     # cron job, remove it, or allow it once and run the job now.
     ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
-    # Owner dashboard only (handlers/deny_scope_route.py), so an admitted Shared Crew
-    # teammate passes too. The write sets deny rules' scope stops in the keystone
-    # denied_commands.json.
+    # Owner dashboard only (handlers/deny_scope_route.py), and not a teammate's
+    # (``security_policy.write``). The write sets deny rules' scope stops in the
+    # keystone denied_commands.json.
     ("PATCH", "/api/security/denied-commands/scope"): RouteAccess(
         "security.denied_commands.scope", UNSTABLE
     ),
@@ -150,6 +158,20 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/cards/agent/request-hook"): RouteAccess("cards.request_hook", UNSTABLE),
     # Internal secret only (strict internal; dashboard/handlers/app_agent_tools.py).
     ("GET", "/api/app-tools/list"): RouteAccess("apps.agent_tools.list", UNSTABLE),
+    # Strict internal path: an app tool's request for an owner action, posted by the
+    # ``kirocrew-core`` server for an attested chat (handlers/owner_actions.py). It asks
+    # the owner there, or performs what a grant or a no-question read covers.
+    ("POST", "/api/owner-actions/agent/request"): RouteAccess("owner_actions.request", UNSTABLE),
+    # The one step of an ``owner.action`` card: only a step the change-card hook admitted
+    # for the owner's own press runs it (handlers/owner_actions.py).
+    ("POST", "/api/owner-actions/perform"): RouteAccess("owner_actions.perform", UNSTABLE),
+    # Standing grants for an app's owner actions (handlers/owner_actions.py): read and
+    # ended on the owner's own session, made only as the step of a grant card.
+    ("GET", "/api/owner-actions/grants"): RouteAccess("owner_actions.grants.read", UNSTABLE),
+    ("POST", "/api/owner-actions/grants"): RouteAccess("owner_actions.grants.make", UNSTABLE),
+    ("POST", "/api/owner-actions/grants/revoke"): RouteAccess(
+        "owner_actions.grants.revoke", UNSTABLE
+    ),
     # Strict internal path: the ``pinned_memory`` tool's gateway leg, called with
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
@@ -174,6 +196,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/desktop-agent-sessions/open"): RouteAccess(
         "desktop_agent.sessions.open", UNSTABLE
+    ),
+    # Strict internal paths, as above: they draw on the owner's screen, or take that away
+    # (handlers/desktop_agent_screen_routes.py). They read no window's content.
+    ("POST", "/api/desktop-agent-screen/draw"): RouteAccess("desktop_agent.screen.draw", UNSTABLE),
+    ("POST", "/api/desktop-agent-screen/clear"): RouteAccess(
+        "desktop_agent.screen.clear", UNSTABLE
     ),
     # Owner dashboard only (require_owner_dashboard_request in
     # handlers/office_deck.py): a deck's bytes, served after its text is screened.

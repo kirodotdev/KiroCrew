@@ -108,6 +108,14 @@ async def _update_app(request: web.Request) -> web.Response:
     source = body.get("source")
     if "source" in body and (wrong_type := string_field_error("source", source)) is not None:
         return wrong_type
+    if body.get("trustRepository") is not None:
+        # The switch moves the app's trust grant to that repository, which the Security
+        # page keeps for the owner. An update that moves no grant stays a teammate's.
+        denied = await require_owner_dashboard_request(
+            request, "security_policy.write", host_only=True
+        )
+        if denied is not None:
+            return denied
     state = request.app.get("state")
 
     async def _reach_open_chats() -> None:

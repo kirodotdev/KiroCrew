@@ -39,6 +39,7 @@ from kiro_crew.dashboard.crew_tool_data import FIELDS
 from kiro_crew.security import redact_credentials
 from kiro_crew.security.redaction_switch import always_scan, owner_view
 from kiro_crew.session_directive import MAX_TOOL_RESULT_CHARS
+from kiro_crew.shared_crew import teammate_access
 from kiro_crew.shared_crew.contracts import AttributionAvailability, SessionAttribution
 from kiro_crew.shared_crew.identity import ssm_principal
 from kiro_crew.testing.synthetic_credentials import github_classic, synth
@@ -498,6 +499,12 @@ def test_a_teammates_routes_are_reads_the_owner_gate_covers() -> None:
     assert crew_api_teammate.ROUTES
     for method, path in crew_api_teammate.ROUTES:
         assert method == "GET" and path in crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES
+
+
+@pytest.mark.parametrize("path", ["/v1/crew/chats", "/v1/crew/chats/chat_0/items"])
+def test_the_chat_reads_are_not_owner_only_for_teammates(path) -> None:
+    request = SimpleNamespace(path=path, method="GET")
+    assert not teammate_access.is_owner_only_for_teammates(request)
 
 
 def test_only_the_two_handlers_ask_the_teammate_gate() -> None:

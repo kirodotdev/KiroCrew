@@ -15,6 +15,8 @@ import { timeAgo } from '../../utils/timeAgo'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { NewConnectionDialog, RotateTokenDialog } from '../webhooks/ConnectionDialogs'
 import { connectionErrorText, targetName } from '../webhooks/connectionText'
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 /** Recent calls shown here; the Webhooks page (Advanced) lists all that are kept. */
 const RECENT_CALLS = 10
@@ -166,6 +168,7 @@ function ConnectionRow({ connection, switching, error, onSwitch, onRotate, onDel
     </div>
   )
 }
+import { WatchesSection } from './WatchesSection'
 
 /**
  * Settings > Webhooks: the connections (a token bound to one chat, Bot or new chat per
@@ -193,6 +196,7 @@ export function WebhooksPanel() {
   // Returned, so a write stays pending until the list shows it.
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['webhooks'] })
 
+  const switchHeld = useOwnerOnlyAction('webhooks.switch')
   const setSwitch = useMutation({
     mutationFn: (on: boolean) => api.setWebhooksEnabled(on),
     onSettled: refresh,
@@ -274,6 +278,7 @@ export function WebhooksPanel() {
   ) : (
     <>
       <SettingsSection title={i18nT('nav.webhooks')}>
+        {switchHeld && <OwnerOnlyNotice askAgent />}
         <SettingsCard>
           {/* no-config-key: the switch lives in the webhook store, not a config path */}
           <SettingsToggle
@@ -281,7 +286,7 @@ export function WebhooksPanel() {
             hint={i18nT('pages.settings.webhooksPanel.accept_webhooks_hint')}
             checked={setSwitch.isPending ? setSwitch.variables : data?.switch_on !== false}
             onChange={on => setSwitch.mutate(on)}
-            disabled={isLoading}
+            disabled={isLoading || switchHeld}
             busy={setSwitch.isPending}
           />
         </SettingsCard>
@@ -304,6 +309,7 @@ export function WebhooksPanel() {
       >
         <SettingsCard>{list}</SettingsCard>
       </SettingsSection>
+      <WatchesSection />
       {calls.length > 0 && (
         <SettingsSection title={i18nT('pages.settings.webhooksPanel.recent_calls')}>
           <SettingsCard>
