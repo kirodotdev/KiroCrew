@@ -604,6 +604,7 @@ class TestPointName:
             "nudge.wake",
             "browser.step",
             "voice.addressed",
+            "computer.task",
         )
 
     @pytest.mark.parametrize("unknown", ["skills.dedupe", "cron.novelty", "", "skills.Select"])

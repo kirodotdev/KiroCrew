@@ -958,6 +958,7 @@
           "values": [
             "browser.step",
             "compaction.keep",
+            "computer.task",
             "memory.recall",
             "message.steer",
             "model.route",

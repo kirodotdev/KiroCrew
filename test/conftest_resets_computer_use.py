@@ -39,7 +39,8 @@ def _fresh_computer_use_process_state():
     install and every hub's listener. A later test on the same worker would otherwise
     send through an earlier test's senders, or read its model image as the macOS
     capture consent. ``desktop_agent.hold._HOLD`` is the gateway's one desktop agent
-    latch, whose run keeps a poll thread, and ``desktop_agent.identity._lookups`` the
+    latch, whose run keeps a poll thread, ``desktop_agent.ask._newest`` the ask a turn
+    of a later test would take, and ``desktop_agent.identity._lookups`` the
     lookups a dashboard app installed; left over, a later test would read an earlier
     test's run or slots. ``desktop_agent.drawing._shared`` is what the gateway drew. A test that never imported a module pays one dict lookup.
     """
@@ -68,6 +69,9 @@ def _fresh_computer_use_process_state():
         hold = sys.modules.get("kiro_crew.computer_use.desktop_agent.hold")
         if hold is not None:
             hold._HOLD.reset()
+        ask = sys.modules.get("kiro_crew.computer_use.desktop_agent.ask")
+        if ask is not None:
+            ask.leave(None)
         identity = sys.modules.get("kiro_crew.computer_use.desktop_agent.identity")
         if identity is not None:
             identity.clear_lookups()

@@ -17,7 +17,7 @@
  *   REPLY_CAPTION_MS, held while the pointer is over it (`hold`, which takes
  *   back a fade that began), after which the face fades and the panel hides.
  *   An ending that is not done (a refused or failed step, the run's own
- *   error) keeps its face until the person opens it or hides the panel. The caption is the
+ *   error), or that left a step to the person, keeps its face until the person opens it or hides the panel. The caption is the
  *   reply, or else the failed step's words: an error shown at the end is the
  *   face's error line (`Mark`, through `ErrorNotice`), never the caption. A
  *   capture's error shows the same way, and never makes a run not done.
@@ -43,10 +43,13 @@ import { stepLabel, type DesktopAgentStep } from './desktopAgentSteps'
 
 export type IslandView = 'orb' | 'pill' | 'mark' | 'island'
 
-/** How a run that went out ended: done, stopped by the person, or not done
- *  (a refused or failed last step, the run's own error, Computer Use turned
- *  off). */
-export type IslandEnding = 'done' | 'stopped' | 'not-done'
+/** How a run that went out ended: done, stopped by the person, with a step left
+ *  to the person as it should be, or not done (a refused or failed last step, a
+ *  fast run that says so, the run's own error, Computer Use turned off). */
+export type IslandEnding = 'done' | 'stopped' | 'needs-you' | 'not-done'
+
+/** Whether an ending keeps its face until the person acts on it. */
+export const endingStays = (ending: IslandEnding | null): boolean => ending === 'needs-you' || ending === 'not-done'
 
 /** How long a step's words stay on the run's one row. */
 export const STEP_CAPTION_MS = 4_000
@@ -62,7 +65,8 @@ export const MARK_FADE_MS = 300
 export function islandEnding(reason: string, steps: readonly DesktopAgentStep[], failure: string): IslandEnding {
   if (failure) return 'not-done'
   if (reason === 'person') return 'stopped'
-  if (steps.at(-1)?.failed || reason === 'computer_use_off') return 'not-done'
+  if (reason === 'needs-you') return 'needs-you'
+  if (steps.at(-1)?.failed || reason === 'computer_use_off' || reason === 'not-done') return 'not-done'
   return 'done'
 }
 
@@ -95,7 +99,7 @@ export interface IslandViewInputs {
   replyLast: boolean
   /** `DesktopAgentFeed.request`: the request the steps and reply follow. */
   request: string
-  /** The State's run reason. */
+  /** The end line's own word (`DesktopAgentFeed.ending`), else the State's run reason. */
   reason: string
   /** The run's own failure shown now, or '': it alone ends a run not done. */
   failure: string
@@ -127,7 +131,7 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
   /** The typing face lost the keys: the panel rests as the orb while it is
    *  `foldable`. */
   const [folded, setFolded] = useState(false)
-  /** The ending the person has not seen yet: done or not done only. */
+  /** The ending the person has not seen yet: any but their own stop. */
   const [unread, setUnread] = useState<IslandEnding | null>(null)
   const [endedRun, setEndedRun] = useState<EndedRun | null>(null)
   /** The pointer is over the ending's face: its time to hide waits. */
@@ -157,7 +161,7 @@ export function useIslandView({ live, chat, steps, reply, replyLast, request, re
       const ours = mark !== spanStart && (steps.length > 0 || reply)
       const ended = ours ? islandEnding(reason, steps, failure) : null
       setEnding(ended)
-      setUnread(ended === 'done' || ended === 'not-done' ? ended : null)
+      setUnread(ended === 'stopped' ? null : ended)
       setEndedRun(ended ? { chat, request, first: steps[0]?.id ?? '', reply } : null)
     }
   } else if (!live && spanStart !== mark) {

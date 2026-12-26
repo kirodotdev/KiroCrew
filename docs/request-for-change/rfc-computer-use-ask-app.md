@@ -622,6 +622,8 @@ The shipped behaviour: [`computer-use.md`](../system-specs/modules/computer-use.
 
 #### E.1 Base
 
+A first cut of this part is built; the desktop RFC's section 8, "As built", lists where it differs (no planner, and the scope is `desktop_app_text`). E.2, E.3 (for `computer.task`) and E.5 are built. E.4 has nothing to run beside: its question is the first request of the run.
+
 This part builds desktop RFC Phase 2 as written:
 
 - `computer.task` in `DECISION_POINT_NAMES`;
@@ -816,11 +818,11 @@ The owner asked that a report is spoken or written in the chat, not shown in a n
 
 **Phase 2: permissions (B).** Done in #54855; the proof is in its description.
 
-**Phase 3: voice (D.2, D.5 to D.8, with E.2 and E.3).** D.5 to D.8 are done in #54861; E.2 is built; D.2 and E.3 are not. Exit criteria:
+**Phase 3: voice (D.2, D.5 to D.8, with E.2 and E.3).** D.5 to D.8 are done in #54861; E.2 is built; E.3 is built for `computer.task`; D.2 is not. Exit criteria:
 1. Over 10 summons, the median time to the first partial on a registered provider is lower with prewarm.
 2. Criteria 2 to 10 (spoken replies, full duplex, the addressee check and the hands-free session) were met in #54861; the proof is in its description.
 
-**Phase 4: Realtime and the fast path (E with desktop RFC Phase 2, and D.3, D.4).** Exit criteria:
+**Phase 4: Realtime and the fast path (E with desktop RFC Phase 2, and D.3, D.4).** Partly built: fast runs with no planner, E.2 and E.5. Exit criteria:
 1. The desktop RFC's Phase 2 exit criteria.
 2. An edition entry declaring 150 ms qualifies, and one declaring 1000 ms does not. The chip shows the reason.
 3. The first decision after summon is measured warm and cold, and warm is faster.

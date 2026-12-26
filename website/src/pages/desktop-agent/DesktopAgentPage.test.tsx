@@ -258,6 +258,32 @@ describe('desktop agent panel: its faces', () => {
     expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'stopped')
   })
 
+  it('a step left to the person: Needs you with the reply, folded and opened, neither done nor failed', async () => {
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: { ...reply('I did not press it.'), meta: { ending: 'needs-you' } } }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle'), run: { state: 'idle', reason: 'done', target_app: '' } })
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'needs-you'))
+    expect(screen.getByTestId('desktop-agent-slot')).toHaveAttribute('data-desktop-agent-slot', 'needs-you')
+    expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'attention')
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'waiting')
+    expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Needs you')
+    expect(screen.getByTestId('desktop-agent-chip-word')).not.toHaveClass('text-danger-text')
+    expect(screen.getByTestId('desktop-agent-caption')).toHaveTextContent('I did not press it.')
+    // It waits for the person, so the face has the button that hides it.
+    expect(screen.getByTestId('desktop-agent-hide')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Needs you')
+    fireEvent.click(screen.getByTestId('desktop-agent-mark'))
+    await viewIs('island')
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent('Needs you')
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'waiting')
+    // All of what is left to the person shows.
+    expect(screen.getByTestId('desktop-agent-reply')).not.toHaveClass('max-h-15')
+  })
+
   it('a Pause that did not go through says so while the run is live, and nothing once it is over: the run ended as it ended', async () => {
     vi.mocked(api.pauseDesktopAgent).mockRejectedValueOnce(new Error('offline'))
     const failed = i18nT('desktopAgent.panel.action_failed')
@@ -347,7 +373,7 @@ describe('desktop agent panel: its faces', () => {
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
     type('open Notes')
     enter()
-    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledWith(true))
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledWith(true, expect.any(String)))
   })
 
   it('reports its size to the shell', async () => {

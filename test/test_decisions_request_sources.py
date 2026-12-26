@@ -33,7 +33,8 @@ from test_browser_reflex import seam  # noqa: F401 - fixture
 
 from kiro_crew import decisions as core
 from kiro_crew.browser_harness import judge, ops
-from kiro_crew.computer_use.desktop_agent import addressed
+from kiro_crew.computer_use import structured
+from kiro_crew.computer_use.desktop_agent import addressed, decide, moves
 from kiro_crew.decisions import consent, gate
 from kiro_crew.decisions.points import (
     compaction_keep,
@@ -64,12 +65,15 @@ COMPACTION = "decisions_compaction_desc"
 MEMORY = "decisions_memory_text_desc"
 NUDGE = "decisions_nudge_evidence_desc"
 VOICE = "decisions_desktop_text_desc"
+APP_TEXT = "decisions_desktop_app_text_desc"
 BROWSER = "decisions_browser_desc"
 FAST_MODE = "decisions_browser_desc_fast"
 RUN_CHECK = "decisions_browser_hint"
 IMAGES = "decisions_browser_images_desc"
 
 STARTS = (OWN, "Your chat messages")
+ASKED = (APP_TEXT, "Sends your request")
+APP_WINDOW = (APP_TEXT, "the text of the window it works in")
 SKILLS = (SKILL_LIST, "Your skills' names and descriptions")
 EARLIER = (HISTORY, "Earlier messages of yours and of the agent")
 DESCRIBED = (BROWSER, "the element the agent describes")
@@ -149,6 +153,20 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
         "assistant_spoke_in_last_8_seconds": OURS,
         "front_app": (VOICE, "the front app's name"),
     },
+    "computer.task": {
+        "request": ASKED,
+        "app": (APP_TEXT, "the app's name"),
+        "text": ASKED,
+        "text_to_type": ASKED,
+        "window_title": APP_WINDOW,
+        "screen.*": APP_WINDOW,
+        "done_so_far[]": APP_WINDOW,
+        "pressed_so_far[]": APP_WINDOW,
+        "next_move.operation": OURS,
+        "next_move.entry": OURS,
+        "next_move.words": APP_WINDOW,
+        "new_lines.*": APP_WINDOW,
+    },
     "browser pick": {
         "goal": DESCRIBED,
         "page_title": PAGE,
@@ -203,6 +221,9 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
 KEYED_BY_DATA = (
     "pick_options",
     "target_options",
+    "words",
+    "screen",
+    "new_lines",
     "risk_moves",
     "read",
     "steps",
@@ -356,6 +377,39 @@ def test_the_recall_wake_and_voice_requests(sent):
         )
     )
     _check(sent, "memory.recall", "nudge.wake", "voice.addressed")
+
+
+def test_the_desktop_run_requests(sent):
+    row = structured.Row(3, "button", words=f'button "{MARK}"', name=MARK, actions=("AXPress",))
+    field = structured.Row(4, "textarea", words="textarea", name="")
+    switch = structured.Row(
+        6,
+        "checkbox",
+        words=f'checkbox "{MARK}"',
+        name=MARK,
+        actions=("AXPress",),
+        toggles=True,
+        on=True,
+    )
+    line = structured.Row(5, "statictext", words=f'statictext "{MARK}"', name=MARK)
+    window = structured.Window(f"{MARK} Notes", "", 1, 1, MARK, (row, field, line, switch))
+    space = moves.offer(window, text=MARK)
+    assert space is not None
+    move = space.press["e3"]
+    asked = {"session_key": "s", "wait_s": 0.5}
+
+    async def every_request() -> None:
+        await decide.fit(f"write {MARK}", f"{MARK} Notes", **asked)
+        await decide.check_text(f"write {MARK}", MARK, **asked)
+        done = [decide.said(move)]
+        await decide.step(f"write {MARK}", window, space, done=done, text=MARK, **asked)
+        for one in (move, space.press["e6"]):
+            await decide.judge(f"write {MARK}", window, space, one, **asked)
+        await decide.shown_result(f"write {MARK}", [line], **asked)
+
+    sent.record("computer.task")
+    asyncio.run(every_request())
+    _check(sent, "computer.task")
 
 
 #: The gate's own ``extra.kind`` of a browser request, as the table names it.
@@ -513,10 +567,11 @@ def test_every_call_that_sends_a_request_is_captured_here():
         "memory_recall.py": 1,
         "nudge_wake.py": 1,
         "addressed.py": 1,
-        "decide.py": 1,
+        # The browser's and the desktop run's, one ``_ask`` each.
+        "decide.py": 2,
     }
-    # The browser's requests go through its one ``decide`` call.
-    assert asked == 5
+    # Five requests of the browser and five of the desktop run go through those two.
+    assert asked == 10
 
 
 def test_the_recalled_text_length_is_the_one_the_code_sends():

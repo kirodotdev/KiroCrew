@@ -531,6 +531,9 @@ describe('the island\'s rulings', () => {
     expect(islandEnding('', [], '')).toBe('done')
     expect(islandEnding('person', [step('a')], '')).toBe('stopped')
     expect(islandEnding('computer_use_off', [step('a')], '')).toBe('not-done')
+    expect(islandEnding('not-done', [step('a')], '')).toBe('not-done')
+    expect(islandEnding('needs-you', [step('a', { failed: true })], '')).toBe('needs-you')
+    expect(islandEnding('needs-you', [step('a')], 'Could not send that.')).toBe('not-done')
     // The person's Stop refused the card the last step waited on: still stopped.
     expect(islandEnding('person', [step('a', { failed: true })], '')).toBe('stopped')
     expect(islandEnding('done', [step('a', { failed: true })], '')).toBe('not-done')
@@ -540,6 +543,19 @@ describe('the island\'s rulings', () => {
     expect(islandEnding('done', [step('a', { failed: true }), step('b')], '')).toBe('done')
   })
 
+  it('a step left to the person keeps its face and stays unread until they act', () => {
+    vi.useFakeTimers()
+    try {
+      const r = render({ foldable: false })
+      r.set({ live: true, steps: [step('a')] })
+      r.set({ live: false, reply: 'I did not press it.', reason: 'needs-you' })
+      act(() => { vi.advanceTimersByTime(REPLY_CAPTION_MS + MARK_FADE_MS) })
+      expect([r.now().ending, r.now().unread, r.now().fading]).toEqual(['needs-you', 'needs-you', false])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('the mark\'s word: what a live run does, or how it ended', () => {
     expect(markWordKey('working', true, null)).toBe('desktopAgent.panel.status_working')
     expect(markWordKey('paused', true, null)).toBe('desktopAgent.panel.status_paused')
@@ -547,10 +563,12 @@ describe('the island\'s rulings', () => {
     expect(markWordKey('done', false, 'done')).toBe('desktopAgent.panel.status_done')
     expect(markWordKey('stopped', false, 'stopped')).toBe('desktopAgent.panel.status_stopped')
     expect(markWordKey('done', false, 'not-done')).toBe('desktopAgent.panel.step_not_done')
+    expect(markWordKey('done', false, 'needs-you')).toBe('pages.chatSidebar.needsMeCard.needs_you')
   })
 
   it('the mark\'s pose: how the run ended, whatever the status line says', () => {
     expect(markMood('done', 'not-done')).toBe('stopped')
+    expect(markMood('done', 'needs-you')).toBe('waiting')
     expect(markMood('idle', 'stopped')).toBe('stopped')
     // An ending with no reason on the State is still done.
     expect(markMood('idle', 'done')).toBe('done')

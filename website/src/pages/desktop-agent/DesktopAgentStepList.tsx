@@ -127,7 +127,8 @@ export function StepList({ feed, live, run, still }: { feed: DesktopAgentFeed; l
   )
 }
 
-/** The run's reply: about three lines, then it scrolls. A finished reply is read from its
+/** The run's reply: about three lines, then it scrolls. The end line of a fast run that left
+ *  something to the person is short, and all of it shows. A finished reply is read from its
  *  start, so the box opens at its top; one still streaming, or a new one that starts to
  *  stream in the open box, follows its newest line. */
 export function Reply({ feed, slot }: { feed: DesktopAgentFeed; slot: string }) {
@@ -135,7 +136,7 @@ export function Reply({ feed, slot }: { feed: DesktopAgentFeed; slot: string }) 
   const cued = useCuedFollow(String(feed.reply.length), feed.streaming && !opened.current, feed.streaming)
   useLayoutEffect(() => { if (feed.streaming) opened.current = true }, [feed.streaming])
   return (
-    <div ref={cued.ref} className={`max-h-15 shrink-0 overflow-y-auto pr-3.5 pb-2.5 pl-18 text-[13px] text-text ${cued.mask}`} {...cued.attrs} aria-live="polite" data-testid="desktop-agent-reply">
+    <div ref={cued.ref} className={`${feed.ending ? '' : 'max-h-15'} shrink-0 overflow-y-auto pr-3.5 pb-2.5 pl-18 text-[13px] text-text ${cued.mask}`} {...cued.attrs} aria-live="polite" data-testid="desktop-agent-reply">
       <div ref={cued.contentRef}>
         <MarkdownRenderer content={feed.reply} streaming={feed.streaming} softBreaks slotKey={slot || undefined} />
       </div>

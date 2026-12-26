@@ -617,8 +617,9 @@ export function useDesktopAgentPanel() {
    *  not sent. `keepCapture`: the words are a hands-free utterance's, which
    *  already left the voice input, so the next capture keeps running. `meant`:
    *  the listening session that judged them still holds; once it no longer
-   *  does, a send still waiting sends nothing and the words come back. */
-  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean }) => {
+   *  does, a send still waiting sends nothing and the words come back.
+   *  `clicked`: a card's answer, not the person's own words, so the agent does it. */
+  const sendRequest = useCallback(async (message: string, fromField: boolean, opts?: { keepCapture?: boolean; meant?: () => boolean; clicked?: boolean }) => {
     if (!message) return
     if (sendingRef.current) {
       if (!fromField) handBack(message)
@@ -687,7 +688,8 @@ export function useDesktopAgentPanel() {
         setError(i18nT('desktopAgent.panel.send_failed'))
         return
       }
-      const answer = await api.askDesktopAgent(fresh)
+      const sendId = mintSendId()
+      const answer = await api.askDesktopAgent(fresh, opts?.clicked ? undefined : sendId)
       if (!answer.ok) {
         giveBack()
         // A Stop that reached the gateway while `ask` was out: nothing failed.
@@ -723,7 +725,6 @@ export function useDesktopAgentPanel() {
       } else {
         setAskedSlot(answer.slot)
       }
-      const sendId = mintSendId()
       dispatch(appendSlotMessage({
         slot: target,
         message: { role: 'user', content: message, cls: 'msg msg-u', ts: new Date().toISOString(), meta: { optimistic: true, sendId } },
@@ -887,7 +888,7 @@ export function useDesktopAgentPanel() {
       void steer(message, false)
       return
     }
-    void sendRequest(message, false)
+    void sendRequest(message, false, { clicked: true })
   }, [slot, store, steer, sendRequest, cardsOpen, handBack])
 
   /** An answer whose wait is gone (the card's `onFallbackSend`): back into the

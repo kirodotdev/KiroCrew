@@ -58,10 +58,11 @@ const SCOPE_POINT: Record<string, string> = {
   memory_text: 'Which recalled memories reach the prompt',
   nudge_evidence: 'Quiet check-ins: wake or skip',
   desktop_text: 'Voice: speech meant for Kiro Crew',
+  desktop_app_text: 'Desktop: short tasks done fast',
   browser: 'Browser steps: pick and check',
 }
 
-type ScopeName = 'tool_args' | 'compaction' | 'memory_text' | 'nudge_evidence' | 'desktop_text' | 'browser'
+type ScopeName = 'tool_args' | 'compaction' | 'memory_text' | 'nudge_evidence' | 'desktop_text' | 'desktop_app_text' | 'browser'
 
 /**
  * Open the panel that owns a scope and hand back its switch.
@@ -601,7 +602,7 @@ describe('a refused scope write says so', () => {
       .filter(row => row.needs_scope !== null)
       .map(row => row.needs_scope)
       .sort()
-    expect(scoped).toEqual(['browser', 'compaction', 'desktop_text', 'memory_text', 'nudge_evidence'])
+    expect(scoped).toEqual(['browser', 'compaction', 'desktop_app_text', 'desktop_text', 'memory_text', 'nudge_evidence'])
     // The browser point's switch is pinned by its own describe at the end of this file.
     for (const scope of scoped.filter(s => s !== 'browser') as ScopeName[]) {
       expect(await openScope(scope)).toBeInTheDocument()
@@ -761,6 +762,37 @@ describe("the desktop agent's addressee point on the card", () => {
     stubGateway(consentOf(false))
     renderSection()
     expect(await scopeSwitchOnPanel('desktop_text')).toBeNull()
+  })
+})
+
+describe("the desktop agent's fast runs on the card", () => {
+  it('draws the switch off when only the speech scope is granted', async () => {
+    stubGateway(consentOf(true, { desktop_text: true }))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('saves the switch as the desktop_app_text scope', async () => {
+    stubGateway(consentOf(true))
+    const save = vi.spyOn(api, 'saveDecisionsScope').mockResolvedValue(consentOf(true, { desktop_app_text: true }))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    toggle.click()
+    await waitFor(() => {
+      expect(save).toHaveBeenCalledWith('desktop_app_text', true, ENDPOINT)
+    })
+  })
+
+  it('says on the switch itself that it acts without asking at each step and where it stops, and in its tip what it never does', async () => {
+    stubGateway(consentOf(true))
+    renderSection()
+    const toggle = await openScope('desktop_app_text')
+    expect(toggle).toHaveAccessibleName(/acts without asking at each step, and stops before send, buy, delete or sign-in/)
+    const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
+    expect(description?.textContent).toContain("Sends your request, the app's name and the text of the window it works in")
+    const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] button')
+    expect(tip?.getAttribute('title')).toContain('If you ask to send, buy, delete or sign in, the agent does it as usual')
   })
 })
 

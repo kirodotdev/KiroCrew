@@ -333,6 +333,7 @@ YESES: dict[str, tuple[str, tuple[str, ...]]] = {
     "memory_text": ("memory.recall", ()),
     "nudge_evidence": (gate.JUDGE_POINT, ()),
     "desktop_text": ("voice.addressed", ()),
+    "desktop_app_text": ("computer.task", ()),
     "browser": ("browser.step", ()),
     "browser_images": ("browser.step", IMAGES),
 }

@@ -91,6 +91,8 @@ export interface DesktopAgentFeed {
   replyLast: boolean
   /** The reply is still streaming. */
   streaming: boolean
+  /** How the fast run ended whose end line the reply is, when it is not done (`meta.ending`). */
+  ending?: 'needs-you' | 'not-done'
   /** The request row this feed follows, as one comparable value ('' before
    *  the first): a feed that follows another request is another turn's. */
   request?: string
@@ -175,6 +177,8 @@ function isRequestRow(row: ChatMessage): boolean {
   return row.role === 'user' && row.meta?.steer !== true
 }
 
+const ENDINGS = ['needs-you', 'not-done'] as const
+
 /** The feed of the request the person sent last. *log*: the chat's tool log,
  *  which carries each call's answer while the turn is live. */
 export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly ToolActivity[] = []): DesktopAgentFeed {
@@ -187,6 +191,7 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
   let reply = ''
   let replyLast = false
   let streaming = false
+  let ending: DesktopAgentFeed['ending']
   for (let i = start; i < messages.length; i += 1) {
     const row = messages[i]
     const step = stepFromRow(row, i)
@@ -198,12 +203,12 @@ export function desktopAgentFeed(messages: readonly ChatMessage[], log: readonly
     }
     if (row.role === 'assistant' || row.role === 'streaming') {
       const text = replyWords(row.content ?? '', row.role === 'streaming')
-      if (text) { reply = text; replyLast = true; streaming = row.role === 'streaming' }
+      if (text) { reply = text; replyLast = true; streaming = row.role === 'streaming'; ending = ENDINGS.find(e => e === row.meta?.ending) }
     }
   }
   const asked = start > 0 ? messages[start - 1] : undefined
   const request = asked ? [asked.ts ?? '', asked.content ?? ''].join('\u0000') : ''
-  return { steps, reply, replyLast, streaming, request }
+  return { steps, reply, replyLast, streaming, ending, request }
 }
 
 /** One row of the step list: a run of consecutive steps that read the same

@@ -344,6 +344,15 @@ class Hold:
             return REFUSAL_NOT_RUNNING
         return None
 
+    def input_readable(self) -> bool:
+        """Whether the person's input can be read, so that taking an app back would pause a
+        run. Never raises."""
+        try:
+            idle = [float(self._idle_reader(event_type)) for event_type in TAKEOVER_EVENT_TYPES]
+        except Exception:
+            return False
+        return all(0 <= seconds < float("inf") for seconds in idle)
+
     def pointer_refusal(self) -> "str | None":
         """:data:`REFUSAL_PERSON_ACTIVE` while the person's input is under a second old.
 
@@ -469,12 +478,13 @@ class Hold:
             after = self._state
         return self._changed(before, after)
 
-    def note_target(self, name: str, pid: int) -> RunState:
+    def note_target(self, name: str, pid: int, *, since_ask: bool = False) -> RunState:
         """Record the app a desktop session's mutating verb is about to act on.
 
         A target that differs from the one before is named now: only input newer
         than that can take it back. Naming the same target again changes nothing,
-        so input still settling on it is decided as before.
+        so input still settling on it is decided as before. *since_ask*: for a run whose
+        first window takes a moment to read; input since the ask counts for its first target.
         """
         now = self._now()
         target = (str(name or ""), int(pid or 0))
@@ -482,7 +492,8 @@ class Hold:
             before = self._state
             named_at = before.target_named_at
             if target != (before.target_app, before.target_pid):
-                named_at = now
+                first = since_ask and not (before.target_app or before.target_pid)
+                named_at = before.started_at if first else now
             self._state = replace(
                 before, target_app=target[0], target_pid=target[1], target_named_at=named_at
             )

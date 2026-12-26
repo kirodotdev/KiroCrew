@@ -43,25 +43,31 @@ const lastCall = () => {
 describe('api.askDesktopAgent', () => {
   it('posts the new flag and answers the slot', async () => {
     fetchMock.mockResolvedValue(res(200, { slot: 'desktop-1', session_key: 'session-1' }))
-    await expect(api.askDesktopAgent(true)).resolves.toEqual({ ok: true, slot: 'desktop-1', session_key: 'session-1' })
-    expect(lastCall()).toMatchObject({ method: 'POST', body: { new: true } })
+    await expect(api.askDesktopAgent(true, 'send-1')).resolves.toEqual({ ok: true, slot: 'desktop-1', session_key: 'session-1' })
+    expect(lastCall()).toMatchObject({ method: 'POST', body: { new: true, send_id: 'send-1' } })
     expect(lastCall().url).toContain('/api/computer-use/desktop-agent/ask')
   })
 
   it('answers a 409 with its error code', async () => {
     fetchMock.mockResolvedValue(res(409, { error: 'desktop_agent_busy' }))
-    await expect(api.askDesktopAgent(false)).resolves.toEqual({ ok: false, error: 'desktop_agent_busy' })
-    expect(lastCall().body).toEqual({ new: false })
+    await expect(api.askDesktopAgent(false, 'send-1')).resolves.toEqual({ ok: false, error: 'desktop_agent_busy' })
+    expect(lastCall().body).toEqual({ new: false, send_id: 'send-1' })
   })
 
   it('answers a 409 without a readable code as a bare refusal', async () => {
     fetchMock.mockResolvedValue(res(409, ['nope']))
-    await expect(api.askDesktopAgent(false)).resolves.toEqual({ ok: false, error: '' })
+    await expect(api.askDesktopAgent(false, 'send-1')).resolves.toEqual({ ok: false, error: '' })
+  })
+
+  it('names no message for words the person did not say', async () => {
+    fetchMock.mockResolvedValue(res(200, { slot: 'desktop-1', session_key: 'session-1' }))
+    await api.askDesktopAgent(false)
+    expect(lastCall().body).toEqual({ new: false })
   })
 
   it('answers a reply without a slot as a refusal', async () => {
     fetchMock.mockResolvedValue(res(200, {}))
-    await expect(api.askDesktopAgent(false)).resolves.toEqual({ ok: false, error: '' })
+    await expect(api.askDesktopAgent(false, 'send-1')).resolves.toEqual({ ok: false, error: '' })
   })
 })
 

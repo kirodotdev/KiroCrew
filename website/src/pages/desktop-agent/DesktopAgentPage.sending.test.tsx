@@ -41,7 +41,8 @@ describe('desktop agent panel: sending', () => {
     enter()
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
     expect(calls).toEqual(['summon', 'ask', 'sendTurn'])
-    expect(api.askDesktopAgent).toHaveBeenCalledWith(false)
+    // One id names the ask and the message that answers it.
+    expect(api.askDesktopAgent).toHaveBeenCalledWith(false, 'send-1')
     expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'press 3 in Calculator', slot: SLOT, meta: { sendId: 'send-1' } }))
     expect(fx.disarmForSend).toHaveBeenCalled()
     await waitFor(() => expect(userRow(view.store)?.meta?.optimistic).toBeUndefined())
@@ -217,6 +218,17 @@ describe('desktop agent panel: sending', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('a click on a question\'s answer goes to the agent: its ask names no message', async () => {
+    const view = mount(state('idle'))
+    await ready()
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, questions: [{ question: 'Which note?', options: [{ label: 'Groceries' }, { label: 'Work' }] }] })) })
+    await viewIs('island')
+    fireEvent.click(screen.getByText('Work'))
+    fireEvent.click(screen.getByText('Submit'))
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(api.askDesktopAgent).toHaveBeenCalledWith(false, undefined)
   })
 
   it('a question\'s answer the shell would not take live comes back into the field, unsent', async () => {
