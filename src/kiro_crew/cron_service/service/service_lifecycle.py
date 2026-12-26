@@ -22,13 +22,18 @@ Instance fields read: ``_held_run_records``, ``_history``, ``_interrupt_alerts``
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
 from kiro_crew import host_timezone
 from kiro_crew.cron_service.model import CronJob
-from kiro_crew.cron_service.store import CronStoreBusy, quarantine_unreadable_store
+from kiro_crew.cron_service.store import (
+    CronStoreBusy,
+    quarantine_dir,
+    quarantine_unreadable_store,
+)
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
 if TYPE_CHECKING:
@@ -125,7 +130,12 @@ async def start(self: CronService) -> None:
     # The timer's scan keeps it current from here (see _tick_scan_locked).
     await asyncio.to_thread(host_timezone.refresh_host_timezone)
     self._running = True
-    await self._history.rotate_all()
+    # A failed load or a store moved aside lists no job though its jobs exist, so
+    # the history sweep keeps every file then.
+    live = None
+    if not self._load_failed and self.quarantined_store is None:
+        live = await asyncio.to_thread(_history_live_ids, self._path, list(self._jobs))
+    await self._history.rotate_all(live)
     # BEFORE the timer is armed: a job the previous gateway died running
     # has no last_run_ts for that run, so it is due again the moment the
     # timer fires. The breaker must have paused it by then or the boot
@@ -133,6 +143,46 @@ async def start(self: CronService) -> None:
     await asyncio.to_thread(self._apply_loop_stall_breaker)
     self._arm_timer()
     logger.info("Cron service started with %d jobs", len(self._jobs))
+
+
+def _history_live_ids(store: Path, jobs: list[CronJob]) -> set[str] | None:
+    """The job ids whose history files the start's sweep keeps, or ``None`` to sweep none. Blocking.
+
+    Every ``jobs[]`` row on disk counts, including one this build could not load,
+    so a row fixed by hand later still finds its runs. ``None`` when the store
+    cannot be read whole, when a row has no string id, or while a quarantine or
+    migration copy of a store waits under ``cron-history``: those copies hold
+    jobs the loaded store does not list, and the user may restore them.
+    """
+    held = quarantine_dir(store)
+    if _has_entries(held) or _has_entries(held.parent / "migrated"):
+        return None
+    ids = {job.id for job in jobs}
+    try:
+        data = json.loads(store.read_bytes())
+    except FileNotFoundError:
+        return ids
+    except (OSError, ValueError, RecursionError):
+        return None
+    records = data.get("jobs") if isinstance(data, dict) else None
+    if not isinstance(records, list):
+        return None
+    for record in records:
+        job_id = record.get("id") if isinstance(record, dict) else None
+        if not isinstance(job_id, str):
+            return None
+        ids.add(job_id)
+    return ids
+
+
+def _has_entries(folder: Path) -> bool:
+    """Whether *folder* lists anything; True when it cannot be listed."""
+    try:
+        return any(folder.iterdir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 async def stop(self: CronService) -> None:
