@@ -6,12 +6,31 @@ its own. Plain module, never collected.
 
 from __future__ import annotations
 
+import importlib._bootstrap
 import itertools
 import sys
+import threading
 from collections import OrderedDict
 from typing import Any
 
 from conftest_guards import per_test_guard
+
+# CPython keeps each in-flight import's lock weakly referenced here (3.12 to 3.14;
+# same table conftest_floor_determinism reads). Acquiring it waits for a pool
+# thread's load without importing a module no test used or re-running a failed one.
+_MODULE_LOCKS: dict[str, Any] = getattr(importlib._bootstrap, "_module_locks", {})
+
+
+def _loaded_module(name: str) -> Any:
+    """Return ``sys.modules[name]`` once any other thread's import finishes, or ``None``."""
+    if name not in sys.modules:
+        return None
+    ref = _MODULE_LOCKS.get(name)
+    lock = ref() if callable(ref) else ref
+    if lock is not None and getattr(lock, "owner", None) not in (None, threading.get_ident()):
+        lock.acquire()
+        lock.release()
+    return sys.modules.get(name)
 
 
 @per_test_guard
@@ -65,7 +84,7 @@ def _forget_chat_turn_event_writes():
     """
 
     def clear():
-        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_turn_events")
+        module = _loaded_module("kiro_crew.dashboard.crew_api_chat_turn_events")
         if module is not None:
             module._PENDING_WRITES.clear()
             module._OPEN_TASKS.clear()
@@ -93,7 +112,7 @@ def _forget_chat_list_event_books():
     """
 
     def clear():
-        module = sys.modules.get("kiro_crew.dashboard.crew_api_chat_list_events")
+        module = _loaded_module("kiro_crew.dashboard.crew_api_chat_list_events")
         if module is not None:
             module._BOOKS.clear()
             module._WAITING.clear()
@@ -101,7 +120,7 @@ def _forget_chat_list_event_books():
             module._SOON.clear()
             module._STARTED.clear()
         # The live turn stream's records (crew_api_chat_stream), keyed by state too.
-        stream = sys.modules.get("kiro_crew.dashboard.crew_api_chat_stream")
+        stream = _loaded_module("kiro_crew.dashboard.crew_api_chat_stream")
         if stream is not None:
             stream._BOOKS.clear()
 
@@ -124,11 +143,11 @@ def _forget_chat_event_streams():
     """
 
     def clear():
-        records = sys.modules.get("kiro_crew.dashboard.crew_api_chat_event_records")
+        records = _loaded_module("kiro_crew.dashboard.crew_api_chat_event_records")
         if records is not None:
             with records._gateway_lock:
                 records._gateway = None
-        events = sys.modules.get("kiro_crew.dashboard.crew_api_chat_events")
+        events = _loaded_module("kiro_crew.dashboard.crew_api_chat_events")
         if events is not None:
             for table in (events._CHATS, events._TURNS, events._SEEN, events._TURN_CHATS):
                 table.clear()
