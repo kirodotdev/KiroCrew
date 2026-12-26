@@ -127,7 +127,7 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
         return "Knowledge Library is not configured. Ingest documents via the dashboard first."
 
     # Reuse a cached store + embedder across calls; rebuilt only when the
-    # knowledge DB (or its -wal) or config.json changes (see
+    # knowledge DB (or its -wal), config.json or config.local.json changes (see
     # _get_knowledge_search). Avoids the per-call schema/migrate/graph-load
     # and the embedder availability probe.
     cfg_path = Path(mcp_core.config_dir()) / "config.json"
