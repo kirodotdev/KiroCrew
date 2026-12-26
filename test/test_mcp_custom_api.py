@@ -138,6 +138,44 @@ class TestCustomAdd:
         finally:
             await client.close()
 
+    async def test_a_card_add_is_stamped_mount_only_and_a_page_add_is_not(self, sandbox, fake_sel):
+        from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+        client = await _client()
+        try:
+            resp = await client.post(
+                "/api/mcp/custom",
+                json={"servers": {"weather": _STDIO}, "enable": True, "mount_only": True},
+            )
+            assert resp.status == 200
+            resp = await client.post(
+                "/api/mcp/custom", json={"servers": {"remote": _REMOTE}, "enable": True}
+            )
+            assert resp.status == 200
+            written = _written(sandbox)
+            assert written["weather"][MOUNT_ONLY_KEY] is True
+            assert MOUNT_ONLY_KEY not in written["remote"]
+            # An edit on the MCP page keeps the stamp: it is a carried field.
+            resp = await client.put(
+                "/api/mcp/custom/weather",
+                json={"spec": {"command": "npx", "args": ["-y", "@acme/weather-mcp@2"]}},
+            )
+            assert resp.status == 200
+            assert _written(sandbox)["weather"][MOUNT_ONLY_KEY] is True
+        finally:
+            await client.close()
+
+    async def test_mount_only_must_be_a_boolean(self, sandbox, fake_sel):
+        client = await _client()
+        try:
+            resp = await client.post(
+                "/api/mcp/custom", json={"servers": {"weather": _STDIO}, "mount_only": "yes"}
+            )
+            assert resp.status == 400
+            assert _written(sandbox) == {}
+        finally:
+            await client.close()
+
     async def test_enable_flag_is_honored(self, sandbox, fake_sel):
         client = await _client()
         try:

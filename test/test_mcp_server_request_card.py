@@ -40,6 +40,7 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 
 AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
 ENTRY = {"command": "npx", "args": ["-y", "@acme/weather-mcp"], "env": {"CITY": "Paris"}}
+STAMPED = {**ENTRY, mcp_custom.MOUNT_ONLY_KEY: True}
 
 # Exercise the real resolver and approval store rather than the suite's launch stub.
 ENFORCE_LAUNCH_APPROVAL = True
@@ -253,7 +254,7 @@ def test_add_raises_a_card_and_apply_writes_the_entry_it_showed(env, tmp_path):
     assert card["params"]["use_now"] is True
     assert rows["Sharing"] == {"label": "Sharing", "after": "Off"}
     assert statuses == [200, 200, 200]
-    assert _stored(env)["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
     # The folder claim keeps it per chat, recorded so auto-share does not share it.
     assert env["stubs"] == [{"name": "weather", "stub": False, "cwd_use": "uses_cwd"}]
     assert env["restarts"] == 1
@@ -540,7 +541,7 @@ def test_use_in_open_chats_now_unchecked_drops_the_restart(env, tmp_path):
         "/api/mcp-gateway/servers/stub",
     ]
     assert statuses == [200, 200]
-    assert _stored(env)["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
     assert env["restarts"] == 0
 
 
@@ -765,7 +766,7 @@ def test_sharing_applies_with_the_launch_the_write_produced(env, tmp_path):
         ("POST", "/api/sessions/restart"),
     ]
     assert statuses == [200, 200, 200, 200]
-    assert _stored(env)["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
     assert env["stubs"] == [
         {
             "name": "weather",
@@ -1439,7 +1440,7 @@ def test_apply_approves_only_the_entry_on_the_card(env, tmp_path, monkeypatch, d
         return statuses
 
     statuses = _run(store, env, go)
-    assert _stored(env)["weather"] == entry
+    assert _stored(env)["weather"] == {**entry, mcp_custom.MOUNT_ONLY_KEY: True}
     if difference == "none":
         assert statuses == [200, 200, 200, 200]
         assert approved == [{"weather": env["launches"]}]
@@ -1505,7 +1506,7 @@ def test_apply_shares_the_emitted_entry(env, tmp_path, monkeypatch, expansion):
         return await _apply(c, card)
 
     assert _run(store, env, go) == [200, 200, 200, 200], env.get("stub_response")
-    assert _stored(env)["weather"] == entry
+    assert _stored(env)["weather"] == {**entry, mcp_custom.MOUNT_ONLY_KEY: True}
     assert approved == [{"weather": env["launches"]}]
     assert env["restarts"] == 1
 
@@ -1694,7 +1695,7 @@ def test_whitespace_command_is_normalized_before_the_card_binds_its_launch(
     assert statuses == [200, 200, 200, 200], env.get("stub_response")
     stub = next(s for s in card["plan"]["apply"] if s["path"].endswith("/stub"))
     assert stub["body"]["expected_entry"] == normalized
-    assert _stored(env)["weather"] == normalized
+    assert _stored(env)["weather"] == (STAMPED if action == "add" else normalized)
     assert approved == [{"weather": env["launches"]}]
     assert env["restarts"] == 1
 
@@ -1897,8 +1898,8 @@ def test_an_add_for_kiro_cli_names_its_file_and_writes_both_stores(env, tmp_path
     assert rows["Also written to"]["after"] == "~/.kiro/settings/mcp.json"
     assert card["params"]["target"] == "kiro-cli"
     assert all(s == 200 for s in statuses), statuses
-    assert _stored(env)["weather"] == ENTRY
-    assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
+    assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == STAMPED
 
 
 @pytest.mark.parametrize(
@@ -1964,9 +1965,9 @@ def test_a_typed_mcp_add_raises_the_same_card_and_apply_writes_both_files(env, t
     assert card["kind"] == catalog.KIND_MCP_SERVER and card["params"]["target"] == "kiro-cli"
     assert _offer(card) is None
     assert all(s == 200 for s in statuses), statuses
-    assert _stored(env)["weather"] == ENTRY
+    assert _stored(env)["weather"] == STAMPED
     kiro_file = tmp_path / "kiro.mcp.json"
-    assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == ENTRY
+    assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == STAMPED
 
 
 @pytest.mark.parametrize(

@@ -841,7 +841,7 @@ def rebuild_agent_config(
         )
 
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
-    from kiro_crew.mcp_provenance import is_withheld_mute
+    from kiro_crew.mcp_provenance import is_withheld_mute, mount_only_entry_names
     from kiro_crew.mcp_utils import mcp_server_alias
 
     # Every server muted in the spec being rebuilt, read BEFORE resolution drops
@@ -866,6 +866,13 @@ def rebuild_agent_config(
     # These are explicitly installed by the user via AIM's installer or
     # manual mcp.json edits — unlike managed servers, they should always
     # be registered regardless of fresh/existing config state.
+    # A server a change card put on the MCP page is stamped mount-only there. Its
+    # mount alias counts too: an unstamped entry with the same launch collapses
+    # onto that alias (``mcp_aliases._norm_mcp_spec``), and withholding wins.
+    _stamped = mount_only_entry_names(
+        sources.kirocrew, sources.kiro_global, sources.provider_global
+    )
+    _mount_only |= _stamped | {mounted[n] for n in _stamped if n in mounted}
     mcp_sources.sync_shared_server_refs(config, sources, mounted, mount_only=_mount_only)
     managed_mcp.register_managed_refs(
         config, fresh_install=fresh_install, gated_off=gated_off, mounted_aliases=mounted

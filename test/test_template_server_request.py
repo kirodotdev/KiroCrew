@@ -33,6 +33,8 @@ from kiro_crew.mate_capability_catalog import AdditionError as CatalogAdditionEr
 AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
 #: The real caller lookup, which the ``env`` fixture replaces.
 _CALLER_TEMPLATE = tsr._caller_template
+#: The real server lookup, which the ``env`` fixture replaces.
+_RESOLVE_SERVER = capability_catalog.resolve_server
 
 #: The official registry's install plan for "io.example/fetch". Never sent by the agent.
 REGISTRY_ENTRY = {"command": "uvx", "args": ["mcp-server-fetch"]}
@@ -1145,6 +1147,21 @@ def test_an_entry_the_record_cannot_hold_raises_no_card(env, tmp_path, monkeypat
     store = CardStore(tmp_path / "c.json")
     status, body = _run(store, lambda c: _request(c))
     assert (status, body["code"]) == (400, "entry_not_recordable")
+
+
+def test_a_server_a_change_card_added_to_the_mcp_page_can_be_requested(env, tmp_path, monkeypatch):
+    """The page's mount-only stamp is its bookkeeping, not a key the record refuses."""
+    from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+    stamped = {**GATEWAY_ENTRY, MOUNT_ONLY_KEY: True}
+    monkeypatch.setattr(capability_catalog, "resolve_server", _RESOLVE_SERVER)
+    monkeypatch.setattr(mcp_handlers, "_find_server_spec_anywhere", lambda name: dict(stamped))
+    monkeypatch.setattr(capability_catalog, "_switched_on", lambda name: True)
+    store = CardStore(tmp_path / "c.json")
+    status, card = _run(store, lambda c: _request(c))
+    assert status == 200, card
+    assert card["params"]["entry"] == GATEWAY_ENTRY
 
 
 # Settings > Developer: a managed set on the default agent with no entry

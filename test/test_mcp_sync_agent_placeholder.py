@@ -133,3 +133,26 @@ def test_a_slash_named_placeholder_is_read_under_its_listed_alias(tmp_path, batc
     cfg = _load(agent_cfg)
     assert "@ns-notes" in cfg["tools"]
     assert "@ns-notes" not in cfg["allowedTools"]
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
+def test_enabling_a_card_added_server_mounts_it_without_the_grant(
+    placeholder_env, tmp_path, monkeypatch, batch
+):
+    """A server a change card stamped mount-only keeps asking after Enable, as on rebuild."""
+    from kiro_crew.mcp_provenance import MOUNT_ONLY_KEY
+
+    _mount_notes(placeholder_env)
+    store = tmp_path / "crew" / "mcp.json"
+    store.parent.mkdir()
+    stamped = {"command": "notes-mcp", MOUNT_ONLY_KEY: True}
+    store.write_text(json.dumps({"mcpServers": {"notes-mcp": stamped}}))
+    monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", store)
+
+    if batch:
+        mcp_mod._sync_mcp_to_agent_batch(["notes-mcp"], enabled=True)
+    else:
+        mcp_mod._sync_mcp_to_agent("notes-mcp", enabled=True)
+    cfg = _load(placeholder_env)
+    assert "@notes-mcp" in cfg["tools"]
+    assert "@notes-mcp" not in cfg["allowedTools"]

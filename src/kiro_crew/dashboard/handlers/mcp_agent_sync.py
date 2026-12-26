@@ -326,21 +326,26 @@ def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> boo
         return _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
 
 
-def _is_page_placeholder(name: str, spec: Any) -> bool:
-    """Whether *spec*, the Kiro global's entry for *name*, is the MCP page's placeholder.
+def _page_withholds_grant(name: str, spec: Any) -> bool:
+    """Whether enabling *name* mounts it without the whole-server grant, as the rebuild does.
 
-    The placeholder (a per-tool disable or a mute for a server another file
-    supplies) installs nothing: it is no server to copy into the spec, and enabling
-    it mounts a server the spec already holds without granting it, as the rebuild
-    does (``mcp_sources.sync_shared_server_refs``). A server the Kiro Crew store
-    installs under the same name keeps its whole-server grant.
+    *spec* is the Kiro global's entry for *name*. Two cases withhold it
+    (``mcp_sources.sync_shared_server_refs``): the MCP page's placeholder (a per-tool
+    disable or a mute for a server another file supplies), which installs nothing and
+    is no server to copy into the spec; and an entry a change card added, stamped
+    ``MOUNT_ONLY_KEY`` in either file. Any other server the Kiro Crew store installs
+    under the same name keeps its whole-server grant.
     """
     from kiro_crew.mcp_cleanup import mcp_entry_installs_server
+    from kiro_crew.mcp_provenance import mount_only_entry_names
 
+    crew_entry = _get_kirocrew_entry(name)
+    if mount_only_entry_names({name: spec}, {name: crew_entry}):
+        return True
     return (
         isinstance(spec, dict)
         and not mcp_entry_installs_server(spec)
-        and not mcp_entry_installs_server(_get_kirocrew_entry(name))
+        and not mcp_entry_installs_server(crew_entry)
     )
 
 
@@ -377,7 +382,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             spec = None
-        placeholder = _is_page_placeholder(name, spec)
+        placeholder = _page_withholds_grant(name, spec)
         if alias not in mcp_servers:
             if not mcp_entry_installs_server(spec):  # a placeholder is nothing to copy
                 return False
@@ -576,7 +581,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         for name in names:
             alias = mcp_server_alias(name)
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
-            placeholder = _is_page_placeholder(name, spec)
+            placeholder = _page_withholds_grant(name, spec)
             if alias not in mcp_servers:
                 if not mcp_entry_installs_server(spec):
                     continue

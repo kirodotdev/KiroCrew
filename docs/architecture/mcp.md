@@ -4964,6 +4964,26 @@ change card, and the server is written to the template's additions record
   which points at `request_capabilities`. On Codex, the Bot's own chat has
   that tool only while `kirocrew-core` is shared, so its refusal also names
   that row's Share switch on the MCP Servers page.
+- **A card that adds a server to the MCP page grants nothing either.** The
+  `mcp.server` card's add is `POST /api/mcp/custom` with `mount_only: true`,
+  which stamps each entry `x-kirocrew-mount-only`
+  (`mcp_provenance.MOUNT_ONLY_KEY`). The rebuild reads a stamped entry in any
+  scope as mount-only (`mcp_provenance.mount_only_entry_names`, joined to the
+  record's set before `mcp_sources.sync_shared_server_refs`): the server joins `tools`, the bare `@server` grant a page add gets
+  is withheld (and stripped if an earlier rebuild wrote it), and a per-tool grant
+  the user wrote stays. The stamp rides along wherever the entry goes: an edit
+  on the MCP page carries it (`_update_carried`), and the card's `kiro-cli`
+  target copies it into kiro-cli's file, so an unstamped copy there does not
+  hand the grant back. Switching the server off and on again on the MCP page
+  mounts it the same way (`mcp_agent_sync._page_withholds_grant`). A server
+  added on the MCP page itself carries no stamp and keeps its grant. The stamp
+  is bookkeeping, never launch identity: alias dedup
+  (`mcp_aliases._norm_mcp_spec`), the KAS pooled-launch comparison and a
+  crewmate file's transport (`mate_capability_catalog.transport_for_file`)
+  leave it out. When a stamped and an unstamped entry with one launch collapse
+  onto one alias, the alias stays stamped and mount-only: withholding wins.
+  Removing the server removes the stamp with it; to approve the whole server, remove it
+  and add it again on the MCP page.
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every
