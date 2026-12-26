@@ -2308,6 +2308,9 @@ The preflight runs `probe_file_persistence` on the data home (created through
 `❌ Cannot persist state: …` line (then the ownership notice when another account
 owns files there) and exits 1, so a read-only home, a missing home
 under a read-only parent or a read-only mount never reaches a traceback. On
+Windows the probe creates its file through `atomic_write`'s bounded create, not
+`tempfile.mkstemp`, which retries a refused create there, so a home whose access
+list refuses new files fails the probe at once instead of spinning a core. On
 Windows it then exits 1, before `maybe_reexec`, with one `❌ Kiro Crew will not
 start on …` line when the home is not the default `~/.kiro/crew`, sits on a local
 volume, and its folder is owned by neither this account nor the local

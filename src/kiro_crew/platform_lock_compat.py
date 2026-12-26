@@ -586,7 +586,7 @@ def try_acquire_lock_or_raise(fd: int, *, exclusive: bool = False) -> bool:
 
 def probe_file_persistence(directory: Path) -> str | None:
     """Verify that *directory* supports every primitive the Kiro Crew
-    persistence paths depend on: creating a new file (``tempfile.mkstemp``),
+    persistence paths depend on: creating a new file,
     writing bytes to it, taking an advisory lock (:func:`file_lock`),
     atomically replacing it (``os.replace``), and removing it — the exact
     operations ``atomic_write`` and the ``.lock``-file helpers perform.
@@ -615,7 +615,14 @@ def probe_file_persistence(directory: Path) -> str | None:
     step = "create files in"
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        fd, path = tempfile.mkstemp(dir=directory, prefix=".persistence-probe-")
+        from kiro_crew.platform_compat import IS_WINDOWS
+
+        if IS_WINDOWS:
+            from kiro_crew.atomic_write import _mkstemp_by_name
+
+            fd, path = _mkstemp_by_name(str(directory), prefix=".persistence-probe-")
+        else:
+            fd, path = tempfile.mkstemp(dir=directory, prefix=".persistence-probe-")
         step = "write files in"
         os.write(fd, b"probe")
         step = "flush files in"
