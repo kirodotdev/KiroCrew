@@ -12,6 +12,14 @@ export function questionDraftText(card: PendingQuestion | undefined): string {
   return text.trim() ? text : ''
 }
 
+/** The card named `id` (an ask_id, or a stateless card's server id) with its latest draft:
+ *  the one on screen, else the one a newer card keeps off screen in `displacedQuestions`. */
+export function questionCardById(chat: Pick<ChatState, 'pendingQuestions' | 'displacedQuestions'>, id: string): PendingQuestion | undefined {
+  return Object.values(chat.pendingQuestions ?? {}).find(card => card.ask_id === id || (!card.ask_id && card.serverCardId === id))
+    ?? Object.entries(chat.displacedQuestions ?? {}).filter(([, held]) => held[id])
+      .map(([slot, held]) => ({ slot, ask_id: held[id].ask ? id : undefined, questions: [], ...held[id] }))[0]
+}
+
 /** Hand a retired card's unsent picks to its composer, with a slice notice that survives the chat_done refresh.
  *  `notice: false` skips the notice, whose words say the agent stopped waiting: wrong when the user dismissed. */
 export function handBackQuestionDraft(card: PendingQuestion | undefined, dispatch: (action: unknown) => void, { notice = true } = {}): boolean {

@@ -11,7 +11,7 @@ vi.mock('../utils/composerRestore', async (actual) => ({
 import PendingQuestionCard from '../components/PendingQuestionCard'
 import { createTestStore } from './helpers'
 import { api, ApiError } from '../api/client'
-import { resolveQuestionCard } from '../store/chatSlice'
+import { resolveQuestionCard, setQuestionCard } from '../store/chatSlice'
 
 /** Dismiss hands a card's unsent answer back to the composer, as an expired card does, with no notice:
  *  the notice's words say the agent stopped waiting. */
@@ -84,6 +84,38 @@ describe('PendingQuestionCard dismiss with a draft', () => {
     await waitFor(() => expect(store.getState().chat.questionRequestsInFlight?.['ask-1']).toBeFalsy())
     await new Promise((settle) => setTimeout(settle, 0))
     expect(restore).not.toHaveBeenCalled()
+  })
+
+  it('hands back the draft as it stands when the dismiss lands, edits made meanwhile included', async () => {
+    let land: (value: unknown) => void = () => {}
+    vi.spyOn(api, 'answerQuestion').mockImplementation((() => new Promise((resolve) => { land = resolve })) as never)
+    const store = withCard({ ask_id: 'ask-1' })
+    renderCard(store)
+    typeAnswer('ap-south-1')
+    dismiss()
+    typeAnswer('ap-south-2')
+    land({ ok: true })
+
+    await waitFor(() => expect(store.getState().chat.pendingQuestions?.['chat-1']).toBeUndefined())
+    expect(restore).toHaveBeenCalledTimes(1)
+    expect(restore).toHaveBeenCalledWith('chat-1', 'ap-south-2')
+  })
+
+  it('hands back the draft of a card a newer ask displaced during a dismiss that 404s', async () => {
+    const store = withCard({ ask_id: 'ask-1' })
+    vi.spyOn(api, 'answerQuestion').mockImplementation((() => {
+      store.dispatch(setQuestionCard({ slot: 'chat-1', ask_id: 'ask-2', questions: [{ question: 'Pick a size', options: [{ label: 'small' }] }] }))
+      return Promise.reject(new ApiError(404, 'gone'))
+    }) as never)
+    renderCard(store)
+    typeAnswer('ap-south-1')
+    dismiss()
+
+    await waitFor(() => expect(store.getState().chat.questionRequestsInFlight?.['ask-1']).toBeFalsy())
+    expect(restore).toHaveBeenCalledTimes(1)
+    expect(restore).toHaveBeenCalledWith('chat-1', 'ap-south-1')
+    expect(store.getState().chat.displacedQuestions?.['chat-1']?.['ask-1']).toBeUndefined()
+    expect(store.getState().chat.pendingQuestions?.['chat-1']?.ask_id).toBe('ask-2')
   })
 
   it('leaves the composer alone when the card holds no draft', async () => {

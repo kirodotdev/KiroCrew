@@ -6,7 +6,7 @@ import { useCallback, useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
 import { setQuestionCard, noteDisplacedQuestion, resolveQuestionCard, setFollowupCard, setFolderSuggestion, isAnsweredQuestionEnding, markQuestionSettled, pendingQuestionFor } from '../../store/chatSlice'
-import { handBackQuestionDraft, questionDraftText } from '../../lib/questionDraftHandBack'
+import { handBackQuestionDraft, questionCardById, questionDraftText } from '../../lib/questionDraftHandBack'
 import type { ChatState } from '../../store/chatSlice'
 import { dispatchMcNotification, APPROVAL_KIND } from '../notificationEvent'
 import { loadUnreadOnAttention } from '../unreadOnAttention'
@@ -141,10 +141,8 @@ export function useComposerCards(dispatch: AppDispatch): ComposerCards {
   const retiredDraftsRef = useRef<Map<string, RetiredDraft>>(new Map())
 
   const draftedBlockingAsk = useCallback((askId: string): RetiredDraft | undefined => {
-    const { pendingQuestions, displacedQuestions } = store.getState().chat
     // A replaced ask off screen keeps its draft in `displacedQuestions`.
-    const card = Object.values(pendingQuestions ?? {}).find(candidate => candidate.ask_id === askId)
-      ?? Object.entries(displacedQuestions ?? {}).filter(([, held]) => held[askId]).map(([slot, held]) => ({ slot, ask_id: askId, questions: [], ...held[askId] }))[0]
+    const card = questionCardById(store.getState().chat, askId)
     return questionDraftText(card) ? card : undefined
   }, [])
 
