@@ -842,7 +842,7 @@ async def _start_channel_host(
         if relay is not None
         else {}
     )
-    host = ChannelHost(
+    host: ChannelHost = ChannelHost(
         allowed,
         home / STATE_DIRNAME,
         deliver,
