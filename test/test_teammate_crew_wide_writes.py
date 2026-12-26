@@ -20,6 +20,7 @@ from teammate_caller import TEAMMATE_INVITE, enable_teammates, publish_teammate
 
 from kiro_crew import kept_grants
 from kiro_crew.dashboard import mode_scope, yolo_migration
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 class _Sel:
@@ -190,11 +191,8 @@ async def test_a_save_cancelled_while_its_worker_writes_still_lands_whole(
     async def cancelled_mid_write(request: web.Request) -> web.Response:
         task = asyncio.ensure_future(files_mod.api_dashboard_config(request))
         try:
-            # The worker's entry, or the handler's own early answer, within 10 s.
-            for _ in range(1000):
-                if started.is_set() or task.done():
-                    break
-                await asyncio.sleep(0.01)
+            # The worker's entry, or the handler's own early answer.
+            await async_wait_until(lambda: started.is_set() or task.done())
             assert started.is_set(), (await task) if task.done() else "the write never began"
             task.cancel()
         finally:
@@ -420,7 +418,7 @@ async def test_a_cancelled_press_still_reaches_its_chats(stub_press) -> None:
     state = type("S", (), {"_slots": {}})()
     task = asyncio.ensure_future(mode_scope.api_all_chats_mode(_Req(state, {"mode": "normal"})))
     # The press has begun: its default write is under way.
-    await asyncio.wait_for(stub_press["entered"].wait(), timeout=10)
+    await await_until(stub_press["entered"], what="the press's default write")
     task.cancel()
     stub_press["gate"].set()
     with pytest.raises(asyncio.CancelledError):
@@ -474,10 +472,8 @@ async def test_a_save_cancelled_while_it_waits_behind_a_press_is_audited(
         lock = mode_scope._all_chats_lock(state)
         async with lock:
             task = asyncio.ensure_future(files_mod.api_dashboard_config(request))
-            for _ in range(1000):  # until the save waits in the lock's queue, within 10 s
-                if lock._waiters or task.done():
-                    break
-                await asyncio.sleep(0.01)
+            # Until the save waits in the lock's queue (or answered early).
+            await async_wait_until(lambda: bool(lock._waiters) or task.done())
             assert lock._waiters, "the save never queued behind the press"
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
