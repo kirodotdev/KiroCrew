@@ -56,11 +56,18 @@ def _port(sock: socket.socket) -> int:
     return int(sock.getsockname()[1])
 
 
-def _free_port() -> int:
-    """A loopback port the kernel just handed out and nothing listens on."""
-    with socket.socket() as other:
-        other.bind(("127.0.0.1", 0))
-        return _port(other)
+@pytest.fixture
+def unused_port() -> Iterator[int]:
+    """A loopback port nothing listens on, held bound for the test.
+
+    Bound and never listening: a connect to it is refused, and no other process can
+    start listening on it meanwhile, as one could on a picked and released number.
+    """
+    with socket.socket() as held:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        held.bind(("127.0.0.1", 0))
+        yield _port(held)
 
 
 def _name_port_in_config(home: Path, port: int) -> None:
@@ -109,11 +116,15 @@ class TestWhichPortTheGuardProbes:
         assert probed == [("127.0.0.1", port)]
 
     def test_kirocrew_port_still_wins_over_the_configured_port(
-        self, home: Path, listener: socket.socket, monkeypatch: pytest.MonkeyPatch
+        self,
+        home: Path,
+        listener: socket.socket,
+        unused_port: int,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """The operator override ranks above the config, as it does for every client."""
         env_port = _port(listener)
-        _name_port_in_config(home, _free_port())
+        _name_port_in_config(home, unused_port)
         monkeypatch.setenv("KIROCREW_PORT", str(env_port))
         probed = _record_probes(monkeypatch, connect=True)
 
@@ -121,13 +132,17 @@ class TestWhichPortTheGuardProbes:
         assert probed == [("127.0.0.1", env_port)]
 
     def test_nothing_on_the_resolved_port_or_the_default_lets_the_restore_proceed(
-        self, home: Path, listener: socket.socket, monkeypatch: pytest.MonkeyPatch
+        self,
+        home: Path,
+        listener: socket.socket,
+        unused_port: int,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A refused connect on the resolved port, then on the import-time default, and
         on nothing else, reads as not running."""
         port = _port(listener)
         _name_port_in_config(home, port)
-        default = _free_port()
+        default = unused_port
         monkeypatch.setattr(snap, "_DASHBOARD_PORT", default)
         probed = _record_probes(monkeypatch, connect=False)
 
@@ -140,6 +155,7 @@ class TestTheDefaultPortStaysAFloor:
         self,
         home: Path,
         listener: socket.socket,
+        unused_port: int,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
@@ -147,7 +163,7 @@ class TestTheDefaultPortStaysAFloor:
         import-time default (started with ``--port``, or the config changed and the
         gateway never restarted). The guard probes the resolved port first, then the
         default, and refuses, as it did before it resolved anything."""
-        configured = _free_port()
+        configured = unused_port
         _name_port_in_config(home, configured)
         default = _port(listener)
         monkeypatch.setattr(snap, "_DASHBOARD_PORT", default)

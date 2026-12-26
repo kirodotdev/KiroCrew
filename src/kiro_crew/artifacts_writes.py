@@ -344,7 +344,18 @@ def create(
             version=1,
         )
         art.events_backfilled = True
-        self._write_artifact(art, content)
+        try:
+            self._write_artifact(art, content)
+        except Exception:
+            # A half-written directory still reserves the slug, so a retry would be
+            # refused. It is this call's own: the claim above found none, under the lock.
+            try:
+                self._rmtree(self._artifact_dir(slug))
+            except FileNotFoundError:  # the write failed before it made the directory
+                pass
+            except Exception:
+                logger.warning("could not clean up partial artifact %s", slug, exc_info=True)
+            raise
         _note_created(self, now)
         if self._is_live_pointer(art):
             art.content_token = None

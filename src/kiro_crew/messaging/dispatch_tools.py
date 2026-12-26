@@ -247,6 +247,31 @@ def is_guest_session_key(session_key: str) -> bool:
     return session_key_agent(session_key) == TOOLLESS_TURN_AGENT
 
 
+#: The channels that build every group turn with ``minimal_context``, the operator's own too.
+#: A Discord thread and a Telegram forum topic are not here: their turns carry the operator's
+#: context by design.
+_MINIMAL_GROUP_CHANNELS = frozenset({"feishu", "webex", "whatsapp"})
+
+
+def is_shared_session_key(session_key: str) -> bool:
+    """Whether others read the conversation *session_key* names: a guest's, or a group's.
+
+    True exactly where the channel builds its own turns with ``minimal_context``. A group's
+    key is the group, so one session answers every member, and what any turn puts into it,
+    one from the dashboard tab included, can come back in a reply to them.
+    """
+    from kiro_crew.messaging.link import CHAT_TYPE_FORUM, parse_session_key
+
+    if is_guest_session_key(session_key):
+        return True
+    parsed = parse_session_key(session_key)
+    return (
+        parsed is not None
+        and parsed.chat_type == CHAT_TYPE_FORUM
+        and parsed.surface in _MINIMAL_GROUP_CHANNELS
+    )
+
+
 async def guest_allocation_kwargs(session_key: str, agent: str | None) -> dict[str, str]:
     """What a dashboard start of *session_key* on *agent* passes for a guest's conversation.
 

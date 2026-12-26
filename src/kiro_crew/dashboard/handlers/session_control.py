@@ -1520,6 +1520,11 @@ async def api_session_control_queue(request: web.Request) -> web.Response:
             raise sc.SessionControlError("entry must be a short string", code="bad_request")
         if position is not None and (isinstance(position, bool) or not isinstance(position, int)):
             raise sc.SessionControlError("position must be an integer", code="bad_request")
+        from kiro_crew.dashboard.card_send import card_turn_queue_refusal
+
+        card_refusal = card_turn_queue_refusal(request, _read_session_key(request), action)
+        if card_refusal is not None:
+            return card_refusal
         target = _target(body)
         # After the body read, like `summary`: `queue_target` is synchronous from
         # its gate to its write, so this is the last suspension before the gate.

@@ -54,6 +54,17 @@ def aws_access(name: str, args: dict[str, Any]) -> str:
     )
     if not isinstance(d, dict):
         return _no_access("Error: the gateway did not answer. No AWS access was given.")
+    if d.get("transport_error"):
+        # The reply was lost after the request may have reached the gateway, which
+        # answers only after the permission gate's yes and then goes on to confirm
+        # the identity. "No AWS access" would make the agent report a refusal or ask
+        # again before the confirm lands, and a call that early is held for a card again.
+        return (
+            f"Error: {d.get('error')}. The outcome is unknown: this is not a refusal. "
+            "The gateway may have confirmed this account and role, but its answer, "
+            f"with the command prefix, was lost. Wait about a minute, then call {name} "
+            "once more with the same profile and task."
+        )
     if d.get("ok") is True and isinstance(d.get("text"), str):
         return d["text"]
     reason = d.get("reason") or d.get("error") or "the gateway refused the request"

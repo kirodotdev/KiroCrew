@@ -35,6 +35,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.external_message_contract import is_out_of_memory
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_span import (
     _ConsolidationNotDispatched,
@@ -47,7 +48,7 @@ from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.skills import AUTO_SKILL_MAX_PROCEDURE_CHARS, AutoSkillProvenance, ClaimRefusal
 from kiro_crew.skills_dedupe import VERDICT_DUP, VERDICT_NEW, VERDICT_UPDATE
-from kiro_crew.skills_drafting import skill_drafting
+from kiro_crew.skills_drafting import note_check, skill_drafting
 from kiro_crew.skills_script_validator import validate_skill_script
 
 if TYPE_CHECKING:
@@ -328,7 +329,7 @@ async def _run_skill_detection(
     marker = (generation, len(all_messages))
     if self._last_skillgen_marker.get(key) == marker:
         return
-    window = all_messages[-_SKILL_DETECTION_WINDOW:]
+    window = [m for m in all_messages[-_SKILL_DETECTION_WINDOW:] if not is_out_of_memory(m)]
     if _count_tool_call_messages(window) < self._auto_min_tool_calls:
         return
     if _session_touched_sensitive(window):
@@ -454,6 +455,11 @@ async def _ask_and_stage(
         commit_state=commit_state,
         refusal=refusal,
     )
+    # Before the caller's wait ends: the read which that end causes must find it.
+    # No field, or one neither null nor an object, is no verdict: the last result stays.
+    named = [result[field] for field in ("new_skill", "refined_skill") if field in result]
+    if named and all(skill is None or isinstance(skill, dict) for skill in named):
+        note_check(any(named))
     if refusal.retryable:
         # A claim path refused because the slug claim lock was unavailable --
         # a property of the moment, not of the candidate. The marker recorded

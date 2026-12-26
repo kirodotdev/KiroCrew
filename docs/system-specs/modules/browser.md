@@ -1003,7 +1003,11 @@ sandbox policy.
 
 **Accepted residuals.** (i) The agent can browse as the signed-in user on those
 sites, and a page's own script reads non-`httpOnly` cookies as it always would;
-what is withheld is the value as data. (ii) Where Kiro's Chromium falls back to a
+the value is not withheld as data from the agent's own `js` and `cdp`: where the
+card or an exception to it lets the call run, a `js` call can read the cookies its
+page's own script can and a `cdp` call can read every site's cookies, and
+redaction masks credential-shaped text, not every secret (see Security, "Agent
+runs its own script or CDP command"). (ii) Where Kiro's Chromium falls back to a
 debugging port on Windows (see Security), a local process that finds it can read
 the cookies the same way it could already drive the browser. (iii) One browser serves
 every chat on the gateway, so the provider's cookies reach every agent browsing
@@ -2806,7 +2810,8 @@ One card and three controls; everything else is under a collapsed More group.
   (an edition supplies a sign-in provider; the public build never renders it). It
   reads the EFFECTIVE `credentials.enabled` (the edition's default while the key is
   unset); its info tip says the sign-in goes to Kiro's own browser only, never the
-  person's Chrome. The status line follows `credentials.state`: `applied` is
+  person's Chrome, and that the agent may be able to read the sign-in's cookies
+  there. The status line follows `credentials.state`: `applied` is
   "N cookies applied" (`credentials.applied`) and no line at all when that count
   is 0, because a provider that signs each site as it opens sets no cookie up
   front and "0" would read as a sign-in that did nothing; `needs_refresh` is the provider's

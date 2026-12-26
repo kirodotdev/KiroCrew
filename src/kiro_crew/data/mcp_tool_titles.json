@@ -29,6 +29,7 @@
     "route_crew": "Route to crew",
     "select_crew": "Select crew",
     "register_hook": "Register webhook",
+    "webhook_connection": "Manage webhook connection",
     "autonudge_stop": "Stop nudge loop",
     "ask_question": "Ask question",
     "nothing_to_do": "Nothing to report",
@@ -109,7 +110,10 @@
     "resource_subscriptions": "List resource subscriptions",
     "resource_unsubscribe": "Unsubscribe from resource",
     "aws_access": "Ask for AWS access",
-    "permissions": "Ask for a Slack role or permission card"
+    "permissions": "Ask for a Slack role or permission card",
+    "schedule": "Schedule a wake-up of this chat",
+    "list": "List this chat's schedules",
+    "cancel": "Cancel a schedule of this chat"
   },
   "kirocrew-dashboard": {
     "chat_folder_tree": "Read folder tree",

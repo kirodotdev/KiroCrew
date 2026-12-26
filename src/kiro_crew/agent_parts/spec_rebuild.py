@@ -1277,7 +1277,7 @@ install_agent = rebuild_agent_config
 
 
 def _set_aside_damaged_main_spec(
-    agent_file: Path, *, even_if_it_parses: bool = False
+    agent_file: Path, *, even_if_it_parses: bool = False, expected: bytes | None = None
 ) -> Path | None:
     """Copy a main spec that was read but does not parse to ``<file>.damaged``.
 
@@ -1289,20 +1289,24 @@ def _set_aside_damaged_main_spec(
     such a file from defaults (:func:`_load_existing_config`). The copy keeps
     what the user had; its name ends in ``.damaged``, which no agent scan reads.
     An unreadable file (a permission, a lock) is left alone: its contents are
-    unknown, and the start reports the read error. So is a spec that is not a
-    plain file inside the agents directory (a symlink, for one) and one the
-    hardened, size-capped reader refuses: copying either out would launder a
-    file the agent may not open into one it can.
+    unknown, and the start reports the read error. So is a spec that is neither a
+    plain file inside the agents directory nor a symlink, and one the hardened,
+    size-capped reader refuses (for a symlink, a target on a sensitive path):
+    copying either out would launder a file the agent may not open into one it
+    can. A symlink (a dotfiles link) is copied from its target, which the rebuild
+    then leaves as it is: it replaces the link, not the file it points to.
+    *expected*, when given, is the bytes the caller read: a file whose bytes
+    differ from them (a swapped target) is left alone too.
     """
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
 
-    if not _spec_path_is_safe(agent_file, agent_file.parent):
+    if not agent_file.is_symlink() and not _spec_path_is_safe(agent_file, agent_file.parent):
         return None
     try:
         raw = safe_read_file_bytes(str(agent_file))
     except (OSError, FileTooLargeError):
         return None
-    if raw is None:
+    if raw is None or (expected is not None and raw != expected):
         return None
     try:
         if not even_if_it_parses and isinstance(loads_user_json(raw.decode("utf-8")), dict):

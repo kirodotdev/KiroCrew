@@ -1522,6 +1522,7 @@ from kiro_crew.agent_sdk.backends_turns import (  # noqa: E402,F401 - re-exporte
     PROMPT_CACHE_LONG_FIRE_FRACTION,
     PROMPT_CACHE_SHORT_LIFETIME_SECS,
     PROMPT_CACHE_SHORT_MARGIN_SECS,
+    advertises_prompt,
     claude_prompt_cache_lifetime,
     escape_user_message_markup,
     idle_compaction_delay_secs,

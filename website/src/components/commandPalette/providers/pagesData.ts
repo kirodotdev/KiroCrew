@@ -6,7 +6,6 @@
  * and the agent's location index cannot list a different set of extra pages.
  */
 import { BUILTIN_SURFACE_NAV } from '../../../surfaces/surfaceData'
-import { PREVIEW_WEBHOOKS } from '../../../utils/previewFlags'
 
 /**
  * Routed-but-not-in-rail destinations (see `App.tsx` route table). Kept here —
@@ -33,15 +32,12 @@ export const EXTRA_PAGES: readonly { key: string; route: string; previewFlag?: s
   // but the palette resolves entries from this list, so it needs its own row.
   { key: 'apps-library', route: '/apps/library' },
   // Inbound webhooks is `hiddenFromNav` too (reached from Settings → Webhooks),
-  // so the registry no longer offers it and the palette needs it from here. It
-  // is ALSO preview-gated, so it carries `previewFlag` and stays out of the
-  // palette until the operator turns it on — `hiddenFromNav` moved it out of
-  // the registry's reach, which is where that gate would otherwise be applied.
+  // so the registry does not offer it and the palette needs it from here.
   // Distinct from the `hooks` entry below (the agent-hooks page) in BOTH title
   // and icon: the two sit adjacent on a "hooks" query, and a shared glyph left
   // the route as the only thing telling them apart. The inbound arrow also says
   // which direction this one runs.
-  { key: 'webhooks', route: '/webhooks', previewFlag: PREVIEW_WEBHOOKS },
+  { key: 'webhooks', route: '/webhooks' },
   { key: 'logs', route: '/logs' },
   // `/tasks` redirects to Task Runner, so it carries Task Runner's switch and
   // leaves Search Everywhere with it.

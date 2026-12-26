@@ -81,6 +81,7 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from chat_test_helpers import _make_state
+from real_data_home import refuse_real_home
 
 from kiro_crew.acp.types import AcpEvent
 from kiro_crew.history import HUMAN_TURN_META_KEY
@@ -89,6 +90,8 @@ from kiro_crew.providers.base import LLMProvider
 #: The decisions a person's click puts on a prompt's approval future.
 APPROVED = "approved"
 APPROVED_TRUST_READS = "approved_trust_reads"
+#: The yes of a card that a deny rule drew: this call alone passes the rule.
+OVERRIDDEN_ONCE = "deny_override_once"
 REJECTED = "rejected"
 REJECTED_ONCE = "rejected_once"
 #: Leave the prompt unanswered, so its window expires (the default).
@@ -98,7 +101,7 @@ CANCEL_TURN = "cancel_turn"
 #: Press Stop while the prompt is open: the stop path's unblock of pending waits.
 STOP = "stop"
 
-_DECISIONS = frozenset({APPROVED, APPROVED_TRUST_READS, REJECTED, REJECTED_ONCE})
+_DECISIONS = frozenset({APPROVED, APPROVED_TRUST_READS, OVERRIDDEN_ONCE, REJECTED, REJECTED_ONCE})
 _ANSWERS = _DECISIONS | {UNANSWERED, CANCEL_TURN, STOP}
 
 #: Real seconds the turn may wait on work that is not virtual (an executor job)
@@ -864,10 +867,10 @@ def _answerer(
             turn.cancel()
         elif answer == STOP:
             chat_handlers._unblock_pending_waits(state, slot)
-        elif answer == APPROVED_TRUST_READS:
-            # The "trust reads" button resolves the future itself; the resolver
+        elif answer in (APPROVED_TRUST_READS, OVERRIDDEN_ONCE):
+            # These buttons resolve the future themselves; the resolver
             # takes only approved / rejected / rejected-once.
-            future.set_result(APPROVED_TRUST_READS)
+            future.set_result(answer)
         elif answer in _DECISIONS:
             state.resolve_slot_approval(
                 slot,
@@ -964,7 +967,9 @@ def _write_config(config: Mapping[str, Any] | None) -> Callable[[], None]:
 
     if config is None:
         return lambda: None
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     previous = path.read_bytes() if path.exists() else None
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(dict(config)), encoding="utf-8")

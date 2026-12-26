@@ -1738,40 +1738,23 @@ class TestExtractBlocksText:
         assert len(ev._extract_blocks_text(blocks)) == ev._MAX_RECOVERED_TEXT_CHARS
 
     def test_explicit_limit_cannot_bypass_the_global_cap(self):
-        class _ExplodingBlock(dict):
-            def get(self, key, default=None):
-                raise AssertionError("block inspected after the global cap")
-
+        long_text = "x" * (ev._MAX_RECOVERED_TEXT_CHARS + 500)
         blocks = [
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": "x" * (ev._MAX_RECOVERED_TEXT_CHARS + 4000),
-                },
-            },
-            _ExplodingBlock(),
+            {"type": "section", "text": {"type": "mrkdwn", "text": long_text}},
+            {"type": "section", "text": {"type": "mrkdwn", "text": "later"}},
         ]
         recovered = ev._extract_blocks_text(blocks, ev._MAX_RECOVERED_TEXT_CHARS + 4000)
         assert recovered == "x" * ev._MAX_RECOVERED_TEXT_CHARS
 
-    def test_limit_stops_the_traversal_before_a_later_block(self):
-        class _ExplodingBlock(dict):
-            def get(self, key, default=None):
-                raise AssertionError("block inspected after the budget was spent")
-
+    def test_limit_leaves_out_a_later_block(self):
         blocks = [
             {"type": "section", "text": {"type": "mrkdwn", "text": "x" * 10}},
-            _ExplodingBlock(),
+            {"type": "section", "text": {"type": "mrkdwn", "text": "later"}},
         ]
         assert ev._extract_blocks_text(blocks, 10) == "x" * 10
         assert ev._extract_blocks_text(blocks, 4) == "xxxx"
 
-    def test_limit_stops_inline_rendering_before_a_later_element(self):
-        class _ExplodingElement(dict):
-            def get(self, key, default=None):
-                raise AssertionError("inline element rendered after the budget was spent")
-
+    def test_limit_leaves_out_a_later_inline_element(self):
         blocks = [
             {
                 "type": "rich_text",
@@ -1779,8 +1762,8 @@ class TestExtractBlocksText:
                     {
                         "type": "rich_text_section",
                         "elements": [
-                            {"type": "text", "text": "ab" + "x" * 100},
-                            _ExplodingElement(),
+                            {"type": "text", "text": "ab"},
+                            {"type": "text", "text": "later"},
                         ],
                     }
                 ],

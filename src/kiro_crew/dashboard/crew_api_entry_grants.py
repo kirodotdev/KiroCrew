@@ -1,10 +1,12 @@
 """Entry grants: the owner makes one, and an app on another machine trades it for a token.
 
-Two handlers:
+Three handlers:
 
 * ``POST /v1/crew/owner/grants`` (:func:`create_entry_grant`), an Owner route served
   through :func:`kiro_crew.dashboard.crew_api_owner.owner_route` and for the host owner
   alone. It answers the grant, its ``client_id`` and its ``client_secret`` once.
+* ``POST /v1/crew/owner/grants/{grant_id}/renew`` (:func:`renew_grant`), served as the
+  first is, for an ``owner_remote`` grant alone. It answers a new secret once.
 * ``POST /v1/crew/token`` (:func:`api_token`), which takes no bearer: the entry gate and
   token auth let it through without one (``token_auth_paths.ENTRY_TOKEN_PATH``). It
   answers only a request that arrived on the entry port. On the gateway's own port token
@@ -47,6 +49,7 @@ from aiohttp import web
 from kiro_crew.dashboard import create_rate_limit as limits
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard import local_authorization_entry as entry
+from kiro_crew.dashboard.crew_api_auth import _audit_text
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
     REQUEST_ID_HEADER,
@@ -60,18 +63,24 @@ from kiro_crew.dashboard.crew_api_grant_requests import (
     _existing_bots,
     _grant,
     _host_owner_refusal,
+    _json_body,
 )
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
-from kiro_crew.dashboard.origin import is_entry_request
+from kiro_crew.dashboard.origin import (
+    is_direct_local_request,
+    is_entry_request,
+    is_proxied_request,
+)
+from kiro_crew.executors import local_auth_executor
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
 
 CREATE_OPERATION: Final = "crew_api.grants.create"
+RENEW_OPERATION: Final = "crew_api.grants.renew"
 TOKEN_OPERATION: Final = "crew_api.token"
 
-_BODY_MAX: Final = 4 * 1024
-#: The ``CreateEntryGrantRequest`` fields; the contract refuses any other.
+#: The ``CreateGrantRequest`` fields; the contract refuses any other.
 CREATE_FIELDS: Final = frozenset(
     {"kind", "client_name", "scopes", "bots", "chat_titles", "expires_in_days"}
 )
@@ -92,47 +101,122 @@ def _client_key(client_id: str) -> str:
     return f"client:{client_id}" if entry.CLIENT_ID_RE.match(client_id) else _MALFORMED_CLIENT
 
 
-async def _audit(caller: str, outcome: str, error: str, resources: str) -> None:
+async def _audit(
+    caller: str,
+    outcome: str,
+    error: str,
+    resources: str,
+    operation: str = TOKEN_OPERATION,
+    forwarded: bool = True,
+) -> None:
     def write() -> None:
         sel().log_api_access(
             caller=caller,
-            operation=TOKEN_OPERATION,
+            operation=operation,
             outcome=outcome,
             source="crew_api",
             resources=resources,
             error=error,
-            forwarded=True,
+            forwarded=forwarded,
         )
 
     try:
         await asyncio.to_thread(write)
     except Exception:
-        logger.warning("No audit row written for %s (%s, %s)", TOKEN_OPERATION, outcome, error)
+        logger.warning("No audit row written for %s (%s, %s)", operation, outcome, error)
 
 
-def _days(body: dict[str, Any]) -> int | None:
-    value = body.get("expires_in_days", entry.DEFAULT_DAYS)
+def _days(body: dict[str, Any], default: int) -> int | None:
+    value = body.get("expires_in_days", default)
+    # JSON Schema's integer type accepts 30.0; the terms read an int.
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+async def _elsewhere_refusal(request: web.Request, operation: str) -> web.Response | None:
+    """The 403 for a call that hands out an ``owner_remote`` secret and was not made on
+    this machine: the credential can answer the owner's approvals.
+
+    The CLI prefers the gateway's own unix socket, where the kernel says who connected
+    and ``request.remote`` is empty, so that transport is asked for beside loopback. The
+    process itself must be the owner's own: a container that shares this loopback, an
+    agent's sandbox and an App's backend, an adopted one included, are not."""
+    # Deferred: the handlers package imports this module's routes.
+    from kiro_crew.dashboard.handlers.core import _unix_peer_is_self
+    from kiro_crew.member_memory_auth import called_by_the_owners_own_process
+
+    here = is_direct_local_request(request) or (
+        _unix_peer_is_self(request) and not is_proxied_request(request)
+    )
+    if here and published_relay_caller(request) is None:
+        if await asyncio.get_running_loop().run_in_executor(
+            local_auth_executor(), called_by_the_owners_own_process, request
+        ):
+            return None
+    passed_on = is_proxied_request(request) or published_relay_caller(request) is not None
+    caller = str(request["user"])
+    await _audit(caller, "denied", "not-direct-local", request.path, operation, passed_on)
+    return _error(
+        403,
+        "owner_only",
+        "an owner_remote grant is made and renewed on this machine only, from the owner's own "
+        "terminal; while an App is starting or stopping, wait a moment and try again",
+    )
+
+
+async def renew_grant(request: web.Request) -> web.Response:
+    """Give an ``owner_remote`` grant a new secret and a new expiry; answer the secret once."""
+    if (denied := await _host_owner_refusal(request, RENEW_OPERATION)) is not None:
+        return denied
+    if (denied := await _elsewhere_refusal(request, RENEW_OPERATION)) is not None:
+        return denied
+    body, too_large = await _json_body(request)
+    if too_large is not None:
+        return too_large
+    if not isinstance(body, dict) or set(body) - {"expires_in_days"}:
+        return _error(400, "invalid_request", "the body may hold expires_in_days alone")
+    if (days := _days(body, entry.REMOTE_DEFAULT_DAYS)) is None:
+        return _error(400, "invalid_request", "expires_in_days must be a whole number")
+    grant_id, subject = request.match_info["grant_id"], str(request["user"])
+    try:
+        renewed = await asyncio.to_thread(
+            lambda: entry.renew(la.gateway_local_authorization(), grant_id, days, caller=subject)
+        )
+    except entry.TermsRefused as exc:
+        return _error(400, "invalid_request", str(exc))
+    except Exception:
+        # The record cannot be read or written, or the audit row failed.
+        return _error(*_UNAVAILABLE)
+    if renewed is None:
+        return _error(404, "not_found", "no such grant, or it was revoked")
+    view, client_id, secret = renewed
+    answer = {"grant": _grant(view), "client_id": client_id, "client_secret": secret}
+    return web.json_response(answer, headers=_NO_STORE)
+
+
 async def create_entry_grant(request: web.Request) -> web.Response:
-    """Make an entry grant for an app on another machine; answer its secret once."""
+    """Make an entry grant for an app on another machine, or an ``owner_remote`` grant for
+    the owner's own program there; answer its secret once."""
     if (denied := await _host_owner_refusal(request, CREATE_OPERATION)) is not None:
         return denied
-    if request.content_length is None or request.content_length > _BODY_MAX:
-        return _error(400, "invalid_request", "the body is missing its length or too large")
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict) or body.get("kind") != la.KIND_ENTRY:
-        return _error(400, "invalid_request", "kind must be entry")
+    body, too_large = await _json_body(request)
+    if too_large is not None:
+        return too_large
+    if not isinstance(body, dict) or body.get("kind") not in entry.KINDS:
+        return _error(400, "invalid_request", "kind must be entry or owner_remote")
+    remote = body["kind"] == la.KIND_OWNER_REMOTE
+    if remote and (denied := await _elsewhere_refusal(request, CREATE_OPERATION)) is not None:
+        return denied
     # A misspelt field would otherwise make a grant on the defaults it meant to change.
     if unknown := set(body) - CREATE_FIELDS:
         return _error(400, "invalid_request", f"unknown field: {sorted(unknown)[0]}")
+    # By presence: even an empty list reads as a limit this kind of grant does not keep.
+    if remote and not {"bots", "chat_titles"}.isdisjoint(body):
+        return _error(400, "invalid_request", entry.REMOTE_TAKES_NONE)
     name, scopes, bots = body.get("client_name"), body.get("scopes"), body.get("bots", [])
     titles = body.get("chat_titles")
-    days = _days(body)
+    days = _days(body, entry.REMOTE_DEFAULT_DAYS if remote else entry.DEFAULT_DAYS)
     if not isinstance(name, str):
         return _error(400, "invalid_request", "client_name must be a string")
     if not (isinstance(scopes, list) and all(isinstance(s, str) for s in scopes)):
@@ -154,7 +238,7 @@ async def create_entry_grant(request: web.Request) -> web.Response:
             identities = await _existing_bots()
         except Exception:
             return _error(*_UNAVAILABLE)
-    terms = entry.EntryTerms(name, scopes, bots, identities, titles, days)
+    terms = entry.EntryTerms(name, scopes, bots, identities, titles, days, body["kind"])
     # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
     subject = str(request["user"])
     try:
@@ -223,7 +307,7 @@ async def api_token(request: web.Request) -> web.Response:
     ]
     issuer = str(request.url.origin())
     try:
-        grant_id, token = await asyncio.to_thread(
+        grant_id, token, name = await asyncio.to_thread(
             lambda: entry.access_token(la.gateway_local_authorization(), client_id, secret, issuer)
         )
     except entry.Refused as exc:
@@ -249,7 +333,8 @@ async def api_token(request: web.Request) -> web.Response:
     except Exception:
         logger.warning("Crew API entry token exchange failed")
         return _refusal(request, 503, "instance_unavailable", "The token cannot be issued now.")
-    await _audit(caller, "allowed", "", f"{request.path} grant={grant_id}")
+    named = _audit_text(name, la.CLIENT_NAME_MAX)
+    await _audit(caller, "allowed", "", f"{request.path} grant={grant_id} name={named}")
     return web.json_response(
         token,
         headers={

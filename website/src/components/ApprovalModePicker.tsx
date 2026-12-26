@@ -8,7 +8,7 @@ import { useAppDispatch, useAppSelector } from '../store'
 import { changeApprovalMode } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
-import { useCanSetApprovalModes } from './approvalModeGate'
+import { useCanSetApprovalModes, useChatYoloGate } from './approvalModeGate'
 import { safeSetItem } from '../utils/safeStorage'
 import { settingsPath } from './settingsPath'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -231,9 +231,12 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // The "Change default mode" link and the per-chat YOLO row: the same gate as
   // the Default Approval Mode setting (`useCanSetApprovalModes`).
   const ownerControls = useCanSetApprovalModes(!!remote)
+  // A Shared Crew teammate in a session gets this chat's own YOLO row too.
+  const gate = useChatYoloGate(!!remote, slotKey)
+  const gateCheckFailedId = useId()
   // Whole-gateway YOLO holds every chat until Settings turns it off.
   const gatewayLocked = !remote && yoloScope === 'gateway'
-  const chatYoloOffered = ownerControls && yoloScope === 'chat' && !isModeBlocked('yolo')
+  const chatYoloOffered = gate.can && yoloScope === 'chat' && !isModeBlocked('yolo')
   // Absent outside a QueryClientProvider (a bare picker in a test): nothing to refresh.
   const queryClient = useContext(QueryClientContext)
   // Set when the gateway refuses a pick with 403 `mode_disabled_by_policy`.
@@ -294,6 +297,8 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
 
   const onOpenChange = (o: boolean) => {
     setOpen(o)
+    // A teammate's access check that failed is read again on each open.
+    if (o && gate.checkFailed) void gate.retry()
     if (o) {
       // Opening by any route (trigger click included) is discovery — see
       // APPROVAL_MODE_ADJUSTED_LS_KEY. Writing here also covers keyboard opens.
@@ -479,6 +484,28 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               Item={DropdownMenuItem}
               message={i18nT('components.approvalModePicker.mode_disabled_by_policy')}
               describedBy={policyRefusedId}
+            />
+          </>
+        )}
+        {gate.checkFailed && (
+          <>
+            <ErrorNotice
+              id={gateCheckFailedId}
+              variant="inline"
+              className="px-2 py-1.5"
+              message={i18nT('components.approvalModePicker.access_check_failed')}
+            />
+            {/* The same retry Settings offers; the menu stays open for its answer. */}
+            <DropdownMenuItem
+              aria-describedby={gateCheckFailedId}
+              onSelect={event => { event.preventDefault(); void gate.retry() }}
+            >
+              {i18nT('pages.settings.chatPanel.retry')}
+            </DropdownMenuItem>
+            <ErrorNoticeMenuItem
+              Item={DropdownMenuItem}
+              message={i18nT('components.approvalModePicker.access_check_failed')}
+              describedBy={gateCheckFailedId}
             />
           </>
         )}

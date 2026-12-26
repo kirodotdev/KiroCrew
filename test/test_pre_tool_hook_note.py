@@ -457,6 +457,22 @@ async def test_no_note_is_steered_on_a_sub_agent_call(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_no_note_is_steered_into_a_session_others_read(tmp_path) -> None:
+    """A Webex space's one session answers every member, so a later reply could repeat the
+    note: the hook still runs and the call is approved, and the feed tells the owner."""
+    state, client, _ = await _run(
+        tmp_path,
+        _result("size-check", 0, _note_stdout()),
+        prepare=_set("linked_session_key", "webex:kirocrew:forum:space:R1"),
+    )
+    client.approve_tool.assert_called_once()
+    client.reject_tool.assert_not_called()
+    assert _hook_notes_steered(client) == []
+    feed = [c.args[1]["text"] for c in state.broadcast_ws.call_args_list if "text" in c.args[1]]
+    assert [t for t in feed if "other people read this chat" in t]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "run_kwargs",
     [

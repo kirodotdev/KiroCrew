@@ -16,6 +16,7 @@ before the transcript went (:func:`finish_staged_archives`).
 from __future__ import annotations
 
 import contextlib
+import glob
 import hashlib
 import json
 import logging
@@ -30,7 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew.atomic_write import atomic_write, fsync_dir, rename_with_retry
+from kiro_crew.atomic_write import atomic_write, fsync_dir, rename_with_retry, replace_with_retry
 from kiro_crew.history_cache import _LRUCache
 from kiro_crew.history_files import (
     STAGED_ARCHIVE_OWNER,
@@ -42,10 +43,15 @@ from kiro_crew.history_files import (
     is_rotate_header,
     path_present,
 )
-from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT, read_metadata_state
+from kiro_crew.history_metadata_line import (
+    METADATA_LINE_READABLE,
+    METADATA_LINE_TRANSIENT,
+    read_metadata_state,
+)
 from kiro_crew.jsonl_util import RECORD_CAP, bounded_records
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.platform_compat import (
+    IS_WINDOWS,
     file_lock,
     is_link_or_junction,
     open_lock_file,
@@ -194,8 +200,13 @@ def _segment_message_rows(lines: list[str]) -> list[dict] | None:
 #: ever recorded with, and 0 as its fifth (:func:`_save_record`). ``live_head`` names the
 #: first row of the live file that those rows all come before. It is derived data but for the
 #: fifth and sixth numbers: every read checks it against the files as they are, so a lost or
-#: stale record costs one full read.
+#: stale record costs one full read. ``created_at`` is the live transcript's, the chat the
+#: record is for (:func:`_load_record`); absent in a record written before it was stamped.
 RECORD_DIR = ".rotated"
+
+#: Between a stem and the ``created_at`` of the chat whose record was set aside for another
+#: chat of the key: ``<stem>@<created_at>.json``. ``_safe_key`` never writes it in a stem.
+_ASIDE_MARK = "@"
 
 #: How many numbers a segment's entry in the record may have.
 _ENTRY_LENGTHS = (3, 4, 5, 6)
@@ -235,12 +246,18 @@ _UNREAD_STAMP = "00000000-000000.jsonl"
 _NOT_READ = [-1, 0, 1, 0]
 
 
-def _load_record(path: Path) -> tuple[str, dict[str, list[int]]]:
-    """The live head and entries of the record at *path*; empty when there is none.
+class _Unknown:
+    """Whose a record or transcript is, when no read could tell: :data:`_UNKNOWN`."""
 
-    A record that is there and cannot be read may have named a segment that is gone. It
-    answers with one such segment, older than any other, so no reader takes the files
-    on disk for the whole archive.
+
+_UNKNOWN = _Unknown()
+
+
+def _read_record(path: Path) -> tuple[str, dict[str, list[int]], str | _Unknown | None]:
+    """The live head, entries and owner (``created_at``) of the record at *path*.
+
+    Owner ``None`` when it names none (or there is none), :data:`_UNKNOWN` when unreadable:
+    then a gone segment older than any other stops a reader taking the files for everything.
     """
     from kiro_crew.history_files import ARCHIVE_SEGMENT_DELIMITER
 
@@ -248,14 +265,106 @@ def _load_record(path: Path) -> tuple[str, dict[str, list[int]]]:
         raw = json.loads(path.read_text(encoding="utf-8"))
         head, segments = raw["live_head"], raw["segments"]
         if isinstance(head, str) and isinstance(segments, dict):
-            return head, segments
+            return head, segments, _identity(raw.get("created_at"))
     except FileNotFoundError:
-        return "", {}
+        return "", {}, None
     except OSError:
-        return "", {f"{path.stem}{ARCHIVE_SEGMENT_DELIMITER}{_UNREAD_STAMP}": _NOT_READ}
+        return "", {f"{path.stem}{ARCHIVE_SEGMENT_DELIMITER}{_UNREAD_STAMP}": _NOT_READ}, _UNKNOWN
     except (ValueError, KeyError, TypeError, RecursionError):
         pass
-    return "", {f"{path.stem}{ARCHIVE_SEGMENT_DELIMITER}{_UNREAD_STAMP}": [0, 0, 1, 0]}
+    return "", {f"{path.stem}{ARCHIVE_SEGMENT_DELIMITER}{_UNREAD_STAMP}": [0, 0, 1, 0]}, _UNKNOWN
+
+
+def _load_record(path: Path) -> tuple[str, dict[str, list[int]]]:
+    """The live head and entries of the record at *path*, when it is the live chat's.
+
+    One naming another chat is one the trash took, so the chat's own set-aside record answers,
+    or none; so too for no record, as a failed restore leaves it. Any other is trusted: gone
+    rows stay counted when a file names no chat or cannot be read.
+    """
+    head, segments, owner = _read_record(path)
+    if isinstance(owner, _Unknown) or owner is None and (segments or not _any_aside(path)):
+        return head, segments
+    live = _live_identity(path, owner)
+    if not isinstance(live, str) or live == owner:
+        return head, segments
+    # This chat's own may still be set aside, when its restore could not put it back.
+    return _read_record(_aside_file(path, live))[:2]
+
+
+def _identity(created: object) -> str | None:
+    return created if isinstance(created, str) and created else None
+
+
+def _live_identity(record: Path, owner: str | _Unknown | None) -> str | _Unknown | None:
+    """The live ``created_at`` for *record*: *owner*'s when gone, :data:`_UNKNOWN` unread."""
+    sessions_dir = record.parent.parent.parent
+    try:
+        metadata, state = read_metadata_state(sessions_dir, [record.stem])
+    except (OSError, ValueError, RecursionError):  # a first line nested past the stack
+        return _UNKNOWN
+    if state != METADATA_LINE_READABLE:
+        return _UNKNOWN
+    created = _identity(metadata.get("created_at"))
+    if metadata or (sessions_dir / f"{record.stem}.jsonl").exists():
+        return created
+    return owner if isinstance(owner, str) else None
+
+
+def _may_be_anothers(sessions_dir: Path, record: Path, owner: str | None) -> bool:
+    """With no transcript (merged away, or mid-restore), is an unlisted segment another chat's?"""
+    gone = not (sessions_dir / f"{record.stem}.jsonl").exists()
+    return gone and (owner is not None or _any_aside(record))
+
+
+def _aside_file(record: Path, created_at: str) -> Path:
+    """Where *record* goes when a chat other than the one made at *created_at* writes it."""
+    # The digest keeps apart two created_at that ``safe`` folds together (``-08:00`` and
+    # ``+08:00``). Any string names one, a lone surrogate that JSON let through included.
+    safe = re.sub(r"[^0-9A-Za-z_-]", "-", created_at)[:48]
+    raw = created_at.encode("utf-8", "surrogatepass")
+    digest = hashlib.blake2b(raw, digest_size=6).hexdigest()
+    return record.with_name(f"{record.stem}{_ASIDE_MARK}{safe}-{digest}.json")
+
+
+def _any_aside(record: Path) -> bool:
+    """Whether a record of *record*'s key is set aside for some chat."""
+    try:
+        return any(record.parent.glob(f"{glob.escape(record.stem)}{_ASIDE_MARK}*.json"))
+    except OSError:
+        return False
+
+
+def _claim_record(path: Path) -> tuple[str, dict[str, list[int]], str | None] | None:
+    """:func:`_read_record` of *path* for a write by the live chat; ``None`` when it must wait.
+
+    The identity returned is what the write stamps. It waits when the live chat cannot be
+    told: it could stamp, or take, the wrong chat's. Another chat's record moves to
+    :func:`_aside_file`, where its restore finds it; the live chat's own set-aside one
+    takes its place. One that names no chat, or cannot be read, keeps its entries and
+    names no chat. The caller holds :func:`_record_lock`.
+    """
+    head, segments, owner = _read_record(path)
+    named = owner if isinstance(owner, str) else None
+    live = _live_identity(path, owner)
+    if isinstance(live, _Unknown):
+        return None
+    if live is None or named == live:
+        return head, segments, named
+    mine = _aside_file(path, live)
+    if named is None and (segments or not mine.exists()):
+        return head, segments, None if segments else live
+    try:
+        if named is not None:
+            replace_with_retry(path, _aside_file(path, named))
+        if not mine.exists():
+            return "", {}, live
+        replace_with_retry(mine, path)
+    except OSError:
+        _LOGGER.warning("Record of %s kept: another chat's, not set aside", path.stem)
+        return None
+    head, segments, _owner = _read_record(path)
+    return head, segments, live
 
 
 def _most_rows(entry: object) -> int:
@@ -287,9 +396,14 @@ def _save_record(
     archive_dir = path.parent.parent
     # A write that is lost, or that another process holds up, only costs one full read.
     with contextlib.suppress(OSError), _record_lock(archive_dir):
-        current_head, current = _load_record(path)
+        claimed = _claim_record(path)
+        if claimed is None:
+            return
+        current_head, current, owner = claimed
         if _NOT_READ in current.values():
             return  # what it holds is not known, so it is not replaced
+        if _may_be_anothers(archive_dir.parent, path, owner):
+            segments = {name: entry for name, entry in segments.items() if name in current}
         # A reader without the chat's lock may have read the record before retention noted
         # a segment and removed it.
         gone = _lost(archive_dir, current)
@@ -309,31 +423,80 @@ def _save_record(
         if (current_head, current) == (head, segments) or not (current or segments):
             return
         kept = any(isinstance(entry, list) and len(entry) > 4 for entry in segments.values())
-        _write_record(path, head, segments, fsync=sync or kept)
+        _write_record(path, head, segments, fsync=sync or kept, created_at=owner)
 
 
 def _write_record(
-    path: Path, head: str, segments: dict[str, list[int]], *, fsync: bool = False
+    path: Path,
+    head: str,
+    segments: dict[str, list[int]],
+    *,
+    fsync: bool = False,
+    created_at: str | None = None,
 ) -> None:
     if _NOT_READ in segments.values():
         raise OSError(f"{path.name} was not read, so it is not replaced")
     mkdirs_owner_only(path.parent)
-    payload = json.dumps({"live_head": head, "segments": segments})
-    atomic_write(path, payload, fsync=fsync, mode=OWNER_ONLY_FILE_MODE)
+    record: dict[str, object] = {"live_head": head, "segments": segments}
+    if created_at is not None:
+        record["created_at"] = created_at
+    atomic_write(path, json.dumps(record), fsync=fsync, mode=OWNER_ONLY_FILE_MODE)
 
 
-def forget_rotated_record(archive_dir: Path, stem: str) -> None:
-    """Remove transcript *stem*'s record, for a chat whose archive was deleted."""
+def _records_of(folder: Path, stem: str) -> list[Path]:
+    """*stem*'s record and every one set aside for another chat of its key."""
+    aside = folder.glob(f"{glob.escape(stem)}{_ASIDE_MARK}*.json")
+    return [folder / f"{stem}.json", *sorted(aside)]
+
+
+def forget_rotated_record(archive_dir: Path, stem: str, created_at: str | None = None) -> None:
+    """Remove the records of transcript *stem*'s chat made at *created_at*, now deleted.
+
+    The key's record goes only once a read shows it is that chat's or names none; one that
+    names another chat or cannot be read stays, as do those set aside for other chats:
+    those chats are in the trash and may come back.
+    """
     record = archive_dir / RECORD_DIR / f"{stem}.json"
+
+    def forget() -> None:
+        owner = _read_record(record)[2]
+        if owner is None or owner == created_at:
+            record.unlink(missing_ok=True)
+        if created_at is not None:
+            _aside_file(record, created_at).unlink(missing_ok=True)
+
     try:
         if not record.parent.exists():
             return  # nobody has written, or is writing, a record
         with _record_lock(archive_dir):
-            record.unlink(missing_ok=True)
+            forget()
     except OSError:
         # Without the lock then: a record that stays would speak for a later chat of this key.
         with contextlib.suppress(OSError):
-            record.unlink()
+            forget()
+
+
+def restore_rotated_record(sessions_dir: Path, stem: str) -> None:
+    """Put back the record set aside for transcript *stem*, a chat the trash gave back.
+
+    Through :func:`_claim_record`, which sets another chat's record aside in turn. The
+    caller holds *stem*'s lock. Nothing moves through a link. Never raises: the transcript
+    is published, and an error must not leave it listed in the trash too; the chat's next
+    read or write of its record puts it back instead.
+    """
+    try:
+        record = _record_file(sessions_dir, stem)
+        archive_dir = record.parent.parent
+        if is_link_or_junction(archive_dir) or is_link_or_junction(record.parent):
+            return
+        created = _live_identity(record, None)
+        if not isinstance(created, str) or not _aside_file(record, created).exists():
+            return
+        with _record_lock(archive_dir):
+            _claim_record(record)
+    except Exception:  # noqa: BLE001 - any failure, so the restore that called it completes
+        # The aside stays: it is the only note of the rows retention took from this chat.
+        _LOGGER.warning("Record of %s not put back", stem, exc_info=True)
 
 
 def _stamp(path: Path) -> list[int] | None:
@@ -506,10 +669,20 @@ def _holds_none(path: Path, entry: list[int]) -> bool:
     return not entry[2] if stamp == entry[:2] else _discarded_segment(path)
 
 
-def recorded_rows(base_dir: Path, stem: str) -> dict[str, int]:
-    """The most rows *stem*'s record knows of each segment. Looks at no segment."""
-    _head, known = _load_record(_record_file(base_dir, stem))
-    return {name: _most_rows(entry) for name, entry in known.items()}
+def recorded_rows(base_dir: Path, stem: str, *, every_chat: bool = False) -> dict[str, int]:
+    """The most rows *stem*'s record knows of each segment. Looks at no segment.
+
+    With *every_chat*, also what the records of the key's other chats know, the ones
+    the trash took: a new segment's name must not be one of theirs.
+    """
+    record = _record_file(base_dir, stem)
+    if not every_chat:
+        known = _load_record(record)[1]
+        return {name: _most_rows(entry) for name, entry in known.items()}
+    rows: dict[str, int] = {}
+    for path in _records_of(record.parent, record.stem):
+        rows.update({name: _most_rows(e) for name, e in _read_record(path)[1].items()})
+    return rows
 
 
 def recorded_segments(
@@ -546,7 +719,8 @@ def _judge_segment(path: Path, recorded: int) -> _Verdict | None:
 
     A damaged or emptied segment, or one of fewer rows than the *recorded*, is not.
     ``None`` when a save marked it to outlive retention, or when it, or its header,
-    could not be read: it then stays. The caller holds the chat's lock.
+    could not be read: it then stays. A caller without the chat's lock checks the file's
+    stamp again under it.
     """
     from kiro_crew.history import _session_touched_sensitive
     from kiro_crew.history_archive_tail import segment_rows_newest_first
@@ -577,14 +751,18 @@ def _judge_segment(path: Path, recorded: int) -> _Verdict | None:
         return max(seen, 1), False
 
 
-def _note_verdicts(base_dir: Path, stem: str, verdicts: Mapping[Path, _Verdict]) -> bool:
-    """Record what *verdicts* say of *stem*'s segments; whether they may then be removed.
+def _note_verdicts(base_dir: Path, stem: str, verdicts: Mapping[Path, _Verdict]) -> list[Path]:
+    """Record what *verdicts* say of *stem*'s segments; return those that may then be removed.
 
-    The guard reads it once a segment is gone. The caller holds *stem*'s lock and
-    :func:`_record_lock`.
+    The caller holds *stem*'s lock and :func:`_record_lock`; see :func:`_may_be_anothers`.
     """
     record = _record_file(base_dir, stem)
-    head, known = _load_record(record)
+    claimed = _claim_record(record)
+    if claimed is None:
+        return []
+    head, known, owner = claimed
+    if _may_be_anothers(base_dir, record, owner):  # an unlisted one with rows stays
+        verdicts = {p: v for p, v in verdicts.items() if not v[0] or p.name in known}
     noted: dict[str, list[int]] = {}
     for path, (seen, clear) in verdicts.items():
         if not seen:
@@ -598,14 +776,14 @@ def _note_verdicts(base_dir: Path, stem: str, verdicts: Mapping[Path, _Verdict])
         noted[path.name] = [*entry[:4], 1] if clear else [*entry[:4], 0, *entry[5:]]
     try:
         if noted:
-            _write_record(record, head, {**known, **noted}, fsync=True)
+            _write_record(record, head, {**known, **noted}, fsync=True, created_at=owner)
             # The names too: the unlink that follows must not outlive the note.
             fsync_dir(record.parent)
             fsync_dir(record.parent.parent)
     except OSError:
         _LOGGER.warning("Expired archive of %s kept: not noted", stem, exc_info=True)
-        return False
-    return True
+        return []
+    return list(verdicts)
 
 
 def rotation_plan(
@@ -1188,8 +1366,8 @@ def remove_expired_segments(
 
     Before a segment goes, the chat's record notes whether it is clear
     (:func:`_note_verdicts`); one that could not be judged or noted stays for the next
-    sweep. Each is judged in a hold of its own, since that reads it whole; one that
-    changed by the last hold stays too, and so does one whose recorded row count did.
+    sweep. Each is judged before the last hold, since that reads it whole; one that
+    changed by then stays too, and so does one whose recorded row count did.
 
     The caller must hold no transcript lock: this takes one per chat in turn,
     and a caller holding another could deadlock against a writer that takes
@@ -1214,10 +1392,15 @@ def remove_expired_segments(
                 judged: dict[Path, tuple[list[int] | None, _Verdict]] = {}
                 recorded = recorded_rows(sessions_dir, stem)
                 for path in paths:
-                    with log._locked(stem):
-                        rows = recorded.get(path.name, 0)
-                        if _still_older([path], cutoff) and (verdict := _judge_segment(path, rows)):
-                            judged[path] = _stamp(path), verdict
+                    # Read with no lock, so a message to this chat does not wait for it;
+                    # the last hold drops a segment that changed. Windows refuses a
+                    # chat's delete while its segment is open, so it reads under the lock.
+                    with log._locked(stem) if IS_WINDOWS else contextlib.nullcontext():
+                        if not _still_older([path], cutoff):
+                            continue
+                        stamp = _stamp(path)
+                        if verdict := _judge_segment(path, recorded.get(path.name, 0)):
+                            judged[path] = stamp, verdict
                 with log._locked(stem):
                     due = [p for p in _still_older(paths, cutoff) if p in judged]
                     due = [p for p in due if judged[p][0] == _stamp(p)]
@@ -1231,9 +1414,7 @@ def remove_expired_segments(
                         continue
                     with _record_lock(paths[0].parent):
                         verdicts = {p: judged[p][1] for p in due}
-                        if not _note_verdicts(sessions_dir, stem, verdicts):
-                            continue
-                        removed += _unlink_all(due)
+                        removed += _unlink_all(_note_verdicts(sessions_dir, stem, verdicts))
                     log._invalidate_cache(stem)
             except HistoryLockTimeout:
                 _LOGGER.info("Expired archive of %s kept until the next sweep: chat busy", stem)
@@ -1321,7 +1502,8 @@ def _put_back_when_kept(log: ConversationLog, aside: Path) -> bool:
             # The delete stopped before this. A copy that a merge retired has no
             # transcript either, but keeps its segments here, and so its record.
             if not archive_segments_listed(aside.parent, transcript.stem):
-                forget_rotated_record(aside.parent, transcript.stem)
+                deleted = _identity(owner.get("created_at"))
+                forget_rotated_record(aside.parent, transcript.stem, deleted)
             return True
         metadata, state = read_metadata_state(log._dir, [transcript.stem])
         if state == METADATA_LINE_TRANSIENT:

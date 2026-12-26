@@ -53,6 +53,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),
+        # Putting the earlier settings back is the machine owner's own step too.
+        ("GET", "/api/security/bots-missing"),
+        ("POST", "/api/security/bots-missing/put-back"),
+        ("POST", "/api/security/bots-missing/undo"),
+        ("POST", "/api/security/bots-missing/keep"),
         # A narrower soft-confirm allow is the machine owner's own write.
         ("PATCH", "/api/security/soft-confirm-allows"),
         # The Computer Use live view's two routes, described above.
@@ -78,6 +83,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/members/{slug}/channels/restart"),
         # Usage details are a host-owner read; CrewGoals renders in relayed panes.
         ("GET", "/api/members/{slug}/usage"),
+        # The owner's standing grants for an app's owner actions are the owner's own
+        # consent on this machine (owner_actions/grants.py): a pane relayed from another
+        # crew must neither read nor revoke them.
+        ("GET", "/api/owner-actions/grants"),
+        ("POST", "/api/owner-actions/grants/revoke"),
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
@@ -305,6 +315,7 @@ def test_the_deny_credential_set_names_the_minting_routes() -> None:
         ("GET", "/api/secrets"),
         ("POST", "/api/secrets"),
         ("POST", "/api/webhooks/tokens"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         ("POST", "/api/shared-crew/ssm/invites"),
         ("POST", "/api/shared-crew/tailscale/credential"),
         ("POST", "/api/shared-crew/tailscale/invites"),
@@ -550,6 +561,26 @@ def test_reader_keeps_a_browser_get_beside_a_transport_call(tmp_path: Path) -> N
     )
     calls = spa_call_sites(tmp_path)
     assert {("GET", "/api/x"), ("GET", "/api/y/x1")} <= calls, sorted(calls)
+
+
+def test_reader_keeps_a_builder_an_importer_hands_to_a_non_transport_call(
+    tmp_path: Path,
+) -> None:
+    """A builder a transport call consumes is still a GET when a file importing
+    it hands its result to another call (``openTab(exportUrl(id))``)."""
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "client.ts").write_text(
+        "export const exportUrl = (id: string) => `/api/exports/${encodeURIComponent(id)}`\n"
+        "post(exportUrl(id), {})\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "View.tsx").write_text(
+        "import {\n  exportUrl,\n} from './client'\nopenTab( exportUrl(item.id))\n",
+        encoding="utf-8",
+    )
+    calls = spa_call_sites(tmp_path)
+    assert {("POST", "/api/exports/x1"), ("GET", "/api/exports/x1")} <= calls, sorted(calls)
 
 
 def test_spa_resolution_gaps_fail_closed_and_reject_stale_exceptions() -> None:

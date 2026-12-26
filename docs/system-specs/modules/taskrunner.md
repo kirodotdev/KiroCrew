@@ -60,7 +60,11 @@ Temporary tasks also skip memory preparation and automatic lessons. Restricted
 mode cannot be weakened by a retry or child. If reading the task registry fails,
 the runner reports incomplete recovery and refuses to overwrite unknown records.
 
-Internal HTTP callers inherit their authenticated execution. Request labels and
+Internal HTTP callers inherit their authenticated execution. A named `X-Session-Key`
+the transport does not attest is refused 409 `member_identity_unavailable`
+(`internal_memory_scope`), so no run is filed under another chat; a caller naming
+none starts a run with no origin. A sandboxed internal caller reaches only the runs
+whose origin is its own session ([dashboard-token-auth.md](dashboard-token-auth.md)). Request labels and
 arbitrary database paths cannot override it. Normal source-file checks, tool
 allow/deny rules, application permissions and owner-only aggregate controls remain
 independent. Cancellation resolves a canonical task ID once and operates on that
@@ -1382,7 +1386,7 @@ side effects.
 
 ## Self-Review
 
-Independent review using separate session (`taskrunner:{task_id}:review`):
+Review by the run's own agent in a separate session (`taskrunner:{task_id}:review`). No second agent or model takes part, and the step's prompt says so (`build_task_prompt`):
 
 - Step set to `REVIEWING` status before review starts (visible in UI as 🔍)
 - Only set to `PASSED` after review succeeds
@@ -1405,7 +1409,7 @@ when a mode switch changes whose spec hooks gate the turn). In order:
 1. The Hooks page's PreToolUse hooks, with the agent spec's own on a backend that never receives them, run first and fail closed: a deny, a hook with no verdict, or hooks that cannot be read block the call (`metadata.reason=spec_hook_deny`). Then the hook rules: a deny remains a denial, and an explicit hook auto-approval remains eligible. A hook auto-approval for a **shell** command is honoured only after `name_grant.refusal_for_event(event)` confirms each program name in the command still resolves to the program it appears to name; a refusal downgrades to the run's trust grant, then the interactive prompt (or the headless deny-by-default), and is audited as `outcome=auto_approve_declined` with `reason=name_grant`.
 2. The run's own trust grant (below).
 3. The mid-stream context check, which runs even for a request a hook or the run's trust already granted: past `_MID_STREAM_COMPACT_PCT` the request is rejected bare and the turn re-run after compaction.
-4. When nothing grants the request, `on_tool_approval` decides it if the runner has a callback; otherwise the headless path rejects the tool with `headless_no_authorization`.
+4. When nothing grants the request, `on_tool_approval` decides it if the runner has a callback. The step does not wait its card out: it goes on after 30 s with the card open for 2 h (`_late_approvals_of`, `_CARD_SECS`), waits for the open cards when its turn has ended, and is told each answer as a further prompt of the same turn, by the sub-agent's rules ([subagent](subagent.md), *A card outlives its turn's wait*). The end of the attempt closes its cards; pinned by `test_late_approvals_unattended.py`. Without a callback the headless path rejects the tool with `headless_no_authorization`.
 
 A mid-step agent switch (`EVENT_AGENT_SWITCHED`) rebuilds the ladder for the new agent's spec hooks and calls `spec_hooks.refuse_stale_switch`: when the switched-to agent auto-approves a capability a PreToolUse hook covers, those calls would never reach the permission request, so the turn is cancelled (`StaleProjectionError`) and the next claim resets the stale session.
 
@@ -1509,7 +1513,9 @@ Activity-aware stall detection. Tracks `run.last_task_time` which is bumped on:
 - Step/approval gate entry
 - AcpProcessDied recovery
 
-Only fires when there is truly ZERO activity for the stall period.
+Only fires when there is truly ZERO activity for the stall period. A run with a step that waits
+for a person's answer to an open card after its turn is skipped (`_approval_waiting` on the run,
+a count, since parallel steps share the run), and its idle time starts again at the answer.
 
 - Sustained inactivity first emits a warning notification, then resets the session and enters `AcpProcessDied` recovery.
 - Resets the current step session: `taskrunner:{task_id}:task{current_task}`

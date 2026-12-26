@@ -108,6 +108,9 @@ REQ_CARD_RAW_RESTORE = "card_raw_restore"
 REQ_CARD_KEY_RESULTS_APPLY = "card_key_results_apply"
 
 _SLOT_QUERY_MAX = 256
+#: The owner action card kinds whose press a Shared Crew teammate may be refused
+#: (``owner_actions.cards.teammate_refusal``).
+_OWNER_ACTION_CARD_KINDS = frozenset({catalog.KIND_OWNER_ACTION, catalog.KIND_OWNER_ACTION_GRANT})
 _BODY_MAX = 1024 * 1024
 _QUERY_MAX = 200
 #: Routes whose memory line names the value before and after the change.
@@ -969,6 +972,19 @@ async def api_cards_cancel(request: web.Request) -> web.Response:
         body = await _json_body(request)
         store = _store(request)
         rec = store.get(request.match_info["card_id"])
+        if rec["kind"] in _OWNER_ACTION_CARD_KINDS and not _is_host_owner_browser(request):
+            from kiro_crew.owner_actions.cards import teammate_refusal
+
+            # A Decline is an answer too: one only the machine owner gives stays theirs.
+            refusal = teammate_refusal(request.app["state"], rec)
+            if refusal:
+                _audit(
+                    str(request.get("user") or "unknown"),
+                    "cards.decline",
+                    "denied",
+                    "not the host owner",
+                )
+                return _deny(403, "owner_only", refusal)
         revert = store.snapshot(rec)
         store.cancel(rec, body.get("revision"))
         published = await _publish(request, rec, revert)
@@ -1373,18 +1389,43 @@ async def _run_card_step(
     route: tuple[str, str],
     card_id: str,
 ) -> web.StreamResponse:
-    if not _is_owner_browser(request):
+    from kiro_crew.owner_actions.cards import GRANT_OWNER_ONLY
+    from kiro_crew.shared_crew.teammate_access import (
+        is_shared_crew_teammate,
+        may_ask_bot_undo,
+        principal_id_of,
+        teammate_may_run_plan,
+    )
+
+    def _owner_only(why: str = "") -> web.StreamResponse:
         _audit(str(request.get("user") or "unknown"), "cards.apply", "denied", "not the owner")
-        return _deny(403, "owner_only", "only the dashboard owner can confirm a change card")
+        why = why or "only the dashboard owner can confirm a change card"
+        return _deny(403, "owner_only", why)
+
+    op = (request.headers.get(HEADER_CARD_OP) or "").strip().lower()
+    own_card_only = not _is_owner_browser(request)
+    if own_card_only and not (op == catalog.OP_UNDO and may_ask_bot_undo(request)):
+        return _owner_only()
     state = request.app["state"]
     store = card_store_for(state)
-    op = (request.headers.get(HEADER_CARD_OP) or "").strip().lower()
     body, ok = await _read_body(request)
     if not ok:
         return _deny(400, "invalid_body", "the request body is not JSON")
     try:
         await store.warm()
         rec = store.get(card_id)
+        person = principal_id_of(request)
+        own_card = bool(person) and rec.get("applied_by") == person
+        if own_card_only and not own_card:
+            return _owner_only()
+        # Asked before the first step: a plan whose later step only the owner may take
+        # would otherwise stop halfway, with the earlier steps already done.
+        if is_shared_crew_teammate(request) and not teammate_may_run_plan(
+            (rec.get("plan") or {}).get(op), op, own_card=own_card
+        ):
+            if rec.get("kind") == catalog.KIND_OWNER_ACTION_GRANT:
+                return _owner_only(GRANT_OWNER_ONLY)
+            return _owner_only()
         # A card is kept for a day, and the ceiling is read at boot, so a card raised
         # under one policy can be pressed under another. The press of an import
         # card is the moment an agent is created, so the gate is asked again here,
@@ -1409,6 +1450,7 @@ async def _run_card_step(
             revision=request.headers.get(HEADER_CARD_REVISION),
             op=op,
             index=request.headers.get(HEADER_CARD_STEP),
+            principal_id=person,
         )
     except CardError as exc:
         return _refusal(exc)
@@ -1440,6 +1482,18 @@ async def _run_card_step(
         await store.flush()
         _audit(str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner")
         return _deny(403, "owner_only", "only the owner of these bots can send their memories")
+    if rec["kind"] in _OWNER_ACTION_CARD_KINDS and not _is_host_owner_browser(request):
+        from kiro_crew.owner_actions.cards import teammate_refusal
+
+        refusal = teammate_refusal(state, rec)
+        if refusal:
+            # The card stays for the machine owner to answer.
+            store.abort_step(rec)
+            await store.flush()
+            _audit(
+                str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner"
+            )
+            return _deny(403, "owner_only", refusal)
     try:
         if index == 0:
             try:

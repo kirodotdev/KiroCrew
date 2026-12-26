@@ -1124,6 +1124,10 @@ def _refresh_agent_config(proj: str) -> None:
         print("  ⚠️  Agent config refresh failed — run: kirocrew setup --agent-only")
 
 
+#: How long ``kirocrew update`` waits for the release feed, name lookup included.
+_FEED_TIMEOUT_SECS = 15.0
+
+
 def _update_wheel(layout) -> None:
     """Update a wheel/cli.sh install by checking the release feed and re-running the installer.
 
@@ -1171,14 +1175,40 @@ def _update_wheel(layout) -> None:
     if not feed_url.startswith("https://"):
         print(f"  ❌ Refusing non-HTTPS feed URL: {shown_feed_url}")
         sys.exit(1)
+    import threading
+
     from kiro_crew.asset_downloader import network_failure_cause
 
+    # The socket timeout starts after the name lookup, which has none, so the whole
+    # fetch runs on a daemon thread and is abandoned, not cancelled, at the deadline:
+    # the lookup cannot be interrupted (as ``dashboard.urls._resolve_hostname_bounded``).
+    feed_timeout = _FEED_TIMEOUT_SECS
+    fetched: list[bytes] = []
+    failed: list[BaseException] = []
+
+    def _fetch() -> None:
+        try:
+            req = urllib.request.Request(feed_url, headers={"User-Agent": "kirocrew-update/1"})
+            with urllib.request.urlopen(  # nosemgrep: dynamic-urllib-use-detected
+                req, timeout=feed_timeout
+            ) as resp:
+                fetched.append(resp.read(65536 + 1))
+        except BaseException as exc:  # noqa: BLE001 - handed to the waiting thread below
+            failed.append(exc)
+
+    worker = threading.Thread(target=_fetch, name="kc-update-feed", daemon=True)
     try:
-        req = urllib.request.Request(feed_url, headers={"User-Agent": "kirocrew-update/1"})
-        with urllib.request.urlopen(  # nosemgrep: dynamic-urllib-use-detected
-            req, timeout=15
-        ) as resp:
-            raw = resp.read(65536 + 1)
+        worker.start()
+    except RuntimeError:
+        _fetch()  # no thread to spare: fetch here, as before, with no deadline on the lookup
+    else:
+        worker.join(feed_timeout)
+    try:
+        if failed:
+            raise failed[0]
+        if not fetched:
+            raise TimeoutError(f"no answer within {feed_timeout:.0f} s")
+        raw = fetched[0]
     except (urllib.error.URLError, OSError, ValueError) as e:
         print(f"  ❌ Could not reach release feed: {network_failure_cause(e) or e}")
         print("\n  To update manually, run:")

@@ -97,6 +97,20 @@ describe('invalidateRefreshQueries', () => {
     expect(reads).toEqual({ decisionsConsent: 1, decisionsProvider: 1 })
   })
 
+  it('re-reads only the points for a decision model that starts or stops failing', async () => {
+    const fetches = await observeAll()
+    const reads = { decisionsConsent: 0, decisionsProvider: 0 }
+    for (const key of ['decisionsConsent', 'decisionsProvider'] as const) {
+      unsubscribe.push(new QueryObserver(qc, { queryKey: [key], queryFn: async () => ({ n: ++reads[key] }) }).subscribe(() => {}))
+    }
+    await settle()
+    Object.assign(reads, { decisionsConsent: 0, decisionsProvider: 0 })
+    invalidateRefreshQueries(qc, ['decisions_failure'])
+    await settle()
+    expect(reads).toEqual({ decisionsConsent: 1, decisionsProvider: 0 })
+    expect(refetched(fetches)).toEqual([])
+  })
+
   it.each(['decisionsConsent', 'kirocrewConfig'])('re-reads the first %s answer when a decisions frame overtook it', async key => {
     qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
     let release = (_value: { enabled: boolean }) => {}

@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Mapping, Optional  # noqa: F40
 from kiro_crew import _facade_mirror
 from kiro_crew import mcp_structured_text as _structured_text  # noqa: F401
 from kiro_crew import platform_compat
+from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV as _SPAWN_INSTANCE_ENV
 from kiro_crew.constants import (  # noqa: F401
     KIROCREW_SPAWNED_ENV,
     KIROCREW_SPAWNED_VALUE,
@@ -66,6 +67,7 @@ from kiro_crew.mcp_gateway import backend_routing as _backend_routing
 from kiro_crew.mcp_gateway import backend_stubs as _backend_stubs
 from kiro_crew.mcp_gateway import hashing as _hashing
 from kiro_crew.mcp_gateway import hazards, lifecycle_log  # noqa: F401
+from kiro_crew.mcp_gateway import resolve_once as _resolve_once  # noqa: F401
 from kiro_crew.mcp_gateway.apps import (  # noqa: F401
     WithheldTools,
     append_marker,
@@ -429,6 +431,12 @@ class Backend:
     # become one.
     _served_tool_surfaces: dict[str, ToolSurface] = field(default_factory=dict)
 
+    # Per stub: the tools a replacement adopted under it moved or dropped. A call naming one of them is answered with
+    # an error, not forwarded, until the stub is served a fresh listing (the
+    # respawn told it ``notifications/tools/list_changed``). Bounded like the map
+    # above: a subset of that stub's anchor, pruned by ``detach_stub``.
+    _stale_tools: dict[str, frozenset[str]] = field(default_factory=dict)
+
     # Log join keys (``lifecycle_log``): one generation per process, one
     # attempt per launch or re-sent ``initialize``. Never read by any decision.
     backend_generation_id: str = field(default_factory=lifecycle_log.new_lifecycle_id)
@@ -543,6 +551,8 @@ class Backend:
     forward_from_stub = _backend_stubs.forward_from_stub
     served_tool_surface = _backend_stubs.served_tool_surface
     carry_served_tool_surface = _backend_stubs.carry_served_tool_surface
+    mark_stale_tools = _backend_stubs.mark_stale_tools
+    stale_tool_refusal = _backend_stubs.stale_tool_refusal
     probe_tool_surface = _backend_stubs.probe_tool_surface
     _enqueue_to_stub = _backend_stubs._enqueue_to_stub
     _deliver_to_stub = _backend_stubs._deliver_to_stub
@@ -761,6 +771,9 @@ async def spawn_backend(
     # identity (unlike a per-session value, which would be a correctness bug).
     spawn_env = dict(env)
     spawn_env[KIROCREW_SPAWNED_ENV] = KIROCREW_SPAWNED_VALUE
+    # What teardown finds this spawn's own processes by once the root is gone.
+    # Set on the child only, after the PoolKey was made, so it cannot split one.
+    spawn_env[_SPAWN_INSTANCE_ENV] = generation_id
     # Tells a first-party server it may exit to be replaced (its install was
     # pruned): this pool respawns it. Constant, so PoolKey-safe like the above.
     spawn_env[POOLED_BACKEND_ENV] = POOLED_BACKEND_VALUE
@@ -1370,7 +1383,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         HEARTBEAT_TIMEOUT_SECS,
         PING_STALE_SECS,
         PROGRESS_WEDGE_CEILING_SECS,
+        _end_exited_group,
+        _exited_root_group,
         _is_heartbeat_id,
+        _kill_exited_group,
+        _wait_root_exit,
         has_recyclable_in_flight,
     )
     from kiro_crew.mcp_gateway.backend_mcp_apps import (  # noqa: F401
@@ -1392,6 +1409,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _emit_call_metric,
         _listen_stream_frame,
         _progress_frame,
+        _routed_update,
+        _without_update_text,
         _write_metric_line,
     )
     from kiro_crew.mcp_gateway.backend_stubs import (  # noqa: F401

@@ -11,7 +11,8 @@ reports a capability it cannot confirm, so a feature is ``true`` only when it is
 named in :data:`SERVED_FEATURES`, and an agent's row carries only the abilities
 ``POST /v1/responses`` serves today.
 
-Both routes serve the machine owner and an app credential, the way
+Both routes serve the machine owner and an app credential (``info`` also the owner's
+remote credential, ``crew_api_owner_remote.ROUTES``), the way
 ``GET /v1/models`` does: each passes its own key as ``app_route``, so a verified
 app credential is judged by that route's row in the scope table and every other
 caller passes the owner gate. A caller that is not a verified app credential is
@@ -63,16 +64,28 @@ FEATURES: Final = (
     "webhooks",
     "file_uploads",
     "tool_call_details",
+    "chat_close",
     "chat_create",
     "chat_edit",
+    "inbound_webhooks",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
 SERVED_FEATURES: Final[frozenset[str]] = frozenset(
-    {"background", "chat_create", "chat_edit", "file_uploads", "tool_call_details"}
+    {
+        "background",
+        "chat_close",
+        "chat_create",
+        "chat_edit",
+        "file_uploads",
+        "inbound_webhooks",
+        "tool_call_details",
+    }
 )
 #: The served features only the machine owner's routes give: ``false`` to an app.
-OWNER_FEATURES: Final[frozenset[str]] = frozenset({"chat_create", "chat_edit", "tool_call_details"})
+OWNER_FEATURES: Final[frozenset[str]] = frozenset(
+    {"chat_close", "chat_create", "chat_edit", "inbound_webhooks", "tool_call_details"}
+)
 
 
 def _agent() -> dict[str, Any]:

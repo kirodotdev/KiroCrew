@@ -25,12 +25,23 @@ from datetime import datetime
 from typing import Any
 
 from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND, usage_limit_wait
+from kiro_crew.cron_service.schedule import _job_tz, job_follows_host
 
 logger = logging.getLogger(__name__)
 
 
-def _when(reset_at: float) -> str:
-    """The reset as this host's local time, for the tab row and the bell."""
+def _when(reset_at: float, job: Any) -> str:
+    """The reset in *job*'s own zone, for the tab row and the bell.
+
+    The zone the job's run stamp and schedule label use. A job that follows the
+    host reads the host's clock.
+    """
+    try:
+        if not job_follows_host(job):
+            return datetime.fromtimestamp(reset_at, tz=_job_tz(job)).strftime("%Y-%m-%d %H:%M %Z")
+    except Exception:
+        logger.debug("Cron '%s': reset in the job's zone failed", job.name, exc_info=True)
+    # The host's own clock, not _job_tz: before the host zone is detected _job_tz reads UTC.
     return datetime.fromtimestamp(reset_at).astimezone().strftime("%Y-%m-%d %H:%M %Z")
 
 
@@ -66,7 +77,7 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     # This run's own outcome: its history row reads ``held`` (``execution.close_run``).
     job.usage_limit_held_run = True
     note_hold(reset_at)
-    when = _when(reset_at)
+    when = _when(reset_at, job)
     logger.warning(
         "Cron '%s': usage limit spent; its next run waits for the reset at %s", job.name, when
     )

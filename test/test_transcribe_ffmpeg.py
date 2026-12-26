@@ -835,6 +835,40 @@ class TestBundledFfmpeg:
         assert captured[0].index(flag) < captured[0].index("-i")
 
     @pytest.mark.asyncio
+    async def test_the_local_decode_never_reads_the_gateways_stdin(self, tmp_path, monkeypatch):
+        """FFmpeg takes a ``q`` on an inherited stdin as "stop" and still exits
+        0, so the decode would return part of the recording as the whole."""
+        spawns: list[tuple[tuple[str, ...], dict]] = []
+
+        async def fake_spawn(execution_path, *args, **kwargs):
+            spawns.append((args, kwargs))
+            raise OSError("no decoder in this test")
+
+        async def fake_resolve():
+            return "ffmpeg"
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+        monkeypatch.setattr(transcribe, "_resolve_ffmpeg_for_execution", fake_resolve)
+        assert await transcribe._pcm_via_ffmpeg(str(tmp_path / "memo.webm"), 1) is None
+        [(args, kwargs)] = spawns
+        assert args.index("-nostdin") < args.index("-i")
+        assert kwargs["stdin"] == asyncio.subprocess.DEVNULL
+
+    @pytest.mark.asyncio
+    async def test_a_spawn_keeps_the_stdin_its_caller_names(self, monkeypatch):
+        stdins: list[object] = []
+
+        async def fake_spawn(execution_path, *args, **kwargs):
+            stdins.append(kwargs["stdin"])
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_spawn)
+        await transcribe._create_ffmpeg_subprocess("ffmpeg", "-version")
+        await transcribe._create_ffmpeg_subprocess(
+            "ffmpeg", "-version", stdin=asyncio.subprocess.PIPE
+        )
+        assert stdins == [asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["memo.m3u8", "memo.pls", "memo.bin", "memo"])
     async def test_an_unmapped_suffix_is_refused_before_any_decoder(
         self, tmp_path, monkeypatch, name

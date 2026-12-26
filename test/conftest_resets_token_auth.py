@@ -69,17 +69,62 @@ def _forget_gateway_instance_log():
 
 
 @per_test_guard
+def _forget_token_state_stores():
+    """Start and end every test with no refresh-token or revoked-nonce store built.
+
+    ``refresh_tokens._state_singleton`` and ``token_auth_tokens._revoked_store_singleton``
+    are built at first use on ``config_dir()``, so without this every later test on the
+    worker would read and write the token state of the test that built them.
+    """
+
+    def clear():
+        refresh = sys.modules.get("kiro_crew.dashboard.refresh_tokens")
+        if refresh is not None:
+            refresh._state_singleton = None
+        tokens = sys.modules.get("kiro_crew.dashboard.token_auth_tokens")
+        if tokens is not None:
+            tokens._revoked_store_singleton = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_crew_api_chat_places():
     """Start and end every test with no chat list place remembered.
 
-    ``crew_api_chats._served_places`` keeps where the chat list last served each chat
-    id, so one test's ``after`` would otherwise start at a place another test served.
+    ``crew_api_chats._served_places`` and ``_teammate_places`` keep where the chat list
+    last served each chat id, so one test's ``after`` would otherwise start at a place
+    another test served.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.dashboard.crew_api_chats")
         if module is not None:
-            getattr(module, "_served_places", {}).clear()
+            for held in ("_served_places", "_teammate_places"):
+                getattr(module, held, {}).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_serve_owner_connections():
+    """Start each test with no connection remembered as reached over serve's HTTP handler.
+
+    The verdict is keyed by the connection and comes from a daemon read a test mocks.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.tailnet_serve_owner")
+        if module is not None:
+            module._connections.clear()
 
     clear()
     try:

@@ -4,9 +4,9 @@
 
 **Local pages, not a mirror.** This directory is Kiro Crew's own documentation and has no upstream source. It is a named exception in [the Reference index](../README.md).
 
-The Crew API is the HTTP API of a Kiro Crew gateway, under `/v1`. Each endpoint below is marked **Available now**, when the gateway serves it, or **Planned**. An available endpoint also says which callers the gateway serves it to: the owner only, or the owner and apps.
+The Crew API is the HTTP API of a Kiro Crew gateway, under `/v1`. Each endpoint below is marked **Available now**, when the gateway serves it, or **Planned**. An available endpoint also says which callers the gateway serves it to: the owner only, or the owner and apps. A few also serve teammates, the people the owner let into a Shared Crew, with the sign-in they use for the dashboard. A *remote owner credential* is one the owner makes for their own program on another machine (accepted amendment, 2026-12-22; acceptance records: [1](https://github.com/kirodotdev/KiroCrew/pull/57195#issuecomment-8045944177), [2](https://github.com/kirodotdev/KiroCrew/pull/57195#issuecomment-8080285507)); the endpoints that serve it name it.
 
-- **Tier** says who an endpoint is for: Public endpoints are for apps, Owner endpoints for the owner of this Kiro Crew alone.
+- **Tier** says who an endpoint is for: Public endpoints are for apps, Owner endpoints for the owner of this Kiro Crew.
 - **Stability** says how far the request and response shapes are settled: `stable` shapes only gain fields, `preview` and `experimental` shapes may still change.
 - Every refusal has one body, [Error](schemas.md#error). The objects the endpoints send and receive are in [schemas.md](schemas.md).
 
@@ -16,10 +16,10 @@ Endpoints an app calls with a credential the user granted it.
 
 | Endpoint | What it does | Status | Stability |
 |---|---|---|---|
-| [`POST /v1/responses`](public-responses.md#post-v1responses) | Run a turn | Available now: owner and apps | preview |
-| [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner and apps | preview |
-| [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner and apps | preview |
-| [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner and apps | preview |
+| [`POST /v1/responses`](public-responses.md#post-v1responses) | Run a turn | Available now: owner, remote owner credential and apps | preview |
+| [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner, remote owner credential and apps | preview |
+| [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner, remote owner credential and apps | preview |
+| [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner, remote owner credential and apps | preview |
 | [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Available now: owner and apps | preview |
 | [`GET /v1/conversations`](public-conversations.md#get-v1conversations) | List this grant's conversations | Available now: owner and apps | preview |
 | [`POST /v1/conversations`](public-conversations.md#post-v1conversations) | Create a conversation | Available now: owner and apps | preview |
@@ -27,9 +27,9 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/conversations/{conversation_id}`](public-conversations.md#post-v1conversationsconversation_id) | Update conversation metadata | Available now: owner and apps | preview |
 | [`DELETE /v1/conversations/{conversation_id}`](public-conversations.md#delete-v1conversationsconversation_id) | Delete a conversation opened under this grant | Available now: owner and apps | preview |
 | [`GET /v1/conversations/{conversation_id}/items`](public-conversations.md#get-v1conversationsconversation_iditems) | Read history, paged | Available now: owner and apps | preview |
-| [`GET /v1/models`](public-models.md#get-v1models) | List the agents and Bots the caller can use | Available now: owner and apps | stable |
+| [`GET /v1/models`](public-models.md#get-v1models) | List the agents and Bots the caller can use | Available now: owner, remote owner credential and apps | stable |
 | [`GET /v1/crew/capabilities`](public-crew.md#get-v1crewcapabilities) | Capability negotiation | Available now: owner and apps | preview |
-| [`GET /v1/crew/info`](public-crew.md#get-v1crewinfo) | Instance information | Available now: owner and apps | preview |
+| [`GET /v1/crew/info`](public-crew.md#get-v1crewinfo) | Instance information | Available now: owner, remote owner credential and apps | preview |
 | [`GET /v1/crew/events`](public-events.md#get-v1crewevents) | In-instance event stream (conversation stream or instance stream) | Available now: owner and apps | preview |
 | [`GET /v1/crew/approvals`](public-approvals.md#get-v1crewapprovals) | List approvals (read only) | Available now: owner and apps | preview |
 | [`GET /v1/crew/approvals/{approval_id}`](public-approvals.md#get-v1crewapprovalsapproval_id) | Read one approval | Available now: owner and apps | preview |
@@ -39,11 +39,13 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Available now: owner and apps | preview |
-| [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
+| [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner, apps and teammates | preview |
 | [`POST /v1/crew/chats`](public-chats.md#post-v1crewchats) | Create an empty chat in the owner's dashboard | Available now: owner only | preview |
 | [`PATCH /v1/crew/chats/{chat_id}`](public-chats.md#patch-v1crewchatschat_id) | Rename a chat, or change its language model | Available now: owner only | preview |
-| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner only | preview |
+| [`GET /v1/crew/chats/{chat_id}/items`](public-chats.md#get-v1crewchatschat_iditems) | Read one chat's messages and tool calls, paged | Available now: owner and teammates | preview |
 | [`GET /v1/crew/chats/{chat_id}/stream`](public-chats.md#get-v1crewchatschat_idstream) | Follow the running turn of one of the user's chats | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/close`](public-chats.md#post-v1crewchatschat_idclose) | Close one of the user's chats | Available now: owner only | preview |
+| [`POST /v1/crew/chats/{chat_id}/reopen`](public-chats.md#post-v1crewchatschat_idreopen) | Open one of the user's closed chats again | Available now: owner only | preview |
 | [`POST /v1/crew/chats/{chat_id}/messages`](public-chats.md#post-v1crewchatschat_idmessages) | Send a message to one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
@@ -69,6 +71,10 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/webhooks`](public-webhooks.md#get-v1crewwebhooks) | List this grant's webhook subscriptions | Planned | stable |
 | [`POST /v1/crew/webhooks`](public-webhooks.md#post-v1crewwebhooks) | Subscribe to webhook events | Planned | stable |
 | [`DELETE /v1/crew/webhooks/{webhook_id}`](public-webhooks.md#delete-v1crewwebhookswebhook_id) | Delete a webhook subscription | Planned | stable |
+| [`GET /v1/crew/inbound-webhooks`](public-inbound-webhooks.md#get-v1crewinbound-webhooks) | List the owner's inbound webhooks | Available now: owner only | preview |
+| [`POST /v1/crew/inbound-webhooks`](public-inbound-webhooks.md#post-v1crewinbound-webhooks) | Create an inbound webhook | Available now: owner only | preview |
+| [`DELETE /v1/crew/inbound-webhooks/{webhook_id}`](public-inbound-webhooks.md#delete-v1crewinbound-webhookswebhook_id) | Delete an inbound webhook | Available now: owner only | preview |
+| [`POST /v1/crew/inbound-webhooks/{webhook_id}/rotate`](public-inbound-webhooks.md#post-v1crewinbound-webhookswebhook_idrotate) | Give an inbound webhook a new token | Available now: owner only | preview |
 | [`DELETE /v1/files/{file_id}`](public-files.md#delete-v1filesfile_id) | Delete a file this grant uploaded | Available now: owner and apps | preview |
 | [`GET /v1/crew/grant`](public-crew.md#get-v1crewgrant) | Read the app's own grant | Available now: owner and apps | preview |
 | [`GET /v1/crew/bot-messaging/users`](public-bot-messaging.md#get-v1crewbot-messagingusers) | List the Kiro bot messaging people and Bots | Available now: owner only | experimental |
@@ -118,18 +124,18 @@ Endpoints an app calls with a credential the user granted it.
 
 ## Owner endpoints
 
-Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1/crew/owner/`.
+Endpoints for the owner of this Kiro Crew, never for an app. Every path starts with `/v1/crew/owner/`.
 
 | Endpoint | What it does | Status | Stability |
 |---|---|---|---|
-| [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
-| [`GET /v1/crew/owner/bots/{slug}`](owner-bots.md#get-v1crewownerbotsslug) | One Bot's configuration (Owner view) | Available now: owner only | experimental |
-| [`PUT /v1/crew/owner/bots/{slug}`](owner-bots.md#put-v1crewownerbotsslug) | Register a Bot by name, once (Owner view) | Available now: owner only | experimental |
-| [`PATCH /v1/crew/owner/bots/{slug}`](owner-bots.md#patch-v1crewownerbotsslug) | Change one Bot's configuration (Owner view) | Available now: owner only | experimental |
-| [`DELETE /v1/crew/owner/bots/{slug}`](owner-bots.md#delete-v1crewownerbotsslug) | Remove one Bot (Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner and remote owner credential | experimental |
+| [`GET /v1/crew/owner/bots/{slug}`](owner-bots.md#get-v1crewownerbotsslug) | One Bot's configuration (Owner view) | Available now: owner and remote owner credential | experimental |
+| [`PUT /v1/crew/owner/bots/{slug}`](owner-bots.md#put-v1crewownerbotsslug) | Register a Bot by name, once (Owner view) | Available now: owner and remote owner credential | experimental |
+| [`PATCH /v1/crew/owner/bots/{slug}`](owner-bots.md#patch-v1crewownerbotsslug) | Change one Bot's configuration (Owner view) | Available now: owner and remote owner credential | experimental |
+| [`DELETE /v1/crew/owner/bots/{slug}`](owner-bots.md#delete-v1crewownerbotsslug) | Remove one Bot (Owner view) | Available now: owner and remote owner credential | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/avatar`](owner-bots.md#post-v1crewownerbotsslugavatar) | Stage a picture for one Bot (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/wake`](owner-bots.md#post-v1crewownerbotsslugwake) | Wake a Bot in its own chat (Owner view) | Available now: owner only | experimental |
-| [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/bots/{slug}/goals`](owner-bots.md#get-v1crewownerbotssluggoals) | A Bot's goal record (Owner view) | Available now: owner and remote owner credential | experimental |
 | [`PUT /v1/crew/owner/bots/{slug}/goals/long-term`](owner-bots.md#put-v1crewownerbotssluggoalslong-term) | Add or change one of a Bot's goals (Owner view) | Available now: owner only | experimental |
 | [`DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}`](owner-bots.md#delete-v1crewownerbotssluggoalsitemsgoal_id) | Remove one of a Bot's goals (Owner view) | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore`](owner-bots.md#post-v1crewownerbotssluggoalsitemsgoal_idrestore) | Put back the goal removed last (Owner view) | Available now: owner only | experimental |
@@ -141,13 +147,14 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Available now: owner only | stable |
 | [`DELETE /v1/crew/owner/grants/{grant_id}`](owner-grants.md#delete-v1crewownergrantsgrant_id) | Revoke a grant | Available now: owner only | stable |
 | [`POST /v1/crew/owner/grants/{grant_id}/resume`](owner-grants.md#post-v1crewownergrantsgrant_idresume) | Resume a paused or throttled grant | Available now: owner only | stable |
+| [`POST /v1/crew/owner/grants/{grant_id}/renew`](owner-grants.md#post-v1crewownergrantsgrant_idrenew) | Give the owner's own remote credential a new secret and expiry | Available now: owner only | preview |
 | [`GET /v1/crew/owner/grants/{grant_id}/decisions`](owner-grants.md#get-v1crewownergrantsgrant_iddecisions) | Read the monitor's decision log | Planned | stable |
 | [`GET /v1/crew/owner/grant-requests`](owner-consent.md#get-v1crewownergrant-requests) | List grant requests waiting for consent | Available now: owner only | stable |
 | [`GET /v1/crew/owner/grant-requests/{request_id}`](owner-consent.md#get-v1crewownergrant-requestsrequest_id) | Read one grant request | Available now: owner only | stable |
 | [`POST /v1/crew/owner/grant-requests/{request_id}/decision`](owner-consent.md#post-v1crewownergrant-requestsrequest_iddecision) | Approve or deny a grant request | Available now: owner only | stable |
-| [`GET /v1/crew/owner/approvals`](owner-approvals.md#get-v1crewownerapprovals) | List tool approvals | Available now: owner only | stable |
-| [`GET /v1/crew/owner/approvals/{approval_id}`](owner-approvals.md#get-v1crewownerapprovalsapproval_id) | Read one tool approval | Available now: owner only | stable |
-| [`POST /v1/crew/owner/approvals/{approval_id}/decision`](owner-approvals.md#post-v1crewownerapprovalsapproval_iddecision) | Answer a tool approval | Available now: owner only | stable |
+| [`GET /v1/crew/owner/approvals`](owner-approvals.md#get-v1crewownerapprovals) | List tool approvals | Available now: owner and remote owner credential | stable |
+| [`GET /v1/crew/owner/approvals/{approval_id}`](owner-approvals.md#get-v1crewownerapprovalsapproval_id) | Read one tool approval | Available now: owner and remote owner credential | stable |
+| [`POST /v1/crew/owner/approvals/{approval_id}/decision`](owner-approvals.md#post-v1crewownerapprovalsapproval_iddecision) | Answer a tool approval | Available now: owner and remote owner credential | stable |
 | [`GET /v1/crew/owner/cards`](owner-cards.md#get-v1crewownercards) | List the change cards that wait for the owner, and those finished in the last 24 hours | Available now: owner only | experimental |
 | [`POST /v1/crew/owner/cards/{card_id}/decision`](owner-cards.md#post-v1crewownercardscard_iddecision) | Apply, undo or dismiss one change card | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts`](owner-artifacts.md#get-v1crewownerartifacts) | The artifact library (Owner view) | Available now: owner only | experimental |

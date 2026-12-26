@@ -143,6 +143,7 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
         "cli_chat.py": 2,
         "dashboard/handlers/hooks.py": 2,
         "dashboard/handlers/hooks_scripts.py": 0,
+        "dashboard/handlers/hooks_webhook_admission.py": 0,
         "dashboard/handlers/hooks_webhook_intake.py": 0,
         "dashboard/handlers/hooks_webhooks.py": 0,
         "messaging/auto_title.py": 1,

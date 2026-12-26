@@ -262,7 +262,7 @@ const MainRoutes = memo(function MainRoutes() {
           ranks static paths higher than parameterized ones, so /settings, /agents
           etc. still match first. Unrecognized paths fall through to /chat.
           The trailing splat also matches the BARE app path (empty splat),
-          so this one arm serves /aws-control and /aws-control/usage alike —
+          so this one arm serves /my-app and /my-app/usage alike —
           an app carries sub-segments for its own path navigation, same
           shape as /settings/<tab>. */}
       {/* A guide link opened as an address (`guide/GoLinkPage.tsx`). */}
@@ -823,7 +823,7 @@ export default function App() {
           {/* Inert does not reach what main portals out (the guide pill, a
               link preview, a page's Modal): take those off screen with it. */}
           <OffScreenOverlayScope offScreen={contentCovered || relayActive !== null}>
-          <ConnectionBanner covered={contentCovered} />
+          <ConnectionBanner covered={contentCovered || relayActive !== null} />
           <MigrationCheck />
           {/* Route-independent, unlike MigrationCheck: "you crashed" is true of
               the app, not of the page, and the launch after a crash rarely lands

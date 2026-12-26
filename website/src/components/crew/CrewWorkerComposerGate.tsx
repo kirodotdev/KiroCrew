@@ -3,6 +3,7 @@ import { ShieldCheck } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { useAppDispatch, useAppStore } from '../../store'
 import { useIsMobile } from '../../hooks/useIsMobile'
+import { useNoticeHidden } from '../../hooks/useOutageStand'
 import { openCrewSession, reopenCrewWorker } from '../../pages/chat/command-center/CrewWorkerList'
 import { clearCrewSteerNotice, useCrewSteerNotice } from '../../lib/crewSteerNotice'
 import ErrorNotice from '../ErrorNotice'
@@ -45,6 +46,7 @@ export function CrewWorkerComposerGate({ root, worker, workerTitle, waitingForAp
   const store = useAppStore()
   const isMobile = useIsMobile()
   const { rootClosed, rootTitle, failed } = useCrewRoot(root)
+  const readHidden = useNoticeHidden(rootClosed && failed ? i18nT('commandCenter.workers_error') : null, true)
   const [reopening, setReopening] = useState(false)
   const [reopenFailed, setReopenFailed] = useState(false)
   const reopen = () => {
@@ -63,9 +65,9 @@ export function CrewWorkerComposerGate({ root, worker, workerTitle, waitingForAp
           so the hand-off may navigate. Open roots show this in the breadcrumb. */}
       {/* Every line here sits on a thick glass pane: the composer dock floats
           over the transcript, so bare text let the transcript show through. */}
-      {rootClosed && failed && (
+      {rootClosed && failed && !readHidden && (
         <Glass variant="chip" thickness="thick" radius={8} className="mb-1.5 flex px-3 py-1.5">
-          <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} askAgent />
+          <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} askAgent read />
         </Glass>
       )}
       {rootClosed ? (

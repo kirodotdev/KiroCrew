@@ -7,7 +7,8 @@ lines within one character budget (``_MAX_RECOVERED_TEXT_CHARS``). On top of it,
 shared untrusted-content fence (``kiro_crew.slack.format``),
 ``_extract_table_text`` renders pasted-spreadsheet ``table`` blocks, and
 ``_extract_trusted_bot_attachment_text`` recovers an admitted trusted bot's attachment
-text. ``_route_message`` reads an inbound message's text through these.
+text. ``recovered_text`` puts them together for ``_route_message``, which skips it for
+a message whose ``text`` is all it says (``text_is_whole``).
 
 Split out of ``kiro_crew.slack.events``, which stays the import path and the patch
 target: every name here is reached as ``kiro_crew.slack.events.<name>``, and a patch
@@ -18,10 +19,12 @@ imports the facade. New block-text recovery work goes here.
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterable, Iterator, Literal, overload
+from typing import Iterable, Iterator
 
+from kiro_crew.row_cut import cut_text
 from kiro_crew.slack.format import (
     ForwardedMessage,
+    assemble_forward_message,
     count_forwarded_files,
     forwarded_files_from_slack,
 )
@@ -85,135 +88,45 @@ def _render_rich_text_element(el: dict) -> str:
     return _string_field(el, "text")
 
 
-class _BoundedBlockText:
-    """Rendered Block Kit lines retained within one character budget.
-
-    The output shape is the one ``_extract_blocks_text`` always produced -- lines
-    joined with ``"\\n"``, surrounding whitespace stripped -- but the cap is a
-    budget rather than a slice of a fully joined result: no more than *limit*
-    characters are ever retained, and ``full`` tells the traversal to stop
-    reading an oversized payload as soon as the budget is spent.
-    """
-
-    def __init__(self, limit: int) -> None:
-        self._remaining = max(0, limit)
-        self._consumed = 0
-        self._parts: list[str] = []
-
-    @property
-    def consumed(self) -> int:
-        return self._consumed
-
-    @property
-    def full(self) -> bool:
-        return self._remaining <= 0
-
-    def add_line(self, fragments: Iterable[str], prefix: str = "") -> None:
-        """Retain one line built from *fragments*, reading none past the budget.
-
-        The line -- its ``"\\n"`` separator and *prefix* included -- is opened by
-        the first non-empty fragment, so fragments that all render empty add no
-        line, the rule the former ``if inline:`` check applied to the joined
-        inline text.  *fragments* is consumed lazily: once the budget is spent
-        the next fragment is never requested, so its element is never rendered.
-        """
-        iterator = iter(fragments)
-        opened = False
-        while not self.full:
-            fragment = next(iterator, None)
-            if fragment is None:
-                return
-            if not fragment:
-                continue
-            if not opened:
-                opened = True
-                if self._parts:
-                    self._retain("\n")
-                self._retain(prefix)
-            self._retain(fragment)
-
-    def _retain(self, text: str) -> None:
-        if self.full or not text:
-            return
-        start = 0
-        if not self._parts:
-            # Leading whitespace never reached the joined-and-stripped result,
-            # so it does not spend budget here; scan past it rather than copy
-            # the (possibly oversized) fragment to strip it.
-            while start < len(text) and text[start].isspace():
-                start += 1
-        kept = text[start : start + self._remaining]
-        if kept:
-            self._parts.append(kept)
-            self._remaining -= len(kept)
-            self._consumed += len(kept)
-
-    def render(self) -> str:
-        """Join only the retained fragments; trailing whitespace is dropped."""
-        return "".join(self._parts).rstrip()
-
-
-def _until_full(values: Iterable[Any], output: _BoundedBlockText) -> Iterator[Any]:
-    """Yield *values* only while *output* has budget, never reading past it."""
-    iterator = iter(values)
-    while not output.full:
-        try:
-            yield next(iterator)
-        except StopIteration:
-            return
-
-
-@overload
 def _extract_blocks_text(
     blocks: object,
     limit: int = _MAX_RECOVERED_TEXT_CHARS,
     *,
     include_section_fields: bool = False,
-    _with_budget: Literal[False] = False,
-) -> str: ...
-
-
-@overload
-def _extract_blocks_text(
-    blocks: object,
-    limit: int,
-    *,
-    include_section_fields: bool = False,
-    _with_budget: Literal[True],
-) -> tuple[str, int, bool]: ...
-
-
-def _extract_blocks_text(
-    blocks: object,
-    limit: int = _MAX_RECOVERED_TEXT_CHARS,
-    *,
-    include_section_fields: bool = False,
-    _with_budget: bool = False,
-) -> str | tuple[str, int, bool]:
+) -> str:
     """Extract readable text from Block Kit blocks (rich_text, section, context, table).
 
+    Returns empty string if no text can be recovered. *limit* is clamped to
+    ``_MAX_RECOVERED_TEXT_CHARS``. The blocks are rendered whole (:func:`_render_blocks`)
+    and cut once, so a long payload is redacted whole to find the cut, about 0.5 s for
+    1 MB: a caller on the event loop runs this in a thread.
+    """
+    limit = min(limit, _MAX_RECOVERED_TEXT_CHARS)
+    if limit <= 0:
+        return ""
+    return cut_text(_render_blocks(blocks, include_section_fields), limit).rstrip()
+
+
+def _render_blocks(blocks: object, include_section_fields: bool = False) -> str:
+    """Every line of *blocks*, uncut, with no whitespace before the first.
+
     Handles the common block types Slack uses for user messages and shared
-    content.  Returns empty string if no text can be recovered.
-    Defensive: never raises on malformed input.
+    content. Defensive: never raises on malformed input.
 
     This is the one Block Kit renderer: forwarded-message recovery and trusted-bot
-    attachment recovery both go through it.  *limit* is a caller-requested
-    smaller traversal budget, clamped to ``_MAX_RECOVERED_TEXT_CHARS`` rather
-    than an override of the global cap. Once the effective budget is spent no
-    further block, element or inline fragment is read and nothing past it is
-    retained, so the recovered output never exceeds the cap.
+    attachment recovery both go through it.
     ``include_section_fields`` is enabled only for trusted ordinary cards;
     forwarding callers leave it off so field-only shares retain empty output.
-    ``_with_budget`` exposes that same renderer's consumed-character count and
-    exhaustion state to the trusted-bot outer attachment budget.
     """
-    effective_limit = min(max(0, limit), _MAX_RECOVERED_TEXT_CHARS)
-    if not isinstance(blocks, list) or effective_limit <= 0:
-        if _with_budget:
-            return "", 0, effective_limit <= 0
-        return ""
-    out = _BoundedBlockText(effective_limit)
-    for block in _until_full(blocks, out):
+    lines: list[str] = []
+
+    def add_line(fragments: Iterable[str], prefix: str = "") -> None:
+        # Fragments that all render empty add no line.
+        line = "".join(fragments)
+        if line:
+            lines.append(prefix + line)
+
+    for block in blocks if isinstance(blocks, list) else []:
         if not isinstance(block, dict):
             continue
         block_type = block.get("type")
@@ -221,7 +134,7 @@ def _extract_blocks_text(
             elements = block.get("elements")
             if not isinstance(elements, list):
                 continue
-            for element in _until_full(elements, out):
+            for element in elements:
                 if not isinstance(element, dict):
                     continue
                 el_type = element.get("type")
@@ -231,48 +144,45 @@ def _extract_blocks_text(
                 if el_type == "rich_text_list":
                     # Prefix each list item with "- " to preserve list structure.
                     # (Numbered vs bulleted distinction not preserved — simple bullet.)
-                    for child in _until_full(child_els, out):
+                    for child in child_els:
                         if not isinstance(child, dict):
                             continue
                         sub_els = child.get("elements")
                         if isinstance(sub_els, list):
-                            out.add_line(map(_render_rich_text_element, sub_els), prefix="- ")
+                            add_line(map(_render_rich_text_element, sub_els), prefix="- ")
                 elif el_type == "rich_text_quote":
                     # Quote blocks: prefix with "> "
-                    out.add_line(map(_render_rich_text_element, child_els), prefix="> ")
+                    add_line(map(_render_rich_text_element, child_els), prefix="> ")
                 else:
                     # rich_text_section, rich_text_preformatted
-                    out.add_line(map(_render_rich_text_element, child_els))
+                    add_line(map(_render_rich_text_element, child_els))
         elif block_type == "section":
             text_obj = block.get("text")
             if isinstance(text_obj, dict):
-                out.add_line((_string_field(text_obj, "text"),))
+                add_line((_string_field(text_obj, "text"),))
             if include_section_fields:
                 fields = block.get("fields")
                 if isinstance(fields, list):
-                    for field in _until_full(fields, out):
+                    for field in fields:
                         if isinstance(field, dict):
-                            out.add_line((_string_field(field, "text"),))
+                            add_line((_string_field(field, "text"),))
         elif block_type == "context":
             ctx_elements = block.get("elements")
             if not isinstance(ctx_elements, list):
                 continue
-            for el in _until_full(ctx_elements, out):
+            for el in ctx_elements:
                 if isinstance(el, dict):
-                    out.add_line((_string_field(el, "text"),))
+                    add_line((_string_field(el, "text"),))
         elif block_type == "table":
             # Pasted spreadsheet: one "a | b" line per row. A cell is raw_text
             # (its text field) or rich_text (rendered like a rich_text block).
             rows = block.get("rows")
             if not isinstance(rows, list):
                 continue
-            for row in _until_full(rows, out):
+            for row in rows:
                 if isinstance(row, list):
-                    out.add_line(_table_row_fragments(row))
-    rendered = out.render()
-    if _with_budget:
-        return rendered, out.consumed, out.full
-    return rendered
+                    add_line(_table_row_fragments(row))
+    return "\n".join(lines).lstrip()
 
 
 def _table_row_fragments(row: list) -> Iterator[str]:
@@ -291,7 +201,7 @@ def _table_row_fragments(row: list) -> Iterator[str]:
             pending += " | "
         first = False
         if cell.get("type") == "rich_text":
-            text = _extract_blocks_text([cell])
+            text = _render_blocks([cell]).rstrip()
         else:
             text = str(cell.get("text") or "")
         if text:
@@ -482,13 +392,12 @@ def _extract_trusted_bot_attachment_text(event: dict) -> str:
 
     Human messages keep the shared-message-only path so link previews never
     become routed content. Trusted bot cards prefer Slack's plain-text fallback
-    and use their Block Kit text -- rendered by ``_extract_blocks_text``, the same
+    and use their Block Kit text -- rendered by ``_render_blocks``, the same
     renderer the shared path uses -- only when the fallback is absent or generic.
 
     ``_MAX_RECOVERED_TEXT_CHARS`` bounds the whole result as a budget: each
-    attachment is rendered only up to what is left, and once the budget cannot
-    fit another separator and character no later attachment is read, so the
-    external sequence is never joined in full before being capped.
+    attachment is cut to what is left, and once the budget cannot fit another
+    separator and character no later attachment is read.
     """
     attachments = event.get("attachments")
     if not isinstance(attachments, list):
@@ -505,28 +414,84 @@ def _extract_trusted_bot_attachment_text(event: dict) -> str:
             continue
         if _is_share_attachment(attachment):
             continue
-        # Placeholder classification needs the bounded candidate, not its output-sized
-        # prefix: a later attachment may have only one output character left.
-        fallback = _string_field(attachment, "fallback")[:_MAX_RECOVERED_TEXT_CHARS].strip()
-        consumed = 0
-        renderer_exhausted = False
-        if fallback and fallback not in _SLACK_BLOCK_FALLBACKS:
-            candidate = fallback[:budget]
-            consumed = len(candidate)
-        else:
-            candidate, consumed, renderer_exhausted = _extract_blocks_text(
-                attachment.get("blocks"),
-                budget,
-                include_section_fields=True,
-                _with_budget=True,
-            )
-        if not candidate:
-            remaining -= consumed
-            if renderer_exhausted:
-                break
+        full = _string_field(attachment, "fallback").strip()
+        if not full or full in _SLACK_BLOCK_FALLBACKS:
+            full = _render_blocks(attachment.get("blocks"), include_section_fields=True)
+        if not full:
             continue
-        parts.append(candidate)
-        remaining -= separator_cost + consumed
-        if renderer_exhausted:
-            break
+        parts.append(cut_text(full, budget).rstrip())
+        # What the cut left out spends the budget too: no later attachment follows it.
+        remaining -= separator_cost + min(len(full), budget)
     return separator.join(parts).strip()
+
+
+def text_is_whole(event: dict) -> bool:
+    """Whether *event*'s ``text`` is all it says: no attachment or table to read."""
+    text = _string_field(event, "text")
+    if not text or text in _SLACK_BLOCK_FALLBACKS or event.get("attachments"):
+        return False
+    blocks = event.get("blocks")
+    blocks = blocks if isinstance(blocks, list) else []
+    return not any(isinstance(b, dict) and b.get("type") == "table" for b in blocks)
+
+
+def recovered_text(event: dict, from_trusted_bot: bool) -> tuple[str, str, str | None]:
+    """What *event* says with its attachments and blocks read, and two views of it.
+
+    The second is what the thread-follow check reads, the third a forward's own note.
+    """
+    text = _string_field(event, "text")
+    # A native Slack forward carries the real body in ``attachments``
+    # (``is_share`` / ``is_msg_unfurl``), not in top-level ``text``; a note typed
+    # with the forward occupies ``text``. So detect share attachments whether or
+    # not ``text`` is set, quarantine each forwarded body (and its file metadata)
+    # in the same untrusted-content fence the message shortcut uses (XPIA
+    # guard), and keep the owner's note OUTSIDE the fence as first-party intent.
+    # The thread-follow "addressed to someone else" check reads what the
+    # message opens with: the owner's note when there is one, else the first
+    # forwarded body, never the fence framing.
+    address_text = text
+    # The sender's own words (a forward's note, never what it forwards): what a
+    # code channel reads to decide whether the message is addressed to us. It
+    # differs from address_text on purpose: in a code channel a forward with no
+    # note is a hand-over to the channel's session, whoever the body mentions.
+    own_text: str | None = None
+    is_forward = _has_share_attachments(event)
+    if is_forward:
+        note = "" if text in _SLACK_BLOCK_FALLBACKS else text
+        own_text = note
+        forwards = _forwarded_messages(event, has_note=bool(note))
+        # Event-level blocks are the note's own: its tables stay with it,
+        # outside the fence, as first-party text.
+        note_tables = _extract_table_text(event, include_attachments=False) if note else ""
+        if note_tables and note_tables not in note:
+            note = f"{note}\n\n{note_tables}"
+        if forwards:
+            address_text = note or forwards[0].text
+            text = "\n\n".join(
+                assemble_forward_message(fwd, note=note if index == 0 else "")
+                for index, fwd in enumerate(forwards)
+            )
+        else:
+            text = note
+            if not text and from_trusted_bot:
+                text = _extract_trusted_bot_attachment_text(event)
+            address_text = text
+    # Slack may also put a message's content only in event-level blocks, or set
+    # text to a generic Block Kit placeholder. A positively admitted trusted bot
+    # may carry card text in an ordinary attachment; keep that recovery
+    # unavailable to every other sender.
+    elif not text or text in _SLACK_BLOCK_FALLBACKS:
+        fallback = "" if text in _SLACK_BLOCK_FALLBACKS else text
+        text = _extract_shared_text(event)
+        if not text and from_trusted_bot:
+            text = _extract_trusted_bot_attachment_text(event)
+        text = text or fallback
+        address_text = text
+    # Pasted tables live only in blocks: append them even when text is present.
+    # A forward's tables are already placed: the note's beside it, the
+    # forwarded ones inside their fence (_forwarded_messages).
+    table_text = "" if is_forward else _extract_table_text(event)
+    if table_text and table_text not in text:
+        text = f"{text}\n\n{table_text}" if text else table_text
+    return text, address_text, own_text
