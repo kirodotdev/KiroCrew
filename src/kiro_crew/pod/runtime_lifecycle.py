@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from kiro_crew.pod import detached, home_liveness, launchd
 from kiro_crew.pod import limits as pod_limits
+from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime, runtime_home
 from kiro_crew.pod import unit as unit_mod
 from kiro_crew.pod import windows as win_backend
@@ -278,7 +280,9 @@ def halt_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         )
 
 
-def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
+def restart_pod(
+    cfg: PodConfig, name: str, limit_updates: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess:
     """Stop pod *name*, KEEP its HOME, and start it again from its env file.
 
     :func:`halt_pod` followed by :func:`start_pod` under one hold of the name
@@ -294,7 +298,14 @@ def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     Refused on Windows before anything is stopped. The Windows stop keeps the run
     receipt and the home, and the Windows start refuses to boot over either, so a
     halt-then-start there would stop the gateway and leave it down.
+
+    *limit_updates* (``MEMORY=`` / ``CPU=``) are checked with every other refusal and
+    written to the env file only once the halt succeeded, just before the start, so a
+    refused restart leaves the env file as it was. Every backend's boot needs the
+    pinned checkout's venv entry point, so a checkout without one is refused before
+    the halt too.
     """
+    updates = dict(limit_updates or {})
     if runtime.IS_WINDOWS:
         return subprocess.CompletedProcess(
             args=[],
@@ -314,7 +325,7 @@ def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         # every platform records is never left unvalidated.
         env_data = runtime.read_env_file(cfg, name)
         try:
-            pod_limits.from_env(env_data)
+            pod_limits.from_env({**env_data, **updates})
         except pod_limits.LimitError as exc:
             return subprocess.CompletedProcess(
                 args=[],
@@ -325,15 +336,21 @@ def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
                     "Nothing was stopped."
                 ),
             )
-        if detached.selected():
-            refusal = detached.boot_refusal(name, env_data.get("CHECKOUT", ""))
-            if refusal:
-                return subprocess.CompletedProcess(
-                    args=[], returncode=1, stdout="", stderr=f"{refusal} Nothing was stopped."
-                )
+        checkout = env_data.get("CHECKOUT", "")
+        refusal = (
+            detached.boot_refusal(name, checkout)
+            if detached.selected()
+            else prov.entry_refusal(name, checkout)
+        )
+        if refusal:
+            return subprocess.CompletedProcess(
+                args=[], returncode=1, stdout="", stderr=f"{refusal} Nothing was stopped."
+            )
         halted = halt_pod(cfg, name)
         if halted.returncode != 0:
             return halted
+        if updates:
+            runtime.write_env_file(cfg, name, updates)
         return start_pod(cfg, name)
 
 
