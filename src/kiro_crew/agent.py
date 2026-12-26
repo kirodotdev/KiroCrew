@@ -1478,11 +1478,12 @@ def _refresh_dynamic_fields(
     # Imported lazily: config.loader imports this module, so a top-level import
     # would close the cycle. Warm by the time this runs (importing agent pulls
     # config.loader in), so the lookup costs nothing on the caller's thread.
-    from kiro_crew.config.loader import DEFAULT_MODEL
+    from kiro_crew.config.loader import DEFAULT_MODEL, normalize_agent_model
 
     # Default-model tracking: when the model is managed (not an explicit user
-    # pick), re-sync it from the shipped defaults.json so a default bump reaches
-    # existing installs. Agents with no sidecar entry are left untouched.
+    # pick), re-sync it from the operator's agent.json, else the shipped
+    # defaults.json, so a default bump reaches existing installs. Agents with no
+    # sidecar entry are left untouched. A fork takes the shipped default alone.
     #
     # The assignment is unconditional for a managed spec, falling back to the
     # inherit sentinel when the template pins nothing, so a managed spec converges
@@ -1493,7 +1494,8 @@ def _refresh_dynamic_fields(
     #
     # The read is strict: the lenient default folds an unreadable sidecar into
     # ``None`` ("no opinion"), so a transient read error would decide the model.
-    # An unreadable sidecar HOLDS the spec's model until the next readable pass.
+    # An unreadable sidecar HOLDS the spec's model until the next readable pass, and
+    # so does an unreadable agent.json.
     try:
         managed = agent_state.get_model_managed(name, strict=True)
     except (OSError, ValueError):
@@ -1505,8 +1507,14 @@ def _refresh_dynamic_fields(
         )
         managed = None
     if managed:
-        shipped_model = (_load_json(_shipped_defaults()) or {}).get("model")
-        config["model"] = shipped_model or DEFAULT_MODEL
+        try:
+            overrides = {} if fork else _load_crew_config(_user_overrides_path())
+        except CrewConfigUnreadable:
+            logger.warning("Leaving the %s spec's model as it is", name, exc_info=True)
+        else:
+            own = normalize_agent_model(overrides.get("model"))
+            shipped_model = (_load_json(_shipped_defaults()) or {}).get("model")
+            config["model"] = _model_migration.get(own, own) or shipped_model or DEFAULT_MODEL
 
     # The global agent.model, config.local.json merged over config.json, is the
     # user-facing authority. An explicit pick (not the "auto" sentinel) is

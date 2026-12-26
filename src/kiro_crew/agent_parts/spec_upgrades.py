@@ -125,10 +125,11 @@ def _load_existing_config(
     *_set_aside_out*, when given, receives ``True`` once the file is copied aside, so
     the caller holds the write if the file changes before it lands.
     """
-    # ``agent.json`` is read only where a spec is built from defaults
-    # (:func:`build_agent_config`), which raises :class:`CrewConfigUnreadable` when it
-    # cannot be read, before any copy is kept, so that rebuild holds. The refresh of a
-    # spec that parses never reads it, so a torn ``agent.json`` does not hold it.
+    # Where a spec is built from defaults, an ``agent.json`` that cannot be read raises
+    # :class:`CrewConfigUnreadable` (:func:`build_agent_config`), before any copy is
+    # kept, so that rebuild holds. The refresh of a spec that parses takes only the
+    # model from it, so a torn ``agent.json`` leaves the model as it is and does not
+    # hold the refresh.
     raw = _read_existing_spec(path)
     if _raw_out is not None:
         _raw_out.append(raw)
