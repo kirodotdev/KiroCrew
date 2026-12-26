@@ -2118,6 +2118,10 @@ before you trust the reset: a throwaway `-p` plugin that delays the job's first
 run by a few seconds (see *Proving a determinism fix*) must turn the witness red
 on the parent and leave it green on the fix.
 
+Each boot gets its own default executor, and teardown joins it before the
+reset, so a job already running there when teardown starts is waited for. A job
+that queues another one, or runs on another pool, still needs its own wait.
+
 ```python
 # WRONG: reset only; a refresh still queued on the default executor
 # publishes this home's apps after the reset, into the next boot.
