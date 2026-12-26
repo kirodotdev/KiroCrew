@@ -44,9 +44,7 @@ if TYPE_CHECKING:
         _previous_chat_carry,
         _previous_chat_source,
         _read_model_field,
-        _rebase_rehydrated_refresh_mark,
         _record_explicit_agent_selection,
-        _rehydrate_slot_title,
         _requested_nest_parent,
         _slot_switch_session_lock,
         _sync_dashboard_slots,
@@ -856,19 +854,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # it from the committed resolution, and a non-owner create would
             # otherwise leave a template-stamped slot reading as a bare name.
             slot.agent_kind = agent_kind
-        if reopening_persisted_cron:
-            # The creator fence already loaded and authorized this metadata
-            # snapshot. Reuse it so a closed-session reopen restores the user's
-            # saved title provenance without a second store read.
-            persisted_title = persisted_cron_meta.get("title")
-            if isinstance(persisted_title, str) and persisted_title:
-                _rehydrate_slot_title(
-                    slot,
-                    persisted_title,
-                    titled=True,
-                    metadata=persisted_cron_meta,
-                )
-                _rebase_rehydrated_refresh_mark(slot)
         if cron_creator and is_new_slot:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
@@ -970,14 +955,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         if isinstance(artifact_slug, str) and ARTIFACT_SLUG_RE.match(artifact_slug):
             slot._artifact = artifact_slug
         if reopening_persisted_cron:
-            # The closed session's own folder, tags, pin and colour, as a re-minted
-            # cron tab takes them; a folder the request names is applied below.
+            # The closed session's saved title, folder, tags, pin and colour, from the
+            # snapshot the creator fence already loaded and authorized, as the send
+            # route's reopen takes them; a folder the request names is applied below.
             # Seeded after the refile check, so a reopen that names a folder is
             # judged as a first open of the same name is, and the saved folder is
             # checked against the store this route gives the slot.
-            from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
+            from kiro_crew.dashboard.cron_inject import seed_reopened_cron_chat
 
-            seed_minted_cron_tab(state, slot, persisted_cron_meta)
+            seed_reopened_cron_chat(state, slot, persisted_cron_meta)
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
         folder_applied = False
