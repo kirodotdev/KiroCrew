@@ -57,6 +57,11 @@ _lite_rewrites = {"begun": 0, "running": 0}
 #: Repairs in flight, held so a cancelled turn cannot drop one before it finishes.
 _lite_rewrite_tasks: set[asyncio.Task[None]] = set()
 
+#: ``_consolidate`` -> the session generation a background turn started there and the
+#: model it named. Every claim of the session moves the generation, so the record serves
+#: that turn's check after its start and the next job on that session's check before it.
+_lite_start_models: dict[str, tuple[int, str]] = {}
+
 #: Session key -> the lite provider no reset has taken out since it went unvouched; the
 #: clean file does not vouch for it, and only a reset that returns forgets it.
 _lite_resets_failed: dict[str, Any] = {}
@@ -908,7 +913,12 @@ async def background_turn(
     callers that pass none. The recorded row still names the background agent. A
     caller that names the background agent also names :func:`background_session_model`
     for the session it starts; ``_bg`` takes it only when the shared start path
-    (``_ensure_background``) did not start that session first.
+    (``_ensure_background``) did not start that session first. When a save changes that
+    model after this function started a ``_consolidate`` session on it, the next job on
+    that session asks for a reset before it starts, and this job asks for one after its
+    start when the save landed during it. A reset waits for the turn that holds the
+    session, so a job queued behind that turn can still run once on the old model
+    (``docs/system-specs/modules/config.md``).
 
     ``fresh_conversation`` ends the turn's conversation before the permit is
     released, so the next caller on the key starts from an empty context (see
@@ -925,7 +935,11 @@ async def background_turn(
     memory is critical the turn raises before anything is acquired
     (:func:`_refuse_while_memory_critical`).
     """
-    from kiro_crew.session import BACKGROUND_AGENT, BACKGROUND_KEY  # circular import
+    from kiro_crew.session import (  # circular import
+        BACKGROUND_AGENT,
+        BACKGROUND_KEY,
+        CONSOLIDATE_KEY,
+    )
     from kiro_crew.session_background import leave_unanswered_prompt
 
     # Function-local: a module-level name here would join the facade's served surface.
@@ -1031,12 +1045,32 @@ async def background_turn(
         create_kwargs["backend_override"] = spawn_override
     try:
         if agent == BACKGROUND_AGENT:
-            create_kwargs["model"] = await asyncio.to_thread(background_session_model)
+            model = await asyncio.to_thread(background_session_model)
+            create_kwargs["model"] = model
+            started = _lite_start_models.get(key)
+            if (
+                started is not None
+                and started[1] != model
+                and started[0] == sessions.session_generation(key)
+            ):
+                # Saved since the open session started: ask for its reset first. An idle
+                # session is reset at once, so this job starts on the saved model; one a
+                # turn holds is reset when that turn ends.
+                try:
+                    await sessions.reset_after_turns((key,))
+                except Exception:
+                    logger.warning(
+                        "Background session %s: not reset for its saved model", key, exc_info=True
+                    )
         client, _new, _resumed = await sessions.get_or_create(key, **create_kwargs)
     except BaseException:
         if memory_store:
             await _retire_member_call(sessions, key, memory_store, log)
         raise
+    if _new and key == CONSOLIDATE_KEY and "model" in create_kwargs:
+        # Only a session this call started: ``_bg`` is started by the shared start
+        # path, which does not take this model, so its start model is not known here.
+        _lite_start_models[key] = (sessions.session_generation(key), create_kwargs["model"])
     # Checked on every turn, not only when ``_new`` says the session is new: a
     # background runtime started by ``_ensure_background`` reports ``_new=False``,
     # and a warm one may have been started on a spec rewritten since. The permit is
@@ -1108,6 +1142,20 @@ async def background_turn(
     # saw fail, or one a cancel or timeout cut, reports no interaction event.
     block_completed = False
     try:
+        started = _lite_start_models.get(key)
+        if started is not None and started[0] == sessions.session_generation(key):
+            # A save after this job's read, which the applier's reset misses while the
+            # start is in flight: this turn runs on the old model, and its reset waits
+            # for this turn to end. A cancel here leaves it to the next job's check above.
+            try:
+                if await asyncio.to_thread(background_session_model) != started[1]:
+                    await sessions.reset_after_turns((key,))
+            except Exception:
+                logger.warning(
+                    "Background session %s: not reset for its saved model", key, exc_info=True
+                )
+            # The comparison is not part of the turn's own time.
+            turn_started = time.monotonic()
         if key == BACKGROUND_KEY:
             await leave_unanswered_prompt(client)
         # The caller collects this turn's reply for its own work (a memory pass, its

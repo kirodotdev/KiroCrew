@@ -120,6 +120,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lite_rewrites,
         _lite_spec_refusal,
         _lite_spec_unconfirmed,
+        _lite_start_models,
         _member_pass,
         _MemberPassRuntime,
         _raise_if_unfinished,
