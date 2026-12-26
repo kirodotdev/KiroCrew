@@ -9,6 +9,7 @@ one aiohttp app, the real token middleware, and two loopback sites.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -930,6 +931,63 @@ async def test_the_owner_makes_and_revokes_invites(servers: Servers) -> None:
         ) as resp:
             assert resp.status == 404
     assert ssm_invites.verify(credential) is None
+
+
+@pytest.mark.asyncio
+async def test_revoking_an_ssm_invite_puts_only_its_person_in_the_removal_set(
+    servers: Servers,
+) -> None:
+    token = _owner_token()
+    dana, _ = ssm_invites.create("Dana")
+    eve, _ = ssm_invites.create("Eve")
+    url = f"http://127.0.0.1:{servers.main}/api/shared-crew/ssm/invites"
+    async with _jar() as client:
+        async with client.delete(f"{url}/never-made", params={"token": token}) as resp:
+            assert resp.status == 404
+        assert access_set._REMOVED == set()
+        async with client.delete(f"{url}/{dana}", params={"token": token}) as resp:
+            assert (await resp.json())["revoked"] is True
+    assert access_set.principal_removed(ssm_principal(dana).id) is True
+    assert access_set.principal_removed(ssm_principal(eve).id) is False
+    assert access_set._REMOVED == {ssm_principal(dana).id}
+
+
+def test_a_failed_ssm_revoke_marks_the_person_removed_only_when_the_invite_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dana, credential = ssm_invites.create("Dana")
+    mark = functools.partial(routes_ssm._mark_removed, dana)  # what the route passes
+
+    def refuse(*_a: object, **_kw: object) -> None:
+        raise OSError("disk refused")
+
+    with monkeypatch.context() as patch:  # the file is not replaced: the invite still works
+        patch.setattr(ssm_invites, "atomic_write", refuse)
+        with pytest.raises(OSError):
+            ssm_invites.revoke(dana, mark)
+    assert ssm_invites.verify(credential) is not None
+    assert access_set.principal_removed(ssm_principal(dana).id) is False
+    monkeypatch.setattr(ssm_invites, "fsync_dir", refuse)  # replaced, then the sync fails
+    with pytest.raises(OSError):
+        ssm_invites.revoke(dana, mark)
+    assert ssm_invites.verify(credential) is None
+    assert access_set.principal_removed(ssm_principal(dana).id) is True
+    assert ssm_invites.revoke(dana, mark) is False
+
+
+def test_a_revoke_callback_that_raises_is_logged_and_the_invite_is_still_revoked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    dana, credential = ssm_invites.create("Dana")
+
+    def boom() -> None:
+        raise RuntimeError("callback broke")
+
+    with caplog.at_level(logging.WARNING, logger=ssm_invites.__name__):
+        assert ssm_invites.revoke(dana, boom) is True
+    assert ssm_invites.verify(credential) is None
+    assert dana not in (ssm_invites.root() / ssm_invites.STATE_FILE).read_text(encoding="utf-8")
+    assert any(r.exc_info and "callback broke" in str(r.exc_info[1]) for r in caplog.records)
 
 
 @pytest.mark.asyncio

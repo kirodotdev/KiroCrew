@@ -19,6 +19,7 @@ import logging
 import threading
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
+from unittest.mock import Mock
 
 import pytest
 from aiohttp import web
@@ -791,6 +792,7 @@ async def test_revoking_a_reusable_link_removes_everyone_it_admitted(fake, confi
     assert result["member_removed"] is True
     assert not {"a@example.com", "b@example.com"} & set(_logins(config_file))
     assert _active_members() == {}
+    assert all(access_set.principal_removed(_pid(lg)) for lg in ("a@example.com", "b@example.com"))
 
 
 @pytest.mark.asyncio
@@ -999,6 +1001,127 @@ async def test_revoke_never_removes_the_owner_login(fake, config_file) -> None:
     await invites.sync(force=True)
     await invites.revoke(made[0]["id"], "owner")
     assert _logins(config_file) == [OWNER_LOGIN]
+
+
+def _pid(login: str) -> str:
+    return tailnet_principal(login, "", Provenance.TAILSCALE_SERVE).id
+
+
+async def _invited(email: str) -> str:
+    """Invite *email*; the invite id."""
+    made = await invites.create_invites([email], multi_use=False, alias="", avatar_id="", actor="o")
+    return str(made[0]["id"])
+
+
+@pytest.mark.asyncio
+async def test_revoke_puts_the_person_in_the_removal_set_and_nobody_else(fake, config_file) -> None:
+    await invites.connect(KEY, "owner")
+    access_set.install((), owner_login=OWNER_LOGIN, owner_user_id="u-own")
+    ann = await _invited("ann@example.com")
+    bob = await _invited("bob@example.com")
+    fake.accept(ann, "u-42", "ann@example.com")
+    fake.accept(bob, "u-7", "bob@example.com")
+    await invites.sync(force=True)
+    fake.accept(ann, "u-42", "Ann.Renamed@example.com")  # both of her logins are withdrawn
+    await invites.sync(force=True)
+    assert access_set.principal_removed(_pid("ann@example.com")) is False
+    await invites.revoke(ann, "owner")
+    assert access_set.principal_removed(_pid("ann@example.com")) is True
+    assert access_set.principal_removed(_pid("ann.renamed@example.com")) is True
+    assert access_set.principal_removed(_pid("bob@example.com")) is False
+    assert access_set.principal_removed(_pid(OWNER_LOGIN)) is False
+    assert access_set.principal_removed(local_operator_principal("owner").id) is False
+
+
+@pytest.mark.asyncio
+async def test_a_new_invite_takes_the_person_out_of_the_removal_set(fake, config_file) -> None:
+    await invites.connect(KEY, "owner")
+    first = await _invited("ann@example.com")
+    fake.accept(first, "u-42", "ann@example.com")
+    await invites.sync(force=True)
+    await invites.revoke(first, "owner")
+    assert access_set.principal_removed(_pid("ann@example.com")) is True
+    again = await _invited("ann@example.com")
+    # Invited again but not accepted yet: still removed.
+    await invites.sync(force=True)
+    assert access_set.principal_removed(_pid("ann@example.com")) is True
+    fake.accept(again, "u-42", "ann@example.com")
+    result = await invites.sync(force=True)
+    assert result["admitted"] == ["ann@example.com"]
+    assert access_set.principal_removed(_pid("ann@example.com")) is False
+    assert tailnet.login_allowed("ann@example.com", (OWNER_LOGIN,)) is True
+
+
+@pytest.mark.asyncio
+async def test_an_accept_whose_folder_sync_failed_leaves_the_person_removed_and_without_access(
+    fake, config_file, monkeypatch
+) -> None:
+    """The retry skips them as a current member: no live grant, so no clear either."""
+    await invites.connect(KEY, "owner")
+    first = await _invited("ann@example.com")
+    fake.accept(first, "u-42", "ann@example.com")
+    await invites.sync(force=True)
+    await invites.revoke(first, "owner")
+    fake.accept(await _invited("ann@example.com"), "u-42", "ann@example.com")
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "fsync_dir", Mock(side_effect=OSError("folder sync failed")))
+        with pytest.raises(OSError):
+            await invites.sync(force=True)
+    assert (await invites.sync(force=True))["admitted"] == []
+    assert tailnet.login_allowed("ann@example.com", (OWNER_LOGIN,)) is False
+    assert access_set.principal_removed(_pid("ann@example.com")) is True
+
+
+@pytest.mark.asyncio
+async def test_revoking_an_invite_nobody_accepted_removes_no_one(fake, config_file) -> None:
+    await invites.connect(KEY, "owner")
+    waiting = await _invited("carol@example.com")
+    result = await invites.revoke(waiting, "owner")
+    assert result == {"revoked": waiting, "member_removed": False}
+    assert access_set.principal_removed(_pid("carol@example.com")) is False
+    assert access_set._REMOVED == set()
+
+
+@pytest.mark.asyncio
+async def test_revoking_an_invite_the_owner_account_accepted_never_removes_the_owner(
+    fake, config_file
+) -> None:
+    """The removal set is cut from the withdrawn logins, never from the stable user id.
+
+    The owner's account accepted this invite under a login it renamed away from, and
+    after a restart the daemon names only the new one: only the old login is withdrawn.
+    """
+    await invites.connect(KEY, "owner")
+    made = await invites.create_invites([], multi_use=False, alias="", avatar_id="", actor="o")
+    fake.accept(made[0]["id"], "u-own", "Old.Name@example.com")
+    await invites.sync(force=True)
+    tailnet_live_allowlist.reset_for_tests()  # a restart forgets the daemon's aliases
+    tailnet_live_allowlist.note_login("u-own", OWNER_LOGIN)
+    access_set.install((), owner_login=OWNER_LOGIN, owner_user_id="u-own")
+    await invites.revoke(made[0]["id"], "owner")
+    assert access_set._REMOVED == {_pid("old.name@example.com")}
+    assert access_set.principal_removed(_pid(OWNER_LOGIN)) is False
+
+
+@pytest.mark.asyncio
+async def test_a_revoke_whose_first_seed_write_fails_still_marks_every_login_removed(
+    fake, config_file, monkeypatch
+) -> None:
+    await invites.connect(KEY, "owner")
+    ann = await _invited("ann@example.com")
+    fake.accept(ann, "u-42", "ann@example.com")
+    await invites.sync(force=True)
+    fake.accept(ann, "u-42", "ann.renamed@example.com")
+    await invites.sync(force=True)
+
+    def unreadable(_login: str) -> None:
+        raise access_set.AccessError(access_set.CODE_UNREADABLE)
+
+    monkeypatch.setattr(invites.access_set, "drop_from_seed", unreadable)
+    with pytest.raises(access_set.AccessError):
+        await invites.revoke(ann, "owner")
+    assert access_set.principal_removed(_pid("ann@example.com")) is True
+    assert access_set.principal_removed(_pid("ann.renamed@example.com")) is True
 
 
 @pytest.mark.asyncio

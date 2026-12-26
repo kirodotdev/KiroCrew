@@ -699,6 +699,8 @@ async def _commit_accepts(
     for member in admitted:
         tailnet_live_allowlist.note_login(member["user_id"], member["login"])
         tailnet_live_allowlist.grant(member["login"])
+        # A new invite brings a removed person back: their work may start again.
+        access_set.clear_removed(access_set.principal_ids_for(member["login"], frozenset()))
         await _audit_async(
             "accept",
             "granted",
@@ -804,6 +806,7 @@ async def _revoke_locked(
     }
     owner_logins.discard("")
     withdrawn: set[str] = set()
+    leaving: list[str] = []
     for member in members:
         # Every login they came in under: the current one, the ones recorded on
         # disk at each accept, and any the daemon named for them since start.
@@ -812,18 +815,26 @@ async def _revoke_locked(
             | {str(lg) for lg in member.get("logins") or ()}
             | set(tailnet_live_allowlist.logins_for(str(member.get("user_id") or "")))
         )
-        for alias in sorted({a for a in aliases if a}):
-            if _norm_login(alias) in owner_logins:
-                continue
-            withdrawn.add(_norm_login(alias))
-            tailnet_live_allowlist.revoke(alias)
-            # Durable before the config mirror: a seed entry would admit them again
-            # at the next start even when the config edit below fails.
-            await asyncio.to_thread(access_set.drop_from_seed, alias)
-            try:
-                await allowlist_writer(alias, False)
-            except Exception:  # noqa: BLE001 -- the live revoke already holds
-                logger.warning("removing a revoked login from the allowlist failed", exc_info=True)
+        leaving += [
+            alias
+            for alias in sorted({a for a in aliases if a})
+            if _norm_login(alias) not in owner_logins
+        ]
+    # Marked before the first write below, so one that fails leaves no login out.
+    # Keyed by the login alone: the stable user id would bring the owner's back in.
+    access_set.mark_removed(
+        pid for alias in leaving for pid in access_set.principal_ids_for(alias, frozenset())
+    )
+    for alias in leaving:
+        withdrawn.add(_norm_login(alias))
+        tailnet_live_allowlist.revoke(alias)
+        # Durable before the config mirror: a seed entry would admit them again
+        # at the next start even when the config edit below fails.
+        await asyncio.to_thread(access_set.drop_from_seed, alias)
+        try:
+            await allowlist_writer(alias, False)
+        except Exception:  # noqa: BLE001 -- the live revoke already holds
+            logger.warning("removing a revoked login from the allowlist failed", exc_info=True)
 
     def _mutate(s: dict[str, Any]) -> None:
         s["invites"].pop(invite_id, None)
