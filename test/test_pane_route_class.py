@@ -68,6 +68,8 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
         ("POST", "/api/computer-use/desktop-agent/addressed"),
         ("POST", "/api/computer-use/desktop-agent/opened"),
+        ("GET", "/api/computer-use/desktop-agent/voice-provider"),
+        ("PUT", "/api/computer-use/desktop-agent/voice-provider"),
         # A Bot's chat app token is set on the machine running the gateway only, as
         # every channel settings save is (handlers/bot_channels.py).
         ("PUT", "/api/members/{slug}/channels/{kind}"),
@@ -76,6 +78,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/members/{slug}/channels/restart"),
         # Usage details are a host-owner read; CrewGoals renders in relayed panes.
         ("GET", "/api/members/{slug}/usage"),
+        # The owner's standing grants for an app's owner actions are the owner's own
+        # consent on this machine (owner_actions/grants.py): a pane relayed from another
+        # crew must neither read nor revoke them.
+        ("GET", "/api/owner-actions/grants"),
+        ("POST", "/api/owner-actions/grants/revoke"),
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
@@ -301,6 +308,7 @@ def test_the_deny_credential_set_names_the_minting_routes() -> None:
         ("GET", "/api/secrets"),
         ("POST", "/api/secrets"),
         ("POST", "/api/webhooks/tokens"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
         ("POST", "/api/shared-crew/ssm/invites"),
         ("POST", "/api/shared-crew/tailscale/credential"),
         ("POST", "/api/shared-crew/tailscale/invites"),

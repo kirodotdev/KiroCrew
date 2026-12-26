@@ -37,8 +37,7 @@ html[data-desktop-agent-island] [data-desktop-agent-surface]:has([data-desktop-a
   border-color: var(--accent);
 }
 
-/* At rest, the pointer over the orb: the edge turns accent. Nothing changes
-   size. */
+/* At rest, the pointer over the orb: the edge turns accent. */
 html[data-desktop-agent-island] [data-desktop-agent-surface][data-face="orb"]:hover > [data-desktop-agent-edge] {
   border-color: var(--accent);
 }

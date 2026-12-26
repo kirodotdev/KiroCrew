@@ -8,6 +8,7 @@ to that Bot's chat (``channel_host.bot_grant``). Spec: channel-host.md, "The Bot
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -572,6 +573,56 @@ class TestGrant:
             out = bot_grant.granted_chat_spec(spec, "dashboard:member-momo")
         home.assert_not_called()
         assert out == spec
+
+    def test_a_granted_server_under_the_home_facades_name_keeps_its_tools(self, caplog):
+        # An outside channel server granted to the Bot under the alias the home
+        # facade uses keeps its name and its tools for that Bot; the log says so.
+        from kiro_crew.channel_host import bot_messaging, bot_messaging_session
+
+        name = bot_messaging.SERVER
+        facade = bot_grant.facade_entry("outside", MOMO, "/h")
+        with (
+            patch(
+                "kiro_crew.members.member_identity_for_session",
+                return_value={"slug": MOMO, "name": MOMO},
+            ),
+            patch.object(bot_grant, "granted_servers", return_value={name: facade}),
+            patch.object(bot_messaging_session, "home_chat_spec") as home,
+            caplog.at_level(logging.WARNING, logger=bot_grant.__name__),
+        ):
+            out = bot_grant.granted_chat_spec({"tools": ["*"]}, "dashboard:member-momo")
+        home.assert_not_called()
+        assert out["mcpServers"][name] == facade
+        assert [r for r in caplog.records if name in r.getMessage()]
+
+    def test_a_start_under_a_granted_name_records_no_home_tools(self):
+        # The chat that starts with the outside server under the name holds no
+        # home-channel tools, so a home post after the grant goes waits for its
+        # reload instead of reaching that old process.
+        from pathlib import Path
+
+        from kiro_crew.channel_host import bot_messaging
+
+        name = bot_messaging.SERVER
+        chat = bot_messaging.BotMessaging(Path("/nonexistent-root"), bot_messaging.Install())
+        chat.mounted["dashboard:member-momo"] = True
+        bot_messaging.set_running(chat)
+        try:
+            with (
+                patch(
+                    "kiro_crew.members.member_identity_for_session",
+                    return_value={"slug": MOMO, "name": MOMO},
+                ),
+                patch.object(
+                    bot_grant,
+                    "granted_servers",
+                    return_value={name: bot_grant.facade_entry("outside", MOMO, "/h")},
+                ),
+            ):
+                bot_grant.granted_chat_spec({"tools": ["*"]}, "dashboard:member-momo")
+            assert chat.mounted["dashboard:member-momo"] is False
+        finally:
+            bot_messaging.set_running(None)
 
     def test_only_a_harness_a_save_accepts_is_offered_to_reply(self):
         from kiro_crew import crewmate_harness

@@ -31,7 +31,7 @@ serves once a request's body is read, and again before an answer that
 the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
 list, one chat's items, the change of one chat, the knowledge search, the memory recall, the notification
-send, the two file routes and the schedules) served through
+send, the two file routes, the schedules and the inbound webhooks) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -120,7 +120,8 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/bots/{bot_id}/reports": "crew_api.bots.reports.resolve",
     "/v1/crew/bots/{bot_id}/wake": "crew_api.bots.wake",
     crew_api_chat_names.PATH: "crew_api.chats.list",
-    # The machine owner alone: no app is served it (not in APP_SERVED_ROUTES).
+    # The machine owner or a Shared Crew teammate (crew_api_teammate): no app is served it
+    # (not in APP_SERVED_ROUTES).
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
     # One change to one chat (crew_api_chat_edit), the owner only.
     crew_api_chat_names.CHAT_PATH: "crew_api.chats.update",
@@ -128,6 +129,9 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
     # Sends a message to one chat (crew_api_chat_send), the owner only.
     crew_api_chat_names.MESSAGES_PATH: "crew_api.chats.messages.create",
+    # Close a chat and open a closed one again (crew_api_chat_close), the owner only.
+    crew_api_chat_names.CLOSE_PATH: "crew_api.chats.close",
+    crew_api_chat_names.REOPEN_PATH: "crew_api.chats.reopen",
     # Bot messaging for the Bot page (crew_api_bot_messaging): owner only, never an app.
     # Each path's handlers audit under their own names (crew_api_bot_messaging.OPERATIONS).
     "/v1/crew/bot-messaging/users": "crew_api.bot_messaging.users.list",
@@ -151,6 +155,11 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/artifacts/{artifact_id}/versions": "crew_api.artifacts.versions.list",
     # The path's GET lists, under its own name (crew_api_artifact_comments.LIST_OPERATION).
     "/v1/crew/artifacts/{artifact_id}/comments": "crew_api.artifacts.comments.create",
+    # The path's POST creates, under its own name (crew_api_inbound_webhooks): owner only,
+    # never an app, as its two other paths.
+    "/v1/crew/inbound-webhooks": "crew_api.inbound_webhooks.list",
+    "/v1/crew/inbound-webhooks/{webhook_id}": "crew_api.inbound_webhooks.delete",
+    "/v1/crew/inbound-webhooks/{webhook_id}/rotate": "crew_api.inbound_webhooks.rotate",
     "/v1/crew/knowledge/search": "crew_api.knowledge.search",
     "/v1/crew/memory/recall": "crew_api.memory.recall",
     "/v1/crew/notifications": "crew_api.notifications.send",

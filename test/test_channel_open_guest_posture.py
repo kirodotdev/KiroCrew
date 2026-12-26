@@ -358,6 +358,30 @@ async def test_a_dashboard_start_knows_a_guests_session_by_its_key(channel, tmp_
     assert await guest_allocation_kwargs(listed, TOOLLESS_TURN_AGENT) == {}
 
 
+@pytest.mark.parametrize(
+    "key, shared",
+    [
+        ("webex:kirocrew:forum:space:R1", True),
+        ("webex:kirocrew:forum:space:R1:gen2", True),
+        ("feishu:shop-helper:forum:oc_1", True),
+        ("whatsapp:kirocrew:forum:1-2@g.us", True),
+        (f"whatsapp:{TOOLLESS_TURN_AGENT}:forum:1-2@g.us:guest", True),
+        (f"wecom:{TOOLLESS_TURN_AGENT}:direct:mallory", True),
+        ("webex:kirocrew:direct:ann@example.com", False),
+        # The channel's own turns carry the operator's full context in these two.
+        ("telegram:kirocrew:forum:-100:5", False),
+        ("discord:kirocrew:group:9", False),
+        ("unified:kirocrew", False),
+        ("dashboard:tab", False),
+        ("", False),
+    ],
+)
+def test_the_session_key_says_whether_others_read_the_conversation(key, shared):
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
+    assert is_shared_session_key(key) is shared
+
+
 # ── Generation seed: the guest bucket counts, so /new after a restart never reuses it ──
 
 

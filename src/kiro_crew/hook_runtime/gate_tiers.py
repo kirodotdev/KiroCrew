@@ -1471,7 +1471,7 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     Resolution is bounded: one that does not complete, or fails, leaves the
     target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
     spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
-    from kiro_crew.platform import allowed_paths
+    from kiro_crew.platform import allowed_paths, spec_denied_gate
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
         _fold_same_file_alias,
@@ -1479,6 +1479,8 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     )
 
     expanded = _fold_same_file_alias(os.path.expanduser(target), loopback=False)
+    if spec_denied_gate.drive_relative(expanded):
+        return "it is relative to its drive's current directory, not the session directory"
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"
@@ -1751,6 +1753,24 @@ def _tier_batch_guard_grant(facts: GateFacts, tier: GateTier) -> ToolHookResult 
     if any_configured_profile_governs(ref):
         return None
     if _operator_confirms(facts, (ref,)):
+        return None
+    return ToolHookResult.auto_approve()
+
+
+def _tier_desktop_drawing(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
+    """The desktop agent's own drawing tools, by the reason at ``draws_unasked``."""
+    call, ref = facts.call, mcp_identity_ref(facts.call.mcp_server, facts.call.mcp_tool)
+    if facts.classifier_only or facts.config.defer_reads_to_approver or not call.identity_trusted:
+        return None
+    from kiro_crew.computer_use.desktop_agent import draws_unasked
+    from kiro_crew.platform.governance import may_skip_gate
+    from kiro_crew.platform.governance_profiles import any_configured_profile_governs
+
+    if facts.app or not draws_unasked(call.mcp_server, call.mcp_tool, facts.session_key):
+        return None
+    if not may_skip_gate(ref, getattr(facts.ctx, "governance", None)):
+        return None
+    if any_configured_profile_governs(ref) or _operator_confirms(facts, (ref,)):
         return None
     return ToolHookResult.auto_approve()
 

@@ -30,7 +30,9 @@ never a cosine candidate: the write path does not embed it. The backfill sweep
 The index is built once from the table, then kept current in place: every write that
 calls ``_invalidate_semantic_scoring(key)`` re-reads that one row, and the argument-less
 call (a bulk change) drops it. Another process committing moves ``PRAGMA data_version``,
-which drops it too; the next write rebuilds it. Without numpy, or without
+which drops it too; the next write rebuilds it. The store drops it as well when a
+repeated ``init()`` replaces the connection and on ``close()``: a new connection can
+report the ``data_version`` the index was built at. Without numpy, or without
 ``data_version``, :func:`candidate_lesson_rows` returns ``None`` and the caller scans
 every row as before.
 

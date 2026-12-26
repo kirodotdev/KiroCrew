@@ -87,6 +87,7 @@ def register_external_app(
     agent_tools_consent: list[str] | tuple[str, ...] = (),
     tools: Any = None,
     hosts_consent: list[str] | tuple[str, ...] = (),
+    owner_actions_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
 
@@ -124,6 +125,9 @@ def register_external_app(
         hosts_consent: The ``hosts`` entries that card listed
             (``hosts_grant.card_hosts_consent``). A fresh registration approves
             ``permissions.hosts`` only when they are exactly what its manifest declares.
+        owner_actions_consent: The ``ownerActions`` entries that card listed
+            (``owner_actions_manifest.card_consent``). A fresh registration approves
+            only those its manifest declares.
 
     Returns:
         AppResult indicating success or failure.
@@ -391,6 +395,11 @@ def register_external_app(
 
         approved_grants[HOSTS] = approved_on_install(
             _declared_grant_entries(new_permissions), hosts_consent
+        )
+        from kiro_crew.apps import owner_actions_manifest as owner_actions  # noqa: PLC0415
+
+        approved_grants[owner_actions.GRANT_FAMILY] = owner_actions.approved_kinds_on_install(
+            _declared_grant_entries(new_permissions), owner_actions_consent
         )
     if tools is None:
         # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.

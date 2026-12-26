@@ -1104,6 +1104,8 @@ export interface SubagentInfo {
 
 export interface SessionInfo {
   key: string; title?: string; messages: number; created?: string; modified?: number; agent?: string; memory_mode?: 'persistent' | 'incognito' | 'temporary'
+  /** Who started it, as an open slot's. Absent on an older gateway. */
+  attribution?: SessionAttribution | null
 }
 
 /** A paused crew, on the worker list while Pause all stands: the members the

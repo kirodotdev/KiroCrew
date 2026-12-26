@@ -2683,6 +2683,10 @@
               "background": {
                 "type": "boolean"
               },
+              "chat_close": {
+                "description": "Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.",
+                "type": "boolean"
+              },
               "chat_create": {
                 "description": "Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).",
                 "type": "boolean"
@@ -2699,6 +2703,10 @@
                 "type": "boolean"
               },
               "fork": {
+                "type": "boolean"
+              },
+              "inbound_webhooks": {
+                "description": "Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.",
                 "type": "boolean"
               },
               "instance_events": {
@@ -2751,6 +2759,46 @@
         "required": [
           "api_version",
           "features"
+        ],
+        "type": "object"
+      },
+      "ChatClosed": {
+        "additionalProperties": false,
+        "description": "What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.",
+        "properties": {
+          "already_closed": {
+            "description": "True when the chat was closed before this request, which then changed nothing.",
+            "type": "boolean"
+          },
+          "closed_workers": {
+            "description": "The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "failed_workers": {
+            "description": "The ids of the workers that could not be closed. Each is still open; close it by its own id.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "The chat's id. It stays the same while the chat is closed and once it is reopened.",
+            "pattern": "^chat_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "object": {
+            "const": "chat.closed"
+          }
+        },
+        "required": [
+          "object",
+          "id",
+          "already_closed",
+          "closed_workers",
+          "failed_workers"
         ],
         "type": "object"
       },
@@ -2930,6 +2978,30 @@
         ],
         "type": "object"
       },
+      "ChatReopened": {
+        "additionalProperties": false,
+        "description": "What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.",
+        "properties": {
+          "already_open": {
+            "description": "True when the chat was open before this request, which then changed nothing.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The chat's id, the one it had before it was closed.",
+            "pattern": "^chat_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "object": {
+            "const": "chat.reopened"
+          }
+        },
+        "required": [
+          "object",
+          "id",
+          "already_open"
+        ],
+        "type": "object"
+      },
       "ChatSummary": {
         "additionalProperties": false,
         "description": "One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).",
@@ -2953,7 +3025,7 @@
             "$ref": "#/components/schemas/ChatSummaryCrew"
           },
           "id": {
-            "description": "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it.",
+            "description": "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.",
             "pattern": "^chat_[0-9a-f]{32}$",
             "type": "string"
           },
@@ -3018,7 +3090,7 @@
             "type": "string"
           },
           "title": {
-            "description": "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet.",
+            "description": "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.",
             "maxLength": 80,
             "type": [
               "string",
@@ -3444,6 +3516,51 @@
         "required": [
           "file",
           "purpose"
+        ],
+        "type": "object"
+      },
+      "CreateInboundWebhookRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "instruction": {
+            "description": "What the agent is told about these messages, before each one.",
+            "maxLength": 2000,
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "require_signature": {
+            "default": false,
+            "description": "Whether a message must also be signed. The answer then holds a signing secret.",
+            "type": "boolean"
+          },
+          "target": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists; left out, the default agent. An agent that is a Bot is refused: use bot.",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "chat",
+                  "bot",
+                  "new"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "label",
+          "target"
         ],
         "type": "object"
       },
@@ -5275,6 +5392,194 @@
           "paused",
           "revoked"
         ]
+      },
+      "InboundWebhook": {
+        "additionalProperties": false,
+        "description": "A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed).",
+        "properties": {
+          "created_at": {
+            "description": "Unix seconds.",
+            "type": "integer"
+          },
+          "created_by": {
+            "description": "owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says.",
+            "enum": [
+              "owner",
+              "chat",
+              "app"
+            ]
+          },
+          "enabled": {
+            "description": "False while the owner has it off; a message is then refused.",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "description": "When the token stops working. Null when it does not expire.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "pattern": "^wht_",
+            "type": "string"
+          },
+          "instruction": {
+            "description": "What the agent is told about these messages, before each one. Empty when there is none.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The name the owner gave it. A message in the chat shows it.",
+            "type": "string"
+          },
+          "last_used_at": {
+            "description": "When the token was last accepted.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "object": {
+            "const": "inbound_webhook"
+          },
+          "previous_token_expires_at": {
+            "description": "Until when the token before the last rotate also works.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "require_signature": {
+            "description": "Whether a message must also be signed with the signing secret.",
+            "type": "boolean"
+          },
+          "rotated_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "target": {
+            "$ref": "#/components/schemas/InboundWebhookTarget"
+          },
+          "url": {
+            "description": "Where a program sends to, at the address this request reached Kiro Crew at.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "object",
+          "label",
+          "url",
+          "target",
+          "instruction",
+          "enabled",
+          "require_signature",
+          "created_by",
+          "created_at",
+          "last_used_at",
+          "expires_at",
+          "rotated_at",
+          "previous_token_expires_at"
+        ],
+        "type": "object"
+      },
+      "InboundWebhookList": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/InboundWebhook"
+            },
+            "type": "array"
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "const": false
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "object": {
+            "const": "list"
+          }
+        },
+        "required": [
+          "object",
+          "data",
+          "first_id",
+          "last_id",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "InboundWebhookSecrets": {
+        "additionalProperties": false,
+        "description": "The answer of a create and of a rotate. Nothing returns the two secrets again.",
+        "properties": {
+          "signing_secret": {
+            "description": "Null unless require_signature is true.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "token": {
+            "description": "Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept.",
+            "type": "string"
+          },
+          "webhook": {
+            "$ref": "#/components/schemas/InboundWebhook"
+          }
+        },
+        "required": [
+          "webhook",
+          "token",
+          "signing_secret"
+        ],
+        "type": "object"
+      },
+      "InboundWebhookTarget": {
+        "additionalProperties": false,
+        "description": "The one place an inbound webhook sends to.",
+        "properties": {
+          "id": {
+            "description": "chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message.",
+            "enum": [
+              "chat",
+              "bot",
+              "new"
+            ]
+          },
+          "label": {
+            "description": "The name of the chat, Bot or agent, redacted as the chat list redacts a title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "type": "object"
       },
       "IncompleteReason": {
         "description": "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.",
@@ -7619,6 +7924,19 @@
           "crew.notice"
         ]
       },
+      "RotateInboundWebhookRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "overlap_seconds": {
+            "default": 0,
+            "description": "How long the previous token also works.",
+            "maximum": 3600,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "Schedule": {
         "properties": {
           "created_at": {
@@ -8186,7 +8504,7 @@
     }
   },
   "info": {
-    "description": "The 96 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 102 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -11930,7 +12248,7 @@
     },
     "/v1/crew/chats": {
       "get": {
-        "description": "The user's live dashboard chats as metadata: never a message, a preview, an option, a tool's label or input, a path or a file, and no change to any chat. Amendments, 2026-12-06, proposed: (1) An app lists the user's live chats on this Kiro Crew, as metadata only, with the scope chats:list. (2) Never listed: an incognito or temporary chat, a chat another app owns, a chat a messaging channel started, and the short-lived chat a POST /v1/responses or POST /v1/chat/completions turn runs in. Workflow result tabs that reuse a closed chat's transcript are never listed. On a Kiro Crew where Shared Crew runs, only the chats whose recorded creator is the person who approved the grant. (3) A chat's title is written from its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while the grant's chat_titles is on, which it is unless the owner turned it off when approving. (4) Newest first by default, by created_at, then id. (5) One weak ETag covers the whole list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant. (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope's terms were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403 grant_paused and a revoked one 401 token_revoked, as on every route that serves an app. Amendment, 2026-12-08, proposed: (9) The list is paged with after, a chat id, and limit, 1 to 100 with no default; without limit a page runs to the end of the list, so a request with neither gets the whole list. A page starts past the place where this gateway last served the after chat, else past its place in the list, so a chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a gateway restart the read starts again. The one ETag covers every page.",
+        "description": "The user's live dashboard chats as metadata: never a message, a preview, an option, a tool's label or input, a path or a file, and no change to any chat. Amendments, 2026-12-06, proposed: (1) An app lists the user's live chats on this Kiro Crew, as metadata only, with the scope chats:list. (2) Never listed: an incognito or temporary chat, a chat another app owns, a chat a messaging channel started, and the short-lived chat a POST /v1/responses or POST /v1/chat/completions turn runs in. Workflow result tabs that reuse a closed chat's transcript are never listed. On a Kiro Crew where Shared Crew runs, only the chats whose recorded creator is the person who approved the grant. (3) A chat's title is written from its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while the grant's chat_titles is on, which it is unless the owner turned it off when approving. (4) Newest first by default, by created_at, then id. (5) One weak ETag covers the whole list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant. (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope's terms were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403 grant_paused and a revoked one 401 token_revoked, as on every route that serves an app. Amendment, 2026-12-08, proposed: (9) The list is paged with after, a chat id, and limit, 1 to 100 with no default; without limit a page runs to the end of the list, so a request with neither gets the whole list. A page starts past the place where this gateway last served the after chat, else past its place in the list, so a chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a gateway restart the read starts again. The one ETag covers every page. Amendment, 2026-12-23, accepted on 2026-12-25: (10) A Shared Crew teammate is listed the live chats of every person, with titles, except the chats of (2) that are never listed. Each title is redacted, whatever the owner's setting. A title that may have been cut before it was saved is null for them: one of 80 characters or more, or one that holds an ellipsis character or a redaction placeholder. What the machine owner and an app are listed does not change.",
         "operationId": "listChats",
         "parameters": [
           {
@@ -12073,11 +12391,11 @@
                     }
                   },
                   "owner_only": {
-                    "summary": "The caller is neither an app credential that holds chats:list nor the machine owner.",
+                    "summary": "The caller is not an app credential that holds chats:list, the machine owner or a Shared Crew teammate.",
                     "value": {
                       "error": {
                         "code": "owner_only",
-                        "message": "The caller is neither an app credential that holds chats:list nor the machine owner.",
+                        "message": "The caller is not an app credential that holds chats:list, the machine owner or a Shared Crew teammate.",
                         "param": null,
                         "request_id": "req_01JBXQ4K7Y2M",
                         "type": "permission_error"
@@ -12090,7 +12408,7 @@
                 }
               }
             },
-            "description": "403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified app credential and not the machine owner: a person the owner let into a Shared Crew, or any other dashboard caller. Carries X-Crew-Quota-* on delegated-credential requests.",
+            "description": "403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified app credential, not the machine owner and not a Shared Crew teammate (a person the owner let into this Kiro Crew). Carries X-Crew-Quota-* on delegated-credential requests.",
             "headers": {
               "Crew-API-Version": {
                 "$ref": "#/components/headers/Crew-API-Version"
@@ -12176,7 +12494,8 @@
         ],
         "x-crew-available-to": [
           "owner",
-          "app"
+          "app",
+          "teammate"
         ],
         "x-crew-not-served-yet": {
           "response-headers": [
@@ -12843,9 +13162,153 @@
         "x-crew-tier": "public"
       }
     },
+    "/v1/crew/chats/{chat_id}/close": {
+      "post": {
+        "description": "Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found while not every saved chat could be read, and nothing changed. The request has no body.",
+        "operationId": "closeChat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "A chat id GET /v1/crew/chats lists to the machine owner.",
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatClosed"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "chat_busy": {
+                    "summary": "The chat is being closed, reopened or deleted; try again.",
+                    "value": {
+                      "error": {
+                        "code": "chat_busy",
+                        "message": "The chat is being closed, reopened or deleted; try again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "retry_after": 1,
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "409: chat_busy, another request is closing or replacing the chat. A chat is closed only once its history is saved; until then a second close gets this answer. Read the list, or try again after Retry-After seconds.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Close one of the user's chats",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": [
+          "owner"
+        ],
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_chats_chat_id_close",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
     "/v1/crew/chats/{chat_id}/items": {
       "get": {
-        "description": "Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting.",
+        "description": "Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting. Amendment, 2026-12-23, accepted on 2026-12-25: (9) A Shared Crew teammate reads the items of any chat GET /v1/crew/chats lists to them. Each saved row is redacted on its own, whatever the owner's setting. Of the crew fields of an mcp_call they get tool_call_id and ts; the fields that carry what the engine said of the call are null. A teammate is given no tool arguments or output: on every mcp_call they read arguments is empty and output is null, which does not mean that the call had none. Its name is the tool's recorded name, or tool when none was recorded, never the title of the call, and a refused call has the error refused with no reason, because the title of a shell call is its command. So a teammate reads which tool was called and whether the call was refused, not its arguments, command or refusal reason; the dashboard shows them more. Any other text of an mcp_call that holds the gateway's cut mark, tool_call_id included, is given as that mark alone. The chat's stream is not served to them: while a turn runs they read the items again for its reply once it has ended.",
         "operationId": "listChatItems",
         "parameters": [
           {
@@ -12903,11 +13366,11 @@
               "application/json": {
                 "examples": {
                   "owner_only": {
-                    "summary": "The caller is not the machine owner.",
+                    "summary": "The caller is neither the machine owner nor a Shared Crew teammate.",
                     "value": {
                       "error": {
                         "code": "owner_only",
-                        "message": "The caller is not the machine owner.",
+                        "message": "The caller is neither the machine owner nor a Shared Crew teammate.",
                         "param": null,
                         "request_id": "req_01JBXQ4K7Y2M",
                         "type": "permission_error"
@@ -12920,7 +13383,7 @@
                 }
               }
             },
-            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.",
+            "description": "403: owner_only, a caller that is neither the machine owner nor a Shared Crew teammate (a person the owner let into this Kiro Crew): an app credential, or any other dashboard caller.",
             "headers": {
               "Crew-API-Version": {
                 "$ref": "#/components/headers/Crew-API-Version"
@@ -12989,7 +13452,8 @@
           "chats"
         ],
         "x-crew-available-to": [
-          "owner"
+          "owner",
+          "teammate"
         ],
         "x-crew-phase": "1b",
         "x-crew-scope": [],
@@ -13215,6 +13679,162 @@
         "x-crew-phase": "1b",
         "x-crew-scope": [],
         "x-crew-spec-operation-id": "post_v1_crew_chats_chat_id_messages",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/chats/{chat_id}/reopen": {
+      "post": {
+        "description": "Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found while not every saved chat could be read. A closed chat stays closed. The request has no body.",
+        "operationId": "reopenChat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The id GET /v1/crew/chats gave the chat while it was open.",
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatReopened"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "chat_busy": {
+                    "summary": "The chat is being closed, reopened or deleted; try again.",
+                    "value": {
+                      "error": {
+                        "code": "chat_busy",
+                        "message": "The chat is being closed, reopened or deleted; try again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "retry_after": 1,
+                        "type": "conflict_error"
+                      }
+                    }
+                  },
+                  "chat_not_reopenable": {
+                    "summary": "The dashboard refuses to open this chat again.",
+                    "value": {
+                      "error": {
+                        "code": "chat_not_reopenable",
+                        "message": "The dashboard refuses to open this chat again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "409: chat_busy, the chat is being closed, reopened or deleted by another request; try again after Retry-After seconds. chat_not_reopenable, the dashboard refuses to open it, such as a Bot's chat whose Bot is gone; a retry gets the same answer.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Open one of the user's closed chats again",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": [
+          "owner"
+        ],
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_chats_chat_id_reopen",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"
@@ -13903,6 +14523,1178 @@
         "x-crew-phase": "1a",
         "x-crew-scope": "any",
         "x-crew-spec-operation-id": "get_v1_crew_grant",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/inbound-webhooks": {
+      "get": {
+        "description": "Amendment, 2026-12-25, proposed: Lists the inbound webhooks of this Kiro Crew: each is a token that a program sends text with, and the one place the text goes to. For the machine owner only; no scope reaches it. The list holds the ones the owner made here or in the dashboard, the ones a chat made for itself and the ones an app made for its own chats and Bots (created_by). One whose expires_at has passed can still be in the list: its token is refused. It never holds a token or a signing secret. A webhook token that starts a run of its own instead of a message to one place is not listed. There are at most 100, so the answer is one page and has_more is false.",
+        "operationId": "listInboundWebhooks",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWebhookList"
+                }
+              }
+            },
+            "description": "Every inbound webhook, oldest first, on one page.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_token": {
+                    "summary": "No credential, or one that does not verify.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_token",
+                        "message": "No credential, or one that does not verify.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "stale_session_reauth": {
+                    "summary": "This session signed in before an owner was configured. Sign in again.",
+                    "value": {
+                      "error": {
+                        "code": "stale_session_reauth",
+                        "message": "This session signed in before an owner was configured. Sign in again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "token_revoked": {
+                    "summary": "The grant was revoked.",
+                    "value": {
+                      "error": {
+                        "code": "token_revoked",
+                        "message": "The grant was revoked.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "401: invalid_token, token_revoked, stale_session_reauth.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "WWW-Authenticate": {
+                "$ref": "#/components/headers/WWW-Authenticate"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "lts_gate_closed": {
+                    "summary": "Kiro Crew is locked until the owner signs in to Kiro.",
+                    "value": {
+                      "error": {
+                        "code": "lts_gate_closed",
+                        "message": "Kiro Crew is locked until the owner signs in to Kiro.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "List the owner's inbound webhooks",
+        "tags": [
+          "inbound-webhooks"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "get_v1_crew_inbound_webhooks",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      },
+      "post": {
+        "description": "Amendment, 2026-12-25, proposed: Makes a token that sends text to one place: a chat, a Bot's own chat, or a new chat for each message. For the machine owner only; no scope reaches it. (1) The answer is the only one that holds the token and, with require_signature, the signing secret. Nothing returns them again; a lost token is replaced with the rotate. (2) A program sends with POST to the answer's url, the header Authorization: Bearer and the token, and a body that is the text itself or {\"message\": \"...\"}. That address is outside /v1 and takes no Crew API credential. Its caller can choose no agent, chat or model. (3) A message is one turn of the target chat, under the approval mode that chat has. While the chat runs a turn, the message waits for it to end; a message still waiting when the webhook is deleted, paused or expired is dropped. (4) The url is the address this request reached Kiro Crew at. A program on another computer can use it only when that address already reaches this Kiro Crew: this operation opens no port. (5) With an Idempotency-Key, a retry within 24 hours never makes a second webhook, but it does not return the secrets: it is 404 idempotency_result_gone. Find the webhook in the list and rotate it. When the gateway stops before the first request ends, a webhook can exist whose token nobody has, and a retry makes another; delete the first one.",
+        "operationId": "createInboundWebhook",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInboundWebhookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWebhookSecrets"
+                }
+              }
+            },
+            "description": "The inbound webhook was created. This answer alone holds its token and its signing secret.",
+            "headers": {
+              "Cache-Control": {
+                "description": "no-store",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_request": {
+                    "summary": "A field is missing, unknown or not valid.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_request",
+                        "message": "A field is missing, unknown or not valid.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "400: invalid_request, for a missing or unknown field, a label, target or instruction that is not valid, an agent that is a Bot in a target of kind new, or an Idempotency-Key that is not valid. Nothing was created.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_token": {
+                    "summary": "No credential, or one that does not verify.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_token",
+                        "message": "No credential, or one that does not verify.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "stale_session_reauth": {
+                    "summary": "This session signed in before an owner was configured. Sign in again.",
+                    "value": {
+                      "error": {
+                        "code": "stale_session_reauth",
+                        "message": "This session signed in before an owner was configured. Sign in again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "token_revoked": {
+                    "summary": "The grant was revoked.",
+                    "value": {
+                      "error": {
+                        "code": "token_revoked",
+                        "message": "The grant was revoked.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "401: invalid_token, token_revoked, stale_session_reauth.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "WWW-Authenticate": {
+                "$ref": "#/components/headers/WWW-Authenticate"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "inbound_webhook_limit_reached": {
+                    "summary": "This Kiro Crew keeps the most webhook tokens it can. Delete one first.",
+                    "value": {
+                      "error": {
+                        "code": "inbound_webhook_limit_reached",
+                        "message": "This Kiro Crew keeps the most webhook tokens it can. Delete one first.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "lts_gate_closed": {
+                    "summary": "Kiro Crew is locked until the owner signs in to Kiro.",
+                    "value": {
+                      "error": {
+                        "code": "lts_gate_closed",
+                        "message": "Kiro Crew is locked until the owner signs in to Kiro.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs. inbound_webhook_limit_reached, this Kiro Crew keeps the most webhook tokens it can; a delete makes room.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "idempotency_result_gone": {
+                    "summary": "The first result of this Idempotency-Key is not kept. It is not run again.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_result_gone",
+                        "message": "The first result of this Idempotency-Key is not kept. It is not run again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  },
+                  "not_found": {
+                    "summary": "The target does not exist, or cannot be used now.",
+                    "value": {
+                      "error": {
+                        "code": "not_found",
+                        "message": "The target does not exist, or cannot be used now.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: not_found, the target names no chat, Bot or agent the owner has. idempotency_result_gone, the first request with this key ran; its answer held secrets, so it is not kept. Nothing was created by this request.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "idempotency_key_in_use": {
+                    "summary": "A request with this Idempotency-Key is still running. Retry after it ends.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_key_in_use",
+                        "message": "A request with this Idempotency-Key is still running. Retry after it ends.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "409: idempotency_key_in_use, the first request with this key still runs.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unsupported_media_type": {
+                    "summary": "The body is not declared as JSON.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_media_type",
+                        "message": "The body is not declared as JSON.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "415: unsupported_media_type, the Content-Type of a body is not JSON.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "idempotency_key_reused": {
+                    "summary": "The same Idempotency-Key was sent with a different request.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_key_reused",
+                        "message": "The same Idempotency-Key was sent with a different request.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "422: idempotency_key_reused, the same key with a different request.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "rate_limited": {
+                    "summary": "Too many Idempotency-Key results are kept for this caller.",
+                    "value": {
+                      "error": {
+                        "code": "rate_limited",
+                        "message": "Too many Idempotency-Key results are kept for this caller.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "rate_limit_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Create an inbound webhook",
+        "tags": [
+          "inbound-webhooks"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_inbound_webhooks",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/inbound-webhooks/{webhook_id}": {
+      "delete": {
+        "description": "Amendment, 2026-12-25, proposed: Ends an inbound webhook: its token is refused from now on. The chats it sent to, and what it sent, stay. A second delete is 404 not_found. For the machine owner only; no scope reaches it.",
+        "operationId": "deleteInboundWebhook",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "A wht_ id from GET /v1/crew/inbound-webhooks.",
+            "in": "path",
+            "name": "webhook_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "The inbound webhook was deleted.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_token": {
+                    "summary": "No credential, or one that does not verify.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_token",
+                        "message": "No credential, or one that does not verify.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "stale_session_reauth": {
+                    "summary": "This session signed in before an owner was configured. Sign in again.",
+                    "value": {
+                      "error": {
+                        "code": "stale_session_reauth",
+                        "message": "This session signed in before an owner was configured. Sign in again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "token_revoked": {
+                    "summary": "The grant was revoked.",
+                    "value": {
+                      "error": {
+                        "code": "token_revoked",
+                        "message": "The grant was revoked.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "401: invalid_token, token_revoked, stale_session_reauth.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "WWW-Authenticate": {
+                "$ref": "#/components/headers/WWW-Authenticate"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "lts_gate_closed": {
+                    "summary": "Kiro Crew is locked until the owner signs in to Kiro.",
+                    "value": {
+                      "error": {
+                        "code": "lts_gate_closed",
+                        "message": "Kiro Crew is locked until the owner signs in to Kiro.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "not_found": {
+                    "summary": "No inbound webhook has this id.",
+                    "value": {
+                      "error": {
+                        "code": "not_found",
+                        "message": "No inbound webhook has this id.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: not_found, no inbound webhook has this id.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Delete an inbound webhook",
+        "tags": [
+          "inbound-webhooks"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "delete_v1_crew_inbound_webhooks_webhook_id",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/inbound-webhooks/{webhook_id}/rotate": {
+      "post": {
+        "description": "Amendment, 2026-12-25, proposed: Replaces the token and, when the webhook has one, the signing secret. The id, the target and the settings stay. With overlap_seconds the previous token works beside the new one for that long, so a program can be moved without a refused message; without it the previous token is refused at once. One that has expired cannot be given a new token: that is 409 inbound_webhook_expired. The answer is the only one that holds the new secrets. With an Idempotency-Key, a retry within 24 hours changes nothing and is 404 idempotency_result_gone; rotate again with a new key when the answer was lost. For the machine owner only; no scope reaches it.",
+        "operationId": "rotateInboundWebhook",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "description": "A wht_ id from GET /v1/crew/inbound-webhooks.",
+            "in": "path",
+            "name": "webhook_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateInboundWebhookRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWebhookSecrets"
+                }
+              }
+            },
+            "description": "The inbound webhook has a new token. This answer alone holds it.",
+            "headers": {
+              "Cache-Control": {
+                "description": "no-store",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_request": {
+                    "summary": "overlap_seconds must be a whole number from 0 to 3600.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_request",
+                        "message": "overlap_seconds must be a whole number from 0 to 3600.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "400: invalid_request, for an unknown field, an overlap_seconds that is not a whole number from 0 to 3600, or an Idempotency-Key that is not valid. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "invalid_token": {
+                    "summary": "No credential, or one that does not verify.",
+                    "value": {
+                      "error": {
+                        "code": "invalid_token",
+                        "message": "No credential, or one that does not verify.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "stale_session_reauth": {
+                    "summary": "This session signed in before an owner was configured. Sign in again.",
+                    "value": {
+                      "error": {
+                        "code": "stale_session_reauth",
+                        "message": "This session signed in before an owner was configured. Sign in again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  },
+                  "token_revoked": {
+                    "summary": "The grant was revoked.",
+                    "value": {
+                      "error": {
+                        "code": "token_revoked",
+                        "message": "The grant was revoked.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "authentication_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "401: invalid_token, token_revoked, stale_session_reauth.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "WWW-Authenticate": {
+                "$ref": "#/components/headers/WWW-Authenticate"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "lts_gate_closed": {
+                    "summary": "Kiro Crew is locked until the owner signs in to Kiro.",
+                    "value": {
+                      "error": {
+                        "code": "lts_gate_closed",
+                        "message": "Kiro Crew is locked until the owner signs in to Kiro.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost while it runs.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "idempotency_result_gone": {
+                    "summary": "The first result of this Idempotency-Key is not kept. It is not run again.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_result_gone",
+                        "message": "The first result of this Idempotency-Key is not kept. It is not run again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  },
+                  "not_found": {
+                    "summary": "No inbound webhook has this id.",
+                    "value": {
+                      "error": {
+                        "code": "not_found",
+                        "message": "No inbound webhook has this id.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: not_found, no inbound webhook has this id. idempotency_result_gone, the first request with this key ran; its answer held secrets, so it is not kept. Nothing was changed by this request.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "idempotency_key_in_use": {
+                    "summary": "A request with this Idempotency-Key is still running. Retry after it ends.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_key_in_use",
+                        "message": "A request with this Idempotency-Key is still running. Retry after it ends.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  },
+                  "inbound_webhook_expired": {
+                    "summary": "This inbound webhook has expired. Delete it and create another.",
+                    "value": {
+                      "error": {
+                        "code": "inbound_webhook_expired",
+                        "message": "This inbound webhook has expired. Delete it and create another.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "409: inbound_webhook_expired, its expires_at has passed: delete it and make another. idempotency_key_in_use, the first request with this key still runs. Nothing was changed by this request.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unsupported_media_type": {
+                    "summary": "The body is not declared as JSON.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_media_type",
+                        "message": "The body is not declared as JSON.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "415: unsupported_media_type, the Content-Type of a body is not JSON.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "idempotency_key_reused": {
+                    "summary": "The same Idempotency-Key was sent with a different request.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_key_reused",
+                        "message": "The same Idempotency-Key was sent with a different request.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "422: idempotency_key_reused, the same key with a different request.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "rate_limited": {
+                    "summary": "Too many Idempotency-Key results are kept for this caller.",
+                    "value": {
+                      "error": {
+                        "code": "rate_limited",
+                        "message": "Too many Idempotency-Key results are kept for this caller.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "rate_limit_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "429: rate_limited, too many Idempotency-Key results are kept for this caller. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Give an inbound webhook a new token",
+        "tags": [
+          "inbound-webhooks"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_inbound_webhooks_webhook_id_rotate",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

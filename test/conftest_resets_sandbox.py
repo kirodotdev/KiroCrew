@@ -1,4 +1,4 @@
-"""Per-test resets of process-global ``kiro_crew`` sandbox probe state.
+"""Per-test resets of process-global ``kiro_crew`` sandbox probe and hooks-seal state.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -36,14 +36,22 @@ def _forget_sandbox_exec_failure():
 
 
 @per_test_guard
-def _forget_hook_link_warnings():
-    """Start and end each test with no hooks folder link warning already logged.
+def _forget_hook_link_warnings(_floor_monkeypatch):
+    """Start and end each test with no hooks folder warning already logged.
 
     ``sandbox_seals._LINK_WARNED`` holds the link warnings this process wrote at
     WARNING, so a link an earlier test on the same worker warned about would turn this
     test's record into DEBUG. Read with ``getattr`` so a tree without the record
-    (``prove.py``'s revert of the fix) still runs its tests.
+    (``prove.py``'s revert of the fix) still runs its tests. No test inherits the
+    rejected ``agent.kiro_hooks_dir`` warning fingerprint either.
     """
+    # Only a module some test already loaded holds a fingerprint; a fresh import starts
+    # empty, so the floor does not load the hooks module for every test.
+    kiro_hooks = sys.modules.get("kiro_crew.agent_materialization.kiro_hooks")
+    if kiro_hooks is not None:
+        _floor_monkeypatch.setattr(
+            kiro_hooks, "_WARNED_REJECTED_KIRO_HOOKS_DIR", None, raising=False
+        )
 
     def clear():
         warned = getattr(sys.modules.get("kiro_crew.sandbox_seals"), "_LINK_WARNED", None)

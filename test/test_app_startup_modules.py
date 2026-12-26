@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import codecs
 import errno
 import hashlib
@@ -32,6 +33,7 @@ from kiro_crew.apps.manager import (
 )
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.manifest_sections import UIConfig
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.platform_compat import IS_POSIX, chmod_safe, effective_uid
 from kiro_crew.testing.links import make_dir_link
 
@@ -1244,6 +1246,10 @@ async def test_serving_one_file_reads_only_that_file_in_a_large_approved_tree(
     assert startup_modules.set_approval("ghost", True)["state"] == "admitted"
     # An agent can add files, but cannot inflate the work of this request that way.
     (ui / "unapproved.json").write_bytes(_SWAPPED)
+    # In a thread: a load on the loop writes no upgrade. The second load fills the cache that
+    # the write emptied, so the request below reads no settings file.
+    await asyncio.to_thread(KiroCrewConfig.load)
+    await asyncio.to_thread(KiroCrewConfig.load)
     reads = []
     opens = []
     real_read = startup_modules._read_capped

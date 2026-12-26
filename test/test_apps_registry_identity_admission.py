@@ -121,9 +121,11 @@ async def test_install_persists_credential_free_source_provenance(monkeypatch, t
     installed: dict[str, object] = {}
     provenance: dict[str, object] = {}
 
-    def _install(path, agent_tools_consent=(), held_consent=None, hosts_consent=()):
+    def _install(
+        path, agent_tools_consent=(), held_consent=None, hosts_consent=(), owner_actions_consent=()
+    ):
         # The manager callable takes the path plus the card's agent-tool,
-        # held-grant and hosts consent; the safe server-resolved coordinate
+        # held-grant, hosts and owner-action consent; the safe server-resolved coordinate
         # crosses the to_thread boundary in a task-local context rather
         # than in app-controlled manifest data.
         from kiro_crew.apps.manager import _effective_source_repository

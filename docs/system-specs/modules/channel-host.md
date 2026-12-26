@@ -242,8 +242,12 @@ one SQLite file (`bot_messaging.db` in `CHANNEL_STATE_DIR`): an `events` table t
 takes INSERT only (triggers abort UPDATE and DELETE) and a `cursors` table;
 channels, members, messages and reactions are views. WAL, a busy timeout and one
 `BEGIN IMMEDIATE` per check-then-write keep it safe when two processes open the
-file, so it takes no `server.lock`. On POSIX it exits once `CHANNEL_HOST_PID` is no
-longer its parent.
+file, so it takes no `server.lock`. It exits once the host named by
+`CHANNEL_HOST_PID` is gone, through the Slack server's watch
+(`kirocrew_channel_kit.owner.exit_with_parent`): on POSIX once that pid is no longer
+its parent, on Windows when a handle to that process signals. A Windows server
+whose host pid already names a process created after the server (or after its
+venv launcher) exits at once: the host is gone and Windows reused its pid.
 
 - **Keys.** The bot tools (`list_conversations`, `read_history`, `send_message`,
   `update_message`, `add_reaction`, `remove_reaction`) check membership against
@@ -289,7 +293,8 @@ longer its parent.
   `@bot`. A poll for `message.received`, which the shim sends, gets every kind
   under that name with `data.kind` telling them apart.
 - **Switches.** Kiro bot messaging has one Feature Preview, `bot_messaging`
-  (`dashboard.feature_previews.bot_messaging`, default off), and it is the only
+  (`dashboard.feature_previews.bot_messaging`, on by default through
+  `FEATURE_PREVIEW_DEFAULT_ON`; the owner's saved `false` turns it off), and it is the only
   switch it needs: it has no `FEATURE_PREVIEW_REQUIRES` row, so neither
   `mcp_events` nor `slack_v2` is needed. Its own host polls its server's events
   (`events_poll`), so the events it needs start with it; `mcp_events` (the auto
@@ -310,6 +315,45 @@ longer its parent.
   On, the routes are the machine owner's alone: a Shared Crew teammate, whom the
   owner gate admits, gets 403 `owner_only` (`is_host_owner_dashboard_request`),
   since a post there leads as the owner's.
+- **Channels policy.** Kiro bot messaging is a built-in feature that supports
+  Bots, not a chat app, so the `channels` scope does not govern it: its start,
+  its events (no `boot.admit`), each Bot's posting (`bot_messaging_boot.bot_posts_permitted`,
+  the facade's `connect._serve` under `--builtin`) and its own server ask no
+  `channels` rule, its pinned conversation list (`allowed_channel_ids`)
+  included: the host that starts it (`ChannelHost(builtin=True)`) runs its
+  posture gate as `posture --builtin`, which permits every conversation, so the
+  exemption follows what the server is, never its name. The same server package
+  run as a `channel_servers` entry gets the plain gate and keeps the list. Only its
+  Feature Preview turns it on or off (an LTS build reads every preview off), and
+  each Bot's posting still asks the Bot session's `capabilities.messaging` grant.
+  On by default, it starts on a fresh boot, so the host's state directories are
+  made owner-only (`owner_only_files.ensure_directory`) and the server process
+  runs under a `077` umask, keeping its database and logs owner-only too.
+  That grant is its only check, so both places ask it `fail_closed`: an error
+  evaluating it refuses the post (an outside server's facade keeps the default).
+  When the `channels` policy (enterprise or local) or the host profile would have
+  held `bot-messaging` as a chat app (it refuses the member: a matching deny, or an
+  allow list, empty included, that does not list it), has an allow or deny entry
+  that matches it (its name, `*`, `bot-*`), or pins a `posture` for it (its
+  conversation list included), the start logs one warning, naming each, that the
+  policy no longer limits bot messaging and that the `bot_messaging` setting turns
+  it on or off (`bot_messaging_boot.warn_if_channels_would_hold_it`). A `channel_servers` entry is
+  an outside chat app whatever it is named, so one whose name or `channel_type` is
+  `bot-messaging` is still held by an allowlist that leaves it out, and its events
+  by its pinned conversation list (`boot.admit`). A post a Bot's facade refuses
+  names the refusal's own reason (`ChannelBridge`'s `refusal`), so a
+  `capabilities.messaging` denial is never reported as a channels one. A channel
+  server granted to a Bot under the name `bot-messaging` keeps that name and its
+  tools in the Bot's own chat, which then mounts no home-channel tools, and the
+  chat's spec build logs a warning saying so (`bot_grant.granted_chat_spec`).
+  While such a grant stands (`bot_grant.takes_home_name`), a home post's reply
+  tool would be that server's, so the post route refuses a post in that Bot's
+  home channel with `bot_messaging.HOME_NAME_TAKEN` (the page shows it as the
+  send's refusal) and a home event that still arrives starts no turn, logged
+  once a Bot. That chat's start records no home-channel tools
+  (`BotMessaging.mounted`), so once the grant goes, the next home post waits for
+  its reload. shortcut: a server of that name in the Bot's own agent spec is not
+  seen here, since it needs the spec built.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per
   channel per Bot, opened with `session_create` and the Bot's own chat as the
@@ -361,12 +405,14 @@ longer its parent.
   moves it then. A queued event waits while its server is not ready
   (`ChannelHost._deliver_for`), so no Bot turn starts without it. The route and queue files are
   read off the event loop (`Routes.load`, `Delivery.resume`). Each
-  delivery asks the same `channels` policy and posture leaf as any channel
-  server's (`boot.admit`). A membership change reaches no session. The way out is
-  held to the same leaf: the server asks `CHANNEL_POSTURE_GATE`
-  (`kirocrew_channel_bot_messaging/posture.py`) about the conversation each Bot
-  tool call names and refuses one the posture's `allowed_channel_ids` does not
-  allow, and `list_conversations` shows only the allowed ones.
+  delivery asks Bot membership only, no `channels` rule (see *Channels policy*).
+  A membership change reaches no session. The way out is the same: the server
+  still asks `CHANNEL_POSTURE_GATE` (`kirocrew_channel_bot_messaging/posture.py`)
+  about each conversation a Bot's tool call names and each one
+  `list_conversations` shows, as every instance of the package does, and the
+  built-in server's gate (`posture --builtin`) answers yes to each, so a pinned
+  `allowed_channel_ids` neither refuses a Bot's tool call nor hides a channel from
+  `list_conversations` there.
 - **A Bot's home channel.** `home-<slug>` (`common.HOME_PREFIX`, which no other
   channel may take: the New channel route makes "Home office" `home_office`; the prefix and the Bot's whole id, so an 80-character Bot id has
   one too) is an ordinary channel made by `open_home` with one Bot,
@@ -666,8 +712,8 @@ argument and run the call.
 
 One Slack server owns its state directory: it holds an exclusive lock on
 `<state dir>/server.lock` for its life and refuses to start while another holds it
-(the host's back-off retries), and on POSIX it exits when its parent, the channel
-host, is gone, so a gateway killed without its children leaves no second writer.
+(the host's back-off retries), and it exits when its parent, the channel
+host, is gone (on Windows by waiting on a handle to it), so a gateway killed without its children leaves no second writer.
 
 ## Inbound
 
@@ -1701,12 +1747,14 @@ the base on.
   while its saved value differs from `mcp_events_at_start` on `/api/status`
   (`auto_boot.preview_at_start`), since both are read only at gateway start.
   The Bot messaging row does the same against `bot_messaging_at_start` (the
-  switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`,
-  whatever the channels policy then allowed), so a reload after an unapplied flip
-  still shows the restart pill and a policy refusal never asks for a restart.
-  The routes agree: a start the policy refused answers 503 "bot messaging is
-  turned off by the channels policy" (`bot_messaging.not_running_message`), and
-  only a gateway that never started it says a restart applies it.
+  switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`),
+  so a reload after an unapplied flip still shows the restart pill.
+  While the server starts the routes answer 503 "bot messaging is starting";
+  once it listens an unknown conversation, message or Bot answers 404
+  `not_found` (the host's MCP client drops the SDK's `Error executing tool
+  <name>: ` lead from a tool error, so the route reads the tool's own "no ..."
+  text). A gateway that never started it says a restart applies it
+  (`bot_messaging.not_running_message`).
 
 ## Settings
 

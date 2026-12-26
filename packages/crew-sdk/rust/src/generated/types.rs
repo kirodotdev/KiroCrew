@@ -1435,6 +1435,13 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub background: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_close: ::std::option::Option<bool>,
     #[doc = "Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed)."]
     #[serde(
         default,
@@ -1468,6 +1475,13 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub fork: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub inbound_webhooks: ::std::option::Option<bool>,
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -1542,6 +1556,75 @@ pub struct CapabilitiesLimits {
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatClosed {
+    #[doc = "True when the chat was closed before this request, which then changed nothing."]
+    pub already_closed: bool,
+    #[doc = "The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named."]
+    pub closed_workers: ::std::vec::Vec<::std::string::String>,
+    #[doc = "The ids of the workers that could not be closed. Each is still open; close it by its own id."]
+    pub failed_workers: ::std::vec::Vec<::std::string::String>,
+    #[doc = "The chat's id. It stays the same while the chat is closed and once it is reopened."]
+    pub id: ::std::string::String,
+    pub object: ChatClosedObject,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatClosedObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatClosedObject {
+    #[serde(rename = "chat.closed")]
+    ChatClosed,
+}
+impl ::std::convert::TryFrom<&str> for ChatClosedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatClosedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatClosedObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatClosed => f.write_str("chat.closed"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatClosedObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.closed" => Ok(Self::ChatClosed),
+            _ => Err("invalid value".into()),
+        }
+    }
 }
 #[doc = "`ChatInstance`"]
 #[derive(
@@ -1848,6 +1931,71 @@ impl<'de> ::serde::Deserialize<'de> for ChatMessageRequestText {
             })
     }
 }
+#[doc = "What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatReopened {
+    #[doc = "True when the chat was open before this request, which then changed nothing."]
+    pub already_open: bool,
+    #[doc = "The chat's id, the one it had before it was closed."]
+    pub id: ::std::string::String,
+    pub object: ChatReopenedObject,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatReopenedObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatReopenedObject {
+    #[serde(rename = "chat.reopened")]
+    ChatReopened,
+}
+impl ::std::convert::TryFrom<&str> for ChatReopenedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatReopenedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatReopenedObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatReopened => f.write_str("chat.reopened"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatReopenedObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.reopened" => Ok(Self::ChatReopened),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
 #[doc = "One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed)."]
 #[derive(
     :: serde :: Deserialize,
@@ -1870,7 +2018,7 @@ pub struct ChatSummary {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub crew: ::std::option::Option<ChatSummaryCrew>,
-    #[doc = "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events and the machine owner's routes under /v1/crew/chats/{chat_id} accept it."]
+    #[doc = "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it."]
     pub id: ::std::string::String,
     #[doc = "The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances."]
     pub instance: ::std::string::String,
@@ -1890,7 +2038,7 @@ pub struct ChatSummary {
     pub parent_id: ::std::option::Option<::std::string::String>,
     #[doc = "An open set; a client reads a value it does not know as idle. needs_approval: a tool call waits for the user's answer. needs_input: the agent asked a question. needs_choice: the agent's reply ends with options. running: a turn runs. idle: none of these. When more than one holds, the first in this order."]
     pub status: ::std::string::String,
-    #[doc = "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet."]
+    #[doc = "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved."]
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub title: ::std::option::Option<ChatSummaryTitle>,
     /// Fields the spec does not list, as the server sent them.
@@ -1961,7 +2109,7 @@ impl ::std::str::FromStr for ChatSummaryObject {
         }
     }
 }
-#[doc = "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet."]
+#[doc = "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved."]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
 #[serde(transparent)]
 pub struct ChatSummaryTitle(::std::string::String);
@@ -2919,6 +3067,220 @@ impl ::std::str::FromStr for CreateFileRequestPurpose {
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
             "user_data" => Ok(Self::UserData),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`CreateInboundWebhookRequest`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInboundWebhookRequest {
+    #[doc = "What the agent is told about these messages, before each one."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub instruction: ::std::option::Option<CreateInboundWebhookRequestInstruction>,
+    pub label: CreateInboundWebhookRequestLabel,
+    #[doc = "Whether a message must also be signed. The answer then holds a signing secret."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub require_signature: ::std::option::Option<bool>,
+    pub target: CreateInboundWebhookRequestTarget,
+}
+#[doc = "What the agent is told about these messages, before each one."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct CreateInboundWebhookRequestInstruction(::std::string::String);
+impl ::std::ops::Deref for CreateInboundWebhookRequestInstruction {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<CreateInboundWebhookRequestInstruction> for ::std::string::String {
+    fn from(value: CreateInboundWebhookRequestInstruction) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for CreateInboundWebhookRequestInstruction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 2000usize {
+            return Err("longer than 2000 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateInboundWebhookRequestInstruction {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for CreateInboundWebhookRequestInstruction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for CreateInboundWebhookRequestInstruction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CreateInboundWebhookRequestInstruction {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`CreateInboundWebhookRequestLabel`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct CreateInboundWebhookRequestLabel(::std::string::String);
+impl ::std::ops::Deref for CreateInboundWebhookRequestLabel {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<CreateInboundWebhookRequestLabel> for ::std::string::String {
+    fn from(value: CreateInboundWebhookRequestLabel) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for CreateInboundWebhookRequestLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateInboundWebhookRequestLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for CreateInboundWebhookRequestLabel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for CreateInboundWebhookRequestLabel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CreateInboundWebhookRequestLabel {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`CreateInboundWebhookRequestTarget`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInboundWebhookRequestTarget {
+    #[doc = "chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists; left out, the default agent. An agent that is a Bot is refused: use bot."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub id: ::std::option::Option<::std::string::String>,
+    pub kind: CreateInboundWebhookRequestTargetKind,
+}
+#[doc = "`CreateInboundWebhookRequestTargetKind`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum CreateInboundWebhookRequestTargetKind {
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "new")]
+    New,
+}
+impl ::std::convert::TryFrom<&str> for CreateInboundWebhookRequestTargetKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateInboundWebhookRequestTargetKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for CreateInboundWebhookRequestTargetKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Chat => f.write_str("chat"),
+            Self::Bot => f.write_str("bot"),
+            Self::New => f.write_str("new"),
+        }
+    }
+}
+impl ::std::str::FromStr for CreateInboundWebhookRequestTargetKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat" => Ok(Self::Chat),
+            "bot" => Ok(Self::Bot),
+            "new" => Ok(Self::New),
             _ => Err("invalid value".into()),
         }
     }
@@ -5588,6 +5950,205 @@ pub struct GrantUsage7dItem {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub day: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed)."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct InboundWebhook {
+    #[doc = "Unix seconds."]
+    pub created_at: i64,
+    #[doc = "owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says. Known values: owner, chat, app. Open set: a later server may send others."]
+    pub created_by: ::std::string::String,
+    #[doc = "False while the owner has it off; a message is then refused."]
+    pub enabled: bool,
+    #[doc = "When the token stops working. Null when it does not expire."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub expires_at: ::std::option::Option<i64>,
+    pub id: ::std::string::String,
+    #[doc = "What the agent is told about these messages, before each one. Empty when there is none."]
+    pub instruction: ::std::string::String,
+    #[doc = "The name the owner gave it. A message in the chat shows it."]
+    pub label: ::std::string::String,
+    #[doc = "When the token was last accepted."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub last_used_at: ::std::option::Option<i64>,
+    pub object: InboundWebhookObject,
+    #[doc = "Until when the token before the last rotate also works."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub previous_token_expires_at: ::std::option::Option<i64>,
+    #[doc = "Whether a message must also be signed with the signing secret."]
+    pub require_signature: bool,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub rotated_at: ::std::option::Option<i64>,
+    pub target: InboundWebhookTarget,
+    #[doc = "Where a program sends to, at the address this request reached Kiro Crew at."]
+    pub url: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`InboundWebhookList`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct InboundWebhookList {
+    pub data: ::std::vec::Vec<InboundWebhook>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub first_id: ::std::option::Option<::std::string::String>,
+    pub has_more: bool,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub last_id: ::std::option::Option<::std::string::String>,
+    pub object: InboundWebhookListObject,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`InboundWebhookListObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum InboundWebhookListObject {
+    #[serde(rename = "list")]
+    List,
+}
+impl ::std::convert::TryFrom<&str> for InboundWebhookListObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for InboundWebhookListObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for InboundWebhookListObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::List => f.write_str("list"),
+        }
+    }
+}
+impl ::std::str::FromStr for InboundWebhookListObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "list" => Ok(Self::List),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`InboundWebhookObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum InboundWebhookObject {
+    #[serde(rename = "inbound_webhook")]
+    InboundWebhook,
+}
+impl ::std::convert::TryFrom<&str> for InboundWebhookObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for InboundWebhookObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for InboundWebhookObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::InboundWebhook => f.write_str("inbound_webhook"),
+        }
+    }
+}
+impl ::std::str::FromStr for InboundWebhookObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "inbound_webhook" => Ok(Self::InboundWebhook),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "The answer of a create and of a rotate. Nothing returns the two secrets again."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct InboundWebhookSecrets {
+    #[doc = "Null unless require_signature is true."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub signing_secret: ::std::option::Option<::std::string::String>,
+    #[doc = "Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept."]
+    pub token: ::std::string::String,
+    pub webhook: InboundWebhook,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The one place an inbound webhook sends to."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct InboundWebhookTarget {
+    #[doc = "chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[doc = "chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message. Known values: chat, bot, new. Open set: a later server may send others."]
+    pub kind: ::std::string::String,
+    #[doc = "The name of the chat, Bot or agent, redacted as the chat list redacts a title."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub label: ::std::option::Option<::std::string::String>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -9843,6 +10404,28 @@ pub struct ResponseStreamEvent {
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`RotateInboundWebhookRequest`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct RotateInboundWebhookRequest {
+    #[doc = "How long the previous token also works."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub overlap_seconds: ::std::option::Option<i64>,
 }
 #[doc = "`Schedule`"]
 #[derive(

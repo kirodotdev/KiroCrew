@@ -64,6 +64,12 @@ from kiro_crew import _facade_mirror
 # catches an omission.
 NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
     {
+        # The cut a channel's inbound text takes: `row_cut.py` redacts it by the
+        # transcript's own rule to find where a cut parts a credential, and
+        # `channel_host/deliver.py` does the same for an event's JSON, each string
+        # decoded. Neither sends anything; the turn's row is redacted where it is read.
+        "row_cut.py",
+        "channel_host/deliver.py",
         # The output seams' table and scope: it applies no redactor and
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
@@ -183,6 +189,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # before it keeps it for the Bot page; it emits nothing. The egress is
         # `dashboard/handlers/crew_workers.py`, the registered sink that serves it.
         "dashboard/crew_api_bot_wake_view.py",
+        # Input, not output: `_clean` redacts a webhook message before the chat keeps it
+        # and the agent reads it. What the chat then shows leaves through its own sinks.
+        "dashboard/webhook_delivery.py",
         # Pure helper: `_read_entry` redacts a participant label read back from the
         # agent-editable metadata line and emits nothing. The egress is the slot
         # projection and `dashboard/handlers/members_roster.py`, the registered
@@ -237,6 +246,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # orchestration and reporting names (`_redacted_upload_copy`,
         # `_report_redaction`, `_report_redacted_bundle`).
         "snapshot.py",
+        # Prints what a bundle's manifest says about its redaction
+        # (``_report_redacted_bundle``). It calls no redactor.
+        "snapshot_left_out.py",
         # Defines the shared external-text redactor used by output boundaries and
         # creation guards. It emits nothing itself.
         "external_text.py",
@@ -759,6 +771,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "acp/_dispatch_parts/session_update_parser.py",
         "acp/_dispatch_parts/surfaced_text.py",
         "acp/_dispatch_parts/tool_result_events.py",
+        # An approval's reason, redacted as it is read off the call; its callers are the sinks.
+        "agent_sdk/tool_input.py",
         # The client's owners: code that was acp/client.py's own, scrubbing the
         # same strings for the same records. The two claude owners hold the
         # substitution-retry warning and the compaction-notice title that
@@ -926,6 +940,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A deferred approval: the call's title in its tool row, its SEL row and the prompt
         # about its answer, as permission_prompt.py redacts it.
         "dashboard/chat_turn/approval_defer.py",
+        # The same prompt's call name, for the chat and for a sub-agent's run.
+        "dashboard/deferred_approvals.py",
+        "late_approvals.py",
         "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/eager_spawn.py",
@@ -1101,6 +1118,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Roster last-message previews, and the drawer's reads of one crewmate: same
         # preview + redaction chain as handlers/sessions_parts/history_reads.py,
         # feeding the same dashboard HTTP surface the registered sink already covers.
+        # The Dashboard tab's Refresh bar scrubs each refresh script's field label and
+        # error text before its owner-or-teammate HTTP read returns them, like the
+        # Schedule board (cron_runs.py, below); it opens no other output path.
+        "dashboard/handlers/member_dashboard_refresh.py",
         # A refresh type the redactor would rewrite is refused at save: the redactor is
         # the test, and the refusal names the type by its redacted spelling only.
         "artifact_store/dashboard_refresh.py",
@@ -1605,6 +1626,17 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # It asks the shared redaction only whether a value is an Identifier to
         # keep, and emits nothing itself.
         "diagnostics_bundle_names.py",
+        # Masked on the way INTO the token store: the name and instruction an agent
+        # or an app gives a webhook connection. The store emits nothing; the owner's
+        # Settings page and the Crew API read the masked text from it.
+        "webhooks.py",
+        # A watch's error text, redacted before it is kept in the watch's state and put
+        # in the bell. `mcp_source` builds the error; `service` stores it. The Watches
+        # routes serve it and are the registered sink. `engine` redacts what a message
+        # will show before it cuts it; the delivery redacts the whole message again.
+        "event_watch/engine.py",
+        "event_watch/mcp_source.py",
+        "event_watch/service.py",
     }
 )
 

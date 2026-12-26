@@ -35,10 +35,7 @@ from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_slot_origin
-from kiro_crew.shared_crew.teammate_access import (
-    COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
-    is_owner_only_for_teammates,
-)
+from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import await_until
 
@@ -63,6 +60,8 @@ STATE_KEYS = {
     "screenshots",
     "speak_replies",
     "preview",
+    "duplex_voice",
+    "voice_input",
     "slot",
     "session_key",
     "run",
@@ -284,7 +283,6 @@ async def test_a_teammate_is_refused(held, facts, monkeypatch, method: str, path
 
 @pytest.mark.asyncio
 async def test_the_teammate_row_covers_every_route() -> None:
-    assert COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES == (BASE,)
     for method, path in ROUTES:
         assert is_owner_only_for_teammates(make_mocked_request(method, path))
 
@@ -660,8 +658,8 @@ def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     assert window.startswith("a b ") and len(window) == mod.TITLE_MAX_CHARS
     assert window.endswith("…")
     assert lines[4] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
-    assert lines[5] == mod.DESKTOP_AGENT_SESSIONS_ROUTING
-    assert len(lines) == 6
+    assert lines[5:] == [mod.DESKTOP_AGENT_SESSIONS_ROUTING, mod.DESKTOP_AGENT_DRAWING]
+    assert "when the person asks" in lines[6] and "for no other answer" in lines[6]
 
 
 def test_the_request_entry_with_no_app_says_unknown() -> None:

@@ -9,11 +9,11 @@ turn's wait, on the slot and in memory only:
 * the open cards (``_ChatSlot._deferred_approvals``), by request id;
 * the answers that came later (``_ChatSlot._late_answers``), by the call they are for.
 
-An answer is for one call. It is keyed by what that call would run
-(:func:`call_key`), it is used once, by the same call made again in the same chat, and
-that call passes every gate again before the answer counts. Nothing here approves a
-call no person or mode answered for, and a gateway restart drops both, so the call then
-draws a new card.
+An answer is for one call. It is keyed by whose turn asked (``approval_opener``) and by
+what that call would run (:func:`call_key`), it is used once, by the same call made again
+in the same chat, and that call passes every gate again before the answer counts. Nothing
+here approves a call no person or mode answered for, and a gateway restart drops both, so
+the call then draws a new card.
 
 ``chat_turn/approval_defer.py`` owns the flow; spec:
 ``docs/system-specs/modules/learn-cron-dashboard.md`` (Approval prompts).
@@ -36,9 +36,9 @@ from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.tool_input import is_tool_purpose_key
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.constants import TOOL_APPROVAL_TIMEOUT
-from kiro_crew.dashboard.deny_override import _crew_is_owners_alone, call_is_agents_own
-from kiro_crew.dashboard.grant_answers import takes_answers
-from kiro_crew.dashboard.state import _mark_permission_resolved
+from kiro_crew.dashboard.approval_opener import OpenerMarks, opened_key, opener_in, opener_of
+from kiro_crew.dashboard.deny_override import call_is_agents_own
+from kiro_crew.dashboard.state import APPROVAL_ANSWERED_RECOVERY_PREFIX, _mark_permission_resolved
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.platform.governance import CU_MCP_SERVER
 from kiro_crew.trust_patterns import extract_bash_command
@@ -59,6 +59,9 @@ LATE_ANSWER_TTL_SECS = 3600.0
 
 #: How many late answers one chat keeps. Past it the oldest goes, and its call asks again.
 LATE_ANSWERS_MAX = 64
+
+#: The most of a call's own text the prompt about its answer repeats.
+ANSWER_INPUT_MAX = 2000
 
 #: Shell arguments that only describe the command. The model words them anew each time
 #: it makes the call, and they change nothing about what runs.
@@ -88,6 +91,8 @@ class DeferredApproval:
     #: The yeses, by key, this same call already had: a backend can ask more than once for
     #: one call (the command, then its folder). The call did not run, so they are not used.
     earlier: list[tuple[str, LateAnswer]] = field(default_factory=list)
+    #: What the turn that passes the answer on opens with: the asking turn's own marks.
+    asked_by: OpenerMarks = OpenerMarks()
 
 
 @dataclass(eq=False)
@@ -173,6 +178,82 @@ def call_key(event: Any) -> str:
     return hashlib.sha256(named.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def agents_call_key(event: Any, client: Any) -> str:
+    """:func:`call_key` for a call of *client*'s own agent, or ``""``.
+
+    A sub-agent's call inside *client*'s session has none, nor has one from an engine that
+    does not mark those: its answer would go to the wrong agent.
+    """
+    if not call_is_agents_own(event):
+        return ""
+    if getattr(event, "is_shell", False) and is_claude_backend_name(
+        capabilities_of(client).backend
+    ):
+        # Its shell stays in the folder the last command moved to, which no request names:
+        # the same command made again can run in another folder than the card's.
+        return ""
+    return call_key(event)
+
+
+def call_text(event: Any, title: str, shown: str, redact: Callable[[str], str]) -> str:
+    """How the agent is told which call an answer is for: its *title*, then its input as
+    the card has it (*shown*), both redacted.
+
+    The card of an AWS access call shows the account and role the host found, which are the
+    person's to read, so that call is named by the arguments the agent gave, by *redact*.
+    A title past :data:`ANSWER_INPUT_MAX` is cut and says so; an input past it is left out.
+    """
+    from kiro_crew.aws_vend import state as aws_state
+
+    if aws_state.is_access_call(event):
+        shown = redact(json.dumps(aws_state.call_arguments(event) or {}, ensure_ascii=False))
+    left_out = len(title) - ANSWER_INPUT_MAX
+    if left_out > 0:
+        title = f"{title[:ANSWER_INPUT_MAX]}… [+{left_out} characters not shown]"
+    if not shown or shown == title or len(shown) > ANSWER_INPUT_MAX:
+        return title
+    return f"{title}\n{shown}"
+
+
+def answer_text(
+    named: str,
+    allowed: bool,
+    *,
+    written: str = "",
+    expired: bool = False,
+    by_person: bool = True,
+) -> str:
+    """What the agent is told about the answer to the call *named*. *written* is what the
+    person typed with a no, redacted; *expired* says nobody answered. *by_person* is False
+    for a yes to something else that allows the call too, such as a mode turned on."""
+    if allowed:
+        said = (
+            "The person approved the call that was waiting for approval:"
+            if by_person
+            else "The call that was waiting for approval is allowed now:"
+        )
+        return (
+            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+            f"{said}\n{named}\n\n"
+            "It has not run. If you have not made it again since, make the same call now, "
+            "with exactly the same arguments, then finish the work that waited for it. If "
+            "it already ran, do not run it again."
+        )
+    if expired:
+        return (
+            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+            f"Nobody answered the call that was waiting for approval:\n{named}\n\n"
+            "Its card is closed and it did not run. Do not make it again. Finish what you "
+            "can without it, and name this step in your answer."
+        )
+    why = f"\nThey wrote: {written}\n" if written else " "
+    return (
+        f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
+        f"The person rejected the call that was waiting for approval:\n{named}\n\n"
+        f"It did not run.{why}Do not make it again."
+    )
+
+
 def _mcp_calls(event: Any, raw: Mapping[str, Any]) -> list[tuple[str, str]]:
     """The ``(server, tool)`` of *event*, once for each place that names an MCP tool.
 
@@ -236,26 +317,22 @@ def _without_purpose(shown: str) -> str:
     return json.dumps(kept, sort_keys=True)
 
 
-def outlives_wait(slot: Any, turn: Any, event: Any) -> bool:
+def outlives_wait(slot: Any, turn: Any, event: Any, key: str = "") -> bool:
     """Whether *turn* may leave *event*'s card open, or use a yes kept for the call, now.
 
-    Asked again after every wait: a message a linked channel sends into the running turn
-    takes this from it.
+    Asked again after every wait, with the *key* made before it: a message of another
+    authority sent into the running turn takes this from it, and the turn must still be
+    the opener the key names.
 
     Only the chat agent's own call, as the engine marks it (an engine that does not mark a
-    sub-agent's call gets no key: the answer would go to the wrong agent), on a turn that follows the chat's mode
-    (``grant_answers.takes_answers``): the turn that makes the call again is one of the
-    chat's own, so an answer given for a channel's, an app's or a card's text would
-    otherwise reach a turn with more authority than the one it was given in. Not under
-    the Shared Crew preview, where a teammate may stand behind a background turn, and not
+    sub-agent's call gets no key: the answer would go to the wrong agent), on a turn whose
+    authority can be named (``approval_opener.opener_of``, which the key starts with). Not
     in the chat of one API request, which is gone once its turn returned.
     """
-    return (
-        call_is_agents_own(event)
-        and takes_answers(slot, turn)
-        and _crew_is_owners_alone()
-        and getattr(slot, "_dashboard_card_exempt", False) is not True
-    )
+    if not call_is_agents_own(event) or getattr(slot, "_dashboard_card_exempt", False) is True:
+        return False
+    opener = opener_of(slot, turn)
+    return opener is not None and (not key or opener == opener_in(key))
 
 
 def deferral_key(slot: Any, turn: Any, event: Any, rule: str = "") -> str:
@@ -270,13 +347,8 @@ def deferral_key(slot: Any, turn: Any, event: Any, rule: str = "") -> str:
     """
     if not outlives_wait(slot, turn, event):
         return ""
-    if getattr(event, "is_shell", False) and is_claude_backend_name(
-        capabilities_of(getattr(turn, "client", None)).backend
-    ):
-        # Its shell stays in the folder the last command moved to, which no request names:
-        # the same command made again can run in another folder than the card's.
-        return ""
-    key = call_key(event)
+    call = agents_call_key(event, getattr(turn, "client", None))
+    key = opened_key(opener_of(slot, turn) or "", call)
     if key and rule:
         key = f"{key}:{rule}"
     yeses = getattr(turn, "_call_yeses", None)
@@ -420,15 +492,17 @@ def take_late_answer(slot: Any, key: str) -> LateAnswer | None:
     return answer if in_time and not answer.by_mode else None
 
 
-def note_call_approved(slot: Any, event: Any) -> None:
+def note_call_approved(slot: Any, event: Any, opener: str | None = "") -> None:
     """Drop what is left of *event*'s earlier ask: the call is approved now, by any route.
 
     A mode turned on, a pattern saved or a yes for the session approves the call made
     again before it reaches the card's path. A leftover answer, or an open card answered
     after that, would have the agent told to make the call a second time. A sub-agent's
-    call is not the chat's own: it uses up nothing here.
+    call is not the chat's own: it uses up nothing here. Only what *opener*
+    asked for goes, the turn the call is made in (``approval_opener.opener_it_had``): the
+    card of another opener's turn is about its own call, and stays.
     """
-    if not call_is_agents_own(event):
+    if opener is None or not call_is_agents_own(event):
         return
     answers = getattr(slot, "_late_answers", None)
     entries = getattr(slot, "_deferred_approvals", None)
@@ -437,12 +511,13 @@ def note_call_approved(slot: Any, event: Any) -> None:
     key = call_key(event)
     if not key:
         return
+    named = opened_key(opener, key)
     if isinstance(answers, dict):
-        for kept in [kept for kept in answers if kept.partition(":")[0] == key]:
+        for kept in [kept for kept in answers if kept.partition(":")[0] == named]:
             del answers[kept]
     if isinstance(entries, dict):
         for request_id in [
-            rid for rid, entry in entries.items() if entry.key.partition(":")[0] == key
+            rid for rid, entry in entries.items() if entry.key.partition(":")[0] == named
         ]:
             # One just answered is past closing: its answer joins nothing.
             entries[request_id].answers = {}

@@ -3642,6 +3642,105 @@ made first can land inside a token, and the fragment left behind fails the
 length-floored credential patterns and would be echoed. With no `reason` in the
 body -- an older gateway -- the refusal is byte-identical to what it was.
 
+## `kirocrew-watch`: pull requests and workflow runs as MCP events
+
+`src/kirocrew_watch/` is an MCP server (`python -m kirocrew_watch`, stdio) that
+offers the structured monitors' provider reads
+([monitor-architecture](../system-specs/modules/monitor-architecture.md), layer 2) as SEP-3415 events, for the Event service of
+[#59689](https://github.com/kirodotdev/KiroCrew/issues/59689) and any other MCP
+events client. Nothing in Kiro Crew starts it yet, and the structured monitors do not
+use it. Issues: [#59842](https://github.com/kirodotdev/KiroCrew/issues/59842),
+[#59931](https://github.com/kirodotdev/KiroCrew/issues/59931) (the SEP-3415 rules).
+
+It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
+`events/list` and `events/poll` (poll delivery only). It has no tools.
+
+| Event | Arguments | One occurrence when |
+|---|---|---|
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `interval_secs` | the pull request's fingerprint changes; an extra is merged or closed (once each) |
+| `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed |
+| `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
+
+A first poll (`cursor: null`) replays nothing. When the pull request, an extra or
+the run has already ended, it answers JSON-RPC `-32001` with `data: {reason:
+"already_ended", subject, state, endedAt?}` (and `conclusion` for a run) instead of
+an empty page, so a subscriber learns at once that nothing will come. A reset (below)
+is not a first poll: an end found then is passed over and the page says
+`truncated`, so a subscriber already watching can go on.
+
+What holds:
+
+- **The reads are today's providers.** `kirocrew_watch.providers.ProviderProbe` builds
+  the four pull-request providers and `GitHubWorkflowRunProvider`, and reads at most
+  `MAX_MONITOR_PROVIDER_CONCURRENCY` at a time on its own thread pool of that size
+  (a cancelled poll keeps its worker until the read ends), as the controller
+  bounds them. Targets are parsed by `monitoring.targets` (GitLab hosts from
+  `dashboard.gitlab_hosts`, read per poll off the event loop). `also_wake_on` is
+  counted as sent, before repeats are dropped. A kind an edition contributes is
+  registered in the gateway, never in this process, so it answers `Unsupported`.
+- **Owner credentials follow the agent-armed monitor's rule**
+  (`controller._channel_owner_credentials`): GitHub and GitLab run the user's `gh`
+  or `glab`; Azure DevOps is refused as `authorization`; Bitbucket reads without
+  the saved credentials. A workflow run follows the GitHub pull request's rule. The
+  dashboard's per-watch grant is keyed on a monitor loop, so it never applies.
+- **`timestamp` is when it happened upstream.** A merge or close carries the
+  provider's time (`PullRequestProbeResult.ended_at`: GitHub `mergedAt`/`closedAt`
+  and REST `merged_at`/`closed_at`, GitLab `merged_at`/`closed_at`, Azure DevOps
+  `closedDate`; Bitbucket gives none), a completed run its `updatedAt`
+  (`GitHubWorkflowRunProbeResult.completed_at`), fractions kept. Both are kept out of
+  `canonical`, so no monitor's fingerprint moves. On `pull_request.changed`, the facts
+  change that is the merge or close itself (the cursor last saw the pull request
+  open) has that time too; any other facts change, and an end with no provider
+  time, carry the time they were seen.
+- **The cursor is the last value seen**, and the server stores nothing. It holds the
+  subscription's key (name, kind, target, extras; not the interval), the count of
+  facts changes sent, the pull request's last facts fingerprint and each extra's
+  last state. The facts fingerprint hashes the provider's fingerprint with every
+  public fact, because the provider's alone names only the blockers while a check
+  fails. The cursor also keeps the pull request's last lifecycle and the time of its
+  last read (format version 2; a version 1 cursor has neither and resets). A merge, close or completion has an `eventId` built from the upstream
+  event alone (kind, subject with GitHub's case folded, state, provider time, and a
+  run's conclusion), so it is the same on every subscription it matches: a
+  `pull_request.ended` subscription, an `also_wake_on` extra of another one, and the
+  facts change that is the merge itself. A facts change can come back to an earlier
+  value, so its id hashes the subscription's key, its count of facts changes and the
+  new fingerprint. Either way a poll with an older cursor (a client that restarted
+  before it saved the newer one) returns the same occurrences with the same ids. A
+  cursor from another subscription, or one this server made in another format
+  version, starts again from now with `truncated: true`; text no version of this
+  server could have made, the empty string included, is `InvalidParams`. `maxAgeMs`
+  passes over an occurrence older than the limit: it is not sent, the cursor moves
+  past it and `truncated` is true; `truncated` is also set when the floor passed the
+  cursor's last read. It does not apply to a null cursor. `maxEvents` and `maxAgeMs`
+  take any JSON integer, `60000.0` included. `maxEvents` pages with `hasMore`.
+- **A failed read is never "no change".** Any subject the provider could not read,
+  a rate limit and the shared GitHub cooldown included, fails the whole poll with
+  JSON-RPC code `-32000` and `data: {kind, reason, subject}` (plus `retryAfterMs`
+  while the GitHub cooldown runs), and the cursor does not move. An `authorization`
+  failure is `Forbidden` (`-32024`) with the same data instead, the SEP-3415 signal
+  that ends a poll subscription whose access is gone; so is a GitLab host not in
+  `dashboard.gitlab_hosts` (`reason: host_not_allowlisted`). On
+  `pull_request.changed`, a failed checks or review read under a readable lifecycle
+  (`supplemental_provider_error`) fails it too, as `supplemental_<kind>`; an extra
+  and `pull_request.ended` read only the lifecycle, so it does not. The GitHub
+  cooldown is the task coordinator's, registered in the gateway process only, so in
+  this process it reads as none until it is shared. An extra whose end was sent is
+  not read again. An open extra that cannot be read fails the poll; today's watch retires such an extra as
+  `unreadable` after the watch's provider-error budget, which belongs to the
+  subscriber here.
+- **It decides nothing about a wake.** Every new fingerprint is an occurrence. The
+  provider's `status` and `reason_code` ride along as data; the judge is the Event
+  service's.
+- `nextPollMs` is `interval_secs` (default `DEFAULT_MONITOR_CADENCE_SECS`, from
+  `MIN_MONITOR_CADENCE_SECS` to `MAX_MONITOR_CADENCE_SECS`). An ended pull request or
+  a completed run answers later polls with no events and no read.
+- Data is bounded: the pull request's public facts
+  (`_public_pull_request_observation`), with checks as counts (the
+  `checks:incomplete` cut marker of an incomplete rollup not counted) and at most 20 failed check names.
+- `test/test_kirocrew_watch_schema.py` checks real stdio answers against a pinned
+  copy of the official Events schema (`test/fixtures/mcp_events_schema/`, with its
+  source commit and Apache-2.0 licence).
+
 ## The MCP-first rule
 
 **A new LLM-facing capability MUST ship as an MCP tool, not only as a CLI
@@ -4590,6 +4689,18 @@ answers `tools/list` from):
 - **Workflows and hooks:** `workflow_author`, `workflow_run`,
   `workflow_library_list`, `workflow_status`, `workflow_result`, `workflow_list`,
   `workflow_cancel`, `workflow_rerun_subtree`, `register_hook`
+- **Webhook connections:** `webhook_connection` (`action` create, list, rotate or
+  remove; `mcp_tools/control_parts/webhook.py`). Create returns a url, a token and a
+  ready `curl` line; text a program on the same computer POSTs there arrives as a
+  message in the calling session's own chat, where `register_hook`'s callback starts a
+  separate session. No argument names a chat. Strict session identity only, and the
+  gateway requires the transport to attest the declared key; create and rotate are
+  also refused as `not_the_owners_turn` on a turn that does not follow the chat's own
+  approval mode, and a rotate of an expired connection as `expired`. The token is in the
+  create or rotate answer and nowhere else. A send that fails after it left the tool says
+  the change may have happened, because the answer that held the token is lost. Refused to a channel agent
+  (`channel_dispatch_verbs.py`) and not mounted on an app's turn
+  (`mate_worker_app_turns.py`), as `register_hook` is
 - **App-declared tools:** whatever a first-party app declares in its manifest
   `agentTools` block, and the tools of a third-party app's block that the owner
   approved, such as Design Tweak's `design_tweak_update_thread`, Issue
@@ -4967,8 +5078,10 @@ nothing at runtime notices when only one half lands:
   so an app agent's deny universe holds it before the app is installed. A domain in
   `mcp_tools.GIVEN_DOMAINS` needs none: `desktop_sessions`, whose three tools
   (`sessions_overview`, `sessions_find`, `open_in_app`) only the policy read of a desktop
-  agent chat gives (`desktop_tools`, below), is skipped on the full build, so no other
-  chat's helper loads it. The names-only build loads it and names all three.
+  agent chat gives (`desktop_tools`, below), and `desktop_screen` (`screen_draw`,
+  `screen_clear`), given the same way on a Mac only (`mcp_tools.given_domains`). Both are
+  skipped on the full build, so no other chat's helper loads them. The names-only build
+  loads them and names all five.
 - Its **handler** is an entry in that module's `HANDLERS` map, called as
   `handler(name, args)`. `dispatch()` finds it by name and
   `mcp_core._call_tool_inner` delegates to that.
@@ -4996,6 +5109,7 @@ of its responsibility:
 | `control_parts/directive.py` | `_emit_directive`, and the tools whose effect is one directive: `nothing_to_do`, `set_project`, `reset_conversation`, `chat_tag`, `chat_rename`, `section_marker`, `suggest_followup` |
 | `control_parts/monitor.py` | `monitor_start`, `monitor_watch`, `monitor_inspect`, `monitor_update`, `monitor_stop`, `autonudge_stop`, and their context and preflight refusals |
 | `control_parts/mcp_wait.py` | `mcp_server_wait` with its deferred step, and the text the model is given for each state a server can be in |
+| `control_parts/webhook.py` | `webhook_connection`, and the wording of its answers |
 | `spawn.py` | `spawn_run` with its deferred step and receipt, `spawn_continue`, `spawn_steer`, `spawn_release`, `resource_status`, `HANDLERS` |
 | `spawn_parts/schemas.py` | every spawn descriptor, the agent roster hint and the parent allowlist filter |
 | `spawn_parts/listing.py` | `spawn_list`, `spawn_status` and the queued-wait wording |

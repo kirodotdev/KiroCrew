@@ -398,13 +398,12 @@ from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
 )
-from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_browser_windows,
-)
+from conftest_resets_browser_windows import _fresh_browser_windows  # noqa: E402,F401
 from conftest_resets_channel_host import _forget_channel_host_start  # noqa: E402,F401
 from conftest_resets_channel_settings import _forget_channel_settings_build  # noqa: E402,F401
 from conftest_resets_channel_titles import _forget_channel_title_skips  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
+from conftest_resets_child_watcher import _forget_attached_child_watcher  # noqa: E402,F401
 from conftest_resets_claude_program import _forget_found_claude  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
     _fresh_command_line_unread_warnings,
@@ -418,6 +417,7 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
     _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
 )
+from conftest_resets_config_history import _forget_config_history_failure  # noqa: E402,F401
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
     _unset_published_config_timezone,
 )
@@ -463,6 +463,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
+    _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_seen_notifications_file,
     _fresh_kas_workflow_dashboard_state,
@@ -476,6 +477,7 @@ from conftest_resets_dashboard_templates import (  # noqa: E402,F401 -- bound fo
 )
 from conftest_resets_dashboard_verify import _drain_dashboard_verify_slot  # noqa: E402,F401
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_decision_model_failures,
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
     _fresh_spawn_guard_locks,
@@ -514,9 +516,8 @@ from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound fo
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )
-from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
-    _fresh_frozen_host_grants_warning,
-)
+from conftest_resets_host_grants import _fresh_frozen_host_grants_warning  # noqa: E402,F401
+from conftest_resets_host_pods import _forget_host_pod_runner_choice  # noqa: E402,F401
 from conftest_resets_host_sign_in_probe import _forget_host_sign_in_probe  # noqa: E402,F401
 from conftest_resets_identity_store import _forget_identity_store_reads  # noqa: E402,F401
 from conftest_resets_inbox_settle import _reset_inbox_settle_tasks  # noqa: E402,F401
@@ -592,6 +593,7 @@ from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_pod_host_lend_cache,
 )
 from conftest_resets_proxy import _reset_proxy_environment  # noqa: E402,F401
+from conftest_resets_reader_warnings import _fresh_reader_warn_once_sets  # noqa: E402,F401
 from conftest_resets_reasoning_effort import _reset_reasoning_effort_globals  # noqa: E402,F401
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
@@ -692,8 +694,10 @@ from conftest_resets_taskq import (  # noqa: E402,F401 -- bound for pytest and i
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,
+    _forget_token_state_stores,
     _fresh_would_refuse_session_key_log,
     _reset_crew_api_grant_sessions,
+    _reset_serve_owner_connections,
 )
 from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_unreadable_file_warnings,
@@ -892,6 +896,14 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_spawned_children", weakref.WeakKeyDictionary())
         _floor_monkeypatch.setattr(module, "_spawned_sessions", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+
+
+@per_test_guard
+def _no_duplex_providers(_floor_monkeypatch):
+    """Give every test no duplex voice provider that another one's boot kept."""
+    module = sys.modules.get("kiro_crew.speech_providers")
+    if module is not None:
+        _floor_monkeypatch.setattr(module, "_duplex", ())
 
 
 @per_test_guard

@@ -27,6 +27,9 @@ vi.mock('../../hooks/usePanelTabs', async () => ({
   purgeDocumentBodiesForRedactionChange: vi.fn((qc: { resetQueries: (f: { queryKey: unknown[] }) => unknown }) => { void qc.resetQueries({ queryKey: ['file-read'] }); void qc.resetQueries({ queryKey: ['file-diff'] }) }),
 }))
 
+const held = vi.hoisted(() => vi.fn(() => false))
+vi.mock('../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: held }))
+
 vi.mock('../../api/client', async () => ({
   // The real class: the card's retry policy tells a 403 apart with `instanceof`.
   ApiError: (await vi.importActual<typeof import('../../api/apiError')>('../../api/apiError')).ApiError,
@@ -189,6 +192,19 @@ describe('SecurityPanel - credential redaction toggle', () => {
     expect(screen.queryByTestId('credential-redaction-read-failed')).toBeNull()
     expect(screen.queryByRole('switch')).toBeNull()
     expect(screen.getByText('Open a chat with the agent about this error')).toBeTruthy()
+  })
+
+  it('a teammate reads the same line as a calm notice, with no error to hand off', async () => {
+    held.mockReturnValue(true)
+    try {
+      renderWithProviders(<SecurityPanel />, { route: '/?section=redaction', queryDefaults: { retryDelay: 0 } })
+      await screen.findByTestId('credential-redaction-owner-only')
+      expect(api.credentialRedaction).not.toHaveBeenCalled()
+      expect(screen.queryByText('Open a chat with the agent about this error')).toBeNull()
+      expect(screen.queryByRole('switch')).toBeNull()
+    } finally {
+      held.mockReturnValue(false)
+    }
   })
 
   it('a stale pre-owner session (401 stale_session_reauth) is the same refusal: owner-only notice, read once', async () => {

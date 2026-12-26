@@ -328,6 +328,37 @@ describe('Activity detail', () => {
     }
   })
 
+  it('names the Bot a connection delivered to as people see it', async () => {
+    mount({
+      ...POPULATED,
+      tokens: [...POPULATED.tokens, {
+        ...POPULATED.tokens[0], id: 'wht_bot', label: 'Nightly build',
+        target: { kind: 'bot', id: 'crew-1a2b', label: 'crew-1a2b', display_name: 'Ada' },
+      }],
+      runs: [{ ...POPULATED.runs[0], id: 'run_bot', outcome: 'delivered', token_id: 'wht_bot', detail: '' }],
+    })
+    await openActivity()
+    fireEvent.click(screen.getByTestId('webhook-row-run-run_bot'))
+    expect(screen.getByTestId('webhook-detail')).toHaveTextContent('Ada')
+    expect(screen.getByTestId('webhook-detail')).not.toHaveTextContent('crew-1a2b')
+  })
+
+  it('falls back to the chat key when a deleted chat left the connection no name', async () => {
+    mount({
+      ...POPULATED,
+      tokens: [...POPULATED.tokens, {
+        ...POPULATED.tokens[0], id: 'wht_new', label: 'Nightly build', target: { kind: 'new', id: '', label: '' },
+      }],
+      runs: [{
+        ...POPULATED.runs[0], id: 'run_new', outcome: 'delivered', token_id: 'wht_new', detail: '',
+        session_key: 'dashboard:abc',
+      }],
+    })
+    await openActivity()
+    fireEvent.click(screen.getByTestId('webhook-row-run-run_new'))
+    expect(screen.getByTestId('webhook-detail')).toHaveTextContent('dashboard:abc')
+  })
+
   it('reports exact delivery destinations and links back to the source', async () => {
     mount({
       ...POPULATED,
@@ -594,5 +625,19 @@ describe('failure handling', () => {
     const banner = await screen.findByTestId('webhook-test-result')
     expect(banner.textContent).toContain('202')
     expect(banner.textContent).toContain("Session hook:test:1 started. The agent's answer arrives in notifications.")
+  })
+
+  it("names a connection's call by the connection, not as an unknown caller", async () => {
+    const call = {
+      ...POPULATED.runs[0], id: 'run_sent', hook_id: null, name: 'Price checker',
+      outcome: 'delivered' as const, delivered: true, detail: '',
+    }
+    mount({ ...POPULATED, runs: [call, { ...call, id: 'run_stranger', name: 'Unknown caller', token_id: '', outcome: 'unauthorized' }] })
+    fireEvent.click(await screen.findByRole('tab', { name: /Activity/ }))
+    expect(screen.getByTestId('webhook-row-run-run_stranger')).toHaveTextContent('Unknown sender')
+    const row = screen.getByTestId('webhook-row-run-run_sent')
+    expect(row).toHaveTextContent('Price checker')
+    fireEvent.click(row)
+    expect(screen.queryByText(/never authenticated/)).toBeNull()
   })
 })

@@ -33,6 +33,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.agent_sdk.tool_input import stated_reason
 from kiro_crew.dashboard import answering_mode, session_approvals
 from kiro_crew.dashboard.deny_override import (
     DENY_OVERRIDE_KEY_SHOWN_AS,
@@ -126,7 +127,7 @@ def spawned_child_chat_yolo(root_session_key: str | None, info: Any, *, state: A
         return False
 
 
-def _offered_key(tier: str, reason: str) -> str | None:
+def offered_key(tier: str, reason: str) -> str | None:
     """The unlocked deny rule's key a card may offer, else ``None``. Blocking."""
     key = unlocked_deny_key(tier, reason)
     if key is None or not deny_override_enabled():
@@ -171,7 +172,7 @@ async def spawned_child_override(
     state, slot = answering_mode.owners_chat(root_session_key, state)
     if slot is None:
         return frozenset()
-    key = await asyncio.to_thread(_offered_key, tier, reason)
+    key = await asyncio.to_thread(offered_key, tier, reason)
     if key is None:
         return frozenset()
     stop = await asyncio.to_thread(deny_scope.rule_stop, key)
@@ -372,7 +373,7 @@ async def _ask_owner(
                 "subagent",
                 getattr(ask.event, "title", "") or "",
                 tool_input=getattr(ask.event, "tool_input", "") or "",
-                tool_purpose=getattr(ask.event, "tool_purpose", "") or "",
+                tool_purpose=stated_reason(ask.event),
                 slot=slot.key,
                 # Told an expiry's cause; a stop's cancellation reaches the run.
                 on_host_decision=expired.append,

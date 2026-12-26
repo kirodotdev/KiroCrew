@@ -8,7 +8,8 @@ temporary) carries ``CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`` in
 process env, and in the flag tier's ``settings.env``, which no other settings
 tier's ``env`` overrides; a persistent session's envelope is unchanged. A
 sub-agent spawned with ``include_memory=false`` carries the same switch in any mode,
-and so does a Side Chat or reply thread opened on an incognito or temporary chat.
+and so does a Side Chat or reply thread opened on an incognito or temporary chat, and
+a chat that others read.
 """
 
 from __future__ import annotations
@@ -313,6 +314,46 @@ async def test_a_memory_withholding_session_keeps_the_flag_across_starts():
     mgr._drain_and_claim.assert_not_awaited()
     assert factory.call_args.kwargs["include_memory"] is False
     assert identity["include_memory"] is False
+
+
+# -- A chat that others read ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "key, off",
+    [
+        ("webex:kirocrew:forum:space:R1", True),
+        ("whatsapp:kirocrew-guest:forum:1-2@g.us:guest", True),
+        ("webex:kirocrew:direct:ann@example.com", False),
+        ("dashboard:chat-1", False),
+    ],
+)
+def test_a_chat_others_read_turns_auto_memory_off(tmp_path, key, off):
+    """The project's memory holds what the owner's own chats saved there."""
+    provider = _claude_factory(tmp_path)(key, cwd=str(tmp_path))
+    options = _options(provider._client)
+    assert options.get("env", {}) == (_OFF if off else {})
+    assert options["settings"].get("env", {}) == (_OFF if off else {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend, claims", [(ACP_BACKEND_CLAUDE, 0), ("", 1)])
+async def test_a_chat_others_read_takes_no_pooled_claude_process(backend, claims):
+    """A pooled claude process started with auto-memory on; another harness has none."""
+    from test_aws_project_profiles import _cfg, _recording_factory
+
+    from kiro_crew.session import SessionManager
+
+    cfg = _cfg({}, pool_size=2)
+    cfg.agent.acp_backend = backend
+    manager = SessionManager(cfg, provider_factory=_recording_factory([]))
+    manager._drain_and_claim = mock.AsyncMock(return_value=None)
+    manager._schedule_replenish = mock.MagicMock()
+    try:
+        await manager.get_or_create("webex:kirocrew:forum:space:R1")
+    finally:
+        await manager.close_all()
+    assert manager._drain_and_claim.await_count == claims
 
 
 # -- A Side Chat or reply thread on an incognito or temporary chat -------------

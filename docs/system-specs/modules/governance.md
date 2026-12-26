@@ -2472,7 +2472,14 @@ disposition:
   audits BOTH the allowed and the denied decision and **fails closed**: it passes
   `governance_permits(fail_closed=True)`, and its outer error branch also denies
   (`return False` + `audit_governance_degraded(failed_closed=True)`), so a
-  transport connects ONLY on a positive permit. This deliberately DIVERGES from
+  transport connects ONLY on a positive permit. One exception: Kiro bot messaging,
+  the gateway's built-in chat server for Bots, is a feature rather than a
+  transport, so it never asks this gate or any other `channels` rule; its Feature
+  Preview turns it on or off, each Bot's posting asks `capabilities.messaging`,
+  and a `channels` policy that would have held it, or has an entry matching
+  `bot-messaging`, only logs a warning at start ([channel-host](channel-host.md), decision
+  [2026-12-26](../../decisions/2026-12-26-bot-messaging-is-a-feature-not-a-channel.md)).
+  This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any
   error is the safer posture there, and a transport that fails to start leaks
@@ -2918,7 +2925,11 @@ read-your-writes should add it deliberately, with its own tests.
   not reach the store left them firing. Only a definite `enabled: true`
   authorizes: app metadata that cannot be READ is no licence to run an app's
   code either, the same closed reading `apps.backend` takes before it spawns
-  one, and the gate persists nothing so the next fire re-asks.
+  one, and the gate persists nothing so the next fire re-asks. The same check
+  asks whether the governance `apps` scope and the admission policy let that app
+  run (`backend_runtime.restart.boot_refusal`): a job of an app that the policy
+  excludes is refused and kept. A one-shot job that comes due then is switched off,
+  as one of a disabled app is.
 
   The ceiling and the composition scan are DISTINCT decisions and both are
   re-run: the ceiling authorizes who may run the command, while the scan judges
@@ -3034,7 +3045,8 @@ read-your-writes should add it deliberately, with its own tests.
   decision row per hook and reads an answer that cannot be had as a refusal in
   every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
-  members `agent` for `POST /api/hooks/agent` and, through
+  members `agent` for `POST /api/hooks/agent`, `POST /api/hooks/send` and
+  the making of a webhook connection by an agent or an app, and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest
   declares `permissions.webhookSource` for that app's own route
   (`app-kit-platform.md` section 42); policy layer only, asked before the token or

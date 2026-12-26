@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import getpass
 import json
@@ -15,7 +16,8 @@ import subprocess
 import sys
 import sysconfig
 import threading
-from collections.abc import Iterable, MutableMapping, Sequence
+from collections.abc import Iterable, Iterator, MutableMapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 
 from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, env_wsl, platform_compat
@@ -747,6 +749,51 @@ def node_all_bin_dirs() -> tuple[str, ...]:
     )
 
 
+#: What the last :func:`rescan_node_all_bin_dirs` found, in a restart's order; empty when
+#: the remembered list names all of it. Only the install check searches it.
+_RESCANNED_NODE_DIRS: tuple[str, ...] = ()
+_rescan_lock = threading.Lock()
+_install_check_dirs: ContextVar[tuple[str, ...]] = ContextVar("_install_check_dirs", default=())
+
+
+def rescan_node_all_bin_dirs() -> None:
+    """Note the Node versions installed since :func:`node_all_bin_dirs` first scanned.
+
+    For one explicit user action ("Check again"), never a poll. Blocking filesystem
+    work: run it in a worker thread. Does nothing on Windows.
+    """
+    global _RESCANNED_NODE_DIRS
+    if platform_compat.IS_WINDOWS:
+        return
+    home = os.path.expanduser("~")
+    roots = (home, mise_data_dirs(home), _xdg_config_dir(home), _xdg_data_dir(home))
+    with _rescan_lock:  # an older scan must not publish over a newer one
+        known = _node_all_bin_dirs(*roots, _windows_globs(home))
+        # A dir holding ``os.pathsep`` would split into two PATH entries, the second relative.
+        found = tuple(d for d in _node_all_bin_dirs.__wrapped__(*roots) if os.pathsep not in d)
+        _RESCANNED_NODE_DIRS = () if set(found) <= set(known) else found
+
+
+@contextlib.contextmanager
+def searching_rescanned_node_dirs() -> Iterator[bool]:
+    """For the install check: :func:`augmented_path` reads the rescan, as after a restart.
+
+    In this context only, so no launch searches a new dir before a restart. Yields
+    whether there is one.
+    """
+    dirs = _RESCANNED_NODE_DIRS
+    token = _install_check_dirs.set(dirs)
+    try:
+        yield bool(dirs)
+    finally:
+        _install_check_dirs.reset(token)
+
+
+def checking_rescanned_node_dirs() -> bool:
+    """Whether the caller runs inside :func:`searching_rescanned_node_dirs` with new dirs."""
+    return bool(_install_check_dirs.get())
+
+
 def node_augmented_path(base_path: str = "") -> str:
     """Return *base_path* with :func:`node_bin_dirs` PREPENDED.
 
@@ -1090,7 +1137,8 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
             _NODE_TREE_DATA_HOME_DIRS, _validated_bin_dir, _has_node
         )
     windows_globs = _windows_globs(resolved_home, home)
-    extra += _node_all_bin_dirs(
+    # The first is empty outside the install check.
+    extra += (own and _install_check_dirs.get()) or _node_all_bin_dirs(
         resolved_home,
         mise_data,
         _xdg_config_dir(resolved_home),

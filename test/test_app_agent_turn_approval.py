@@ -575,7 +575,8 @@ def test_a_cancelled_turn_stops_waiting_on_its_open_slack_prompt():
     """A turn past its budget is cancelled while its prompt is open on Slack.
 
     The cancellation reaches the caller, and no second, dashboard-only prompt
-    is opened for a turn that already ended.
+    is opened for a turn that already ended. The dashboard's own wait ends with it, with
+    no decision recorded: nobody answered.
     """
     orch = _make_orchestrator(slack_enabled=True, owner_id="U1")
     slack = MagicMock()
@@ -587,13 +588,16 @@ def test_a_cancelled_turn_stops_waiting_on_its_open_slack_prompt():
     dashboard = _mock_dashboard_state()
     dashboard._yolo = False
     dashboard._slots = {}
-    asked = asyncio.Event()
+    asked, ended = asyncio.Event(), asyncio.Event()
     calls: list[str] = []
 
     async def _request_approval(approval_id: str, *_args: Any, **_kwargs: Any) -> bool:
         calls.append(approval_id)
         asked.set()
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
         return False
 
     dashboard.request_approval = _request_approval
@@ -612,6 +616,7 @@ def test_a_cancelled_turn_stops_waiting_on_its_open_slack_prompt():
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, _BOUND)
+        await asyncio.wait_for(ended.wait(), _BOUND)
 
     with (
         patch("kiro_crew.slack.gateway.sel", lambda: MagicMock()),
@@ -622,4 +627,4 @@ def test_a_cancelled_turn_stops_waiting_on_its_open_slack_prompt():
         asyncio.run(_run())
 
     assert len(calls) == 1
-    dashboard.resolve_approval.assert_called_once()
+    dashboard.resolve_approval.assert_not_called()

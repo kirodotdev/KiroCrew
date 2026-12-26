@@ -187,7 +187,9 @@ def _drop_task_result(task: "asyncio.Task[Any]") -> None:
     task.exception()
 
 
-async def _send_error(ws: web.WebSocketResponse, message: str, code: str) -> None:
+async def _send_error(
+    ws: web.WebSocketResponse, message: str, code: str, *, account: str = ""
+) -> None:
     """Emit one ``error`` frame, tolerating a peer that has already gone away.
 
     Best-effort by design, and that is what makes it safe on an early-return path:
@@ -197,12 +199,15 @@ async def _send_error(ws: web.WebSocketResponse, message: str, code: str) -> Non
 
     ``code`` is not optional. The dashboard renders ``message`` verbatim into a
     12-language UI, so a frame without one can only ever be shown in English.
+    ``account`` names what the person can sign in to when that is the way out; the
+    dashboard says so in its own language.
     """
     voice_metrics.observe_stt_frame({"type": "error", "code": code})
     if ws.closed:
         return
     try:
-        await ws.send_json({"type": "error", "message": message, "code": code})
+        extra = {"account": account} if account else {}
+        await ws.send_json({"type": "error", "message": message, "code": code, **extra})
     except Exception:
         logger.debug("STT error frame could not be delivered", exc_info=True)
 
