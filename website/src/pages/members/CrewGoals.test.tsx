@@ -1009,6 +1009,45 @@ describe('CrewSpendSections usage', () => {
       + 'Tokens and model calls count only turns whose agent reports them. '
       + "Not counted: a removed job's runs (a one-time job removes itself after a run that succeeds), workers its scheduled runs start, channel threads and sub-agent turns.",
     )
+    // A gateway that does not count sub-agent runs sends no such figure: no row, and
+    // no sentence about the row.
+    expect(within(card).queryByTestId('crew-goals-usage-subagent-credits')).toBeNull()
+    expect(card).not.toHaveTextContent('Sub-agent credits')
+  })
+
+  it('shows what its sub-agents spent on a row of its own, under the credits it does not add to', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, subagent_credits: 6.5 }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(figure(card, 'credits')).toHaveTextContent(/^Chat, task and schedule credits3\.75$/)
+    // The row itself says it is apart from the credits row above it, not only the tip.
+    expect(figure(card, 'subagent-credits')).toHaveTextContent(/^Sub-agent creditsNot in the credits above6\.50$/)
+    const order = within(card).getAllByRole('term').map(term => term.textContent)
+    expect(order.indexOf('Sub-agent creditsNot in the credits above')).toBe(order.indexOf('Chat, task and schedule credits') + 1)
+    // The row's tip says what it counts; beside it the Not counted list names the row as
+    // the one place sub-agent turns count.
+    expect(within(figure(card, 'subagent-credits')).getByRole('button', { name: 'More information' })).toHaveAttribute(
+      'title',
+      "What the sub-agents of the sessions doing Scout's tasks spent in this period. A sub-agent is an agent a session starts to do part of its work.",
+    )
+    expect(card).toHaveTextContent(
+      "Not counted: a removed job's runs (a one-time job removes itself after a run that succeeds), workers its scheduled runs start, channel threads and sub-agent turns, except on the Sub-agent credits row.",
+    )
+  })
+
+  it('shows no sub-agent row when none was counted, and at least while workers may be missing', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValueOnce(answer({ ...kiroStyle, subagent_credits: null }))
+    const { unmount } = renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const none = await usageCard()
+    expect(within(none).queryByTestId('crew-goals-usage-subagent-credits')).toBeNull()
+    expect(none).toHaveTextContent('workers its scheduled runs start, channel threads and sub-agent turns.')
+    expect(none).not.toHaveTextContent('except on the Sub-agent credits row')
+    unmount()
+    memberGoals.usage.mockResolvedValueOnce(answer({ ...kiroStyle, partial: true, subagent_credits: 2 }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    expect(figure(await usageCard(), 'subagent-credits')).toHaveTextContent(/^Sub-agent creditsNot in the credits aboveAt least 2\.00$/)
   })
 
   it('says not reported, never zero, for a figure no harness reported', async () => {

@@ -20,7 +20,11 @@ What these tests pin:
   one ``""`` entry), each pair decided as the totals are, credit models first by
   credits, then dollar-only ones by cost, then by id;
 * the route keeps the goals GET's gate: another Bot's binding, an app caller and
-  an unknown period all get no figures.
+  an unknown period all get no figures;
+* a sub-agent row whose ``root_session_key`` is the Bot's thread or a worker session
+  counts in ``subagent_credits`` and in no other figure, a nested run's included,
+  and a repeat open counts it the same from the kept rows; an unstamped row and
+  another Bot's sub-agent row count nowhere.
 """
 
 from __future__ import annotations
@@ -209,6 +213,7 @@ def test_a_worker_bound_on_the_fold_is_counted_by_its_key(_floor_monkeypatch, _n
         "model_calls": None,
         "input_tokens": None,
         "output_tokens": None,
+        "subagent_credits": None,
         "last_used": _utc(_now - DAY),
         "models": [{"model": "auto", "credits": 4.5, "cost": None}],
     }
@@ -244,6 +249,7 @@ def test_a_dollar_billed_period_reports_cost_and_no_credits(_floor_monkeypatch, 
         "model_calls": 3,
         "input_tokens": 1200,
         "output_tokens": 300,
+        "subagent_credits": None,
         "last_used": _utc(_now - DAY),
         "models": [{"model": "auto", "credits": None, "cost": 0.42}],
     }
@@ -667,3 +673,98 @@ def test_a_model_entry_carries_only_its_id_credits_and_cost(_floor_monkeypatch, 
     _status, text, body = _get(slug)
     assert [set(m) for m in body["usage"]["models"]] == [{"model", "credits", "cost"}]
     assert slot not in text
+
+
+# ── sub-agent runs the Bot's sessions start ─────────────────────────────────
+
+
+def _child_row(root: str, at: float, *, run: str = "a1", **usage: Any) -> None:
+    """One sub-agent row through the product's writer, stamped with *root* when given."""
+    when = datetime.fromtimestamp(at).astimezone()
+    record = usage_rows._build_token_record(
+        f"subagent:{run}", "auto", TurnUsage(**usage), "acp", when, root_session_key=root
+    )
+    usage_rows._write_token_record(record, when)
+
+
+def test_a_sub_agent_row_started_by_the_bot_counts_beside_its_own_credits(_floor_monkeypatch, _now):
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot, "dashboard:" + WORKER))
+    _row(slot, _now - DAY, credits=1.0)
+    # A Bot's own chat starts no sub-agents; the sessions doing its tasks do, and the
+    # root names one with or without the layer prefix.
+    _child_row("dashboard:" + WORKER, _now - DAY, run="t1", credits=4.0)
+    _child_row(WORKER, _now - DAY, run="t2", credits=2.5)
+    # Inside 30 days, but before the binding, so outside every period.
+    _child_row("dashboard:" + WORKER, _now - 5 * DAY, run="t3", credits=9.0)
+    _status, text, body = _get(slug)
+    usage = body["usage"]
+    assert usage["subagent_credits"] == 6.5
+    # Beside, never inside: the other figures count the Bot's own rows only.
+    assert usage["credits"] == 1.0
+    assert usage["models"] == [{"model": "auto", "credits": 1.0, "cost": None}]
+    assert "subagent:" not in text and slot not in text
+    # A repeat open reads the kept rows of each shard, root included, and agrees.
+    assert _get(slug)[2]["usage"] == usage
+
+
+def test_a_nested_run_counts_for_the_bot_whose_session_started_its_tree(_floor_monkeypatch, _now):
+    """A nested run's row names the top session (lineage_root), not the run that spawned it."""
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot, "dashboard:" + WORKER))
+    _child_row("dashboard:" + WORKER, _now - DAY, run="parent01", credits=1.5)
+    _child_row("dashboard:" + WORKER, _now - DAY, run="child002", credits=0.5)
+    assert _get(slug)[2]["usage"]["subagent_credits"] == 2.0
+
+
+def test_an_unstamped_sub_agent_row_counts_for_no_bot(_floor_monkeypatch, _now):
+    """A row written before the stamp names no session, so it stays uncounted."""
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _row(slot, _now - DAY, credits=1.0)
+    _child_row("", _now - DAY, credits=4.0)
+    usage = _get(slug)[2]["usage"]
+    assert usage["subagent_credits"] is None
+    assert usage["credits"] == 1.0
+
+
+def test_a_sub_agent_row_of_another_bots_session_is_not_counted(_floor_monkeypatch, _now):
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot))
+    _child_row(
+        "dashboard:" + members_mod.DM_SLOT_KEY_PREFIX + "someone-else", _now - DAY, credits=7.0
+    )
+    _child_row("dashboard:" + OTHER, _now - DAY, run="a2", credits=3.0)
+    assert _get(slug)[2]["usage"]["subagent_credits"] is None
+
+
+def test_a_sub_agent_row_without_usage_reads_not_reported_in_credits(_floor_monkeypatch, _now):
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot, "dashboard:" + WORKER))
+    _row(slot, _now - DAY, credits=1.0)
+    when = datetime.fromtimestamp(_now - DAY).astimezone()
+    record = usage_rows._build_token_record(
+        "subagent:no-usage",
+        "auto",
+        None,
+        "acp",
+        when,
+        root_session_key="dashboard:" + WORKER,
+    )
+    usage_rows._write_token_record(record, when)
+    usage = _get(slug)[2]["usage"]
+    assert usage["subagent_credits"] is None
+    assert usage["credits"] == 1.0
+
+
+def test_a_dollar_billed_sub_agent_part_reads_not_reported_in_credits(_floor_monkeypatch, _now):
+    _seed()
+    slug, slot = _bind(ORDINARY, _now - 3 * DAY)
+    _serve_fold(_floor_monkeypatch, _state(slot, "dashboard:" + WORKER))
+    _child_row("dashboard:" + WORKER, _now - DAY, cost_usd=0.3)
+    assert _get(slug)[2]["usage"]["subagent_credits"] is None

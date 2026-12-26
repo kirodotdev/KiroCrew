@@ -1,7 +1,8 @@
 """What a session's sub-agents spent, for the Telemetry panel's spend by session.
 
-The usage rows a sub-agent writes carry no field naming the session that started it,
-so the spend readers drop them (``usage_store.is_session_slot``). The session's own
+The usage rows a sub-agent writes name no parent session (a newer row names only the
+top session of its run tree, which the Bot Usage card alone reads), so the spend
+readers drop them (``usage_store.is_session_slot``). The session's own
 crew-log ``usage`` fold does attribute them: each ``subagent/*`` closer lands in its
 ``credits_by_source["subagent"]`` bucket, in the log of the session that dispatched
 the child, so a child counts once, in that session.

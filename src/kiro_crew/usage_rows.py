@@ -334,8 +334,9 @@ def slot_turn_rows(
 #:
 #: A subagent is a FRAGMENT of another session's turn, not a session with its own
 #: lifecycle — nobody starts one, resumes one, or goes to look at one. It also
-#: cannot be attributed: a `subagent:*` usage row carries no field pointing back
-#: at the session that spawned it, so it cannot even be nested under its parent.
+#: cannot be nested under its parent: a `subagent:*` usage row names no parent.
+#: A newer row names only the session its run tree started from
+#: (`root_session_key`), which only the Bot Usage card reads.
 #: Ranking 218 of them beside 34 real sessions buried the list in work the user
 #: never held.
 #:

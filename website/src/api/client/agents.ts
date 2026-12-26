@@ -432,6 +432,10 @@ export type MemberUsage =
     model_calls: number | null
     input_tokens: number | null
     output_tokens: number | null
+    /** Credits of the sub-agent runs the sessions doing the Bot's tasks started, beside
+     *  the figures above and never in them; `null` is Not reported. Absent from a
+     *  gateway that does not count them. */
+    subagent_credits?: number | null
     last_used: string | null
     /** What each model the counted rows name used, credit models first; `''` is a
      *  blank model, and a `null` figure is Not reported, as in the totals. */
