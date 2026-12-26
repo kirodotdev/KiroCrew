@@ -1172,9 +1172,24 @@ def left(deadline: float, phase: str) -> float:
     return remaining
 
 
+def loopback_socket() -> socket.socket:
+    """A TCP socket for this job's listeners on the loopback, and for :func:`port_free`.
+
+    A listener this job closed leaves its port in ``TIME_WAIT`` for a minute, and a later
+    read or send may draw that port again. On Linux ``SO_REUSEADDR`` lets the bind take such
+    a port and binds no socket beside one that listens. Elsewhere (macOS) it would also bind
+    ``127.0.0.1`` beside another program's wildcard listener, so it is not set there, and a
+    port in ``TIME_WAIT`` reads ``port_busy`` and is drawn again.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if sys.platform.startswith("linux"):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    return sock
+
+
 def port_free(port: int) -> None:
     """Refuse ``port_busy`` when *port* on the loopback is taken, before a receiver starts."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe = loopback_socket()
     try:
         probe.bind(("127.0.0.1", port))
     except OSError:
@@ -1187,13 +1202,13 @@ def receive(name: str, port: int, size: int, digest: str) -> str:
     """Take one stream of exactly *size* bytes whose SHA-256 is *digest*; return its path."""
     target = os.path.join(pod_dir(name), "in.bundle")
     deadline = time.monotonic() + RECEIVE_SECS
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv = loopback_socket()
     try:
         try:
             srv.bind(("127.0.0.1", port))
+            srv.listen(4)
         except OSError as exc:
             raise JobError("port_busy", "%d: %s" % (port, exc.strerror or exc)) from None
-        srv.listen(4)
         write_state(name, phase="receiving")
         while time.monotonic() < deadline:
             srv.settimeout(max(0.1, deadline - time.monotonic()))

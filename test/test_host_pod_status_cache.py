@@ -16,6 +16,7 @@ The module's own rules (bounded period, invalidation, the size cap) are pinned b
 
 from __future__ import annotations
 
+import random
 import socket
 import sys
 import urllib.request
@@ -28,6 +29,7 @@ from test_host_pod_fake_lane import POD, _phase, _run, _state, world  # noqa: F4
 
 from kiro_crew.apps import host_pods_status_cache as cache
 from kiro_crew.apps import hosts_sdk as hosts
+from kiro_crew.cloud.host_pod_transport import parse_result
 from kiro_crew.cloud.lightsail_engine import LightsailPodTransport
 from kiro_crew.testing.wait import default_timeout, wait_until
 
@@ -41,7 +43,26 @@ POLL_SECS = 5
 HOUR = 3600
 
 
-class _Billed(FakeLaneTransport):
+class _Refusals(FakeLaneTransport):
+    """The fake lane's transport, counting the runs the host refused ``port_busy``."""
+
+    def __init__(self, host: Any) -> None:
+        super().__init__(host)
+        #: Runs the host refused ``port_busy``: each is retried on another port.
+        self.busy = 0
+        #: The ports those runs were refused, as the refusal names them.
+        self.refused: list[str] = []
+
+    def run(self, script: str, *, timeout_secs: float) -> Any:
+        result = super().run(script, timeout_secs=timeout_secs)
+        parsed = parse_result(result.stdout) or {}
+        if parsed.get("code") == "port_busy":
+            self.busy += 1
+            self.refused.append(str(parsed.get("detail", "")).split(":")[0])
+        return result
+
+
+class _Billed(_Refusals):
     """The fake lane's transport with the Lightsail lane's status period, counting calls."""
 
     status_cache_secs = LightsailPodTransport.status_cache_secs
@@ -52,20 +73,45 @@ class _Billed(FakeLaneTransport):
         return len(self.scripts), len(self.relays)
 
 
-def _free_receiver_port() -> int:
-    """A receiver port free on this machine now; a parallel run's random pick from the same
-    range is then unlikely to take it before the host job binds it."""
-    from kiro_crew.cloud import host_pod_transport as tr
+class _FirstDraw:
+    """``random.SystemRandom()`` for the port draws: once :attr:`armed` is set, the next
+    draw is :attr:`port`; every other draw is random."""
 
-    low, high = tr.RECEIVER_PORTS
-    for port in range(low, high + 1):
-        with socket.socket() as probe:
-            try:
-                probe.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return port
-    pytest.skip("no receiver port is free on this machine")
+    def __init__(self, port: int) -> None:
+        self.port = port
+        self.armed = False
+
+    def randint(self, low: int, high: int) -> int:
+        if self.armed:
+            self.armed = False
+            return self.port
+        return random.SystemRandom().randint(low, high)
+
+
+def _binds_without_reuse(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+        return True
+
+
+def _port_in_time_wait() -> int:
+    """A free port the kernel picks, left in ``TIME_WAIT`` with no listener, as a closed
+    ``serve`` job leaves its own: the listener sets ``SO_REUSEADDR`` and its side closes
+    first."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            conn, _ = srv.accept()
+            conn.close()
+            client.recv(1)
+    wait_until(lambda: not _binds_without_reuse(port), timeout=default_timeout())
+    return port
 
 
 def _wait_up(sdk: Any, jid: str, clock: dict) -> None:
@@ -79,25 +125,20 @@ def _wait_up(sdk: Any, jid: str, clock: dict) -> None:
 
 
 def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) -> None:  # noqa: F811
-    from kiro_crew.cloud import host_pod_transport as port_mod
-
     clock = {"now": 1000.0}
     monkeypatch.setattr(cache, "now", lambda: clock["now"])
-    ports = port_mod.RECEIVER_PORTS
     transport = _Billed(world.host)
     state = _state(tmp_path, FakeLaneEngine(transport))
     sdk = hosts.AppHostsSDK("host-app", http_app={"state": state})
     jid = state.job_id
 
-    before = transport.counts()
-    # The up's receiver port is one free here, so a parallel run rarely costs it a retry.
-    port = _free_receiver_port()
-    monkeypatch.setattr(port_mod, "RECEIVER_PORTS", (port, port))
+    before, busy = transport.counts(), transport.busy
     view = _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
-    monkeypatch.setattr(port_mod, "RECEIVER_PORTS", ports)
     assert view["mode"] == "bundle"
     runs, sessions = (a - b for a, b in zip(transport.counts(), before))
-    assert (runs, sessions) == (1, 1), "one up: the start call and the bundle's forward"
+    # A receiver port another process holds costs one more run, on another port.
+    retries = transport.busy - busy
+    assert (runs - retries, sessions) == (1, 1), "one up: the start call and the bundle's forward"
 
     _wait_up(sdk, jid, clock)
     assert _run(sdk.pod(jid, "status", POD))["phase"] == "up"
@@ -119,7 +160,7 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
     monkeypatch.setattr(
         tr, "open_browser_forward", lambda lane, port, _host: tr.open_forward(lane, port)
     )
-    before = transport.counts()
+    before, busy = transport.counts(), transport.busy
     opened = _run(sdk.pod_open(jid, POD, request={"owner": True}))
     # The link's name resolves to loopback in a browser; here it is read on 127.0.0.1.
     origin = opened["url"].split("/?", 1)[0]
@@ -129,7 +170,9 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
         with urllib.request.urlopen(local, timeout=default_timeout()) as page:
             assert page.status == 200
     runs, sessions = (a - b for a, b in zip(transport.counts(), before))
-    assert (runs, sessions) == (2, 2), "one Open: url and handout, the pod and the token"
+    # A handout port another process holds costs one more run, as for the reads above.
+    retries = transport.busy - busy
+    assert (runs - retries, sessions) == (2, 2), "one Open: url and handout, the pod and the token"
     assert _run(sdk.pod_close(jid, POD)) == {"closed": True}
     _run(sdk.pod(jid, "down", POD))
 
@@ -156,6 +199,33 @@ def test_a_lane_without_a_period_reads_the_host_every_time(world, tmp_path) -> N
         _run(sdk.pod(jid, "status", POD))
     # One forward per read that reached the host (a busy handout port retries the run).
     assert len(transport.relays) - before == 5
+    _run(sdk.pod(jid, "down", POD))
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the job binds over TIME_WAIT on Linux only"
+)
+def test_reads_in_a_row_on_one_handout_port(world, tmp_path, monkeypatch) -> None:  # noqa: F811
+    """A read's handout leaves its port in ``TIME_WAIT`` when it ends; a later read that
+    draws that port binds it all the same."""
+    from kiro_crew.apps import host_pods_sdk
+
+    transport = _Refusals(world.host)
+    state = _state(tmp_path, FakeLaneEngine(transport))
+    sdk = hosts.AppHostsSDK("host-app", http_app={"state": state})
+    jid = state.job_id
+    _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
+    wait_until(lambda: _phase(sdk, jid) in ("up", "failed"), timeout=default_timeout())
+    port = _port_in_time_wait()
+    picker = _FirstDraw(port)
+    monkeypatch.setattr(host_pods_sdk, "random", SimpleNamespace(SystemRandom=lambda: picker))
+    refused = len(transport.refused)
+    for _ in range(3):
+        picker.armed = True
+        assert _run(sdk.pod(jid, "status", POD))["phase"] == "up"
+    # Every read drew first the test's port in TIME_WAIT, the first read's and each later
+    # one's after the read before it closed it again. Nothing else holds that port.
+    assert str(port) not in transport.refused[refused:], "a read refused a port in TIME_WAIT"
     _run(sdk.pod(jid, "down", POD))
 
 
