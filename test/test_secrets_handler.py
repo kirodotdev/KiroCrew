@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -1179,6 +1180,12 @@ class TestSanitizeForLog:
         assert "\u2028" not in result and "\\u2028" in result, repr(result)
 
 
+def _servers(reference: str) -> str:
+    """A config body whose one channel server entry references vault name *reference*."""
+    entry = {"command": ["python"], "env": {"BOT_TOKEN": f"secret://{reference}"}}
+    return json.dumps({"channel_servers": {"servers": {"slack-ada": entry}}})
+
+
 # A proxied request: loopback peer, but a forwarding header, so
 # ``is_direct_local_request`` reads it as a remote or tunnelled session.
 _REMOTE = {"X-Forwarded-For": "203.0.113.7"}
@@ -1258,6 +1265,70 @@ class TestApiSecretsChannelCredentialRemote:
 
         assert status == 409
         assert SecretVault(tmp_path).get("MY_DC_TOKEN").reveal() == "dc-original"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["set", "delete"])
+    @pytest.mark.parametrize(
+        ("config", "reference", "name"),
+        [
+            # A Bots-page entry's token (``bot_channels.vault_name``).
+            ("config.json", "channel-slack-ada-bot_token-r1", "channel-slack-ada-bot_token-r1"),
+            # A hand-written entry's own name, from the overlay, and a field's item.
+            ("config.local.json", "MY_TOKEN", "MY_TOKEN"),
+            ("config.json", "MY_ITEM#secret", "MY_ITEM"),
+        ],
+    )
+    async def test_remote_write_to_a_name_a_channel_server_references_is_refused(
+        self, tmp_path: Path, method: str, config: str, reference: str, name: str
+    ) -> None:
+        (tmp_path / config).write_text(_servers(reference), encoding="utf-8")
+        SecretVault(tmp_path)._set_sync(name, "original")
+
+        status, data = await self._call(tmp_path, method, name, headers=_REMOTE)
+
+        assert status == 409
+        assert data["code"] == "managed_by_channels"
+        assert SecretVault(tmp_path).get(name).reveal() == "original"
+
+    @pytest.mark.asyncio
+    async def test_a_name_only_the_endorsed_config_references_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A pending edit took the entry off the disk; the gateway still runs the
+        # endorsed copy, so its token stays reserved.
+        from kiro_crew.config import loosening_provenance
+
+        (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+        copies = {"config.json": _servers("RUNNING").encode("utf-8")}
+        monkeypatch.setattr(loosening_provenance, "endorsed_bytes", copies.get)
+        SecretVault(tmp_path)._set_sync("RUNNING", "original")
+
+        status, data = await self._call(tmp_path, "set", "RUNNING", headers=_REMOTE)
+
+        assert status == 409 and data["code"] == "managed_by_channels"
+        assert SecretVault(tmp_path).get("RUNNING").reveal() == "original"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("view", ["config.json", "config.local.json", "endorsed", "raises"])
+    async def test_an_unreadable_config_view_fails_closed_for_remote_write(
+        self, tmp_path: Path, view: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config import loosening_provenance
+
+        def endorsed(leaf: str) -> bytes | None:
+            if view == "raises":
+                raise PermissionError(13, "denied")
+            return b"{not json" if view == "endorsed" and leaf == "config.json" else None
+
+        monkeypatch.setattr(loosening_provenance, "endorsed_bytes", endorsed)
+        if view.startswith("config"):
+            (tmp_path / view).write_text("{not json", encoding="utf-8")
+
+        status, data = await self._call(tmp_path, "set", "ANY_NAME", headers=_REMOTE)
+
+        assert status == 409
+        assert data["code"] == "managed_by_channels"
+        assert SecretVault(tmp_path).get("ANY_NAME") is None
 
     @pytest.mark.asyncio
     async def test_unreadable_env_fails_closed_for_remote_write(self, tmp_path: Path) -> None:

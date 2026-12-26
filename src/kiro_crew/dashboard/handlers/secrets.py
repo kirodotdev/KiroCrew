@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -173,17 +174,74 @@ def _channel_referenced_names() -> frozenset[str] | None:
     )
 
 
+def _server_references(text: str, names: set[str]) -> None:
+    """Add to *names* each vault name a ``channel_servers.servers`` entry's env in the
+    config text *text* references: the whole reference and, for ``NAME#FIELD``, the
+    item it names, as the resolver may read either. Raises ``ValueError`` on text
+    that is not JSON."""
+    from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX
+
+    data = json.loads(text)
+    section = data.get("channel_servers") if isinstance(data, dict) else None
+    servers = section.get("servers") if isinstance(section, dict) else None
+    for entry in servers.values() if isinstance(servers, dict) else ():
+        env = entry.get("env") if isinstance(entry, dict) else None
+        for value in env.values() if isinstance(env, dict) else ():
+            if isinstance(value, str) and value.startswith(SECRET_URI_PREFIX):
+                whole = value[len(SECRET_URI_PREFIX) :]
+                names.update((whole, items.parse_reference(whole)[0]))
+
+
+def _channel_server_referenced_names() -> frozenset[str] | None:
+    """The vault names a channel server entry references, in ``config.json`` or
+    ``config.local.json``, as each is on disk and as its gateway-endorsed copy holds
+    it (a pending edit may have taken an entry off the disk while the gateway still
+    runs it). A missing file or copy references nothing; one that exists and cannot
+    be read or parsed returns ``None``, so the caller fails closed. Blocking file IO.
+    """
+    from kiro_crew.config import loosening_provenance
+    from kiro_crew.config.loader_locations import read_config_text
+
+    names: set[str] = set()
+    home = Path(config_dir())
+    for leaf in (loosening_provenance.LEAF_CONFIG, loosening_provenance.LEAF_CONFIG_LOCAL):
+        try:
+            _server_references(read_config_text(home / leaf), names)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            return None
+        try:
+            endorsed = loosening_provenance.endorsed_bytes(leaf)
+            if endorsed is not None:
+                _server_references(endorsed.decode("utf-8"), names)
+        except (OSError, ValueError):
+            return None
+    return frozenset(names)
+
+
+def _channel_reserved_names() -> frozenset[str] | None:
+    """Every vault name a channel credential resolves from; ``None`` when one of
+    the files naming them cannot be read."""
+    env_names = _channel_referenced_names()
+    server_names = _channel_server_referenced_names()
+    if env_names is None or server_names is None:
+        return None
+    return env_names | server_names
+
+
 async def _remote_channel_reserved(request: web.Request) -> Callable[[str], bool]:
     """Whether *request* may not write a vault name, by the channel-credential rule.
 
     Always ``False`` for the machine running the gateway. For any other caller,
-    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS`` or one a channel key's ``.env``
-    line or environment value references; an unreadable ``.env`` reserves every
-    name. The ``.env`` is read once, so the predicate itself never blocks.
+    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS``, one a channel key's ``.env``
+    line or environment value references, or one a channel server's entry
+    references; an unreadable ``.env`` or config file reserves every name. The
+    files are read once, so the predicate itself never blocks.
     """
     if is_direct_local_request(request):
         return lambda _name: False
-    referenced = await asyncio.to_thread(_channel_referenced_names)
+    referenced = await asyncio.to_thread(_channel_reserved_names)
     return lambda name: (
         name in VAULT_CHANNEL_CREDENTIAL_KEYS or referenced is None or name in referenced
     )
