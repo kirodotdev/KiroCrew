@@ -53,8 +53,6 @@ umask 022
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-# The CDN answers 403 for a package it does not host; this sends uv on to PyPI.
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 ```

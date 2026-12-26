@@ -511,13 +511,10 @@ supported forms below take `kirocrew` from one source only:
 ```bash
 # 1. Track a channel with uv. The channel index is a PEP 503 simple index, and
 #    uv's default index strategy (first-index) takes `kirocrew` only from the
-#    first index that lists it; PyPI serves only the dependencies. The CDN
-#    answers 403 for a package it does not host, so the index needs
-#    ignore-error-codes for uv to move on to PyPI for those.
+#    first index that lists it; PyPI serves only the dependencies.
 cat > kirocrew-uv.toml <<'EOF'
 [[index]]
 url = "https://updates.crew.kiro.dev/feed/stable/simple/"
-ignore-error-codes = [403]
 EOF
 uv tool install --config-file kirocrew-uv.toml kirocrew
 #    uv stores the index in the tool's receipt, so `uv tool upgrade kirocrew`
