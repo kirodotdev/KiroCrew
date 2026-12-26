@@ -881,10 +881,13 @@ warning and the file stays writable through the other name. Windows has no OS sa
 nothing is sealed there. An agent spec (`*.json`, `*.md`) directly in `~/.kiro/agents`
 that links to a file elsewhere has that file sealed the same way; one with a second hard
 link is still only logged. The folder `agent.kiro_hooks_dir`
-names, when Kiro Crew reads your hooks from there, is covered the same way, except
-that the links in it are not followed, so a file a hook there links to outside it
-stays writable, and a hook file there is not checked for a second hard link unless
-the folder is, or is reached from, `~/.kiro/hooks` or `KIRO_HOME/hooks`. The
+names, when Kiro Crew reads your hooks from there, is covered the same way, and on
+Linux a regular hook file directly inside it is checked for a writable second hard
+link (refusing the spawn with the same error when another name outside that folder
+could write it). Symlinks and subfolders in `agent.kiro_hooks_dir` are not followed
+or walked unless the folder is, or is reached from, `~/.kiro/hooks` or
+`KIRO_HOME/hooks`, so a file a hook there links to outside it stays writable and a
+hard-linked hook script in a subfolder is not checked. The
 `agent.kiro_hooks_dir` setting is not used when its text contains a `..` path
 segment or cannot be encoded for filesystem lookup, when it names a file rather
 than a folder, or when it holds the agent scratch folder. Kiro Crew reads the default
