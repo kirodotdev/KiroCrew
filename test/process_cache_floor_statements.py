@@ -13,7 +13,11 @@ A statement names a module through any of these spellings:
   (``base + "daemon.session_describe"``, ``f"kiro_crew.apps.registry_pipeline.{leaf}"``);
 * an ``import`` of it, in the statement or at the top of the floor file, or its dotted
   path in the code (``kiro_crew.x.y._C.clear()``);
-* a top-level tuple of dotted strings the statement iterates (``for name in _MODULES``).
+* a top-level tuple of dotted strings the statement iterates (``for name in _MODULES``);
+* a facade, which names the modules it serves: a ``_facade_mirror`` facade forwards a
+  read or write of a name to the owner in its ``_OWNERS`` that defines it, and a
+  ``_facade_compose`` facade runs the functions of the parts it imports ``as _<name>``
+  against its own namespace.
 
 Each spelling names the longest module it reaches that has a source file, never the
 packages above it, so a statement about ``board.canvas`` does not vouch for
@@ -91,6 +95,7 @@ class FloorStatements:
     def __init__(self, sources: Iterable[str], src_root: Path) -> None:
         self._src_root = src_root
         self._is_module: dict[str, bool] = {}
+        self._owners: dict[str, tuple[str, ...]] = {}
         self._units: dict[str, list[frozenset[str]]] = {}
         for text in sources:
             self._read(text)
@@ -108,6 +113,30 @@ class FloorStatements:
             if self._is_module[candidate]:
                 return candidate
         return None
+
+    def _mirrored(self, module: str) -> tuple[str, ...]:
+        """The modules a facade *module* serves; ``()`` when it is not one."""
+        if module not in self._owners:
+            leaf = self._src_root.joinpath(*module.split(".")[1:])
+            owners: tuple[str, ...] = ()
+            for path in (leaf.with_suffix(".py"), leaf / "__init__.py"):
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                listed = re.search(r"_OWNERS\s*(?::[^=]*)?=\s*\(([^)]*)\)", text, re.S)
+                if "_facade_mirror" in text and listed:
+                    owners = tuple(_DOTTED.findall(listed.group(1)))
+                elif "_facade_compose" in text:
+                    parts = re.findall(r"^from (kiro_crew(?:\.\w+)*) import (\w+) as _\w+", text, re.M)
+                    owners = tuple(
+                        m
+                        for m in (self._module(f"{pkg}.{leaf}") for pkg, leaf in parts)
+                        if m is not None and m != module
+                    )
+                break
+            self._owners[module] = owners
+        return self._owners[module]
 
     def _read(self, text: str) -> None:
         tree = ast.parse(text)
@@ -178,7 +207,10 @@ class FloorStatements:
                 elif _LEAF.match(text):
                     leaves.add(text)
             spelled.update(p + leaf for p in prefixes for leaf in leaves)
-            return {m for m in map(self._module, spelled) if m is not None}
+            found = {m for m in map(self._module, spelled) if m is not None}
+            for module in list(found):
+                found.update(self._mirrored(module))
+            return found
 
         for node in tree.body:
             value = getattr(node, "value", None)

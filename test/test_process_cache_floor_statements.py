@@ -80,6 +80,19 @@ def test_a_statement_about_a_submodule_does_not_vouch_for_its_package(tmp_path) 
     assert not statements.names("board/__init__.py", "_unbound")
 
 
+def test_a_write_through_a_mirror_facade_names_its_owner(tmp_path) -> None:
+    src = _src(
+        tmp_path,
+        {
+            "slice.py": "_PROBED = None\n",
+            "sandbox.py": "import _facade_mirror\n_OWNERS = ('kiro_crew.slice',)\n",
+        },
+    )
+    floor = "def _pin(_floor_monkeypatch):\n    import kiro_crew.sandbox as sb\n    sb._PROBED = None\n"
+
+    assert FloorStatements([floor], src).names("slice.py", "_PROBED")
+
+
 @pytest.mark.parametrize(
     "decorator",
     ["@pytest.fixture", "@pytest.fixture(autouse=True, scope='session')"],
