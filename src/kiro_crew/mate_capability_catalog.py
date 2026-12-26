@@ -299,7 +299,7 @@ def spec_unusable(spec: dict[str, Any], member: str) -> dict[str, str]:
     Decided from the spec before any session starts, by the start's own rule for the
     harness *member*'s workers run on (``mate_worker.crewmate_worker_backend``): KAS
     (``kas_spec_projection.spec_withheld``, and each entry the spec itself switches
-    off, which KAS is never handed), or claude and codex, which are handed a
+    off, which KAS is never handed), or Claude, Codex and OpenCode, which are handed a
     session array (``session_mcp_withheld.spec_withheld``). So the hand-off line,
     ``find_capabilities`` and ``request_capabilities`` say it on a worker that has not
     run yet, between its turns and after it closed. Empty on any other harness. A live

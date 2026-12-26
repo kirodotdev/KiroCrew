@@ -399,6 +399,25 @@ def test_codex_refuses_a_tool_limited_worker(pixel_worker, limits):
     assert str(refused.value) == "capability_tool_limits_unsupported"
 
 
+@pytest.mark.parametrize("selector", ["@jira/read", "@jira/read_*"])
+@pytest.mark.parametrize("pooled", [False, True])
+def test_opencode_refuses_a_partial_worker_grant(pixel_worker, selector, pooled):
+    from kiro_crew.providers.mirrors.opencode import opencode_projection
+    from kiro_crew.session_capabilities import CapabilityStartupError
+
+    (pixel_worker / "pixel.json").write_text(
+        json.dumps({**PIXEL, "tools": [selector]}), encoding="utf-8"
+    )
+    stub = {"name": "jira", "command": "broker", "args": [], "env": []}
+    with pytest.raises(CapabilityStartupError, match="capability_tool_limits_unsupported"):
+        opencode_projection(
+            MATE_WORKER_AGENT,
+            session_key="dashboard:chat-9",
+            stub_server_names=["jira"] if pooled else [],
+            stub_elements=[stub] if pooled else [],
+        )
+
+
 def test_codex_gets_the_crewmates_prompt_in_the_context_block(pixel_worker):
     """The codex mirror projects no spec prompt, so the block carries the worker's
     principles and the crewmate's prompt, as on claude."""

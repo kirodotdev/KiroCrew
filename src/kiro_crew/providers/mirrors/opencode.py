@@ -384,6 +384,70 @@ def place_single_binary_array(
     return out
 
 
+def _bot_mounts(
+    projection: SessionMcpProjection,
+    agent: str | None,
+    session_key: str,
+    channel_id: str,
+    session_token: str,
+    unhonoured: frozenset[str],
+) -> tuple[SessionMcpProjection, list[dict[str, Any]]]:
+    """Replace granted Bot transports with Crew launches before attaching identity.
+
+    The translator already removed muted, unselected and pooled servers. A pooled
+    work ledger goes through the bound-stub check in place_single_binary_array.
+    """
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
+
+    if not session_key or agent not in (MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT):
+        return projection, []
+    from kiro_crew.acp import session_mcp
+    from kiro_crew.acp.default_crew_servers import narrowed_per_tool
+    from kiro_crew.member_mate_tools import MATE_SERVER, WORK_SERVER
+
+    managed = {WORK_SERVER}
+    if agent == MATE_CONDUCTOR_AGENT:
+        managed.add(MATE_SERVER)
+    spec = projection.agent_spec or {}
+    # A pooled ledger must respect the same spec exclusions as a direct one.
+    if narrowed_per_tool(spec, WORK_SERVER):
+        projection = projection._replace(
+            allowlist=projection.allowlist._replace(
+                muted=projection.allowlist.muted | {WORK_SERVER}
+            )
+        )
+    kept = []
+    owned = []
+    for element in projection.servers:
+        name = str(element.get("name"))
+        if name not in managed:
+            kept.append(element)
+            continue
+        if name in unhonoured or narrowed_per_tool(spec, name):
+            continue
+        launch = session_mcp.managed_mcp_spec_entry(name, include_opt_in=True)
+        server = session_mcp.acp_server_element(name, launch) if launch else None
+        if server is not None:
+            identity = control_plane_identity_env(
+                session_key, channel_id, label="opencode", session_token=session_token
+            )
+            owned.append(with_env(without_stdio_tag(server), identity))
+    return projection._replace(servers=kept), owned
+
+
+def _check_worker_selectors(spec: dict[str, Any], mounted: list[dict[str, Any]]) -> None:
+    """OpenCode can deny known tools, but cannot allowlist an unknown tool catalog."""
+    from kiro_crew.mate_worker import server_selectors
+    from kiro_crew.session_capabilities import CapabilityStartupError
+
+    names = {element["name"] for element in mounted}
+    selected = set(server_selectors(spec, names))
+    for ref in selected:
+        server, separator, _tool = ref.partition("/")
+        if separator and server not in selected and f"{server}/*" not in selected:
+            raise CapabilityStartupError("capability_tool_limits_unsupported")
+
+
 def opencode_projection(
     agent: str | None,
     *,
@@ -448,6 +512,11 @@ def opencode_projection(
             "deny for it",
             server,
         )
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    projection, owned = _bot_mounts(
+        projection, agent, session_key, channel_id, session_token, unhonoured
+    )
     out = place_single_binary_array(
         projection,
         label="opencode",
@@ -457,6 +526,9 @@ def opencode_projection(
         channel_id=channel_id,
         session_token=session_token,
     )
+    out.extend(owned)
+    if agent == MATE_WORKER_AGENT and session_key:
+        _check_worker_selectors(projection.agent_spec or {}, out)
     return SessionProjection(
         params={"mcpServers": out},
         disabled_servers=projection.disabled_servers,
@@ -467,7 +539,9 @@ def opencode_projection(
         harness_deny_rules=rules,
         derived_spec_snapshot=projection.derived_spec_snapshot,
         zero_tools=projection.zero_tools,
-        agent_spec=projection.agent_spec,
+        # Worker consumers need the merged kit. Chat confirmation hashes the
+        # source read before the session's channel and app grants were added.
+        agent_spec=projection.agent_spec if agent == MATE_WORKER_AGENT else projection.base_spec,
     )
 
 
@@ -495,17 +569,16 @@ class OpenCodeMirror(AgentConfigMirror):
                 "omitted rather than forwarded un-narrowed -- see DENIED_TOOLS; "
                 "(2) Crew's own control plane carries KIROCREW_SESSION_KEY (plus "
                 "CHANNEL_ID, BOUND_PORT and any KIROCREW_HOME override) on the "
-                "element, and ONLY kirocrew-core and kirocrew-cron do, because "
-                "those are the two entries the translation replaces from the "
-                "managed source so no part of a hand-editable spec reaches a child "
-                "holding that credential. Here the carriage is about SCOPE rather "
+                "element. Bot conductors also get their granted goal and ledger "
+                "servers, and workers their ledger, rebuilt from managed launches. "
+                "No hand-edited launch receives the credential. "
+                "Here the carriage is about SCOPE rather "
                 "than about survival: this harness's MCP children inherit the "
                 "ambient environment, so without the element a control-plane child "
                 "would pick up the gateway's key instead of this session's. Every "
                 "OTHER managed Crew server is withheld rather than mounted "
                 "credential-less, since it would answer not_bound to every call, "
-                "and that set is DERIVED as the managed servers minus the control "
-                "plane (providers.mirrors.identity.identity_bound_crew_servers). "
+                "as decided by identity_bound_crew_servers after the Bot mounts. "
                 "One gateway broker stub is the exception, since gatewayd verifies "
                 "its caller: the work-ledger stub, only in its exact shape bound to "
                 "this session's stub token (is_session_bound_work_ledger_stub). "

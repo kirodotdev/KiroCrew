@@ -86,6 +86,9 @@ class SpawnContext:
     home: Path
     """One snapshot of the home directory, for the same reason."""
 
+    crew_agent: str = field(default="", kw_only=True)
+    """Resolved Crew identity, separate from the template a channel runs."""
+
     member_context: bool = field(default=False, kw_only=True)
     """Capture native member context sources for session delivery deduplication."""
 

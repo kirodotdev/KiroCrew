@@ -297,6 +297,7 @@ class AcpClient:
         self._member_stub_allowlist: ToolsAllowlist | None = None
         self._pi_worker_stub_names: frozenset[str] = frozenset()
         self.member_context = False
+        self.crew_agent = ""
         self._loaded_capability_template = ""
         self._capability_projection_gaps: tuple[str, ...] = ()
         # Session id :meth:`confirm_member_projection` already confirmed, so a start

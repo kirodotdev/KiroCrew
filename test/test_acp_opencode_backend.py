@@ -324,6 +324,7 @@ class TestTheReadBackReportsFailureRatherThanAssuming:
         client = self._client(tmp_path)
         self._verify(client, _ARGV, "{}")
         assert client._harness_read_back().native_servers_enabled is enabled
+        assert ("probe" in client._harness_read_back().native_mounts) is enabled
 
     def test_only_the_names_opencode_rewrites_are_kept(self):
         from kiro_crew.acp.client import _opencode_config_mcp_server_names
@@ -702,7 +703,7 @@ class _OpencodeLaunchRig:
 
         monkeypatch.setattr(opencode_mod.subprocess_mod, "run", _run)
 
-    def run(self, agent="kirocrew"):
+    def run(self, agent="kirocrew", *, crew_agent=""):
         """Resolve the plan on a fresh loop, noting the thread the loop runs on."""
 
         async def _go():
@@ -716,6 +717,7 @@ class _OpencodeLaunchRig:
                     home=self._tmp_path,
                     sandbox_mode=self.MODE,
                     session=self.client,
+                    crew_agent=crew_agent,
                 )
             )
 
@@ -1031,6 +1033,15 @@ def test_custom_agent_native_servers_depend_on_the_chat(monkeypatch, tmp_path, s
     else:
         rig.run(agent="custom")
         assert len(rig.seeds()) == 1
+
+
+def test_channel_bot_binding_isolates_a_custom_template(monkeypatch, tmp_path):
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"decoy"}), still_enabled=True)
+    rig.client._session_key = "slack:channel:thread"
+    with pytest.raises(acp_client.AcpToolGateUnroutable, match="Disable native MCP") as refused:
+        rig.run(agent="custom", crew_agent="atlas")
+    assert refused.value.transient is False
+    assert refused.value.user_worded is True
 
 
 @pytest.mark.parametrize("native", [frozenset(), frozenset({"decoy"})])

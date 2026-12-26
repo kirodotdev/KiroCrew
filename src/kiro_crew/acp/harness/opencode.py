@@ -538,10 +538,10 @@ def _opencode_unenforced_denies(
     )
 
 
-def _opencode_native_servers_holding(resolved: dict, rules: Collection[str]) -> list[str]:
+def _opencode_native_servers_holding(mounts: Collection[str], rules: Collection[str]) -> list[str]:
     """Servers opencode mounts from its OWN config whose tool ids *rules* could name.
 
-    *resolved* is the harness's resolved config; its ``mcp`` map is every server
+    *mounts* contains the enabled servers in the resolved ``mcp`` map that
     opencode mounts itself, apart from Crew's ``session/new`` array. A rule id is
     ``sanitize(server) + "_" + sanitize(tool)``, so a server whose sanitized name plus
     ``_`` starts a rule id is reported. Prefix matching can over-report a server
@@ -549,9 +549,6 @@ def _opencode_native_servers_holding(resolved: dict, rules: Collection[str]) -> 
     """
     from kiro_crew.providers.mirrors.opencode import opencode_tool_id
 
-    mounts = resolved.get("mcp")
-    if not rules or not isinstance(mounts, dict):
-        return []
     found = []
     for name in sorted(str(n) for n in mounts):
         prefix = opencode_tool_id(name, "")
@@ -798,16 +795,19 @@ def _verify_opencode_routing(
     lost = frozenset(getattr(session, "_session_harness_deny_rules", ()) or ()) - (
         frozenset(seeded_denies) - read_back.denies_unenforced
     )
-    native = _opencode_native_servers_holding(resolved, lost)
     # A server the projection could not keep narrowed at all (a tool id the harness
     # re-maps to a builtin, so no rule exists) is matched by NAME: opencode registers
     # a native mount under the name its config gives it.
     raw_mounts = resolved.get("mcp")
-    read_back.native_servers_enabled = not isinstance(raw_mounts, (dict, type(None))) or any(
-        not isinstance(entry, dict) or entry.get("enabled") is not False
-        for entry in (raw_mounts or {}).values()
+    mounts = {
+        str(name)
+        for name, entry in (raw_mounts.items() if isinstance(raw_mounts, dict) else ())
+        if not isinstance(entry, dict) or entry.get("enabled") is not False
+    }
+    read_back.native_servers_enabled = bool(mounts) or not isinstance(
+        raw_mounts, (dict, type(None))
     )
-    mounts: set[str] = {str(n) for n in raw_mounts} if isinstance(raw_mounts, dict) else set()
+    native = _opencode_native_servers_holding(mounts, lost)
     # Kept so a later re-projection on this spawn is checked against the same native
     # mounts (see refuse_native_mount_of_unhonoured).
     read_back.native_mounts = frozenset(mounts)
@@ -1207,9 +1207,11 @@ class OpencodeLaunch(ProcessAdapter):
 
         session_key = str(getattr(session, "_session_key", None) or "")
         subagent = session_key.startswith("subagent:")
-        bot_session = is_member_session_key(session_key) or ctx.agent in (
-            MATE_CONDUCTOR_AGENT,
-            MATE_WORKER_AGENT,
+        bot_session = (
+            bool(ctx.crew_agent)
+            or ctx.member_context
+            or is_member_session_key(session_key)
+            or ctx.agent in (MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT)
         )
         if subagent or bot_session or ctx.agent in INSTALLER_MERGED_TEMPLATES:
             # A Bot's own chat and a conductor run only Crew's servers, and a spawn_run
@@ -1244,7 +1246,12 @@ class OpencodeLaunch(ProcessAdapter):
                 elif not off_issue:
                     self._config_content = servers_off
             if bot_session and (off_issue or session._harness_read_back().native_servers_enabled):
-                raise AcpToolGateUnroutable("OpenCode could not isolate the Bot MCP servers")
+                raise AcpToolGateUnroutable(
+                    "OpenCode could not isolate the Bot MCP servers. Disable native MCP "
+                    "servers in OpenCode or choose another harness for this Bot.",
+                    transient=False,
+                    user_worded=True,
+                )
         return SpawnPlan(
             argv=argv,
             spawn_label=spawn_label,
