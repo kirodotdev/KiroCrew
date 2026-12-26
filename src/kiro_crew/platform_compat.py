@@ -469,6 +469,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _win_final_path,
         _win_open_without_following,
         _win_reparse_refused,
+        _win_set_attributes,
         _win_unlink_within,
         _windows_file_identity,
         _windows_handle_identity,
