@@ -23,6 +23,13 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     ): "Positive KAS gate, as kas_command_call beside it: the _kiro/job/* client methods "
     "are KAS's own (JOBS.md), and the engine's extensionMethods list decides the rest",
     (
+        "src/kiro_crew/acp/session_handle_permissions.py",
+        "_tripwire_spec_disabled_tool",
+    ): "the same _meta.mcp-only identity rule for the completed-call tripwire: "
+    "reading Antigravity's rawInput server/tool would let a planted pair in the "
+    "arguments trip (or dodge) the wire, so only the _meta.mcp caches count there; "
+    "the client driver carries the same branch for the same reason.",
+    (
         "src/kiro_crew/acp/runtime_session_setup.py",
         "registry_record_waits",
     ): "codex is the one array harness whose own config's MCP servers Crew switches "
