@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { offlineProps } from '../../utils/offline'
 import { usePaneOnline } from '../../lib/offlineReading'
 import type React from 'react'
@@ -89,12 +89,22 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   // Closing the menu closes its MCP submenu too, so the next open of that
   // submenu enables the server read again and asks afresh.
   const onMenuOpenChange = (next: boolean) => {
+    // Its rows (New chat, Rename, sign-in) write to the gateway, so an
+    // embedded pane offline does not open the menu.
+    if (next && !paneOnline) return
     setOpen(next)
     if (!next) {
       setMcpOpen(false)
       setSignInFailure('')
     }
   }
+  // A menu left open as the pane goes offline closes, so none of its rows
+  // can be picked while the gateway is unreachable.
+  useEffect(() => {
+    if (paneOnline) return
+    setOpen(false)
+    setMcpOpen(false)
+  }, [paneOnline])
   // Tool Search mode for this session's MCP tools (shared ['kirocrewConfig']
   // cache). When on, tool specs are deferred (search-and-call), so every server
   // shows as connected but its tools load only when used; when off, every spec

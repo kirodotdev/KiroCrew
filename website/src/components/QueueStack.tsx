@@ -13,7 +13,7 @@ import { errMessage } from '../utils/thunkError'
 
 import { i18nT } from '../i18n/t'
 import { usePaneOnline } from '../lib/offlineReading'
-import { offlineProps } from '../utils/offline'
+import { offlineProps, type OfflineProps } from '../utils/offline'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
 import { stripAppEnvelope, stripWebhookFrame } from '../pages/chat/groupDisplayItems'
 import { hasSubagentCompletionPrefix } from '../lib/subagentCompletion'
@@ -344,8 +344,11 @@ const SPRING = { type: 'spring' as const, stiffness: 400, damping: 30 }
  *  ordinary edit would glue the markers together and the queue edit's
  *  whitespace-bounded marker match would prune every attachment but the last.
  *  Enter commits (the composer's own contract); Shift+Enter inserts a line. */
-function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused, pastes = [] }: {
+function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused, pastes = [], saveHeld }: {
   initial: string
+  /** Offline in an embedded pane: a save cannot reach the gateway, so Save,
+   *  Enter and blur leave the editor open with its text, and Save says why. */
+  saveHeld?: Partial<OfflineProps>
   /** A file was pasted. A queue edit carries text only, so the file is not
    *  added; the host says so. Text on the same clipboard wins, as in the
    *  composer, and goes into the textarea. */
@@ -417,6 +420,8 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused,
     // put back; nothing is sent and nothing is lost. Focus is left where the
     // user put it: a blur that pulled focus back would trap the pointer.
     if (hasBrokenToken(value, initial, pastes)) return
+    // Offline the edit is kept in the editor, unsaved, until the pane is back.
+    if (saveHeld?.['aria-disabled']) return
     committedRef.current = true
     const trimmed = value.trim()
     if (trimmed && trimmed !== initial.trim()) onCommit(value, blocks)
@@ -494,6 +499,7 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused,
       )}
       <button className="shrink-0 p-0.5 rounded hover:bg-[var(--bg-hover)] transition-colors text-[var(--text)]"
         title={i18nT('components.queueStack.save')} aria-label={i18nT('components.queueStack.save_edit')}
+        {...saveHeld}
         // mousedown commits before the input's blur can fire with the same value.
         onMouseDown={e => { e.preventDefault(); e.stopPropagation() }}
         onClick={e => { e.stopPropagation(); commit() }}>
@@ -941,6 +947,7 @@ function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit,
                           commitEdit(queueId!, wire, queuedPastes(opened).length ? live : undefined)
                         }}
                         onCancel={cancelEdit}
+                        saveHeld={heldOffline}
                         onFilesRefused={() => setPasteRefusedId(queueId!)}
                         // Blank typed words report no draft, checked before the
                         // reglue: the card's quote or knowledge envelope would
