@@ -4488,7 +4488,8 @@ components:
         instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and
         its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429
         rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs
-        keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses
+        keeps no record of it, and the same key runs again after the restart, unless the route''s own description
+        says otherwise. (10) A turn of POST /v1/responses
         answered as JSON whose caller''s connection drops is stopped and answered 500; it is not kept, and a retry
         with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23,
         proposed: (11) An app''s access is judged again once its request holds the key and before it runs: a
