@@ -5340,6 +5340,15 @@ service still asks, for that one. In Normal a yes covers the one call. Decisions
   case-insensitively, and rows are a dict keyed by `(cli, service words)`. A regex
   on the program word runs first; only a hit parses, off the event loop. A command
   the reader cannot read is not held.
+  A name the line itself sets is read back where the line uses it
+  (`security/soft_confirm_names.py`): a function that runs its arguments
+  (`run() { "$@"; }; run aws s3 rb …`, `shift` and `$1` included), a variable or an
+  array that holds the command or its options, and `eval`. Which branch or call sets
+  a name is not followed: a command is read as typed and once with each value the line gave
+  the name so far, so a value never takes a card away, and one catalog hit is enough. Such a hit offers no exact
+  allow. A value the text does not hold (`$(…)`, the environment, a sourced file) stays
+  unread, one line may put at most 400,000 characters in place of names, and at most 32
+  functions may call one another. Past that, only a command typed in full is held.
 - **What is read** (`soft_confirm.event_command`): the event's own shell command,
   or, for a call that is not a shell event and names no MCP server, its own
   `command`/`cmd` argument, the same source the deny tier judges

@@ -159,6 +159,9 @@ def test_text_that_only_mentions_a_command_is_not_held(command: str) -> None:
         "bash -lc 'aws s3 rb s3://bucket'",
         "cat <<'EOF'\nnote\nEOF\naws s3 rb s3://bucket",
         "aws \\\n  s3 rb s3://bucket",
+        "A=`aws s3 rb s3://bucket`",
+        "A=$(aws s3 rb s3://bucket)",
+        'A="$(aws s3 rb s3://bucket)"; echo $A',
         "if true; then aws s3 rb s3://bucket; fi",
         "for b in a; do aws s3 rb s3://$b; done",
         "env -S 'aws s3 rb s3://bucket'",
@@ -167,6 +170,160 @@ def test_text_that_only_mentions_a_command_is_not_held(command: str) -> None:
 def test_wrapped_forms_are_held(command: str) -> None:
     row = soft_confirm.matching_row(command)
     assert row is not None and row.id == "aws-s3-rm-rb"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        """run(){ echo "\\$ $*"; "$@" 2>&1; echo; }\nrun aws s3 rb s3://bucket --force""",
+        """function run { "$@"; }; run aws s3 rb s3://bucket""",
+        """function run() { "$@"; }; run aws s3 rb s3://bucket""",
+        """a() { aws --region us-west-2 "$@"; }; a s3 rb s3://bucket""",
+        """step() {\n  local why="$1"; shift\n  if "$@"; then echo ok; fi\n}\n"""
+        """step "drop it" aws s3 rb s3://bucket""",
+        """run() { eval "$1"; }; run "aws s3 rb s3://bucket\"""",
+        """run() { bash -c "$*"; }; run aws s3 rb s3://bucket""",
+        """in_() { "$@"; }; out() { in_ "$@"; }; out aws s3 rb s3://bucket""",
+        """do_() { aws s3 "$1" "s3://$2"; }; do_ rb bucket""",
+        """A="aws --region us-west-2"; $A s3 rb s3://bucket""",
+        """R="--region us-west-2"; aws $R s3 rb s3://bucket""",
+        """R=us-west-2; export A="aws --region $R"; ${A} s3 rb s3://bucket""",
+        """A=aws; A="$A --region us-west-2"; $A s3 rb s3://bucket""",
+        """A="aws s3"; f() { local A=ls; }; $A rb s3://bucket""",
+        """V=ls; f() {\n V=rb\n}\nf\naws s3 $V s3://bucket""",
+        """A=(aws x); $A s3 rb s3://bucket""",
+        """if true; then V=rb; fi; aws s3 $V s3://bucket""",
+        """V=rb; f() { V=ls; }; aws s3 $V s3://bucket""",
+        """f() { aws $V s3 rb "$1"; }; V="--region us-west-2"; f s3://bucket""",
+        """V=ls; f() { V=$1; }; f rb; aws s3 $V s3://bucket""",
+        """V=rb; if false; then V=ls; fi; aws s3 $V s3://bucket""",
+        """if x; then V=rb; else V=ls; fi; aws s3 $V s3://bucket""",
+        """run() { local c=("$@"); "${c[@]}"; }; run aws s3 rb s3://bucket""",
+        """for c in "s3 rb s3://bucket" "s3 ls"; do aws $c; done""",
+        "for v in rb " + " ".join(f"x{n}" for n in range(40)) + "; do aws s3 $v s3://bucket; done",
+        """V=rb; for f in 1 2; do /usr/bin/aws s3 $V s3://bucket$f; done""",
+        """O=x; unset O; aws $O s3 rb s3://bucket""",
+        """V=ls; f() { :; declare -g V=rb; }; f; aws s3 $V s3://bucket""",
+        """run() { shift; "$@"; }; run label aws s3 rb s3://bucket""",
+        """run() { shift 0000001; "$@"; }; run label aws s3 rb s3://bucket""",
+        """run() { shift 99; "$@"; }; run aws s3 rb s3://bucket""",
+        """a() { "$@"; }; b() { a "$@"; }; c() { b "$@"; }; d() { c "$@"; }; d aws s3 rb s3://bucket""",
+        """A=(aws --region us-west-2); "${A[@]}" s3 rb s3://bucket""",
+        """C="aws s3 rb s3://bucket"; eval "$C\"""",
+    ],
+)
+def test_a_command_the_line_gave_a_name_is_held(command: str) -> None:
+    hits = [(hit.row.id, hit.root, hit.exact) for hit in soft_confirm.matching_hits(command)]
+    # No exact allow: the words typed are not the command that runs.
+    assert hits == [("aws-s3-rm-rb", ("aws", "s3", "rb"), ())]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        """run() { echo "$@"; }; run aws s3 rb s3://bucket""",
+        """run() { "$@"; }; run aws s3 ls s3://bucket""",
+        """run() { "$@"; }; run echo aws s3 rb s3://bucket""",
+        """run() { "$@"; }; aws s3 ls; echo run aws s3 rb s3://bucket""",
+        """A="aws s3"; $A ls s3://bucket; echo "$A" rb""",
+        """A=aws s3 ls; $A s3 rb s3://bucket""",
+        """f() { f "$@"; }; f aws s3 rb s3://bucket""",
+        """f() { g "$@"; }; g() { f "$@"; }; f aws s3 rb s3://bucket""",
+        """A=(aws s3 rb s3://bucket); echo "${A[@]}\"""",
+        """f() { "$@"; }\nf""",
+    ],
+)
+def test_a_name_that_does_not_run_the_command_is_not_held(command: str) -> None:
+    assert soft_confirm.matching_hits(command) == ()
+
+
+@pytest.mark.parametrize(
+    "command,rid",
+    [
+        (
+            """if [ "$DRY" = 1 ]; then D=--dryrun; fi; aws s3 rm s3://b --recursive $D""",
+            "aws-s3-rm-rb",
+        ),
+        (
+            """A=aws; [ -n "$DRY" ] && D=--dryrun; $A s3 rm s3://b --recursive $D""",
+            "aws-s3-rm-rb",
+        ),
+        ("""D=--dryrun; D=$(cat f); aws s3 rm s3://b --recursive $D""", "aws-s3-rm-rb"),
+        (
+            """[ -n "$DRY" ] && D=--dry-run; aws ec2 terminate-instances --instance-ids i-1 $D""",
+            "aws-ec2-irreversible",
+        ),
+        ("""A=("$(aws s3 rb s3://b)")""", "aws-s3-rm-rb"),
+        ("""A=(x "y $(aws s3 rb s3://b)" z)""", "aws-s3-rm-rb"),
+        ("""A=($(aws s3 rb s3://b))""", "aws-s3-rm-rb"),
+        ("""A=("$(date)" aws); ${A[@]:1}; "$(aws s3 rb s3://b)\"""", "aws-s3-rm-rb"),
+    ],
+)
+def test_a_value_the_line_gives_a_name_never_takes_a_card_away(command: str, rid: str) -> None:
+    assert [row.id for row in soft_confirm.matching_rows(command)] == [rid]
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "A=\n(true)",
+        "A=; f() { :; $A; }",
+        "A=; f() { $A; }; f",
+        "A=(); f() { ${A[@]}; }; f x",
+        "f() { shift " + "9" * 5000 + '; "$@"; }; f x',
+        """f() { "$1"; $2; }; f""",
+        "function ''",
+        "A=",
+        "".join(f'f{n}() {{ f{n + 1} "$@"; }}; ' for n in range(3000)) + "f0 x",
+        "A=''; $A; eval; eval $A",
+    ],
+    ids=[*map(str, range(10))],
+)
+def test_an_empty_or_odd_name_does_not_let_the_rest_of_the_line_go(before: str) -> None:
+    [row] = soft_confirm.matching_rows(before + "; aws s3 rb s3://bucket")
+    assert row.id == "aws-s3-rm-rb"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "A='aws x'; " + 'A="$A $A"; ' * 60 + "$A",
+        "f() { " + '"$@"; ' * 200 + "}; " + "f f f aws s3 ls; " * 200,
+        "f() { : " + "$@" * 2000 + "; }; f aws s3 ls " + "x " * 5000,
+        "f() { : " + '"$1" ' * 2000 + "; }; f " + "x" * 50_000 + " aws s3 ls",
+        'A="x x"; ' + 'A="$A $A"; ' * 12 + ": " + '"$A" ' * 8000,
+        "f() { bash -c '" + 'A="aws x"; ' + 'A="$A $A"; ' * 60 + "' $1; }; " + "f x; " * 200,
+    ],
+    ids=["variable", "calls", "all arguments", "one argument", "quoted", "payload"],
+)
+def test_a_line_that_multiplies_its_names_is_read_in_bounded_work(command: str) -> None:
+    from kiro_crew.security import soft_confirm_names
+
+    made = 0
+    names = soft_confirm_names.LineNames
+    bound, readings = names._bound, names._readings
+
+    def count(words):
+        nonlocal made
+        made += sum(map(len, words or ()))
+        return words
+
+    def many(made):
+        for words in made:
+            yield count(words)
+
+    with (
+        patch.object(names, "_bound", lambda self, *a: count(bound(self, *a))),
+        patch.object(names, "_readings", lambda self, *a, **k: many(readings(self, *a, **k))),
+    ):
+        assert soft_confirm.matching_hits(command) == ()
+    assert made <= soft_confirm_names._MAX_CHARS + 2 * len(command)
+
+
+def test_a_name_too_long_to_write_out_leaves_the_next_one_read() -> None:
+    command = 'f() { "$@$@$@$@$@$@$@$@$@"; }; f ' + "x" * 50_000 + '; S="aws s3"; $S rb s3://bucket'
+    [row] = soft_confirm.matching_rows(command)
+    assert row.id == "aws-s3-rm-rb"
 
 
 @pytest.mark.parametrize(
