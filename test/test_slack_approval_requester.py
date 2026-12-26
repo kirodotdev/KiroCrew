@@ -50,11 +50,11 @@ def _gateway():
     return gw
 
 
-def _event() -> LLMEvent:
+def _event(title: str = "Running: @notes-mcp/write_doc") -> LLMEvent:
     return LLMEvent(
         kind="permission_request",
         request_id="req1",
-        title="Running: @notes-mcp/write_doc",
+        title=title,
         tool_input='{"doc": "weekly.md"}',
     )
 
@@ -65,13 +65,15 @@ def _answered(outcome: str) -> _PendingApproval:
     return pending
 
 
-async def _ask(gw, outcome: str = "approved", requester: str = REQUESTER) -> bool:
+async def _ask(
+    gw, outcome: str = "approved", requester: str = REQUESTER, *, event: LLMEvent | None = None
+) -> bool:
     with (
         patch("kiro_crew.slack.handler.is_yolo_mode", return_value=False),
         patch("kiro_crew.slack.handler._PendingApproval", return_value=_answered(outcome)),
     ):
         approve = gw._interactive_approval("cron", requester=requester)
-        said = await approve(_event(), "")
+        said = await approve(event or _event(), "")
         await asyncio.gather(*gw._background_tasks)  # the card's own update
         return said
 
@@ -83,6 +85,16 @@ def _texts(blocks: list[dict]) -> list[str]:
         if block["type"] == "context"
         for element in block["elements"]
     ]
+
+
+@pytest.mark.asyncio
+async def test_notification_and_answer_show_title_mentions_literally():
+    gw = _gateway()
+    await _ask(gw, event=_event("Ask <@U123> & <!here>"))
+    fallback = gw.slack.post_blocks.await_args.args[2]
+    resolved = gw.slack.update_message.await_args.kwargs["text"]
+    for text in (fallback, resolved):
+        assert "Ask &lt;@U123&gt; &amp; &lt;!here&gt;" in text
 
 
 @pytest.mark.asyncio

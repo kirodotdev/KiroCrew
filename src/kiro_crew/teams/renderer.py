@@ -76,7 +76,6 @@ from kiro_crew.teams.attachments import (
     unsupported_inline_rejection,
 )
 from kiro_crew.teams.cards import (
-    PURPOSE_MAX_CHARS,
     approval_card,
     options_card,
     resolved_card,
@@ -172,6 +171,10 @@ def _display_safe(text: str) -> str:
     """
     safe, _ = redact_for_display(text or "", _default_redactor)
     return safe
+
+
+def _card_display_safe(text: str) -> str:
+    return _display_safe(shown_text(text))
 
 
 def _extract_options(text: str) -> tuple[str, list[str]]:
@@ -372,19 +375,9 @@ class TeamsRenderer(Renderer):
         # kept as the next fallback since it can carry a per-option label.
         title = tool_title or title or self._tool_title or "this tool"
         purpose = purpose or tool_purpose
-        # A tool title and purpose are LLM-authored and land in a card TextBlock
-        # that Teams markdown-renders, so they go through the same display-form
-        # scan as the answer and the progress bubble. The driver's byte-level pass
-        # sees `AKIA**…**` as broken; the rendered card would show it whole.
-        # The card drops hidden characters and cuts the purpose; that runs first, so
-        # the scan reads the text the card shows (a dropped character can join a
-        # credential it split).
-        title = await asyncio.to_thread(_display_safe, shown_text(title))
-        purpose = (
-            await asyncio.to_thread(_display_safe, shown_text(purpose, PURPOSE_MAX_CHARS))
-            if purpose
-            else ""
-        )
+        # Scan the full visible text. Only approval_card may truncate the result.
+        title = await asyncio.to_thread(_card_display_safe, title)
+        purpose = await asyncio.to_thread(_card_display_safe, purpose) if purpose else ""
         # The request's own arguments, so the approver sees WHAT runs, not only the
         # tool's name. Off-loop: the screen can read a whole large write.
         shown = await asyncio.to_thread(approval_input_text, tool_input)
@@ -612,7 +605,7 @@ class TeamsRenderer(Renderer):
         self._option_labels = []
         if not activity_id:
             return
-        safe = await asyncio.to_thread(_display_safe, label)
+        safe = await asyncio.to_thread(_card_display_safe, label)
         try:
             await self._client.update_card(
                 self._conversation_id,

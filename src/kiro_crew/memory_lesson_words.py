@@ -104,12 +104,15 @@ def topic_keywords(text: str) -> set[str]:
 
 
 def subject_words(text: str) -> frozenset[str]:
-    """What a short rule is about: its words of two or more code points, folded, with
-    stop words and :data:`DIRECTIVE_WORDS` left out."""
-    return frozenset(
+    """A short rule's folded words and flags, excluding stop and directive words."""
+    folded = fold_lesson_text(text)
+    # Keep flags intact, separate from operands (including single-letter operands).
+    parts = re.split(r"(?<![\w-])(--?\w+(?:-\w+)*)", folded)
+    return frozenset(parts[1::2]).union(
         w
-        for w in _tokens(fold_lesson_text(text))
-        if len(w) >= 2 and w not in STOP_WORDS and w not in DIRECTIVE_WORDS
+        for part in parts[::2]
+        for w in _tokens(part)
+        if w and w not in STOP_WORDS and w not in DIRECTIVE_WORDS
     )
 
 

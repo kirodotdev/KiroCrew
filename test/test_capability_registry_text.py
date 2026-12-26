@@ -67,6 +67,13 @@ def test_credential_split_by_a_control_is_redacted_after_the_strip():
     assert secret not in routes._registry_text(f"token {split}")
 
 
+@pytest.mark.parametrize("control", ["\x07", "\u202e", "\n", "\t"])
+def test_registry_id_is_never_rewritten_to_another_rows_id(monkeypatch, control):
+    clean = _row("Second", "d")
+    changed = _row("First", "d") | {"id": f"io.example/{control}srv"}
+    assert _find(monkeypatch, [changed, clean])["registry"] == [clean]
+
+
 # Legit uses: unchanged.
 
 

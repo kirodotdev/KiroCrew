@@ -115,3 +115,40 @@ async def test_a_credential_split_by_a_dropped_character_is_redacted_on_the_card
         decider.discard_reservations()
     (card,) = client.cards
     assert secret not in str(card)
+
+
+@pytest.mark.asyncio
+async def test_purpose_is_redacted_before_the_display_cut():
+    secret = github_classic()
+    client = _FakeClient()
+    decider = TeamsApprovalDecider(session_key="teams:s1")
+    renderer = TeamsRenderer(
+        client, "conv-1", "https://smba.trafficmanager.net/", TEAMS_CAPABILITIES, decider=decider
+    )
+    prefix = "read " * (cards.PURPOSE_MAX_CHARS // 5 - 4)
+    try:
+        await renderer.on_prompt_choice(
+            [{"label": "yes"}],
+            "rq",
+            tool_title="\x1b[31mread\x1b[0m",
+            tool_purpose=prefix + secret[:10] + "\r" + secret[10:],
+        )
+    finally:
+        decider.discard_reservations()
+    title, purpose, *_ = client.cards[0]["content"]["body"]
+    assert secret[:10] not in _text(purpose)
+    assert _text(purpose).startswith(prefix)
+    assert _text(title) == "Run `read`?"
+
+
+@pytest.mark.asyncio
+async def test_settled_option_is_cleaned_before_display_redaction():
+    secret = github_classic()
+    client = _FakeClient()
+    renderer = TeamsRenderer(
+        client, "conv-1", "https://smba.trafficmanager.net/", TEAMS_CAPABILITIES
+    )
+    renderer._option_card_id = "card-1"
+    await renderer.settle_options("label: " + secret[:10] + "\r" + secret[10:])
+    text = _text(client.cards[0]["content"]["body"][0])
+    assert "label: " in text and secret[:10] not in text

@@ -38,6 +38,10 @@ def test_a_field_of_only_invisible_characters_keeps(field):
     assert _contradiction_verdict(_reply(**{field: "\u200b\u2060\ufeff\ufe0f"})) == "KEEP"
 
 
+def test_canonically_equivalent_words_keep_the_lesson():
+    assert _contradiction_verdict(_reply(old="use café", new="use cafe\u0301")) == "KEEP"
+
+
 # Legit uses: unchanged.
 
 

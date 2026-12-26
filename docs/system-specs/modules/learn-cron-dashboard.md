@@ -625,7 +625,7 @@ fence (any text around it, such as a closing `KEEP`, keeps the candidate), with 
 keys `verdict`, `situation` (the one both rules cover), `old` and `new` (what each rule
 says to do there), each once, `verdict` exactly `CONTRADICTORY` and the other three
 non-blank strings, blank also when only invisible characters remain, with `old` and `new`
-not the same words once case, spacing and invisible characters are folded
+not the same words once case, spacing, invisible characters and canonical Unicode spellings are folded
 (`_contradiction_verdict`, `_verdict_words`): rules about different situations, or that
 can both be followed, do not contradict, and a bare verdict, the prompt's blank sample
 object or any other reply keeps the candidate.

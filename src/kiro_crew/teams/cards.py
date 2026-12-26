@@ -35,6 +35,7 @@ from typing import Any
 
 from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.messaging.commands import YOLO_SCOPE_NOTE
+from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE
 
 #: Adaptive Card schema version. See the module docstring for why not 1.6.
 CARD_VERSION = "1.4"
@@ -87,13 +88,12 @@ def _text_block(
 PURPOSE_MAX_CHARS = 500
 _CUT_MARK = "…"
 
-#: What a card's title and purpose lose: C0/C1 controls (tab and newline stay), the
-#: bidi override and isolate controls, and the zero-width space, word joiner and
-#: BOM, which a reader never sees but which reorder or split what the card shows.
+#: What a card's title and purpose lose besides whole ANSI sequences and C0/C1
+#: controls (``_TERMINAL_CTRL_RE``; tab and newline stay): the bidi override and
+#: isolate controls, and the zero-width space, word joiner and BOM, which a reader
+#: never sees but which reorder or split what the card shows.
 #: The joiners U+200C/U+200D and the LRM/RLM marks are text, so they stay.
-_HIDDEN_RE = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
-)
+_HIDDEN_RE = re.compile(r"[\u200b\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
 
 
 def shown_text(text: str, limit: int | None = None) -> str:
@@ -103,7 +103,7 @@ def shown_text(text: str, limit: int | None = None) -> str:
     character split is whole when the scan reads it; the card applies it again, which
     changes nothing but the cut of a longer redacted text.
     """
-    text = _HIDDEN_RE.sub("", text)
+    text = _HIDDEN_RE.sub("", _TERMINAL_CTRL_RE.sub("", text))
     if limit is not None and len(text) > limit:
         text = text[: limit - len(_CUT_MARK)] + _CUT_MARK
     return text

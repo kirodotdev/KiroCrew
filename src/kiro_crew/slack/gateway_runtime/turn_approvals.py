@@ -809,7 +809,8 @@ def _interactive_approval(
                     )
                 title_safe, _ = redact_exfiltration_urls(event.title)
                 title_safe, _ = redact_credentials(title_safe)
-                fallback = f"🔐 [{source}] Approve: {title_safe}?"
+                title_safe = escape_mrkdwn(title_safe)
+                fallback = f"🔐 [{escape_mrkdwn(source)}] Approve: {title_safe}?"
                 if requester_safe:
                     fallback += f" ({requester_safe})"
                 approval_ts = await self.slack.post_blocks(

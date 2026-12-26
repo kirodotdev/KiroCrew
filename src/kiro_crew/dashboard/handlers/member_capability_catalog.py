@@ -300,10 +300,18 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
         found = await search_registry(query, limit=_REGISTRY_LIMIT)
         answer["registry"] = [
             {
-                k: _registry_text(row.get(k))
-                for k in ("id", "title", "description", "provider", "version", "installed")
+                "id": rid,
+                "installed": row.get("installed"),
+                **{
+                    k: _registry_text(row.get(k))
+                    for k in ("title", "description", "provider", "version")
+                },
             }
             for row in found["results"]
+            if isinstance(rid := row.get("id"), str)
+            and not _REGISTRY_TEXT_STRIP.search(rid)
+            and "\t" not in rid
+            and "\n" not in rid
         ]
         if answer["registry"]:
             answer["registry_note"] = REGISTRY_THIRD_PARTY_NOTE

@@ -245,7 +245,7 @@ def _verdict_words(value: str) -> str:
         _INVISIBLE_RE.sub("", "".join(ch for ch in word if unicodedata.category(ch)[0] != "C"))
         for word in value.split()
     )
-    return " ".join(word for word in words if word).casefold()
+    return unicodedata.normalize("NFC", " ".join(word for word in words if word).casefold())
 
 
 async def _resolve_contradictions(

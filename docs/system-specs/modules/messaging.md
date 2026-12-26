@@ -6985,7 +6985,7 @@ mechanism as chips through the shared `apply_options_cap` (`max_buttons=5` — B
 Slack's 10, because Adaptive Card actions render as full-width buttons on mobile —
 and overflow degrades to a numbered text list rather than vanishing).
 
-The card's question (`Run `<title>`?`, bold) and the purpose under it are model-authored, so each is a plain `TextRun` in a `RichTextBlock` too (no markdown, so `[a](b)` stays literal), with C0/C1 controls (tab and newline kept), the bidi override and isolate controls, U+200B, U+2060-U+2064 and the BOM dropped (`cards.shown_text`, applied by the renderer before its display redaction, so a dropped character cannot rejoin a credential after the scan); the purpose is cut to `PURPOSE_MAX_CHARS` (500) ending in `…`. The resolved card that replaces an answered prompt shows its title as the same plain run.
+The card's question (`Run `<title>`?`, bold) and the purpose under it are model-authored, so each is a plain `TextRun` in a `RichTextBlock` too (no markdown, so `[a](b)` stays literal), with ANSI escapes removed before C0/C1 controls (tab and newline kept), the bidi override and isolate controls, U+200B, U+2060-U+2064 and the BOM dropped (`cards.shown_text`, applied by the renderer before its display redaction, so a dropped character cannot rejoin a credential after the scan); the purpose is cut after redaction to `PURPOSE_MAX_CHARS` (500) ending in `…`. The resolved card uses the same cleaning and redaction order for its plain title, including a selected option label.
 
 The approval card shows the request's own `tool_input` when it carries any, between
 the purpose and the auto-approve note: `messaging.approval.approval_input_text`

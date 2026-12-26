@@ -49,6 +49,21 @@ def test_jsonl_store_calls_the_pair_a_conflict():
     assert _conflicting_preference(new, old, None)
 
 
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("first", "second"), [("-p", "-v"), ("-p", "p"), ("x", "y"), ("--force", "-v")]
+)
+def test_distinct_command_arguments_keep_both_lessons(tmp_path, monkeypatch, mode, first, second):
+    old, new = f"Use cp {first}", f"Use cp {second}"
+    result, before, after = _write_pair(tmp_path, monkeypatch, mode, old, new)
+    assert result.outcome is LessonWriteOutcome.INSERTED and after == before + 1
+    assert not _conflicting_preference(
+        Lesson(ts="t", rule=new, category="preference"),
+        Lesson(ts="t", rule=old, category="preference"),
+        None,
+    )
+
+
 # Legit uses: unchanged.
 
 
