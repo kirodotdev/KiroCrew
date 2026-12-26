@@ -1542,3 +1542,20 @@ def test_bundle_shared_rules_keep_their_first_group():
     replacement keeps, or writes again as ``Bearer ``, in ``diagnostics._scrub``."""
     for pattern, repl in diagnostics._EXTRA_REDACTIONS:
         assert pattern.groups == 1 and repl in (r"\1[REDACTED]", "Bearer [REDACTED]"), pattern
+
+
+def test_bundle_name_rules_classify_each_span_once(monkeypatch):
+    """Repeated member rules and the replacement pass share one Identifier scan per span."""
+    from kiro_crew import diagnostics_bundle_names
+
+    orig = diagnostics_bundle_names._identifiers
+    calls: list[int] = []
+
+    def counted(value: str) -> list[tuple[int, int]]:
+        calls.append(len(value))
+        return orig(value)
+
+    monkeypatch.setattr(diagnostics_bundle_names, "_identifiers", counted)
+    text = '"passphrase" = """' + '\\"""' * 50
+    assert diagnostics_bundle_names.redact_names(text) == ('"passphrase" = "[REDACTED]"', 1)
+    assert len(calls) == 1, calls

@@ -109,11 +109,24 @@ class _Redactor:
         self.text = text
         #: ``(start, -end, quote, forced)``; *forced* marks a :meth:`span`.
         self._spans: list[tuple[int, int, str, bool]] = []
+        self._identifiers_cache: dict[tuple[int, int], list[tuple[int, int]]] = {}
+
+    def _identifiers_in(self, start: int, end: int) -> list[tuple[int, int]]:
+        key = (start, end)
+        found = self._identifiers_cache.get(key)
+        if found is None:
+            found = _identifiers(self.text[start:end])
+            self._identifiers_cache[key] = found
+        return found
 
     def value(self, start: int, end: int, quote: str = "") -> None:
         """Replace ``text[start:end]``, inside *quote* when the value had none of its own."""
-        if not _keeps(self.text[start:end]):
-            self._spans.append((start, -end, quote, False))
+        span = self.text[start:end]
+        if not span or _TAG_ONLY.fullmatch(span):
+            return
+        if "\n" not in span and (0, len(span)) in self._identifiers_in(start, end):
+            return
+        self._spans.append((start, -end, quote, False))
 
     def span(self, start: int, end: int) -> None:
         """Replace ``text[start:end]`` whatever it holds."""
@@ -137,7 +150,7 @@ class _Redactor:
         if not any(q in text[start:end] for q in _QUOTES):
             return []
         kept = []
-        for s, e in _identifiers(text[start:end]):
+        for s, e in self._identifiers_in(start, end):
             s, e = s + start, e + start
             quote = text[s - 1] if s else ""
             if quote not in ('"', "'"):
