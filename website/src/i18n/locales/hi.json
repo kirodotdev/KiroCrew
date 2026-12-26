@@ -23367,6 +23367,7 @@
     "current_state_label": "यह Bot अभी क्या करता है"
   },
   "sharedCrew": {
+    "app_data_owner_only": "ऐप डेटा केवल इस Crew का मालिक हटा सकता है।",
     "owner_only": "इसे केवल इस Crew का मालिक बदल सकता है।",
     "approved_by_person": "{{name}} ने स्वीकृत किया",
     "refused_crew_queue_counts": "Crew की कतार भरी है ({{limit}} में से {{n}} प्रतीक्षा में)। ड्राफ़्ट सुरक्षित है।",

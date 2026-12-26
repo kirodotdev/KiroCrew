@@ -23896,6 +23896,7 @@
     "current_state_label": "O que este Bot faz agora"
   },
   "sharedCrew": {
+    "app_data_owner_only": "Só o dono desta Crew pode excluir os dados do app.",
     "owner_only": "Só o dono desta Crew pode alterar isto.",
     "approved_by_person": "{{name}} aprovou",
     "refused_crew_queue_counts": "A fila do Crew está cheia ({{n}} de {{limit}} aguardando). Seu rascunho foi mantido.",

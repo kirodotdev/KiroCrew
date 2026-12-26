@@ -23367,6 +23367,7 @@
     "current_state_label": "এই Bot এখন যা করে"
   },
   "sharedCrew": {
+    "app_data_owner_only": "শুধু এই Crew-এর মালিক অ্যাপের ডেটা মুছতে পারেন।",
     "owner_only": "শুধু এই Crew-এর মালিক এটি পরিবর্তন করতে পারেন।",
     "approved_by_person": "{{name}} অনুমোদন করেছেন",
     "refused_crew_queue_counts": "Crew-এর সারি পূর্ণ ({{limit}}টির মধ্যে {{n}}টি অপেক্ষায়)। খসড়া রাখা আছে।",

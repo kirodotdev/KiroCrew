@@ -235,6 +235,11 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
     except Exception:
         # A missing or malformed body keeps the safe defaults set above.
         pass
+    if not keep_data:
+        # Nothing restores the app's data, so only the owner deletes it.
+        denied = await require_owner_dashboard_request(request, "app_data.delete", host_only=True)
+        if denied is not None:
+            return denied
 
     resp = await _run_uninstall_fenced(
         request,

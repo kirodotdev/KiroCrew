@@ -22838,6 +22838,7 @@
     "current_state_label": "この Bot の現在の動作"
   },
   "sharedCrew": {
+    "app_data_owner_only": "アプリデータを削除できるのは、この Crew のオーナーだけです。",
     "owner_only": "これを変更できるのは、この Crew のオーナーだけです。",
     "approved_by_person": "{{name}} が承認しました",
     "refused_crew_queue_counts": "Crew のキューが満杯です（{{limit}} 件中 {{n}} 件が待機中）。下書きは残っています。",

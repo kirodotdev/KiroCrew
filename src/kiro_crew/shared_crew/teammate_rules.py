@@ -306,6 +306,7 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "/api/mcp/client-secret/**",
             "/api/connections/oauth-clients/{slug}",
             "/api/deploy/profiles/**",
+            "/api/deploy/config",
         ),
     ),
     OwnerRule("cron_secrets.grant", Reason.SECURITY, ("/api/crons/{id}/secrets",), methods=ANY),
@@ -415,6 +416,13 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "/api/knowledge/sources/{id}",
         ),
         methods=_DELETE,
+    ),
+    # An uninstall that keeps the app's data stays open; the body field decides.
+    OwnerRule(
+        "app_data.delete",
+        Reason.IRREVERSIBLE,
+        ("/api/apps/{name}/uninstall",),
+        held_in="kiro_crew.apps.routes_uninstall",
     ),
     # Deletes the stack and its disk from the owner's AWS account.
     OwnerRule("remote_crew.delete", Reason.IRREVERSIBLE, ("/api/cloud/{tag}",), methods=_DELETE),
