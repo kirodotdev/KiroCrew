@@ -292,6 +292,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # A call KAS approved on its own reached no Crew gate: record it.
         kas_approve_for_me.audit_classifier_approved(self, update)
     frame_sid = str(params.get("sessionId") or "")
+    if not frame_sid and update.get("sessionUpdate") in ("tool_call", "tool_call_update"):
+        # It may be another session's, and it can set what the call of this id asked for.
+        self._tool_tracker.taken.add(liveness_key(update.get("toolCallId")))
     # A claude child's tool frame, on its own session or stamped with its Agent
     # call, is no call of this turn's batch (``client_tool_events``'s rule).
     child_frame = (
@@ -549,11 +552,6 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # session also gets a co-tenant's sessionless frame (``_owns_mcp_frame``).
         spawn_receipts=frame_sid == self._session_id,
     )
-    if frame_sid != self._session_id:
-        # It may be another session's and has just changed what this open call asked for.
-        changed = self._active_tool_calls.get(liveness_key(str(update.get("toolCallId") or "")))
-        if changed is not None:
-            changed[0].names_session = False
     if (
         session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK)
         and not msg.fanout_no_owner
@@ -674,7 +672,6 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 silence_server=_silence_server,
                 last_activity_ts=_awake_ts,
                 activity_parked=self._park_baseline(_awake_ts),
-                names_session=frame_sid == self._session_id,
             )
             # The shared hand-off rule stores the call by id and makes it the
             # judged one (the interactive classification rides as the aux

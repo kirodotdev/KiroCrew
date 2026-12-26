@@ -828,7 +828,7 @@ def _provider(calls: list[dict[str, Any]]) -> Any:
     for number, _ in enumerate(calls):
         tracker.dispatch(
             str(number),
-            ToolCallState(tool_name="wake_me", mcp_server_name="kirocrew-core", names_session=True),
+            ToolCallState(tool_name="wake_me", mcp_server_name="kirocrew-core"),
             None,
         )
     params = {f"sA|{number}": args for number, args in enumerate(calls)}
@@ -1121,23 +1121,37 @@ async def test_a_frame_with_no_session_id_vouches_for_nothing(
     assert seen == [(True, False)]
 
 
-@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize(
+    "update,later,vouches",
+    [
+        ({}, False, True),
+        ({"sessionId": None}, False, False),
+        ({"sessionId": None, "child": True}, False, False),
+        ({"sessionId": None}, True, False),
+    ],
+    ids=["named", "not named", "not named, of a sub-agent", "not named, then the call again"],
+)
 @pytest.mark.asyncio
 async def test_an_update_with_no_session_id_ends_what_its_call_vouches_for(
-    monkeypatch: pytest.MonkeyPatch, named: bool
+    monkeypatch: pytest.MonkeyPatch, update: dict, later: bool, vouches: bool
 ) -> None:
     """Another session's frame with the same call id must not say what this call asked for."""
     clock = install_tick_clock(monkeypatch)
     seen: list[bool] = []
     kiro = {"toolName": "wake_me", "mcpServerName": "kirocrew-core"}
     call = _tool_call("c1", kind="other", kiro=kiro, raw={**_ARGS, "text": "other"})
-    update = _update({**call, "sessionUpdate": "tool_call_update", "rawInput": _ARGS})
-    if not named:
-        del update.params["sessionId"]
+    changed = {**call, "sessionUpdate": "tool_call_update", "rawInput": _ARGS}
+    if "child" in update:
+        changed["_meta"] = {"kiro": {**kiro, "agentSubtaskId": "sub1"}}
+    frames = [_update(call), _update(changed)]
+    if "sessionId" in update:
+        del frames[1].params["sessionId"]
+    if later:
+        frames.append(_update({**call, "rawInput": {}}))
 
     def script(tick: int, handle: Any) -> list[Any]:
         if tick == 1:
-            return [_update(call), update]
+            return frames
         if tick == 2:
             provider = SimpleNamespace(_client=SimpleNamespace(_handle=handle))
             seen.append(take_open_call(provider, "wake_me", _ARGS))
@@ -1145,7 +1159,7 @@ async def test_an_update_with_no_session_id_ends_what_its_call_vouches_for(
         return []
 
     await _Turn(clock, script, backend="kas").run()
-    assert seen == [named]
+    assert seen == [vouches]
 
 
 @pytest.mark.asyncio

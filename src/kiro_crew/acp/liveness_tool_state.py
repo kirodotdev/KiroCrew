@@ -142,9 +142,6 @@ class ToolCallState:
     silence_server: str = ""
     last_activity_ts: float = 0.0
     activity_parked: float = 0.0
-    # Whether the frame itself names this session. One with no session id may be another
-    # session's call, so it vouches for no request (``agent_sdk.open_calls``).
-    names_session: bool = False
 
     @staticmethod
     def identity_of(
@@ -429,9 +426,9 @@ class InFlightToolTracker:
         # any order and the judged call must fall back to the most recent one
         # still open, not the oldest.
         self._calls: dict[str, tuple[ToolCallState, object]] = {}
-        #: The calls a request of the tool took as its own
-        #: (``agent_sdk.open_calls.take_open_call``): one vouches for one request, also when
-        #: the harness repeats its frame.
+        #: The calls that vouch for no request of the tool (any more):
+        #: ``agent_sdk.open_calls.take_open_call`` gave them to one, or a frame of theirs
+        #: named no session. It stays so when the harness repeats a frame.
         self.taken: set[str] = set()
         self._current_id: str = ""
         # An id-less dispatch (a backend that omits a toolCallId, or a sub-agent
