@@ -2564,7 +2564,7 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   refused 403 `session_required`. An attested `cron:` caller keeps its own
   `cron_creator` path and is not judged here. The body's `slot`, when an open slot
   has that name, must be its own (`effective_session_key`), one it opened
-  (`_created_by`), or one `session_send` would let it reach: `chat_target_refusal`
+  (`_sandboxed_opener`, held on the slot in memory), or one `session_send` would let it reach: `chat_target_refusal`
   runs `authorize_target(..., operation="send")` and answers its refusal 403 with
   its code. A name no open slot has opens a new chat, as before.
 - `POST /v1/chat/completions` holds it the same way (`openai_compat.api_completions`):
