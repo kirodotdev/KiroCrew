@@ -27,6 +27,7 @@ from kiro_crew.execution_context import (  # noqa: F401
     execution_from_record,
 )
 from kiro_crew.executors import run_in_embed_pool  # noqa: F401
+from kiro_crew.git_coord import WorkspacePathTooLong, refuse_a_long_repo_path
 from kiro_crew.hooks import safe_read_file_bytes_nolink, validate_file_path  # noqa: F401
 from kiro_crew.llm_helpers import stream_and_collect_json  # noqa: F401
 from kiro_crew.safety_override import safety_override  # noqa: F401
@@ -438,6 +439,10 @@ class TaskRunner:
                 )
 
             if run.status in ("paused", "cancelled", "failed"):
+                if not run.branch_name:  # refused before the reset below: the results stay
+                    await refuse_a_long_repo_path(
+                        run.work_dir, planned=bool(run.tasks), error=run.error
+                    )
                 for t in run.tasks:
                     if t.superseded:
                         continue  # a revised plan replaced it; never run it again
@@ -472,6 +477,7 @@ class TaskRunner:
             # this invocation's init_workspace, so its identity is not in
             # question.
             workspace_lost = bool(run.branch_name)
+            refused = False  # a refused start leaves TASK_PROGRESS.md as an earlier run wrote it
             try:
                 run.status = "running"
                 run.started_at = run.last_task_time = time.time()
@@ -495,6 +501,9 @@ class TaskRunner:
                     # continues without git coordination).
                     try:
                         await git_coord.init_workspace(run)
+                    except WorkspacePathTooLong:
+                        refused = True
+                        raise
                     except Exception:
                         logger.debug("Git init failed for plan execution", exc_info=True)
                 save_progress(run)
@@ -524,7 +533,7 @@ class TaskRunner:
                     run.status = "cancelling"
                 self._reset_incomplete_tasks(run)
             except Exception as exc:
-                if self._stopping():
+                if self._stopping() and not refused:
                     # Most likely a service the stop took away; the restart resumes it.
                     logger.warning(
                         "Task run %s stopped by the shutdown (%s)", task_id, type(exc).__name__
@@ -563,7 +572,8 @@ class TaskRunner:
                         if run.status in ("cancelling", "pausing"):
                             run.status = "paused" if run.status == "pausing" else "cancelled"
                         run.finished_at = time.time()
-                        save_progress(run)
+                        if not refused:
+                            save_progress(run)
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
@@ -624,6 +634,10 @@ class TaskRunner:
             history_key = await self._bound_history_key(
                 run, f"taskrunner:run:{Path(run.spec_path).stem}"
             )
+            if not run.branch_name:  # refused before the reset below: the results stay
+                await refuse_a_long_repo_path(
+                    run.work_dir, planned=bool(run.tasks), error=run.error, no_worktree=True
+                )
             previous_run = (
                 run.status,
                 run.error,

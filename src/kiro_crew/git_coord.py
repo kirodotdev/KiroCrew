@@ -61,6 +61,97 @@ def _worktree_dir(repo_root: str, task_id: str) -> str:
     return str(Path(repo_root).parent / ".kirocrew-work" / _safe_task_name(task_id))
 
 
+#: The start of every length refusal: a run whose error starts with it was refused here.
+REFUSAL_LEAD = "The project folder's path is "
+#: At a folder path this long Git for Windows answers "not a git repository" even with
+#: ``core.longpaths``; past 259 ``CreateProcess`` refuses it as cwd (``NotADirectoryError``).
+WINDOWS_REPO_PATH_LIMIT = 248
+
+
+class WorkspacePathTooLong(ValueError):
+    """A Windows repository path too long for git; a run fails on it, a restart or retry is refused."""
+
+
+def _in_place(path: Path, kind: int) -> os.stat_result | None:
+    """*path*'s own lstat when it is of *kind* (``stat.S_IFDIR``, ``stat.S_IFREG``), else None."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    surrogate = platform_compat.lstat_is_name_surrogate(st)  # a junction; a symlink is not *kind*
+    return st if stat.S_IFMT(st.st_mode) == kind and not surrogate else None
+
+
+def _holds_a_repository(folder: Path) -> bool | None:
+    """True: a non-empty ``.git`` file or git dir in place; None: a ``.git`` folder git walks past.
+
+    shortcut: a garbage HEAD or dangling ``gitdir:`` counts; both go unread. Else False."""
+    git_dir = folder / ".git"
+    if (marker := _in_place(git_dir, stat.S_IFREG)) is not None:  # a worktree's ``gitdir:``
+        return marker.st_size > 0
+    if not _in_place(git_dir, stat.S_IFDIR):
+        return False
+    head = _in_place(git_dir / "HEAD", stat.S_IFREG)
+    dirs = all(_in_place(git_dir / name, stat.S_IFDIR) for name in ("objects", "refs"))
+    return (head is not None and head.st_size > 0 and dirs) or None
+
+
+def _windows_path_refusal(path: str) -> str:
+    """Why a Windows *path* at or past the limit, in or under a repository, cannot use git."""
+    if not platform_compat.IS_WINDOWS:
+        return ""
+    full = os.path.abspath(platform_compat.strip_extended_length_prefix(path))  # count the folder
+    length = len(full.encode("utf-16-le", "surrogatepass")) // 2  # Win32 counts UTF-16 units
+    if length < WINDOWS_REPO_PATH_LIMIT:
+        return ""
+    folder = Path(full)
+    if os.name == "nt" and not full.startswith(("\\\\?\\", "\\\\.\\")):
+        # The path flavour, not IS_WINDOWS; the extended form reaches past MAX_PATH.
+        folder = Path("\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full)
+    if not os.path.isdir(folder):  # False, not PermissionError, where it cannot look
+        return ""
+    for parent in (folder, *folder.parents):  # git's walk: past a .git folder that is no repo
+        if os.path.lexists(parent / ".git") and (found := _holds_a_repository(parent)) is not None:
+            break
+    else:
+        return ""
+    if not found:  # a link or junction is not followed but ends the walk
+        return ""
+    return (
+        f"{REFUSAL_LEAD}{length} characters long; on Windows git "
+        f"cannot use a repository at a path of {WINDOWS_REPO_PATH_LIMIT} characters or "
+        "more, so the run cannot get its own worktree and did not start in your "
+        f"checkout. Move the repository to a shorter path and run it again: {full}"
+    )
+
+
+async def _is_repo_or_refuse(path: str) -> bool:
+    """``_is_git_repo``, refusing where its no is the path length; a missing git or folder is no."""
+    probe = await _probe_git_repo(path)
+    if probe in (_NOT_A_REPO, _NOT_A_CWD):
+        refusal = await asyncio.to_thread(_windows_path_refusal, path)
+        if refusal:
+            raise WorkspacePathTooLong(refusal)
+    return probe == _REPO
+
+
+async def refuse_a_long_repo_path(
+    path: str, *, planned: bool = True, error: str = "", no_worktree: bool = False
+) -> None:
+    """Refuse *path* as a first start would; *no_worktree* (a retry) also where git reads it.
+
+    A run with no steps (*planned* false) is refused where the length is refused now or its
+    *error* is a length refusal (the folder may have moved since): it has nothing to run."""
+    refusal = await asyncio.to_thread(_windows_path_refusal, path)
+    if not planned and (refusal or error.startswith(REFUSAL_LEAD)):
+        raise ValueError(
+            "This run has no planned steps, so a restart or retry has nothing to run. "
+            "Start the spec again, from the repository's new location if you moved it."
+        )
+    if refusal and await _is_repo_or_refuse(path) and no_worktree:
+        raise WorkspacePathTooLong(refusal)
+
+
 async def init_workspace(run: Project) -> None:
     """Set up git isolation for a run when the workspace is a git repo.
 
@@ -74,6 +165,7 @@ async def init_workspace(run: Project) -> None:
       control on a folder the user didn't set up as a repo is surprising. Git
       isolation (per-step commit / revert / diff-review) is simply disabled for
       the run via ``git_enabled = False``.
+    - **Windows repo at a long path**: :class:`WorkspacePathTooLong` (git cannot read it).
     """
     orig_dir = run.work_dir
     branch = _branch_name(run.task_id)
@@ -84,7 +176,7 @@ async def init_workspace(run: Project) -> None:
     # survive the failure with ``work_dir`` still naming that checkout.
     run.git_enabled = False
 
-    if not await _is_git_repo(orig_dir):
+    if not await _is_repo_or_refuse(orig_dir):
         # General coding task on a non-git folder — run directly in it, no git.
         return
 
@@ -1140,7 +1232,15 @@ async def _read_git_output(
     return output
 
 
+#: ``_probe_git_repo``'s answers: git's yes or no, the folder refused as cwd, or git missing.
+_REPO, _NOT_A_REPO, _NOT_A_CWD, _MISSING = "repo", "not-a-repo", "not-a-cwd", "missing"
+
+
 async def _is_git_repo(path: str) -> bool:
+    return await _probe_git_repo(path) == _REPO
+
+
+async def _probe_git_repo(path: str) -> str:
     # git runs against an agent-selected repo whose local hooks and config can
     # execute code, so route through the sandbox chokepoint (OS isolation +
     # credential-scrubbed env).
@@ -1157,8 +1257,8 @@ async def _is_git_repo(path: str) -> bool:
             env=env,
         )
         await _read_git_output(proc, probe, path)
-        return proc.returncode == 0
-    except (FileNotFoundError, NotADirectoryError):
+        return _REPO if proc.returncode == 0 else _NOT_A_REPO
+    except (FileNotFoundError, NotADirectoryError) as exc:
         # Something in the invocation is NOT THERE, which is genuinely
         # answerable as "no git repo here": either no ``git`` binary on the
         # host (the task runner is git-optional, so such a host simply has no
@@ -1176,7 +1276,7 @@ async def _is_git_repo(path: str) -> bool:
         # against the user's own checkout with no worktree isolation and no
         # per-step commits. Those must propagate and fail the run instead.
         logger.debug("git unavailable for %s; treating as non-git", path, exc_info=True)
-        return False
+        return _NOT_A_CWD if isinstance(exc, NotADirectoryError) else _MISSING
     finally:
         if cleanup:
             Path(cleanup).unlink(missing_ok=True)
