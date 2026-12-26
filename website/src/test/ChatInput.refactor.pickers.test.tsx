@@ -144,6 +144,37 @@ describe.each<Engine>(['textarea', 'lexical'])('ChatInput trigger detection (%s 
     await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument())
   })
 
+  it('keeps the file picker open across a space while a listed name has it', async () => {
+    mockApi.fileSearch.mockResolvedValue({
+      results: [{ path: `${ROOT}/docs/my file.md`, name: 'my file.md', kind: 'file' as const, size: 1, mtime: 1750000000 }],
+      root: ROOT,
+    })
+    renderWithProviders(<Host engine={engine} />)
+    await typeInto(engine, 'see @my')
+    await within(await screen.findByRole('listbox')).findByText('my file.md')
+    await typeInto(engine, 'see @my fi')
+    const row = await within(screen.getByRole('listbox')).findByRole('option')
+    fireEvent.mouseDown(row)
+    fireEvent.mouseUp(row)
+    const el = await editor(engine) as HTMLInputElement
+    await waitFor(() => expect(el.value).toBe('see @docs/my file.md '))
+  })
+
+  it('closes the file picker at a space no listed file row has', async () => {
+    mockApi.fileSearch.mockResolvedValue({
+      results: [
+        { path: `${ROOT}/docs/my file.md`, name: 'my file.md', kind: 'file' as const, size: 1, mtime: 1750000000 },
+        { path: `${ROOT}/my docs`, name: 'my docs', kind: 'dir' as const, size: 0, mtime: 1750000000 },
+      ],
+      root: ROOT,
+    })
+    renderWithProviders(<Host engine={engine} />)
+    await typeInto(engine, 'see @my')
+    await within(await screen.findByRole('listbox')).findByText('my file.md')
+    await typeInto(engine, 'see @my d') // only the folder has it
+    await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument())
+  })
+
   it('publishes the caret the dictation splice reads', async () => {
     const caretRef = createRef<{ start: number; end: number } | null>()
     renderWithProviders(<Host engine={engine} caretRef={caretRef} />)
