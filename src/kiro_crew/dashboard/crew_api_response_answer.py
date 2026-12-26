@@ -24,6 +24,7 @@ from aiohttp import web
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 from kiro_crew.dashboard import crew_api_structured_output as structured
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_handlers import stop_slot_turn, write_sse_or_abort
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -267,7 +268,8 @@ async def _answer(
         asked = False
         ready: list[Part] = []
         for row in slot.drain():
-            outcome.observe(row)
+            if not turn_credit_cap.is_no_failure(slot, row):
+                outcome.observe(row)
             if row.get("cls") == "done":
                 ended = True
                 break
@@ -332,15 +334,27 @@ async def _answer(
     # cancel and still ends its cycle.
     if cancelled or _stop_took_effect(slot):
         return respond("cancelled", output("cancelled"))
+    # A capped turn is not retried after an error, so a result it handed in is given,
+    # whatever the turn then ended on.
+    data = structured.turn_of(slot) if slot._max_credits is not None else None
+    given = data is not None and data.result is not None
+    if slot._credit_stopped and not given:
+        return respond(
+            "incomplete", output("incomplete"), incomplete=turn_credit_cap.BUDGET_EXCEEDED
+        )
     if not ended:
         # It ended without the row that closes a turn's cycle.
         logger.warning("Crew API turn %s failed: no end", answering.response_id)
         raise Refusal(500, "internal_error", "the turn could not be run")
-    if outcome.reason is not None:
+    # The kept error was read inside the chat turn, where the owner's setting can leave a
+    # text unredacted, so it is redacted here, before the answer and its record are built.
+    kept = slot._request_error
+    error = outcome.reason if kept is None else (_redact(kept) or None)
+    if error is not None and not given:
         # Its calls and approvals, as its stream gives them; its reply text stays out,
         # as a failed JSON answer has always given it.
         ran = [item for item in output("failed") if item["type"] != "message"]
-        return respond("failed", ran, error=outcome.reason)
+        return respond("failed", ran, error=error)
     live = respond("completed", output("completed"))
     bounded = feed.bounded
     if bounded is not None:

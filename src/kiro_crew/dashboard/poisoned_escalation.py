@@ -57,7 +57,9 @@ decision, so it stays a local of the turn; this object holds what outlives it.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
+
+from kiro_crew.llm_helpers import TRANSIENT_RETRIES
 
 #: Consecutive pre-stream-exhausted cycles (TRANSIENT_RETRIES + 1 attempts, zero
 #: output) before the terminal error branch stops advising "retry in a moment" and
@@ -66,6 +68,10 @@ from typing import Any
 #: (Continue or a new message), which a momentary capacity blip does not survive
 #: but a backend-rejected persisted conversation always does.
 POISONED_SESSION_CYCLES = 2
+
+#: What a failed turn that is never retried counts as: one attempt of a whole ladder, so
+#: the threshold still takes the same number of failed prompts.
+_ONE_ATTEMPT: Final = 1 / (TRANSIENT_RETRIES + 1)
 
 
 class PoisonedConversationEscalation:
@@ -81,9 +87,9 @@ class PoisonedConversationEscalation:
         self._slot = slot
 
     @property
-    def exhausted_cycles(self) -> int:
+    def exhausted_cycles(self) -> float:
         """Consecutive pre-stream-exhausted cycles so far."""
-        cycles: int = self._slot._prestream_exhausted_cycles
+        cycles: float = self._slot._prestream_exhausted_cycles
         return cycles
 
     @property
@@ -92,15 +98,18 @@ class PoisonedConversationEscalation:
         spent: bool = self._slot._poisoned_reset_used
         return spent
 
-    def record_terminal_failure(self, *, emitted: bool, thought: bool, transient: bool) -> None:
+    def record_terminal_failure(
+        self, *, emitted: bool, thought: bool, transient: bool, single_attempt: bool = False
+    ) -> None:
         """Count a cycle that reached the terminal error branch.
 
         Only a transient error with no reply, tool call or thinking extends the
         streak; that is a full retry ladder exhausted before the backend streamed
-        anything. Any other terminal failure breaks it.
+        anything. Any other terminal failure breaks it. A *single_attempt* turn ran no
+        ladder, so it counts as one attempt of one.
         """
         if transient and not emitted and not thought:
-            self._slot._prestream_exhausted_cycles += 1
+            self._slot._prestream_exhausted_cycles += _ONE_ATTEMPT if single_attempt else 1
         else:
             self._slot._prestream_exhausted_cycles = 0
 

@@ -85,6 +85,12 @@ class ResultTurn:
     format: ResultFormat
     #: The last arguments that matched the schema, or ``None``.
     result: dict[str, Any] | None = field(default=None)
+    #: Whether the turn now running on the session is the request's own, as
+    #: ``turn_credit_cap.started`` set it when that turn began. Under a cap a message that
+    #: runs after the request's turn on the same session is not, and its result is refused.
+    #: shortcut: without a cap every turn on the session may write it, as before; telling
+    #: the request's own turns apart there needs the continuation marks a cap keeps.
+    writer_is_request: bool = True
 
 
 _Turns = weakref.WeakKeyDictionary[Any, ResultTurn]
@@ -582,7 +588,7 @@ def with_result_tool(policy: dict[str, Any] | None, slot: Any) -> dict[str, Any]
 
     Unchanged (``None`` included) for a session that runs no result turn."""
     turn = turn_of(slot) if slot is not None else None
-    if turn is None:
+    if turn is None or not turn.writer_is_request:
         return policy
     tool = descriptor(turn.format.name, turn.format.schema, turn.format.description)
     return {**(policy or {}), "result_tool": tool}
@@ -623,6 +629,8 @@ def submit(turn: ResultTurn, arguments: Any) -> str | None:
     as reply text is, and checked against the schema after that, so the answer
     always matches the schema. Blocking: a schema ``pattern`` is matched in a child
     process."""
+    if not turn.writer_is_request:
+        return "this turn asked for no result"
     # The copy and the check below both recurse, so the depth is bounded here first,
     # without recursion.
     if _nests_deeper_than(arguments, _MAX_JSON_DEPTH):

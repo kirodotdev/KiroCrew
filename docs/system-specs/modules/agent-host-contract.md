@@ -728,6 +728,8 @@ consolidation take an empty, unbilled reply as free; it reads the provider's
 establishes no usage for it, and DeepSeek because its `usage_update` carries
 context occupancy (`used`, `size`), which feeds the context meter rather than
 `TurnUsage`, and its captured `session/prompt` result carries no token counts.
+`ACP_BACKENDS_BILL_CREDITS` names the two of them that bill in credits, kiro-cli and
+KAS. Only their turns take a credit cap (`crew.max_credits`): the rest refuse one.
 
 **A provider must declare:** its billing unit, its quota API (or none), how its
 token is discovered, and its unattributable-overhead model.

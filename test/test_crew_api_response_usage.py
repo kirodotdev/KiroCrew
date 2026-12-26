@@ -31,15 +31,18 @@ from test_crew_api_responses_json_schema import ASKED, GOOD, _ResultTurn
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.types import STOP_REASON_CANCELLED, STOP_REASON_END_TURN, TurnUsage
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard import crew_api_idempotency as idem
 from kiro_crew.dashboard import crew_api_responses as responses
-from kiro_crew.dashboard.chat_turn.turn_stats import _note_turn_billed
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
 from kiro_crew.dashboard.handlers import usage as usage_mod
+from kiro_crew.dashboard.turn_billed import _note_turn_billed
 from kiro_crew.dashboard.turn_dispatch import TurnTimeoutError, spawn_guarded_turn
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+from kiro_crew.shared_crew import turn_gate
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 TOKENS = TurnUsage(
@@ -327,6 +330,7 @@ def engine(client, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(chat_runner, "_recovery_delay", AsyncMock())
     provider = MagicMock()
     provider.client = provider
+    provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
     provider.shutdown = AsyncMock()
     provider.context_usage_pct = MagicMock(return_value=1.0)
     provider.last_prompt_stats = _Stats(TurnUsage())
@@ -347,6 +351,9 @@ def engine(client, monkeypatch, tmp_path):  # noqa: F811
     sessions.record_failure = AsyncMock()
     client.state.is_yolo_active = MagicMock(return_value=False)
     monkeypatch.setattr(responses, "_run_chat", chat_runner._run_chat)
+    # A turn that overlaps its continuation leaves its finished task in this registry, and
+    # the task holds the test's whole gateway: about 12 MB a test for the life of the worker.
+    monkeypatch.setattr(turn_gate, "_UNADMITTED_RUNNING", {})
     return provider
 
 

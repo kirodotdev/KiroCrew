@@ -17,6 +17,7 @@ import functools
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_GIVE_UP_TEXT,
     TRANSIENT_NOTICE_GIVE_UP,
@@ -99,6 +100,17 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _persist_partial_reply
 
 
+def _settle_first_turn_history(state: DashboardState, session_key: str) -> None:
+    """Settle the first turn's history debt: its output streamed, so the live session has it."""
+    try:
+        state.sessions.consume_first_turn_history_owed(session_key)
+    except Exception:
+        logger.debug(
+            "settling first-turn history debt on post-token 5xx failed",
+            exc_info=True,
+        )
+
+
 async def _recover_posttoken_transient(
     slot: _ChatSlot,
     _msg: str,
@@ -130,13 +142,7 @@ async def _recover_posttoken_transient(
     # native output and can reach this arm, but it assembled no history, so it must
     # not settle a debt it never paid — the next ordinary prompt pays it.
     if _first_turn_history_assembled:
-        try:
-            state.sessions.consume_first_turn_history_owed(session_key)
-        except Exception:
-            logger.debug(
-                "settling first-turn history debt on post-token 5xx failed",
-                exc_info=True,
-            )
+        _settle_first_turn_history(state, session_key)
     # Surface a brief recovery notice (one append). Only when the requeue
     # below will actually happen is the row a PENDING one (retry kind +
     # resuming token); otherwise nothing resumes — Stop is active or this
@@ -346,6 +352,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
         _prompt_depth == 0
         # A turn the agent started has no prompt to replay: it gives up below.
         and not turn._agent_started
+        and not turn_credit_cap.ends_on_error(turn)
         and _death_attempts <= SESSION_RECOVERY_MAX_ATTEMPTS
     ):
         # Persisted card: reliably visible at turn-teardown (an ephemeral
@@ -517,7 +524,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
                 meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SHARED_RUNTIME_RESTARTING),
             )
             turn.died_notice = "chat_stopped_agent_restarting"
-    elif _prompt_depth == 0:
+    elif _prompt_depth == 0 and not turn_credit_cap.ends_on_error(turn):
         # Single emit (see the _on_process_died note): slot.append persists +
         # broadcasts one chat_message via _on_message; no explicit broadcast_ws.
         logger.info(
@@ -609,7 +616,11 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     # the stop machine gains a kill-only counter.
     if _should_suppress_requeue(slot) or _stop_pressed(turn):
         pass
-    elif _prompt_depth == 0 and not slot._session_not_found_retry_used:
+    elif (
+        _prompt_depth == 0
+        and not slot._session_not_found_retry_used
+        and not turn_credit_cap.ends_on_error(turn)
+    ):
         slot._session_not_found_retry_used = True
         slot.append(
             "error",
@@ -710,6 +721,10 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
     slot._infra_retries = 0
     slot._fallback_candidate_idx = 0
     slot._fallback_walked = []
+    if turn_credit_cap.ends_on_error(turn):
+        # The conversation is still discarded, so the next message starts a fresh one.
+        await _on_acp_error_card(turn, exc)
+        return
     slot.append(
         "error",
         "⟳ Preserved model reasoning no longer matches this conversation — "
@@ -786,6 +801,10 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
     _escalation.arm_discard(clear_streak=True)
     needs_conversation_discard = True
     turn.needs_conversation_discard = needs_conversation_discard
+    if turn_credit_cap.ends_on_error(turn):
+        # As in _on_acp_binding_mismatch: discarded, and not sent again.
+        await _on_acp_error_card(turn, exc)
+        return
     if _turn_emitted:
         # A tool or assistant output already landed. Continue from the
         # persisted transcript rather than replaying the original user
@@ -1219,14 +1238,15 @@ async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool
     return False
 
 
-async def _on_request_timeout(turn: _ChatTurn, exc: BaseException, *, agent_started: bool) -> None:
+async def _on_request_timeout(turn: _ChatTurn, exc: BaseException, *, single_attempt: bool) -> None:
     """A control-plane request timed out: before any token it takes the transient ladder.
 
     A session-start or MCP-readiness timeout keeps its own counters and card, so it
-    goes straight to the error row, as does any timeout once output streamed.
+    goes straight to the error row, as does any timeout once output streamed. So does
+    any timeout of a *single_attempt* turn, which is never sent again.
     """
     on_ladder = not (
-        agent_started
+        single_attempt
         or turn._turn_emitted
         or getattr(exc, "session_start_failed", False) is True
         or getattr(exc, "mcp_readiness_timeout", False) is True

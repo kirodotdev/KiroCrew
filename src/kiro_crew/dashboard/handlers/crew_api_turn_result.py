@@ -44,7 +44,8 @@ async def api_crew_api_turn_result(request: web.Request) -> web.Response:
     if session_key.startswith(_DASHBOARD_PREFIX):
         slot = request.app["state"].get_slot(session_key[len(_DASHBOARD_PREFIX) :])
     turn = structured.turn_of(slot) if slot is not None else None
-    if turn is None:
+    # A message running after a capped request's own turn asked for no result.
+    if turn is None or not turn.writer_is_request:
         return web.json_response(
             {"error": "this turn asked for no result", "code": "no_result_asked"}, status=404
         )

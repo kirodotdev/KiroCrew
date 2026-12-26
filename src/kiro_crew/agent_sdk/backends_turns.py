@@ -1120,6 +1120,12 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
     }
 )
 
+# The members of ACP_BACKENDS_REPORT_USAGE whose turns are billed in CREDITS: kiro-cli
+# (acp_frames/kiro/compaction-live.jsonl) and KAS (acp_frames/kas/turn-usage-live.jsonl).
+# A turn's credit cap runs on these alone: on any other backend the credits stay 0, so the
+# cap would never be reached.
+ACP_BACKENDS_BILL_CREDITS = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
+
 # Backends whose AcpClient reads stdout between turns, so a turn the agent starts
 # on its own (a background task finished) is seen when it happens rather than by
 # the next prompt. A member must stream such a turn while no prompt is in flight
