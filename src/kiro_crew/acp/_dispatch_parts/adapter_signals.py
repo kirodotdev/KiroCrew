@@ -213,8 +213,10 @@ def codex_reported_error(update: dict[str, Any]) -> str | None:
     The message is prepared here, where it is kept: codex's JSON envelope is
     unwrapped, the text is redacted and then cut to
     :data:`_CODEX_TURN_REASON_MAX` (redacting first keeps a credential whole
-    for the redactor). A message over :data:`_CODEX_TURN_REASON_INPUT_MAX` is
-    ``None``.
+    for the redactor). A retried error with no message of use (empty, not
+    text, or over :data:`_CODEX_TURN_REASON_INPUT_MAX`) is ``""``: it is still
+    the turn's newest error, so it clears an earlier reason rather than leave
+    that one standing for it.
 
     shortcut: a retried error of another turn (an error codex buffered between
     turns, a legacy sub-agent's) is not told apart; pin to the turn's id if
@@ -227,11 +229,11 @@ def codex_reported_error(update: dict[str, Any]) -> str | None:
         return None
     message = error.get("message")
     if not isinstance(message, str) or len(message) > _CODEX_TURN_REASON_INPUT_MAX:
-        return None
+        return ""
     message = message.strip()
     if not message:
-        return None
-    return redact_text(_service_error_detail(message))[:_CODEX_TURN_REASON_MAX] or None
+        return ""
+    return redact_text(_service_error_detail(message))[:_CODEX_TURN_REASON_MAX]
 
 
 def name_codex_turn_reason(exc: BaseException, error: object, reason: str | None) -> None:

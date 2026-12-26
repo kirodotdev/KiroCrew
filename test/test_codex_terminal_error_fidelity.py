@@ -520,6 +520,15 @@ class TestABareTurnFailureKeepsTheReason:
         assert "yyyy" not in str(exc)
 
     @pytest.mark.asyncio
+    async def test_an_oversized_retry_message_clears_an_earlier_reason(self):
+        frames = [_retry_error(_EXPORT_TIMEOUT), _retry_error("y" * 20_000), BARE_FAILURE]
+        _events, exc = await _run(_handle(frames))
+
+        assert isinstance(exc, AcpError)
+        assert _EXPORT_TIMEOUT not in str(exc)
+        assert "yyyy" not in str(exc)
+
+    @pytest.mark.asyncio
     async def test_a_kept_reason_is_already_bounded(self):
         handle = _handle([_retry_error("z" * 5_000), _chunk("ok", "msg_1"), END_TURN])
         _events, exc = await _run(handle)

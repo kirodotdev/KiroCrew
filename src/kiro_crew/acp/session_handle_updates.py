@@ -409,7 +409,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # A retried codex error of this session: kept for a bare turn failure.
         _codex_reason = codex_reported_error(update)
         if _codex_reason is not None:
-            self._codex_turn_reason = _codex_reason
+            self._codex_turn_reason = _codex_reason or None
 
     # usage_update updates context stats only — it is not an AcpEvent.
     # parse_usage_update reconciles the flat (AcpClient) and nested shapes.
