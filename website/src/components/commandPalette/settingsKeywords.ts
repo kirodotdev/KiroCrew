@@ -161,6 +161,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.compact-empty-folders': ['collapse empty folders', 'shrink empty folders', 'empty folder rows'],
   // The idle compaction labels name the mechanism; these find them by what it does for the user.
   'chat.compact-idle-chats-before-cache-expiry': ['idle compaction', 'summarize', 'save credits'],
+  'chat.compact-long-chats-in-the-background': ['background compaction', 'compact in background', 'context full', 'auto compact', 'summarize conversation', 'summarize long chats ahead of time'],
   'chat.compaction-method': ['soft compaction', 'faster compaction', 'compaction mode', 'compact without summarizing', 'rotate the session'],
   'chat.compaction-time-limit-seconds': ['compaction timeout', 'compact timeout', 'how long compaction may take'],
   'chat.completion-event-characters': ['subagent result length', 'completion message length', 'worker report length'],
@@ -315,7 +316,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.folder-conductor': ['folder parent chat', 'conductor at top of folder', 'folder lead chat'],
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
-  'developer.summarize-long-kiro-agent-chats-ahead-of-time': ['background compaction', 'compact in background', 'context full', 'auto compact', 'summarize conversation'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],

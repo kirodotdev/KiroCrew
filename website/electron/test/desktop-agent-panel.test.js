@@ -56,6 +56,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(h.made.length, 1);
   const win = h.panel();
   assert.equal(win.options.type, "panel");
+  assert.equal(win.options.acceptFirstMouse, true, "one click acts while another app has the keys");
   assert.equal(win.options.show, false);
   assert.equal(win.options.frame, false);
   assert.equal(win.options.alwaysOnTop, true);
@@ -315,6 +316,7 @@ test("off macOS the panel is an ordinary window", () => {
   });
   panel.show();
   assert.equal("type" in made[0].options, false);
+  assert.equal("acceptFirstMouse" in made[0].options, false);
 });
 
 // --- the Dock ---------------------------------------------------------------
@@ -378,6 +380,8 @@ test("the panel is admitted to the local gate while it is open, and only then", 
 const labels = (h) => h.agent.trayItems().map((item) => item.label);
 const LIVE = ["Ask Kiro Crew", "Stop"];
 const IDLE = ["Ask Kiro Crew"];
+/** Nothing live, and the panel on screen: the item hides it. */
+const SHOWN = ["Hide Ask Kiro Crew"];
 
 /** A panel whose document has loaded and reported a live run, with the gateway held. */
 async function liveRun(options) {
@@ -491,7 +495,7 @@ test("closing the panel or navigating its main frame during a run stops it; an i
   assertSignedIn(stop, "POST", STOP_PATH);
   stop.respond({ body: { run: { state: "stopped" } } });
   await h.agent.whenStopSettled();
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN, "the window stayed on screen");
 });
 
 test("a panel that goes away with nothing live sends nothing", BOUNDED, async () => {
@@ -539,7 +543,7 @@ test("a live report is answered once the shell holds the run: a crash right afte
   });
   await holding;
   assert.equal(answered, false, "no answer while the gate still probes, so the panel asks for nothing yet");
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN);
   release();
   assert.equal(await took, true);
   assert.deepEqual(labels(h), LIVE, "live from the answer on");
@@ -585,7 +589,7 @@ test("a newer panel's report is not overwritten by the lost panel's stop", BOUND
   await h.agent.whenStopSettled();
   assert.deepEqual(labels(h), LIVE, "the open panel owns the run's state now");
   await report(h, next.webContents, { live: false, listening: false });
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN);
 });
 
 test("a newer panel lost while the first stop is in flight gets a stop of its own", BOUNDED, async () => {
@@ -788,7 +792,7 @@ test("the tray's Ask shows the panel and its Stop reaches the panel and the gate
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
   assert.deepEqual(h.agent.trayItems().map((item) => item.label), LIVE, "the open panel says when the run ended");
   await report(h, wc, { live: false });
-  assert.deepEqual(h.agent.trayItems().map((item) => item.label), ["Ask Kiro Crew"]);
+  assert.deepEqual(labels(h), SHOWN);
   await items[1].click();
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "a Stop with nothing live sends nothing");
 });

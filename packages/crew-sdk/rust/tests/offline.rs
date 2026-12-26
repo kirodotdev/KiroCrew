@@ -337,6 +337,45 @@ async fn chat_list_exposes_the_body_and_etag() {
 }
 
 #[tokio::test]
+async fn a_chat_closes_and_reopens() {
+    let fake = fake(vec![
+        json(
+            "200 OK",
+            serde_json::json!({
+                "object": "chat.closed", "id": "chat_1", "already_closed": false,
+                "closed_workers": ["chat_w"], "failed_workers": [],
+            }),
+        ),
+        json(
+            "200 OK",
+            serde_json::json!({"object": "chat.reopened", "id": "chat_1", "already_open": false}),
+        ),
+    ])
+    .await;
+    let crew = fake.crew();
+    let closed = api::close_chat(&crew, "chat_1", &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(closed.closed_workers, ["chat_w"]);
+    let back = api::reopen_chat(&crew, "chat_1", &Default::default())
+        .await
+        .unwrap();
+    assert!(!back.already_open);
+    let sent: Vec<String> = fake
+        .seen()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.target))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "POST /v1/crew/chats/chat_1/close",
+            "POST /v1/crew/chats/chat_1/reopen",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_success_off_the_spec_is_a_decode_error() {
     let fake = fake(vec![json("200 OK", serde_json::json!({"object": "list"}))]).await;
     let error = api::list_models(&fake.crew(), &Default::default())

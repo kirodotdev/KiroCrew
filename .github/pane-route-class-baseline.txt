@@ -634,7 +634,9 @@ POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/chats
+POST /v1/crew/chats/{chat_id}/close
 POST /v1/crew/chats/{chat_id}/messages
+POST /v1/crew/chats/{chat_id}/reopen
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
 POST /v1/crew/memory/recall

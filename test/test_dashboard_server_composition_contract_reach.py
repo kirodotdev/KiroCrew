@@ -864,7 +864,7 @@ _DASHBOARD_ELSEWHERE = tuple("""
     S:_stt_idle_sweep
     S:_stt_startup_prewarm S:_sweep_remote_closes S:on_gateway_shutdown S:stop_hook_reconciler
     T:_apply_startup_yolo T:_claimed_dashboard_slots
-    T:_live_sibling_port T:_register_deploy_skills
+    T:_live_sibling_port T:_load_notifications T:_register_deploy_skills
     T:_take_prior_dropped_grant
     T:_write_instance_credentials T:_write_secret_file T:_write_secret_file
     T:_write_secret_file T:apply_config_duration T:cleanup_migrated_builtin
@@ -930,8 +930,8 @@ _API_TEARDOWN: tuple[str, ...] = ("_release_sleep_block",)
 _API_ELSEWHERE = tuple("""
     S:_initialize_workflow_service S:_install_kas_workflow_hooks S:_stt_idle_sweep
     S:_stt_startup_prewarm
-    T:_live_sibling_port T:_write_instance_credentials T:_write_secret_file
-    T:_write_secret_file T:_write_secret_file T:record_healthy_boot T:tighten_data_home
+    T:_live_sibling_port T:_load_notifications T:_write_instance_credentials
+    T:_write_secret_file T:_write_secret_file T:_write_secret_file T:record_healthy_boot T:tighten_data_home
     T:warm_own_host_names
     """.split())
 

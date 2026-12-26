@@ -874,7 +874,13 @@ class ConfigWatch:
             logger.error("config watch task exited unexpectedly", exc_info=exc)
 
     async def _run(self) -> None:
+        from kiro_crew.config import config_history_writes
+
         assert self._wake is not None
+        # The version the gateway started with, before a cycle can keep a newer one. Here, not
+        # in ``start``, so a slow disk or a busy config lock does not hold up the start.
+        booted = [getattr(self._cfg, name, None) for name in ("_base_bytes", "_base_since")]
+        await asyncio.to_thread(config_history_writes.keep_loaded_config, *booted, at_start=True)
         while True:
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=self._interval)
@@ -1415,7 +1421,11 @@ class ConfigWatch:
     @classmethod
     def _load_with_doc(cls) -> tuple["KiroCrewConfig", dict[str, Any], tuple[str, ...]]:
         """The load, its watch document, and :meth:`_document_tear` read after it."""
-        cfg = cls._load()
+        from kiro_crew.config import config_history_writes, write_provenance
+
+        with write_provenance.upkeep(False):
+            cfg = cls._load()
+        config_history_writes.keep_loaded_config(cfg._base_bytes, cfg._base_since)
         return cfg, watch_document(cfg), cls._document_tear()
 
     @staticmethod
@@ -1650,6 +1660,18 @@ def notify_config_written() -> None:
         w.notify_written()
 
 
+def reread_on_next_tick() -> None:
+    """Have the watcher load again on its next tick, also when no file changes.
+
+    For a load that found an upgrade it could not write down. Unlike
+    :func:`notify_config_written` it does not wake the poll: another writer can hold the
+    lock for a while, and each try would wake the next.
+    """
+    w = _WATCH
+    if w is not None:
+        w._force = True
+
+
 def reset_for_tests() -> None:
     """Drop the process watcher so a test gets a fresh, unstarted one.
 
@@ -1683,6 +1705,7 @@ __all__ = [
     "flatten_config",
     "load_last_valid",
     "notify_config_written",
+    "reread_on_next_tick",
     "reset_for_tests",
     "snapshot",
     "subscribe",

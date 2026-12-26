@@ -2619,6 +2619,7 @@
         "empty_response_auto_continue": true,
         "empty_response_max_continues": 1,
         "autocompact_pct": 70.0,
+        "background_compaction": true,
         "context_cap": true,
         "worker_context_cap": false,
         "idle_compaction": false,
@@ -2739,6 +2740,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 70.0
+    },
+    {
+      "path": "session.background_compaction",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Background Compaction",
+      "help": "On a Kiro Agent dashboard chat (not a scheduled job's chat) whose Auto-Compact Threshold is 50% or more and whose model window is 400K tokens or more, write the summary in the background while the chat keeps working, starting 10 points below the lower of the threshold and 80%, and move the chat to a new session seeded with it between two turns, instead of stopping a turn to compact. Other chats keep the usual compaction. Read at each turn, so a change needs no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "session.context_cap",
@@ -12841,20 +12856,6 @@
       "tags": [],
       "label": "Feature preview: automations",
       "help": "Turn on the 'automations' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.background_compaction",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: background_compaction",
-      "help": "Turn on the 'background_compaction' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

@@ -183,6 +183,9 @@ SAFE_SITES: dict[str, str] = {
         "a quoted header withholds its section, the diff --git line must read a/<n> b/<n>"
         " exactly, and the TAB after a spaced name is cut"
     ),
+    ".github/scripts/review_rounds.py::changed_lines::patch-header": (
+        "a finding whose file is not in the list keeps blocking, so a name read wrong hides none"
+    ),
     "test/prepare_pr_status_helpers.py::_fake_git_with::names:diff": (
         "a fake git's argv pattern; it runs nothing"
     ),

@@ -153,7 +153,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
     # No scope yet: the machine owner alone creates a chat.
     ("POST", crew_api_chat_names.PATH): _pub(),
-    # No scope yet: the machine owner alone reads a chat's items.
+    # No scope yet: no app reads a chat's items.
     ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
     # No scope: the machine owner alone changes a chat.
     ("PATCH", crew_api_chat_names.CHAT_PATH): _pub(),
@@ -161,6 +161,9 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
     # No scope yet: the machine owner alone sends a message to a chat.
     ("POST", crew_api_chat_names.MESSAGES_PATH): _pub(),
+    # No scope yet: the machine owner alone closes a chat and opens a closed one again.
+    ("POST", crew_api_chat_names.CLOSE_PATH): _pub(),
+    ("POST", crew_api_chat_names.REOPEN_PATH): _pub(),
     # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
     ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),

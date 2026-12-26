@@ -90,7 +90,9 @@ outside the contract and has no mark.
 3. The operation carries `x-crew-available-to`, the callers the gateway serves the
    route to: `owner` for an Owner route and for a Public route in
    `OWNER_ONLY_PUBLIC_ROUTES` (`kiro_crew.dashboard.crew_api_auth`), or the list
-   `owner`, `app` for a route that module's `APP_SERVED_ROUTES` names.
+   `owner`, `app` for a route that module's `APP_SERVED_ROUTES` names. Either list also
+   names `teammate` for a route in `crew_api_teammate.ROUTES`, the reads a Shared Crew
+   teammate is served.
 
 ```yaml
       x-crew-status: available
@@ -104,7 +106,7 @@ outside the contract and has no mark.
       - app
 ```
 
-`test/test_crew_api_status_marks.py` reads the registered routes and those two lists,
+`test/test_crew_api_status_marks.py` reads the registered routes and those lists,
 and fails when a mark and the gateway disagree: a served route with no operation or
 no mark, a mark on an operation no route serves, or an `x-crew-available-to` that is
 not the callers the lists name. A change that opens a served route to apps changes

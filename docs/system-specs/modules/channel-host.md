@@ -242,8 +242,10 @@ one SQLite file (`bot_messaging.db` in `CHANNEL_STATE_DIR`): an `events` table t
 takes INSERT only (triggers abort UPDATE and DELETE) and a `cursors` table;
 channels, members, messages and reactions are views. WAL, a busy timeout and one
 `BEGIN IMMEDIATE` per check-then-write keep it safe when two processes open the
-file, so it takes no `server.lock`. On POSIX it exits once `CHANNEL_HOST_PID` is no
-longer its parent.
+file, so it takes no `server.lock`. It exits once the host named by
+`CHANNEL_HOST_PID` is gone, through the Slack server's watch
+(`kirocrew_channel_kit.owner.exit_with_parent`): on POSIX once that pid is no longer
+its parent, on Windows when a handle to that process signals.
 
 - **Keys.** The bot tools (`list_conversations`, `read_history`, `send_message`,
   `update_message`, `add_reaction`, `remove_reaction`) check membership against
@@ -706,8 +708,8 @@ argument and run the call.
 
 One Slack server owns its state directory: it holds an exclusive lock on
 `<state dir>/server.lock` for its life and refuses to start while another holds it
-(the host's back-off retries), and on POSIX it exits when its parent, the channel
-host, is gone, so a gateway killed without its children leaves no second writer.
+(the host's back-off retries), and it exits when its parent, the channel
+host, is gone (on Windows by waiting on a handle to it), so a gateway killed without its children leaves no second writer.
 
 ## Inbound
 

@@ -161,6 +161,20 @@ _HOST_REFUSALS = {
 #: ``bases_gone`` it does not keep them, ``bases_pending`` another job there is still
 #: bringing them, ``bases_better`` it keeps these, which the bundle was not cut against.
 _BASES_CODES = ("bases_gone", "bases_pending", "bases_better", "port_busy")
+#: The host's answers to ``start`` that say no pod of that name runs from it. After any
+#: other failure (a lost answer, ``job_not_started``) the pod may still come up, so its name
+#: stays on the job for ``down`` and for a detach.
+_NOTHING_STARTED = frozenset(
+    {
+        hs.INVALID_ARGUMENT,
+        "driver_unsupported",
+        "no_linger",
+        "no_python",
+        "no_tools",
+        "no_user_manager",
+        "port_busy",
+    }
+)
 #: The most times one ``up`` builds and starts again after such an answer.
 _MAX_UP_TRIES = 3
 #: Seconds the ``start`` call may take: the host waits up to 60 for a pending base.
@@ -254,8 +268,7 @@ def _ready(job: Any, row: hs._Row, parts: tuple[str, ...]) -> None:
         raise hs._refuse(row, PODS_UNSUPPORTED, "this host's lane carries no pods")
     from kiro_crew.cloud.attach_engine import is_attached
 
-    if job.removed_at or job.removal_requested_at:
-        raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
+    _refuse_going(job, row)
     standing = job.instance_id or (is_attached(job) and job.profile)
     if job.status != lj.DONE or not standing:
         raise hs._refuse(row, HOST_NOT_READY, f"the host is {job.status}")
@@ -307,47 +320,79 @@ def _pending_names(state: Any) -> set[tuple[str, str]]:
     return names
 
 
+def pod_work_runs(state: Any, job_id: str) -> bool:
+    """Whether an up or down of host *job_id* is still running."""
+    return any(jid == job_id for jid, _ in _pending_names(state))
+
+
 async def _reserve(state: Any, job_id: str, name: str, row: hs._Row) -> bool:
     """Record *name* on the job under the launch lock and mark its up running; return
-    whether the name was new. The caller drops the mark when its up ends."""
+    whether the name was new. The caller drops the mark when its up ends.
+
+    ``LaunchJobStore.update`` reads and saves under the store's own lock, which the sign-in
+    worker's saves take too, so neither writes back a copy older than the other's.
+    """
+    from kiro_crew.cloud import launch_job as lj
+
     hc = hs._hc()
     store = await hc._astore(state)
+    pending = _pending_names(state)
+    added = False
+
+    def change(fresh: Any) -> None:
+        nonlocal added
+        # What may have changed after the caller's ready check: a removal, or a sign-in
+        # started again, whose worker saves its own copy of the job.
+        _refuse_going(fresh, row)
+        if fresh.status != lj.DONE:
+            raise hs._refuse(row, HOST_NOT_READY, f"the host is {fresh.status}")
+        # A name already there is a rebuild: the pod runs again once this up starts it, so
+        # a down waits too.
+        if name not in fresh.app_pods:
+            if len(fresh.app_pods) >= MAX_PODS_PER_HOST:
+                raise hs._refuse(row, POD_LIMIT_REACHED, f"at most {MAX_PODS_PER_HOST} pods a host")
+            fresh.app_pods = [*fresh.app_pods, name]
+            added = True
+
     async with hc._launch_lock(state):
-        fresh = await asyncio.to_thread(store.get, job_id)
-        if fresh is None:
-            raise hs._refuse(row, hs.UNKNOWN_HOST)
-        if fresh.removed_at or fresh.removal_requested_at:
-            # A removal that started after the caller's ready check.
-            raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
-        pending = _pending_names(state)
         if (job_id, name) in pending:
             raise hs._refuse(row, POD_BUSY, "an up or down of this pod is still running")
-        if name in fresh.app_pods:
-            # A rebuild: the pod runs again once this up starts it, so a down waits too.
-            pending.add((job_id, name))
-            return False
-        if len(fresh.app_pods) >= MAX_PODS_PER_HOST:
-            raise hs._refuse(row, POD_LIMIT_REACHED, f"at most {MAX_PODS_PER_HOST} pods a host")
-        fresh.app_pods = [*fresh.app_pods, name]
         # Marked before the save: a call that reads the name on the job sees the mark too.
         pending.add((job_id, name))
         try:
-            await asyncio.to_thread(store.save, fresh)
+            if await asyncio.to_thread(store.update, job_id, change) is None:
+                raise hs._refuse(row, hs.UNKNOWN_HOST)
         except BaseException:
             pending.discard((job_id, name))
             raise
-        return True
+        return added
+
+
+def _refuse_going(job: Any, row: hs._Row) -> None:
+    if job.removed_at or job.removal_requested_at:
+        raise hs._refuse(row, HOST_NOT_READY, "the host is being removed")
+
+
+async def _still_standing(state: Any, job_id: str, row: hs._Row) -> None:
+    """Refuse when the host was asked to go since the up began: a bundle's build may have
+    waited long for its worker, and nothing may start on a host its owner detached."""
+    store = await hs._hc()._astore(state)
+    fresh = await asyncio.to_thread(store.get, job_id)
+    if fresh is None:
+        raise hs._refuse(row, hs.UNKNOWN_HOST)
+    _refuse_going(fresh, row)
 
 
 async def _release(state: Any, job_id: str, name: str) -> None:
     """Drop *name* from the job's pod list under the launch lock."""
     hc = hs._hc()
     store = await hc._astore(state)
+
+    def change(fresh: Any) -> None:
+        fresh.app_pods = [p for p in fresh.app_pods if p != name]
+
     async with hc._launch_lock(state):
-        fresh = await asyncio.to_thread(store.get, job_id)
-        if fresh is not None and name in fresh.app_pods:
-            fresh.app_pods = [p for p in fresh.app_pods if p != name]
-            await asyncio.to_thread(store.save, fresh)
+        await asyncio.to_thread(store.update, job_id, change)
 
 
 # ── calls to the host ──
@@ -601,6 +646,8 @@ async def pod(
             running = _pending_names(state)
             if (jid, pod_name) in running:
                 raise hs._refuse(row, POD_BUSY, "an up or down of this pod is still running")
+            # A detach that began since the ready check stops the pod itself.
+            await _still_standing(state, jid, row)
             running.add((jid, pod_name))
         try:
             await close_forward(state, sdk.app_name, jid, pod_name)
@@ -691,15 +738,15 @@ async def _remember_sent(
 
     hc = hs._hc()
     store = await hc._astore(state)
-    async with hc._launch_lock(state):
-        fresh = await asyncio.to_thread(store.get, job_id)
-        if fresh is None:
-            return []
-        new = tuple(c for c in (*add, commit) if c)
+    new = tuple(c for c in (*add, commit) if c)
+
+    def change(fresh: Any) -> None:
         tips = [c for c in fresh.app_pod_tips if c not in new and c not in forget]
         fresh.app_pod_tips = (tips + list(new))[-hb.MAX_SENT_BASES :]
-        await asyncio.to_thread(store.save, fresh)
-        return list(fresh.app_pod_tips)
+
+    async with hc._launch_lock(state):
+        fresh = await asyncio.to_thread(store.update, job_id, change)
+        return [] if fresh is None else list(fresh.app_pod_tips)
 
 
 async def _up(
@@ -723,6 +770,7 @@ async def _up(
     timings: dict[str, float] = {}
     tips = [c for c in job.app_pod_tips if _COMMIT_RE.match(c)]
     skip: set[str] = set()
+    sent = False
     added = await _reserve(state, job.id, name, row)
     try:
         port = random.SystemRandom().randint(*tr.RECEIVER_PORTS)
@@ -746,7 +794,9 @@ async def _up(
                     POD_SEND_UNSUPPORTED,
                     "this host's lane cannot send a bundle: up a commit the host can fetch",
                 )
+            await _still_standing(state, job.id, row)
             clock = time.monotonic()
+            sent = True
             try:
                 # The host checks the commits the bundle was cut against, whether it keeps
                 # the commit itself and which of ``asks`` it keeps, all in this one call.
@@ -767,6 +817,7 @@ async def _up(
                     wait=_START_WAIT_SECS,
                 )
             except _BasesGone as exc:
+                sent = False
                 named = exc.commits or bundle.bases
                 if attempt == _MAX_UP_TRIES:
                     row.outcome, row.error = "failure", exc.code
@@ -803,14 +854,15 @@ async def _up(
             await _remember_sent(state, job.id, commit)
         elif held and bundle.mode == "bundle":
             await _remember_sent(state, job.id, commit)
-    except BaseException as exc:
-        if added and not (isinstance(exc, hs.AppHostRefused) and exc.code == POD_BUSY):
+    except BaseException:
+        # ``row.error`` is the host's own code when it answered the start with a refusal.
+        if added and (not sent or row.error in _NOTHING_STARTED):
             await _release(state, job.id, name)
         raise
     finally:
         _pending_names(state).discard((job.id, name))
     mode = "present" if held else bundle.mode
-    sent = 0 if held else len(bundle.data)
+    sent_bytes = 0 if held else len(bundle.data)
     fill = hb.checked_fill(bundle.fill) if bundle.mode == "bundle" else None
     logger.info(
         "host pod up job=%s pod=%s mode=%s outcome=%s pack=%s bytes=%d bases=%d timings=%s",
@@ -819,7 +871,7 @@ async def _up(
         mode,
         outcome or "-",
         bundle.pack or "-",
-        sent,
+        sent_bytes,
         len(bundle.bases),
         timings,
     )
@@ -830,7 +882,7 @@ async def _up(
         "mode": mode,
         "outcome": outcome or "starting",
         "pack": "" if held else bundle.pack,
-        "sent_bytes": sent,
+        "sent_bytes": sent_bytes,
         "cut_against": [] if held else list(bundle.bases),
         "pack_note": "" if held else hs._redacted(bundle.note),
         # The note's command as data, never through the redactor (its masks match every

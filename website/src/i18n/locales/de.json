@@ -5112,6 +5112,16 @@
       "your_role": "Deine Rolle",
       "translucent_panels_short_desc": "Lass Inhalte durch die obere Leiste und das Nachrichtenfeld scheinen, wie Milchglas."
     },
+    "pageIntro": {
+      "schedule_title": "Neu hier? Was ein Zeitplan ist",
+      "schedule_body": "Ein Zeitplan führt eine Aufgabe zu festen Zeiten aus und meldet dir das Ergebnis, auch wenn dieses Fenster geschlossen ist. Beispiel: jeden Werktag um 8:45 Uhr ein Überblick über deine Pull Requests.",
+      "schedule_body_while_running": "Ein Zeitplan führt eine Aufgabe zu festen Zeiten aus und meldet dir das Ergebnis, solange Crew läuft. Beispiel: jeden Werktag um 8:45 Uhr ein Überblick über deine Pull Requests.",
+      "schedule_example_prompt": "Gib mir jeden Werktag um 8:45 Uhr einen Überblick über meine offenen Pull Requests",
+      "set_up_in_chat": "Im Chat einrichten",
+      "turn_off": "Seitenanleitungen ausschalten",
+      "close": "Diese Anleitung schließen",
+      "save_failed": "Deine Auswahl konnte nicht gespeichert werden. Schließe die Seitenanleitung beim nächsten Besuch noch einmal."
+    },
     "pastedChip": {
       "collapse_paste": "Einfügung einklappen",
       "expand_paste": "Einfügung aufklappen",
@@ -9254,6 +9264,7 @@
         "staged": "Die App-Store-Version von {{name}} ist heruntergeladen und geprüft. {{name}} wechselt beim nächsten Neustart von {{productName}} zu ihr.",
         "keeps_builtin_until": "Bis dahin bleibt sie eine integrierte App.",
         "keeps_builtin": "Sie bleibt eine integrierte App.",
+        "unavailable_until": "Bis die App-Store-Version installiert ist, ist diese App nicht verfügbar, und ihre geplanten Aufgaben laufen nicht.",
         "installed_needs_newer_host": "Die installierte Version von {{name}} braucht ein neueres {{productName}}. Aktualisiere {{productName}}; deine Daten bleiben unverändert."
       },
       "grants_reconsent_composer_actions": "Eingabefeld-Schaltflächen: Die App darf diese Schaltflächen zum +-Menü des Eingabefelds hinzufügen. Ein Klick fügt den Text der App in deinen Entwurf ein; die App kann den Entwurf weder sehen noch senden.",
@@ -13465,9 +13476,6 @@
         "pod_host_sign_in_desc_summary": "Dev-Fleet-Testrechner ohne eigene Anmeldung melden sich in deinem Namen an. Die Chats dieser Rechner zählen zu deinem Tarif.",
         "visual_refresh": "Visuelle Auffrischung",
         "visual_refresh_desc": "Ein neues Aussehen für das Dashboard, noch in Arbeit. Bisher ist nichts umgestaltet.",
-        "background_compaction": "Lange Chats mit Kiro Agent vorab zusammenfassen",
-        "background_compaction_desc": "{{productName}} schreibt vorab eine Zusammenfassung eines langen Chats, damit der Chat seltener anhält, um seinen Verlauf zu kürzen. Geplante Aufgaben sind nicht eingeschlossen.",
-        "background_compaction_cost": "Jede Zusammenfassung ist eine zusätzliche Anfrage an das Modell des Chats und verbraucht Credits.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Fügt unter Einstellungen > Remote-Crew bei „Crew hinzufügen“ von Kiro verwaltete entfernte Rechner hinzu. Solange du deren Firmenanmeldung nutzt, kannst du auf diesem Computer nicht mit dem Agenten chatten.",
         "app_browser_sdk": "App-Browserzugriff",
@@ -13490,7 +13498,7 @@
         "crew_reply_status": "Worker-Status unter der Antwort",
         "crew_reply_status_desc": "Eine Zeile unter der neuesten Antwort eines conductors zeigt, was seine Worker tun. Ein Klick öffnet Worker.",
         "first_run_cards": "Drei Startkarten in einem neuen Chat",
-        "first_run_cards_desc": "Ein Klick auf eine Karte sendet ihren Text sofort.",
+        "first_run_cards_desc": "Ein Klick auf eine Karte sendet ihren Text sofort. Zeigt auch Seitenanleitungen, die sagen, wofür eine Seite da ist.",
         "crew_api_data": "Artifacts über die Crew API",
         "crew_api_data_desc": "Umfasst: die Artifact-Liste, die Versionsliste eines Artifacts und seine Kommentare. Schalte das aus, wenn eine dieser Seiten nicht lädt.",
         "kas_subagents_permissions": "Ein Sub-Agent führt ohne Zustimmung nur aus, was sein Chat ohne Zustimmung ausführt. Eine denyByDefault-Liste gilt weiter, auch wenn die Shell vorab erlaubt ist.",
@@ -17497,7 +17505,11 @@
         "default_session_folder_none": "Keiner (ohne Ordner)",
         "default_session_folder_deleted": "Gelöschter Ordner",
         "default_session_folder_save_failed": "Der Standardordner konnte nicht gespeichert werden. Versuche es erneut.",
-        "default_session_folder_load_failed": "Deine Seitenleistenordner konnten nicht geladen werden, daher sind sie hier nicht aufgeführt."
+        "default_session_folder_load_failed": "Deine Seitenleistenordner konnten nicht geladen werden, daher sind sie hier nicht aufgeführt.",
+        "background_compaction": "Lange Chats im Hintergrund komprimieren",
+        "background_compaction_desc": "{{productName}} schreibt vorab eine Zusammenfassung eines langen Chats, damit der Chat seltener anhält, um seinen Verlauf zu kürzen. Geplante Aufgaben sind nicht eingeschlossen.",
+        "background_compaction_cost": "Jede Zusammenfassung ist eine zusätzliche Anfrage an das Modell des Chats und verbraucht Credits.",
+        "failed_to_save_background_compaction": "Hintergrund-Komprimierung konnte nicht gespeichert werden"
       },
       "computerUsePanel": {
         "more_title": "Mehr",
@@ -19514,6 +19526,7 @@
       },
       "sttSettings": {
         "language_auto": "Sprache automatisch erkennen",
+        "language_auto_provider": "Auto",
         "allow_microphone_access_to_show_device_names": "Mikrofonzugriff erlauben, um Gerätenamen anzuzeigen",
         "aws_credentials_profile_for_transcribe_blank_def": "AWS-Anmeldedatenprofil für Transcribe (leer = Standardkette)",
         "aws_profile_transcribe": "AWS-Profil (Transcribe)",
@@ -23712,6 +23725,11 @@
       "pause": "Pause",
       "resume": "Fortsetzen",
       "stop": "Stoppen",
+      "hide": "„{{productName}} fragen“ ausblenden",
+      "hide_only": "Ausblenden.",
+      "stop_and_hide": "Beenden und ausblenden.",
+      "reopen_shortcut": "Wieder öffnen mit {{shortcut}}.",
+      "reopen_menu_bar": "Wieder öffnen über die Menüleiste.",
       "new": "Neu",
       "send": "Senden",
       "state_failed": "{{productName}} ist nicht erreichbar",
