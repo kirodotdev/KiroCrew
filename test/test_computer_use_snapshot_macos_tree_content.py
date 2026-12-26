@@ -300,6 +300,7 @@ class TestFocusAndSelection:
         window = _stage_window(fakes, children=[spec])
         child = fakes.heap.payload(fakes.ax.attrs[(window, "AXChildren")])[0]
         fakes.ax.attrs[(_H_ELEMENT, "AXFocusedUIElement")] = child
+        fakes.ax.attrs[(child, "AXWindow")] = window
         if selection is not None:
             fakes.ax.attrs[(child, "AXSelectedText")] = fakes.new_string(selection)
         return child

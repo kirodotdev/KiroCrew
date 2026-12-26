@@ -204,6 +204,25 @@ ERR_LAUNCH_AMBIGUOUS = (
 ERR_LAUNCH_ALREADY_RUNNING = (
     "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
 )
+#: The two for a window on another macOS desktop, which can be read and driven there.
+LAUNCH_RESULT_OTHER_SPACE = (
+    "launched {app}; its window '{title}' opened after {secs:.1f}s on another desktop, not on "
+    "the user's screen"
+)
+ERR_LAUNCH_RUNNING_OTHER_SPACE = (
+    "'{app}' already has a window ('{title}') on another desktop, so it was NOT launched again."
+)
+#: On macOS, for one whose windows on another desktop all have a title that is refused, or
+#: that did not answer when it was asked for them.
+ERR_LAUNCH_RUNNING_UNUSABLE = (
+    "'{app}' is already running, but it has no window that computer use can drive now, so it was "
+    "NOT launched again. Ask the user to open the window you need"
+)
+#: The same once it was launched.
+ERR_LAUNCHED_UNUSABLE = (
+    "'{app}' was launched, and it has no window that computer use can drive now. Do not launch "
+    "it again. Ask the user to open the window you need"
+)
 #: The same refusal for an app whose only window the operator cannot see: minimized, or
 #: on another virtual desktop. The window is not named or read, since nothing may read a
 #: window that is not on screen, so the reply says how it can become one.
@@ -213,6 +232,19 @@ ERR_LAUNCH_RUNNING_PARKED = (
     "front, then call {tool}"
 )
 ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
+#: macOS: an app on another desktop that did not say in time which windows it has there.
+ERR_APP_SILENT = (
+    "'{app}' is open on another desktop and did not answer in time, so its windows are not "
+    "known. Nothing was done. Try again once it is idle, or ask the user to look at it"
+)
+ERR_APP_REFUSED = (
+    "'{app}' is open on another desktop, and each window it has there has a title that computer "
+    "use may not drive. Nothing was done. Ask the user to open the window you need"
+)
+NOTE_APPS_SILENT = (
+    "{count} application(s) on another desktop did not answer in time and are left out of this "
+    "list. Call the tool again, or ask the user whether one of them is stuck"
+)
 # A denied launch TARGET deliberately has no string of its own: it reuses
 # ``REFUSAL_DENIED_APP`` via ``policy.check_app``, which is the same function and the
 # same sentence every other verb's refusal comes from. A separate spelling here would
@@ -337,6 +369,8 @@ AX_VALUE = "AXValue"
 AX_DESCRIPTION = "AXDescription"
 AX_CHILDREN = "AXChildren"
 AX_WINDOWS = "AXWindows"
+AX_FOCUSED_WINDOW = "AXFocusedWindow"
+AX_MAIN_WINDOW = "AXMainWindow"
 # The window an element sits in. Read by the real-pointer guard to tie a hit-tested
 # element to a CoreGraphics window id.
 AX_WINDOW = "AXWindow"
@@ -511,6 +545,8 @@ OMITTED_LAYERED = "layered_window"
 OMITTED_CAPTURE_FAILED = "capture_failed"
 OMITTED_OBSCURED = "obscured"
 OMITTED_WINDOW_CHANGED = "window_changed"
+#: macOS: the title of the window was a refused one, or not read, right before or after.
+OMITTED_TITLE = "title"
 #: The one code stamped with no capture attempted: the session has no capture route.
 #: Stamped on every snapshot there, an image asked for or not.
 OMITTED_NO_CAPTURE_ROUTE = "no_capture_route"
@@ -542,6 +578,21 @@ WINDOW_CHANGED_NOTE = (
     "Screenshot unavailable: the window moved, changed size, closed or could not be read "
     "while it was captured, so the frame was dropped; the tree above is complete."
 )
+TITLE_NOTE = (
+    "Screenshot not taken: the window shows something else now, with a title that computer use "
+    "may not drive, or its title could not be read. Read the window again."
+)
+#: ``Snapshot.page_unseen``: the window is not on the screen, or that could not be read.
+PAGE_OFF_SCREEN = "off_screen"
+PAGE_PLACE_UNKNOWN = "place_unknown"
+PAGE_UNSEEN_NOTES: dict[str, str] = {
+    PAGE_OFF_SCREEN: "Screenshot not taken: the window holds a web page and is not on the user's "
+    "screen, where alone the page is redrawn, so a picture could show an old page. Work from the "
+    "tree above, or ask the user to bring the window on the screen, and read it again.",
+    PAGE_PLACE_UNKNOWN: "Screenshot not taken: the window holds a web page, and macOS did not say "
+    "whether it is on the user's screen. A page off the screen is not redrawn, so a picture could "
+    "show an old page. Work from the tree above, or read the window again.",
+}
 NO_CAPTURE_ROUTE_NOTE = (
     "Screenshot unavailable: Kiro Crew has no verified way to capture this window on "
     "this desktop session; the tree above is complete."
@@ -558,6 +609,7 @@ IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
     OMITTED_OBSCURED: OBSCURED_WINDOW_NOTE,
     OMITTED_WINDOW_CHANGED: WINDOW_CHANGED_NOTE,
+    OMITTED_TITLE: TITLE_NOTE,
     OMITTED_NO_CAPTURE_ROUTE: NO_CAPTURE_ROUTE_NOTE,
 }
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
@@ -1000,6 +1052,8 @@ class AppRef:
     anchor: str = ANCHOR_UNSET
     image_path: str = ""
     program_bundle_id: str = ""
+    #: Its window is on another macOS Space: a desktop the person does not have on screen.
+    other_space: bool = False
 
     @property
     def key(self) -> str:
@@ -1227,6 +1281,12 @@ class Snapshot:
     #: for dense apps). ``None`` for a snapshot a backend built directly, in which
     #: case the caller's own request is used.
     walk_budget: "SnapshotRequest | None" = None
+    #: macOS: the window shows a web page, which is redrawn only on the desktop the person sees.
+    web_page: bool = False
+    #: Such a window is not known to be there: :data:`PAGE_OFF_SCREEN` or
+    #: :data:`PAGE_PLACE_UNKNOWN`. No picture is taken then: it can show what the page, and so
+    #: this tree, holds no more.
+    page_unseen: str = ""
     #: ``elements`` are fewer than the walk read: the reply had no room for the rest.
     narrowed: bool = False
 

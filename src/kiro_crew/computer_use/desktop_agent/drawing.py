@@ -70,6 +70,10 @@ UNSIGNED: Final = (
     "there is no free place beside it for the ghost that signs it; draw it larger or elsewhere"
 )
 TOUCHED: Final = "the person scrolled, clicked or typed meanwhile; look at the window again"
+OTHER_DESKTOP: Final = (
+    "that window is on another desktop, and a drawing shows only on the one the person has "
+    "on the screen. Read the window and tell the person in words, or ask them to switch to it"
+)
 OTHER_WINDOW: Final = (
     "the last computer_get_state read another window of that app; call it again for this one"
 )
@@ -682,6 +686,8 @@ def _aim(request: Request, session_key: str) -> "_Aim | None":
     cfg = enable_state.load_policy_config(enable_state.load_state())
     if refused := policy.check_app(target, cfg, verify_anchor=svc.anchor_verifier()):
         raise DrawRefused(redact_via_context(refused))
+    if target.other_space:
+        raise DrawRefused(OTHER_DESKTOP)
     wanted = {
         raw[key]
         for raw in request.items

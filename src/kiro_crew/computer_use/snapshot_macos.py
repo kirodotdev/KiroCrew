@@ -51,7 +51,14 @@ from dataclasses import dataclass, replace
 from typing import Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import macos_ffi, render, session_macos, stuck_windows, walk_stop
+from kiro_crew.computer_use import (
+    macos_ffi,
+    other_space_macos,
+    render,
+    session_macos,
+    stuck_windows,
+    walk_stop,
+)
 from kiro_crew.computer_use.types import (
     AX_CHILD_ATTRIBUTES,
     AX_CHILDREN,
@@ -105,6 +112,10 @@ AX_SELF_REFERENCE_ONLY = 1
 # report CoreGraphics ids and none of them is the one the window list named. Positive
 # for the same reason as :data:`AX_SELF_REFERENCE_ONLY`.
 AX_WINDOW_NOT_LISTED = 2
+# The same for a window whose title, read right before its walk, is a refused one.
+AX_WINDOW_REFUSED = 3
+# The same for one whose title could not be read, so that nobody knows.
+AX_WINDOW_UNCONFIRMED = 4
 # U+2026, the character CoreGraphics uses when it elides a long window title.
 TITLE_ELLIPSIS = "…"
 # Shortest title prefix trusted to identify a window. Below this a match is more
@@ -151,6 +162,15 @@ CHROMIUM_BROWSER_BUNDLE_IDS = frozenset(
         "com.google.Chrome.dev",
         "com.google.Chrome.canary",
         "org.chromium.Chromium",
+    }
+)
+#: Every browser this package knows by name, whichever of them gets the opt-in.
+BROWSER_BUNDLE_IDS = CHROMIUM_BROWSER_BUNDLE_IDS | frozenset(
+    {
+        "com.apple.Safari",
+        "com.apple.SafariTechnologyPreview",
+        "com.microsoft.edgemac",
+        "org.mozilla.firefox",
     }
 )
 # Chrome turns page content on only once the attribute has held still for two
@@ -300,6 +320,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     ``AXUIElementCopyAttributeValue`` are both Create-Rule calls, and skipping the
     releases measured at ~400KB of permanent growth per walk.
     """
+    shown = other_space_macos.is_shown(app.window_id, app.pid)
     with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
             raise _no_connection(app)
@@ -354,9 +375,16 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                 if window is None:
                     raise _no_window(app, err)
 
-                selected_text = _selected_text(focused, text_limit=req.text_limit)
+                # It can have come to show another tab while it was walked.
+                err = _title_error(window)
+                if err != macos_ffi.AX_ERR_SUCCESS:
+                    raise _no_window(app, err)
 
-                return Snapshot(
+                # Of the whole app, so it can be the selection of a window that is off limits.
+                if focused is not None and other_space_macos.owner_may_be_read(focused, app):
+                    selected_text = _selected_text(focused, text_limit=req.text_limit)
+
+                snap = Snapshot(
                     app=app,
                     elements=elements,
                     window_title=macos_ffi.ax_str(window, AX_TITLE),
@@ -378,9 +406,35 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     has_secure=any(rec.secure for rec in elements) or stats.saw_secure,
                     window_bounds=bounds,
                     selected_text=selected_text,
+                    web_page=_holds_page(app, stats),
                 )
+                return other_space_macos.placed(snap, shown)
             finally:
                 macos_ffi.release_all([window] if window is not None else [])
+
+
+def _holds_page(app: AppRef, stats: WalkStats) -> bool:
+    """Does *app*'s window show a web page? A browser or an Electron app does without a page
+    root in the walk too, since its tree can lack the page that its window shows."""
+    known = stats.saw_web_area or app.bundle_id in BROWSER_BUNDLE_IDS
+    return known or _may_be_electron(app.pid)
+
+
+def _title_error(window: object) -> int:
+    """Why *window* may not be read, by its title now, or ``AX_ERR_SUCCESS``."""
+    may = other_space_macos.may_drive(window)
+    if may:
+        return macos_ffi.AX_ERR_SUCCESS
+    return AX_WINDOW_UNCONFIRMED if may is None else AX_WINDOW_REFUSED
+
+
+def _permitted(window: object) -> "tuple[object | None, int]":
+    """:func:`_frontmost_window`'s answer for the window it chose, by its title now."""
+    err = _title_error(window)
+    if err != macos_ffi.AX_ERR_SUCCESS:
+        macos_ffi.release_all([window])
+        return None, err
+    return window, err
 
 
 def _frontmost_window(
@@ -390,9 +444,10 @@ def _frontmost_window(
 
     ``ax_error`` is :data:`AX_SELF_REFERENCE_ONLY` when ``AXWindows`` listed only
     the application element itself, so callers can tell that apart from an app
-    with no windows (an empty list, ``AX_ERR_SUCCESS``), and
+    with no windows (an empty list, ``AX_ERR_SUCCESS``),
     :data:`AX_WINDOW_NOT_LISTED` when the window ids correlate and none is
-    *window_id*.
+    *window_id*, and :data:`AX_WINDOW_REFUSED` or :data:`AX_WINDOW_UNCONFIRMED` when the
+    title of the chosen window is refused now or cannot be read (:func:`_permitted`). Every walk starts here, so none reads such a window.
 
     The returned window is a **+1 reference the caller must release**
     (:func:`macos_ffi.ax_retained_elements` retains, because the AX children of a
@@ -409,6 +464,9 @@ def _frontmost_window(
 
     Selection order:
 
+    0. a *window_id* that ``AXWindows`` does not hold, when the app's focused or main
+       window has it. Many apps list only the windows of the current Space and still
+       answer those two with one elsewhere (``other_space_macos.by_attribute``);
     1. the AX window whose ``_AXUIElementGetWindow`` id equals *window_id* — the
        authoritative correlation, since the window id is what the capture uses.
        When a listed window reports an id and none equals *window_id*, NOTHING is
@@ -435,6 +493,17 @@ def _frontmost_window(
     # would otherwise walk the whole app as one. Drop it before any selection rule
     # sees it.
     windows = _drop_self_references(app_elem, listed)
+    if window_id > 0 and window_id not in [macos_ffi.ax_window_id(w) for w in windows]:
+        with other_space_macos.by_attribute(app_elem, (window_id,)) as (window, _id):
+            if window is not None:
+                macos_ffi.release_all(windows)
+                return _permitted(macos_ffi.retain(window))
+        if other_space_macos.is_elsewhere(window_id):
+            # Nothing below may stand in for it: that would be a window the person sees. An
+            # app that did not answer keeps its error, which says what helps.
+            macos_ffi.release_all(windows)
+            _, err = macos_ffi.ax_attr_error(app_elem, WINDOW_ATTRIBUTE)
+            return None, err if err != macos_ffi.AX_ERR_SUCCESS else AX_WINDOW_NOT_LISTED
     if listed and not windows:
         return None, AX_SELF_REFERENCE_ONLY
     if not windows:
@@ -449,7 +518,7 @@ def _frontmost_window(
     macos_ffi.release_all([w for w in windows if w is not chosen])
     if chosen is None:
         return None, AX_WINDOW_NOT_LISTED
-    return chosen, macos_ffi.AX_ERR_SUCCESS
+    return _permitted(chosen)
 
 
 def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
@@ -480,9 +549,16 @@ def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
             found = [(macos_ffi.ax_window_id(w), macos_ffi.ax_str(w, AX_TITLE)) for w in windows]
         finally:
             macos_ffi.release_all(windows)
+        if app.window_id not in [wid for wid, _title in found]:
+            # Off the screen an app may leave out a window that is still open.
+            with other_space_macos.by_attribute(app_elem, (app.window_id,)) as (window, wid):
+                if wid:
+                    found.append((wid, macos_ffi.ax_str(window, AX_TITLE)))
+                elif other_space_macos.is_elsewhere(app.window_id):
+                    return None  # open there, and another window has the focus now
         if listed and not windows:
             return None
-        if not windows:
+        if not found:
             # ``ax_retained_elements`` answers [] for an AX error too; only a clean
             # read is an app with no window.
             _, err = macos_ffi.ax_attr_error(app_elem, WINDOW_ATTRIBUTE)
@@ -490,7 +566,7 @@ def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
                 return None
         if macos_ffi.ax_read_timed_out() or len(listed) >= MAX_WINDOWS_TO_INSPECT:
             return None
-        if not windows:
+        if not found:
             return ()
     titles = {wid: title for wid, title in found if wid > 0}
     if not titles:
@@ -703,9 +779,9 @@ def _needs_manual_accessibility(
     if macos_ffi.ax_read_timed_out():
         return False
     if window is None:
-        if err in (AX_SELF_REFERENCE_ONLY, AX_WINDOW_NOT_LISTED):
-            # A malformed AX server, or a window AX does not list: not an Electron
-            # app, so the opt-in cannot fix it.
+        if err > macos_ffi.AX_ERR_SUCCESS:
+            # A malformed AX server, a window AX does not list, or a refused one: the
+            # opt-in cannot fix it.
             return False
         return err == macos_ffi.AX_ERR_CANNOT_COMPLETE or err != macos_ffi.AX_ERR_SUCCESS
     return (
@@ -1309,6 +1385,24 @@ def _no_connection(app: AppRef) -> ComputerUseError:
     )
 
 
+#: A window that came to show something else, for one a tab, after the call named it.
+ERR_WINDOW_NOW_REFUSED = (
+    "the window of '{app}' now has a title that computer use may not drive, so it was not read. "
+    "Ask the user to show another tab or document in it"
+)
+ERR_WINDOW_UNCONFIRMED = (
+    "the title of the '{app}' window could not be read, so it is not known whether computer use "
+    "may read it, and it was not read. Try again once the app is idle"
+)
+#: An app that hands out no window of its own while it is on another Space.
+ERR_OTHER_SPACE_UNREADABLE = (
+    "'{app}' is open on another desktop, and it gives its window there to nobody, so it can "
+    "be neither read nor driven from here. Nothing was done, and nothing on the desktop the "
+    "user has now was touched. Ask the user to switch to '{app}' or to move its window to "
+    "this desktop"
+)
+
+
 def _no_window(app: AppRef, err: int) -> ComputerUseError:
     """The refusal for a window that could not be read, by why (*err*).
 
@@ -1322,8 +1416,14 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
             f"{macos_ffi.AX_MESSAGING_TIMEOUT_SECS:g} seconds, so no window could be "
             "read. Read it again once the app is idle"
         )
+    if err == AX_WINDOW_REFUSED:
+        return ComputerUseError(ERR_WINDOW_NOW_REFUSED.format(app=app.name))
+    if err == AX_WINDOW_UNCONFIRMED:
+        return ComputerUseError(ERR_WINDOW_UNCONFIRMED.format(app=app.name))
     if err == AX_WINDOW_NOT_LISTED:
         # Any other window would be filed under this one's cache key.
+        if app.other_space:
+            return ComputerUseError(ERR_OTHER_SPACE_UNREADABLE.format(app=app.name))
         return ComputerUseError(
             f"the window computer use resolved for '{app.name}' (pid "
             f"{app.pid}) is not among the windows accessibility lists for "

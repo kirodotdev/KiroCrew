@@ -47,6 +47,7 @@ from kiro_crew.computer_use import (
     keymap,
     macos_ffi,
     macos_skylight,
+    other_space_macos,
     served_call,
     set_value_macos,
     snapshot_macos,
@@ -106,6 +107,15 @@ _ERR_FOCUS_UNKNOWN: Final = (
 _ERR_ONE_PIECE: Final = (
     "nothing was sent: the text begins with one written character made of so many combining "
     "marks that it cannot be typed within a call. Trying it again does not help"
+)
+ERR_KEYS_ELSEWHERE: Final = (
+    "nothing was sent: it is not confirmed that the keys of '{app}' go to the window this call "
+    "names. Another window or a dialog can have them, or its title can be one that computer use "
+    "may not drive. Name an element_index of the window you mean, from a new "
+    "computer_get_state. If that is refused too, ask the user to click in that window first"
+)
+_KEYS_NOT_CONFIRMED: Final = (
+    "it is not confirmed that the keys still go to the window this call names"
 )
 _READ_FIRST: Final = "Read the field before you go on."
 NOTE_NOT_VERIFIED: Final = (
@@ -203,6 +213,37 @@ def aimed(app: AppRef, element: object, *, borrow: bool) -> "Iterator[Aim]":
         yield Aim(err, wrote, borrowed)
 
 
+def check_keys(app: AppRef) -> None:
+    """Raise, for nothing to be sent, unless the window of the call has *app*'s keys.
+
+    Asked once the caller knows whether the focus was written, so that a refusal names it.
+    """
+    if not other_space_macos.has_keys(app):
+        raise ComputerUseError(ERR_KEYS_ELSEWHERE.format(app=app.name))
+
+
+def _until(app: AppRef, ends: float) -> "Callable[[], str]":
+    """What ``macos_ffi.post_text`` asks before each character: why not to send it, or ``""``.
+
+    The time on both sides of the read of the window, which can wait.
+    """
+
+    def why() -> str:
+        if time.monotonic() < ends and not other_space_macos.has_keys(app):
+            return _KEYS_NOT_CONFIRMED
+        return "the time of this call was used up" if time.monotonic() >= ends else ""
+
+    return why
+
+
+def type_unaddressed(app: AppRef, text: str) -> None:
+    """Type *text* where *app* has its focus, for a call that names no element."""
+    macos_ffi.typable(text)
+    check_keys(app)
+    ends = time.monotonic() + TYPING_BUDGET_SECS
+    macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends))
+
+
 def type_into(app: AppRef, text: str, seen: "Look | None", borrowed: bool) -> "tuple[int, str]":
     """Type *text* where *app*'s focus is: how many characters went out, and a note or ``""``.
 
@@ -210,10 +251,11 @@ def type_into(app: AppRef, text: str, seen: "Look | None", borrowed: bool) -> "t
     one that is not native, and *borrowed* what :func:`aimed` did.
     """
     macos_ffi.typable(text)
+    check_keys(app)
     if borrowed and seen is not None:
         return _type_in_parts(app, text, seen)
-    served_call.check()
-    macos_ffi.post_text(app.pid, text)
+    ends = time.monotonic() + TYPING_BUDGET_SECS
+    macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends))
     note = ""
     if seen is not None and seen.before is not None:
         same = effect.reread(lambda: seen.read(""), lambda now: not _same(now, seen.before))
@@ -257,7 +299,13 @@ def _send_parts(app: AppRef, text: str, seen: Look, held: "list[object]") -> "tu
                 break
         try:
             served_call.check()
-            macos_ffi.post_text(app.pid, part, done=sent, total=total)
+            macos_ffi.post_text(
+                app.pid,
+                part,
+                done=sent,
+                total=total,
+                why_stop=_until(app, ends),
+            )
         except macos_ffi.TextCutShort as cut_short:
             if not sent + cut_short.sent:
                 raise
@@ -312,15 +360,8 @@ def _moved_on(app: AppRef, held: "list[object]", typed: str) -> bool:
     """
     if apps_macos.is_frontmost(app.pid) is not False:
         return True
-    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
-        for name in ("AXFocusedWindow", "AXMainWindow"):
-            with macos_ffi.ax_owned_attr(app_elem, name) as (window, err):
-                if err == macos_ffi.AX_ERR_SUCCESS and window:
-                    if macos_ffi.ax_window_id(window) != app.window_id:
-                        return True
-                    break
-        else:
-            return True
+    if not other_space_macos.has_keys(app):
+        return True
     if held and snapshot_macos.holds_focus(app, held[-1]):
         return False
     return not _hold_focused(app, held, typed)
@@ -365,6 +406,7 @@ def borrows(key: str, flags: int) -> bool:
 
 def press(app: AppRef, keycode: int, flags: int, key: str, borrowed: bool) -> None:
     """Post one key where *app*'s focus is, and keep a borrowed window until it is taken."""
+    check_keys(app)
     served_call.check()
     macos_ffi.post_key(app.pid, keycode, flags, name=key)
     if borrowed:
@@ -487,6 +529,7 @@ def _refuse_password_focus(app: AppRef) -> None:
 
 
 __all__ = [
+    "ERR_KEYS_ELSEWHERE",
     "KEY_WAIT_SECS",
     "NOTE_NOTHING_CHANGED",
     "NOTE_NOT_VERIFIED",
@@ -501,11 +544,13 @@ __all__ = [
     "Reading",
     "aimed",
     "borrows",
+    "check_keys",
     "focus",
     "in_turn",
     "is_native",
     "look",
     "parts",
     "press",
+    "type_unaddressed",
     "type_into",
 ]

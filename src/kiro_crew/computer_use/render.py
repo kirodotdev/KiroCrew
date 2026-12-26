@@ -36,6 +36,7 @@ from kiro_crew.computer_use.types import (
     NO_CAPTURE_ROUTE_CUT_NOTE,
     NO_CAPTURE_ROUTE_NOTE,
     OMITTED_NO_CAPTURE_ROUTE,
+    PAGE_UNSEEN_NOTES,
     SCREENSHOT_NOTE,
     SCREENSHOT_SCALE,
     SCREENSHOT_SCALE_NOTE,
@@ -158,6 +159,17 @@ class RenderedTree(str):
         return tree
 
 
+#: Follows an app or a window header whose window the person does not have on the screen.
+OTHER_SPACE_MARK = " (not on the user's screen now)"
+#: Added when that window holds a web page. Measured with Chromium: the page takes text,
+#: keys and ``sky_click`` at once, its picture stands still and its tree comes seconds late.
+PAGE_ELSEWHERE_NOTE = (
+    " It holds a web page, which is not redrawn there: there is no screenshot of it, and "
+    "the text below can be some seconds old, so read again before you decide that something "
+    'did not work. Click in the page with click_method "sky_click"; typing works'
+)
+
+
 def render_apps(apps: "tuple[AppRef, ...]") -> str:
     """Render the on-screen application list.
 
@@ -167,7 +179,8 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
     """
     if not apps:
         return policy.redact_result(NO_APPS_NOTE)
-    lines = [f"{len(apps)} application(s) with on-screen windows:"]
+    kind = "open" if any(app.other_space for app in apps) else "on-screen"
+    lines = [f"{len(apps)} application(s) with {kind} windows:"]
     for app in apps:
         # Flattened for the same reason as the tree header: the name, bundle id and
         # window title all come from the target process and are one-per-line here,
@@ -179,6 +192,8 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
         line = f"- {parts[0]} [{', '.join(parts[1:])}]"
         if app.window_title:
             line += f' — "{_clip(app.window_title, _APP_FIELD_LIMIT)}"'
+        if app.other_space:
+            line += OTHER_SPACE_MARK
         lines.append(line)
     lines.append(UNLISTED_APPS_NOTE)
     return policy.redact_result("\n".join(lines))
@@ -503,6 +518,10 @@ def _window_header(snap: Snapshot, *, text_limit: int) -> str:
         parts.append(f'Window: "{_clip(snap.window_title, text_limit)}"')
     if snap.app.name:
         parts.append(f"App: {_clip(snap.app.name, text_limit)}")
+    if parts and snap.app.other_space:
+        parts[-1] += OTHER_SPACE_MARK
+        if snap.page_unseen:
+            return ", ".join(parts) + "." + PAGE_ELSEWHERE_NOTE + "."
     return ", ".join(parts) + "." if parts else ""
 
 
@@ -563,6 +582,8 @@ def _render_image_note(snap: Snapshot) -> str:
         return SECURE_WINDOW_NOTE
     if not snap.image_path and cut and requested:
         return walk_stop.window_note(snap)
+    if snap.page_unseen and requested:
+        return PAGE_UNSEEN_NOTES[snap.page_unseen]
     if not snap.image_path:
         if snap.image_omitted and requested:
             return IMAGE_OMITTED_NOTES.get(snap.image_omitted, CAPTURE_FAILED_NOTE)

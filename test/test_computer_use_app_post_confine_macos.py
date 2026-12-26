@@ -335,9 +335,11 @@ class TestAPointUnderTheAppsOwnPopup:
 
 
 def test_an_unlisted_target_window_refuses_an_app_post_click(
-    fakes: _Fakes, bounds_asked, window_list
+    fakes: _Fakes, bounds_asked, window_list, monkeypatch: pytest.MonkeyPatch
 ):
     window_list.clear()
+    elsewhere = apps_macos.other_space_macos
+    monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
     result = _click(_INSIDE)
     assert result.ok is False
     assert "is not in the on-screen window list" in result.text
@@ -630,6 +632,19 @@ class TestASkyClickChecksTheRectUnderItsLock:
         result = _click(_INSIDE, CLICK_METHOD_SKY_CLICK)
         assert result.ok is False
         assert "moved or changed size" in result.text
+        assert sky.log == ["focus", "release"]
+
+    def test_a_tab_that_changed_while_the_click_waited_for_the_lock_is_refused(
+        self, fakes: _Fakes, live_rect, sky: _SkyLight, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The window keeps its id and its rect, and the title is a refused one now."""
+        listed = [_TARGET]
+        retitled = replace(_TARGET, title="Kiro Crew - Browser")
+        monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: list(listed))
+        lock = _ObservedLock(lambda: listed.__setitem__(0, retitled))
+        monkeypatch.setattr(macos_skylight, "_dispatch_lock", lock)
+        result = _click(_INSIDE, CLICK_METHOD_SKY_CLICK)
+        assert result.ok is False and "shows something else now" in result.text
         assert sky.log == ["focus", "release"]
 
     def test_an_unmoved_window_is_clicked_inside_the_lock(
