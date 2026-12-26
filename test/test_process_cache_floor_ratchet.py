@@ -1,4 +1,4 @@
-﻿"""Ratchet: a new module-level cache in ``src/kiro_crew`` ships its per-test reset.
+"""Ratchet: a new module-level cache in ``src/kiro_crew`` ships its per-test reset.
 
 A module-level dict, set or list a production function fills (a store cache, a
 memo) outlives the test that filled it, so the next test on the same xdist worker

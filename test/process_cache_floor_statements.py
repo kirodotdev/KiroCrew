@@ -1,4 +1,4 @@
-﻿"""Which module caches the test floor resets, read one floor statement at a time.
+"""Which module caches the test floor resets, read one floor statement at a time.
 
 A cache counts as reset only when ONE top-level statement of a floor file (a guard, a
 helper, one entry of a module table) names both its module and the cache. The name and
@@ -10,7 +10,8 @@ A statement names a module through any of these spellings:
 * a dotted string (``"kiro_crew.dashboard.state"``), or a name bound to one;
 * a ``kiro_crew.`` package prefix joined to a leaf string in the same statement
   (``base + "daemon.session_describe"``, ``f"kiro_crew.apps.registry_pipeline.{leaf}"``);
-* an ``import`` of it, in the statement or at the top of the floor file;
+* an ``import`` of it, in the statement or at the top of the floor file, or its dotted
+  path in the code (``kiro_crew.x.y._C.clear()``);
 * a top-level tuple of dotted strings the statement iterates (``for name in _MODULES``);
 * a facade that serves it: a ``_facade_mirror`` module's ``_OWNERS``, or the parts a
   ``_facade_compose`` module imports ``as _<name>``.
@@ -194,6 +195,9 @@ class FloorStatements:
                     found.update(f"{sub.module}.{alias.name}" for alias in sub.names)
                 elif isinstance(sub, ast.Import):
                     found.update(alias.name for alias in sub.names)
+                elif isinstance(sub, ast.Attribute):
+                    for hit in _DOTTED.findall(ast.unparse(sub)):
+                        found |= _with_parents(hit)
                 elif isinstance(sub, ast.Name):
                     if sub.id in imported:
                         found.add(imported[sub.id])
