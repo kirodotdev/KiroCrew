@@ -15,6 +15,7 @@ real loopback port that is bound but not listening.
 
 from __future__ import annotations
 
+import errno
 import http.client
 import socket
 import urllib.error
@@ -26,7 +27,7 @@ import pytest
 from kiro_crew import mcp_core
 from kiro_crew.agent_ipc_client import ListenerNotGateway
 from kiro_crew.dashboard.handlers import browser_card_ask
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import ConnectTimeoutError, loopback_urlopen, nothing_sent
 from kiro_crew.mcp_tools import browser as mod
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -162,6 +163,9 @@ def test_a_card_op_whose_allowed_run_times_out_is_not_sent_to_a_closed_card(
         (urllib.error.URLError(FileNotFoundError(2, "no socket")), False),
         (urllib.error.URLError(socket.gaierror(-2, "unknown name")), False),
         (urllib.error.URLError(ListenerNotGateway("not the gateway")), False),
+        (urllib.error.URLError(PermissionError(errno.EACCES, "denied")), False),
+        (urllib.error.URLError(OSError(errno.ENOTSOCK, "not a socket")), False),
+        (urllib.error.URLError(ConnectTimeoutError("connect timed out")), False),
         (TimeoutError("timed out"), True),
         (urllib.error.URLError(TimeoutError("timed out")), True),
         (http.client.RemoteDisconnected("closed mid-reply"), True),
@@ -213,3 +217,13 @@ def test_an_agent_socket_listener_that_is_not_the_gateway_reads_as_nothing_sent(
         )
     assert isinstance(caught.value.reason, ListenerNotGateway)
     assert mod._nothing_sent(caught.value)
+
+
+def test_nothing_sent_tells_a_connect_timeout_from_a_lost_answer() -> None:
+    """The shared classifier: connect-time failures vs post-connect ones."""
+    assert nothing_sent(urllib.error.URLError(ConnectTimeoutError("connect timed out")))
+    assert nothing_sent(PermissionError(errno.EACCES, "denied"))
+    assert nothing_sent(OSError(errno.ENOTSOCK, "not a socket"))
+    # A bare TimeoutError is a send/read timeout: the gateway may have taken it.
+    assert not nothing_sent(urllib.error.URLError(TimeoutError("timed out")))
+    assert not nothing_sent(ConnectionResetError(errno.ECONNRESET, "reset"))
