@@ -1874,7 +1874,10 @@ relay door a Bot's channel server posts by (`channel_host/slack_relay.py`:
 days), off the event loop. A row is `time`, `kind`, `channel`, `ts`, `thread_ts`,
 `sender` and, for an upload, `file`; never the message text. `channel` is the
 conversation Slack's answer names (a post addressed to a user id records its DM),
-and rows reach the file in the order Slack accepted them. The sender is the one
+and a message or stream row is timed by the ts Slack returned when that ts is within
+an hour of the local clock (else, and for an upload, by when the answer arrived), so a
+post made just before UTC midnight stays in its own day-file. The sender, capped at the
+longest dashboard session key (`dashboard:` plus `MAX_SLOT_KEY_CHARS`), is the one
 the caller named with `sent_log.posted_by` (the `/api/send-message` Slack leg and
 the Slack `file_send` leg name the `X-Session-Key` session only when the transport
 attests it, a script cron's `cron:<job id>` included, a run key recorded as its job;
@@ -1887,13 +1890,16 @@ thread (at most `MAX_PENDING_WRITES`, 256, held; past that a row is dropped with
 warning), so no await sits between Slack accepting a post and its caller getting the ts.
 `kirocrew slack-posts` lists the rows (see [cli](cli.md)),
 reading through the same pinned folder descriptor the sweep uses with no-follow opens,
-so a link under a day-file's name is skipped and a linked folder is an error. The
+so a link or a folder under a day-file's name is skipped and a linked folder is an
+error. The daily sweep skips an expired file it cannot delete and deletes the rest. The
 reader treats the files as untrusted: it opens non-blocking and reads only a single-link
 regular file, at most `MAX_FILE_BYTES` of it (naming a longer one on stderr), splits on
 `\n` only, skips a line that does not parse (a too-deep one included), and keeps only
 the known fields, each a string capped at the writer's length, dropping a row with no
 ts and no file. It reads one day-file at a time and holds at most `MAX_LISTED_ROWS`
-(100,000) rows, the newest, naming a cut on stderr. Every table cell goes through `safe_terminal_line`, and `--json` is
+(100,000) rows, the newest, naming a cut on stderr, and lists them by time and then ts,
+an upload after the posts of its second. A filter that matches nothing prints
+`No matching Slack posts`. Every table cell goes through `safe_terminal_line`, and `--json` is
 ASCII-escaped.
 
 ## Per-Channel Activation Modes
