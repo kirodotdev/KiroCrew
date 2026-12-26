@@ -476,6 +476,7 @@ async def deliver_to_session(
     delivery_id: str = "",
     crew: bool = False,
     tab: str = "",
+    turn_ids: tuple[str, ...] = (),
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -515,7 +516,8 @@ async def deliver_to_session(
     row it starts a turn with carries the id, and a chat that holds that row answers
     True once the row is on disk, with no second turn. Before a turn starts the saved
     chat is read too, without its archive: another tab of the session, or a long chat,
-    holds a window without the row.
+    holds a window without the row. *turn_ids* (with *delivery_id* the first of them) are
+    the ids of every message one turn takes: the row carries them all.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -627,7 +629,10 @@ async def deliver_to_session(
                 outside_text=not untrusted and not owner and not crew,
             ),
             queue_meta=(
-                {session_deliver.DELIVERY_ID_META_KEY: delivery_id} if delivery_id else None
+                # One turn that takes several messages lists them all (``wake_batch``).
+                {session_deliver.DELIVERY_ID_META_KEY: list(turn_ids) or delivery_id}
+                if delivery_id
+                else None
             ),
             author=author,
         )
@@ -637,10 +642,13 @@ async def deliver_to_session(
 
 
 def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
+    """Whether a row carries *delivery_id*: as its id, or in the list of a turn's ids (a list
+    only this gateway writes; a store's id is always text, compared whole)."""
     from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 
     metas = (row.get("meta") for row in rows)
-    return any(isinstance(m, dict) and m.get(DELIVERY_ID_META_KEY) == delivery_id for m in metas)
+    carried = (m.get(DELIVERY_ID_META_KEY) for m in metas if isinstance(m, dict))
+    return any(c == delivery_id or (isinstance(c, list) and delivery_id in c) for c in carried)
 
 
 def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
@@ -649,11 +657,21 @@ def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
     Its current rows only. One that rotation has moved to the archive is not found, and
     its message runs again: that needs a lost ack and a long chat in between.
     """
-    if log is None:
-        return False
-    return bool(
-        log.read_newest_first(key, lambda rows: _holds_delivery(rows, delivery_id), chained=True)
-    )
+    return delivery_id in _ids_on_disk(log, key, {delivery_id})
+
+
+def _ids_on_disk(log: Any, key: str, wanted: set[str]) -> set[str]:
+    """Which of *wanted* the saved chat *key* holds a row for, in one read. Blocking."""
+
+    def found(rows: Iterable[dict[str, Any]]) -> set[str]:
+        held: set[str] = set()
+        for row in rows:
+            held |= {i for i in wanted - held if _holds_delivery((row,), i)}
+            if held == wanted:
+                break
+        return held
+
+    return set(log.read_newest_first(key, found, chained=True)) if log is not None else set()
 
 
 async def _steer_settled(slot: Any) -> None:
