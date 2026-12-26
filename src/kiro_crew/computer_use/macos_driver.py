@@ -48,6 +48,7 @@ from kiro_crew.computer_use import (
     apps_macos,
     ax_select_macos,
     capture_macos,
+    chromium_page_macos,
     cursor_motion,
     disabled_target,
     effect,
@@ -71,15 +72,18 @@ from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.backend import run_launch
 from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the import path
+    _DELIVERY_UNCONFIRMED,
     _REASON_AX_ERROR,
     _REASON_FOCUS_FAILED,
     _REASON_UNSUPPORTED_TARGET,
+    _REFUSAL_PAGE_TAKES_NO_PRESS,
     _action_failed,
     _ancestor_pressed_text,
     _ancestor_sent_text,
     _background_shortcut_note,
     _click_text,
     _focus_failed,
+    _page_takes_no_press,
     _pressed_text,
     _sent_text,
     _timed_out_press,
@@ -643,7 +647,11 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         if rec is None:
             return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
         ladder = AX_MENU_LADDER if button == MOUSE_BUTTON_RIGHT else AX_PRESS_LADDER
-        with _addressed(app, rec, budget) as element:
+        with _for_a_press(app, rec, budget, button != MOUSE_BUTTON_RIGHT) as (
+            element,
+            page,
+            unsure,
+        ):
             if isinstance(element, DriverResult):
                 return element
             if ax_select_macos.routes(rec, button, count):
@@ -655,18 +663,25 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             # round-trip — but an advertised action can still fail, so the result
             # code is what decides, not the advertisement.
             advertised = set(rec.actions or ())
+            if page:
+                # Chromium answers success for a press it drops, so only one the live
+                # element lists is sent.
+                advertised = set(macos_ffi.ax_actions(element))
             first = _first_ladder_action(ladder, advertised)
             if _refuses_while_disabled(element, first):
                 return disabled_target.refusal(app, rec, first)
             last_action, last_err = ladder[0], macos_ffi.AX_ERR_ACTION_UNSUPPORTED
             for action in ladder:
-                if advertised and action not in advertised:
+                if (page or advertised) and action not in advertised:
                     continue
                 err, timed_out = macos_ffi.ax_perform_bounded(element, action)
                 if timed_out:
                     return _timed_out_press(app, _sent_text(rec.index, action))
                 if err == macos_ffi.AX_ERR_SUCCESS:
-                    return DriverResult(ok=True, text=_pressed_text(rec.index, action), app=app)
+                    text = _pressed_text(rec.index, action) + (
+                        _DELIVERY_UNCONFIRMED if unsure else ""
+                    )
+                    return DriverResult(ok=True, text=text, app=app)
                 last_action, last_err = action, err
                 if err != macos_ffi.AX_ERR_ACTION_UNSUPPORTED:
                     # A REAL failure (a wedged app, a destroyed widget), not "wrong
@@ -676,7 +691,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # Nothing in the ladder was advertised at all: attempt the primary
                 # verb anyway. Advertisement is unreliable on web content, where a
                 # node can perform a press it never listed.
-                if not any(a in advertised for a in ladder):
+                if not page and not any(a in advertised for a in ladder):
                     last_action = ladder[0]
                     last_err, timed_out = macos_ffi.ax_perform_bounded(element, last_action)
                     if timed_out:
@@ -699,9 +714,12 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 macos_ffi.AX_ERR_ACTION_UNSUPPORTED,
                 macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED,
             ):
-                outcome = _ancestor_press(element, rec)
+                outcome = _ancestor_press(element, rec, listed=page)
                 if outcome == _ANCESTOR_PRESSED:
-                    return DriverResult(ok=True, text=_ancestor_pressed_text(rec.index), app=app)
+                    text = _ancestor_pressed_text(rec.index) + (
+                        _DELIVERY_UNCONFIRMED if unsure else ""
+                    )
+                    return DriverResult(ok=True, text=text, app=app)
                 if outcome == _ANCESTOR_TIMED_OUT:
                     return _timed_out_press(app, _ancestor_sent_text(rec.index))
                 if outcome == _ANCESTOR_DISABLED:
@@ -711,6 +729,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     # verb tried on the element itself was unsupported, so nothing
                     # reached a control.
                     return disabled_target.refusal(app, rec, AX_PRESS_ACTION)
+        if page and last_err == macos_ffi.AX_ERR_ACTION_UNSUPPORTED:
+            return _page_takes_no_press(app, rec)
         return _action_failed(app, rec, last_action, last_err)
 
     def type_text(
@@ -976,15 +996,21 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         def run() -> DriverResult:
-            with _addressed(app, rec, budget) as element:
+            press = action == AX_PRESS_ACTION
+            with _for_a_press(app, rec, budget, press) as (element, page, unsure):
                 if isinstance(element, DriverResult):
                     return element
                 if _refuses_while_disabled(element, action):
                     return disabled_target.refusal(app, rec, action)
+                if page and not chromium_page_macos.lists_press(element):
+                    return _page_takes_no_press(app, rec)
                 err = macos_ffi.ax_perform(element, action)
             if err != macos_ffi.AX_ERR_SUCCESS:
                 return _action_failed(app, rec, action, err)
-            return DriverResult(ok=True, text=f"performed {action} on element {rec.index}", app=app)
+            text = f"performed {action} on element {rec.index}"
+            return DriverResult(
+                ok=True, text=text + (_DELIVERY_UNCONFIRMED if unsure else ""), app=app
+            )
 
         return _guarded("perform_action", run)
 
@@ -1046,6 +1072,38 @@ def _addressed(
         yield element
 
 
+@contextmanager
+def _for_a_press(
+    app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None", press: bool
+) -> "Iterator[tuple[object | DriverResult, bool, bool]]":
+    """:func:`_addressed` for a press: the element, is it on a Chromium page, is it unsure.
+
+    A page that takes no press yet is made to take one (:mod:`chromium_page_macos`), which
+    lasts seconds, so the element is looked up and compared again after it. Unsure means
+    that the app never confirmed it. Without *press* both answers are False.
+    """
+    if press:
+        with _addressed(app, rec, budget) as element:
+            if (
+                not isinstance(element, DriverResult)
+                and chromium_page_macos.is_page_element(app, element)
+                and chromium_page_macos.needs_switch(app, element)
+            ):
+                chromium_page_macos.ready(app, element)
+            else:
+                yield element, *_page_state(app, element)
+                return
+    with _addressed(app, rec, budget) as element:
+        yield element, *(_page_state(app, element) if press else (False, False))
+
+
+def _page_state(app: AppRef, element: "object | DriverResult") -> "tuple[bool, bool]":
+    """Is *element* on a Chromium page, and does that page not confirm that it takes a press?"""
+    if isinstance(element, DriverResult) or not chromium_page_macos.is_page_element(app, element):
+        return False, False
+    return True, not chromium_page_macos.takes_presses(app, element)
+
+
 #: What :func:`_ancestor_press` did: pressed an enclosing control, sent the press and
 #: got no answer before its timeout, or stopped at one that reports disabled. ``None``
 #: means it found nothing it could press.
@@ -1054,7 +1112,7 @@ _ANCESTOR_TIMED_OUT = "timed_out"
 _ANCESTOR_DISABLED = "disabled"
 
 
-def _ancestor_press(element: object, rec: ElementRec) -> "str | None":
+def _ancestor_press(element: object, rec: ElementRec, *, listed: bool = False) -> "str | None":
     """Press the nearest ancestor that plausibly IS the control *rec* names.
 
     The last rung of the click ladder, and the one that recovers web content. A
@@ -1090,6 +1148,9 @@ def _ancestor_press(element: object, rec: ElementRec) -> "str | None":
     (open the folder vs. select the file), and this rung is already a heuristic —
     stacking a second one on top of it widens the blast radius for no clear gain.
 
+    With *listed* an ancestor that does not list the press is climbed past: a Chromium
+    page answers success for one it drops (:mod:`chromium_page_macos`).
+
     Every ancestor reference is released, including on the success path.
     """
     if rec.frame is None:
@@ -1122,6 +1183,8 @@ def _ancestor_press(element: object, rec: ElementRec) -> "str | None":
                 # No geometry to judge by: keep climbing rather than pressing
                 # blind. A wrapper with no frame is common in web content and its
                 # own parent may well have one.
+                continue
+            if listed and not chromium_page_macos.lists_press(parent):
                 continue
             err, timed_out = macos_ffi.ax_perform_bounded(parent, AX_PRESS_ACTION)
             if timed_out:

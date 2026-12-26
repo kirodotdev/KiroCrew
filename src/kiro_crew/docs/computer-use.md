@@ -265,6 +265,12 @@ checks whether the app needs its accessibility turned on. When that check finds
 nothing more, the same app's small windows are read without the wait for the next
 minute. A small window of any other app, such as an alert, is read at once.
 
+On a Mac, the agent's first press on a web page takes about four seconds in Chrome and in
+apps built on Electron. The page ignores such a press until the app's full accessibility
+support is on, so Kiro Crew turns it on first. It stays on until you quit that app, which
+costs the app some extra work on large pages. Reading a page does not turn it on, except in
+a Chrome window that shows the agent no page at all.
+
 ### The desktop check on macOS
 
 With the built-in macOS driver, setup says Ready only after a desktop check
