@@ -4836,9 +4836,51 @@ in. In both lanes such a finding is tagged `(origin: validation)` in the posted
 review, because it is un-falsified by construction: the tag is what lets a reader
 weight it accordingly, and what lets the precision of self-added findings be
 compared against survivors' rather than assumed equal. Pass 2 is the only
-gated verdict. Falsification raises precision *within a single run*, which is why
-neither reviewer carries cross-round state: each judges only the current SHA's code
-and therefore cannot contradict itself across rounds.
+gated verdict. Falsification raises precision *within a single run*. The Opus lane
+carries no state between rounds: it judges only the current SHA's code. The GPT lanes
+do carry state, and the next section says what for.
+
+### Review rounds: the GPT list only shrinks
+
+One review run finds only part of the defects in a change. A lane that reads the whole
+diff again on every push therefore draws a new sample each time, and an author who fixes
+everything still gets new findings on code nobody touched. So both GPT lanes remember
+what they reviewed, and `.github/scripts/review_rounds.py` decides what a later round may
+still block on. The model proposes, and the script decides.
+
+| Round | When | What the lane reads | What can block |
+|---|---|---|---|
+| First | no earlier completed review is on record, or nothing is open and the goal changed | the whole diff, in eight discovery passes with four different lenses (`gpt-discovery.sh`), then one falsification pass | every item that passes the BLOCK BAR |
+| Later | the pull request's own patch changed, or an item is open | the open items, and what the author changed since the last review | an open item that still fails; a new item within 10 lines of a line the author changed; a new item in a dangerous class anywhere |
+| Carried | nothing is open, and neither the patch nor the goal changed (a rebase) | nothing, no model runs | nothing, the earlier verdict stands |
+
+- **What the author changed** is what git finds (`round_delta` in `review-round.sh`). It
+  merges the change the last review read onto the current base (`git merge-tree`), then
+  compares the result with the code under review. A rebase, a merge of the base or a base
+  that moved leaves nothing. A resolved conflict is the author's change. The merge starts
+  at the fork point that review recorded, so a pull request that moves to another target
+  branch shows the commits this adds.
+- **The goal** is the title, and the description above its `## What changed` heading. What
+  stands below that heading says how, and an author updates it with every fix.
+- **A later push with more than 300 changed lines** gets the eight passes too, because
+  what one pass misses in new code would count as reviewed from then on.
+- **A new item on unchanged code** moves to a `Later` list at the end of the comment. It
+  does not block and needs no answer. Fix a cheap one with the next push, or list them
+  in one follow-up issue. An item that points outside the pull request's patch, at a
+  caller for example, keeps blocking: nothing shows that its code was reviewed.
+- **A dangerous class** is what the adjudication fence withholds from a downgrade: the
+  item's Anchor names a `residual/` class, a security rule or one of four other rules, or
+  its Trigger or Outcome says so (`data loss`, `credential`). A test keeps the lists in
+  `is_dangerous` equal to the fence.
+- **`fixed` is a claim.** The lane opens the code for each open item. An item that still
+  fails stays open, whatever the disposition says. A rebuttal or an override closes it.
+- **The memory** is one `<!-- ai-review-round ... -->` line, the second line of the
+  lane's comment. It is read only there and only from `github-actions[bot]`. Model text
+  starts below it, so no review can forge one. The text is scrubbed before anything goes
+  into it. A run without a verdict keeps the old line, and an override closes the open
+  items only of the head it names. A missing or broken line means the next review is a first one.
+- **The scripts and prompts come from the base commit.** A base without them gets one
+  pass over the whole diff and no memory, as before.
 
 ### Verdicts are structured markers
 
@@ -5495,8 +5537,10 @@ head. The handler validates the command shape, a 7-to-40-hex SHA that must be th
 **current** head, writer-or-above permission, a release class with its requirement,
 and a reason of 20 to 500 characters, then posts a **bot-authored** marker comment
 that the reviewer workflows trust. Raw PR comments can never turn a gate green directly; only that marker can.
-The scope is **this commit only**, so a new push needs a new judgment. The workflow
-then re-runs the affected reviewer, cancelling an in-flight run first so its stale
+The scope is **this commit only**, so a new push needs a new judgment. The GPT lanes
+keep one part of it: the items that were open when a writer released them stay settled
+(see [Review rounds](#review-rounds-the-gpt-list-only-shrinks)), while code the lane has
+not read yet still gets its review on the next push. The workflow then re-runs the affected reviewer, cancelling an in-flight run first so its stale
 verdict cannot race the human decision. The re-run's `Resolve human override` step
 reads the record before any credential or model call and, when it holds, skips the
 review: the lane completes its check `success` and replaces its slot comment with a
@@ -6971,7 +7015,8 @@ records, plus the marker and finding-title lines of review-disposition
 comments whose authors' current collaborator permission is `write`,
 `maintain`, or `admin` (verified per login against the collaborators
 permission API — the same check the override handler applies to its actor).
-Prior review bodies are never injected. The ledger is nonce-delimited,
+Prior review bodies are never injected; a later round gets only the open items of the
+last one, fenced as data (see "Review rounds"). The ledger is nonce-delimited,
 capped at 6,000 bytes, and explicitly untrusted data: it can downgrade the
 repetition of an adjudicated finding class, and it can never
 waive a new defect or authorize a green verdict.
@@ -7001,9 +7046,9 @@ timeline and `checks: read` for the check runs); a count that cannot be read lea
 prompt unchanged and prints a notice, and a first-time review is exactly as
 long as before. The Opus lane and `gpt-review-core.md` are unchanged.
 
-GPT makes exactly two GPT calls. Pass 1 discovers candidates across the
-full diff; pass 2 attempts to falsify each candidate and emits the only GPT
-verdict exposed to the comment and gate. Blocking candidates may then receive a
+GPT runs two passes. Pass 1 discovers candidates, in eight calls when it reads much new
+code and in one otherwise (see "Review rounds"); pass 2 attempts to falsify each
+candidate and emits the only GPT verdict exposed to the comment and gate. Blocking candidates may then receive a
 separate, conditional Opus 5.5 adjudication. Pass 2 also drops or downgrades a
 candidate that fails the IMPACT FLOOR, a BLOCKING candidate that lacks a
 Trigger or an Outcome it re-derived, and a
