@@ -399,6 +399,11 @@ class ConfigDocument:
     base_unreadable: bool = False
     #: ``config.json`` was there to read (its endorsed copy counts), readable or not.
     base_read: bool = False
+    #: The ``config.json`` text ``data`` was parsed from, before the overlay; ``None``
+    #: when the file was absent or could not be read.
+    base_bytes: bytes | None = field(default=None, repr=False)
+    #: ``config.json``'s entry of the fingerprint, taken just before that text was read.
+    base_stat: tuple = ()
     #: ``config.local.json`` was present but unreadable or not a JSON object.
     overlay_unreadable: bool = False
     #: ``config.json`` or ``config.local.json`` exists as a name (``lstat`` finds it)
@@ -508,7 +513,9 @@ def read_config_document() -> ConfigDocument:
             loaded=True,
             content_digest=content_digest,
             base_unreadable=bool(sidecar.get(_SIDECAR_BASE_UNREADABLE, False)),
-            base_read=bool(sidecar.get(_SIDECAR_BASE_READ, False)),
+            base_read=sidecar.get(_SIDECAR_BASE_READ) is not None,
+            base_bytes=sidecar.get(_SIDECAR_BASE_READ),
+            base_stat=fp[0],
             overlay_unreadable=bool(sidecar.get(_SIDECAR_OVERLAY_UNREADABLE, False)),
             base_shadow=sidecar.get(_SIDECAR_BASE_SHADOW, {}),
             overlay_keys=sidecar.get(_SIDECAR_OVERLAY_KEYS, frozenset()),
@@ -878,7 +885,7 @@ def read_config_document() -> ConfigDocument:
                 _SIDECAR_BASE_SHADOW: base_shadow,
                 _SIDECAR_OVERLAY_KEYS: frozenset(local_data),
                 _SIDECAR_BASE_UNREADABLE: base_unreadable,
-                _SIDECAR_BASE_READ: base_doc is not None,
+                _SIDECAR_BASE_READ: base_doc,
                 _SIDECAR_OVERLAY_UNREADABLE: overlay_unreadable,
                 _SIDECAR_AGENTS_REPAIRED: agents_repaired,
             },
@@ -894,6 +901,8 @@ def read_config_document() -> ConfigDocument:
         content_digest=content_digest,
         base_unreadable=base_unreadable,
         base_read=base_doc is not None,
+        base_bytes=base_doc,
+        base_stat=fp[0],
         overlay_unreadable=overlay_unreadable,
         layer_unread=layer_unread,
         base_shadow=base_shadow,

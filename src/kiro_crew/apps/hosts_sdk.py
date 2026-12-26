@@ -89,6 +89,9 @@ UNKNOWN_PROVIDER = "unknown_provider"
 UNKNOWN_PROFILE = "unknown_profile"
 #: Refused: the size key is not in ``app_hosts.sizes``.
 SIZE_NOT_ALLOWED = "size_not_allowed"
+#: Refused: the lane declares its own sizes (``size_shapes``) and the size key is not one
+#: of them, so its engine could not launch it.
+SIZE_NOT_ON_LANE = "size_not_on_lane"
 #: Refused: the lifetime asked for is longer than ``app_hosts.lifetime_hours``.
 LIFETIME_TOO_LONG = "lifetime_too_long"
 #: Refused: the app already has ``app_hosts.max_live_per_app`` hosts.
@@ -134,7 +137,7 @@ ERROR_FROM_LAUNCH = "launch"
 #: card an app has no access to.
 _RUNNING_OWN = (
     "this app's host {job_id} is still being launched, and one launch runs at a time: "
-    "wait for it to finish, or remove it with ctx.hosts.remove"
+    "wait for it to finish, or remove that host from this app"
 )
 _RUNNING_OTHER_APP = (
     "a host another app started is being launched, and one launch runs at a time: wait "
@@ -353,20 +356,54 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
     not ``False``; ``bills``, whether a machine of the lane is billed to the owner
     (``billed_to_owner``, ``False`` for a lane that does not say); ``sizes``, the owner's
     ``app_hosts.sizes`` in the owner's order, and ``default_size``, the first of them (``""``
-    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice"}``: the one
-    line the page shows before the owner confirms, with ``{user}`` the ``remote_user`` the
-    attach route answers; such a lane has no sizes. ``removal`` names what removing one of
-    its hosts does: ``"detach"`` (the machine stays) or ``"delete"``. Every key is one the
-    lanes in this repository fill.
+    for none). ``attach`` is ``False`` for a lane that launches, else ``{"notice",
+    "key_notice", "notice_id", "key_notice_id"}``: the one line the page shows before the
+    owner confirms, with ``{user}`` the ``remote_user`` the attach route answers, and that
+    line while pods sign in with the key saved for them (the route answers which applies,
+    with its ``notice_id``), and their ids, under which a page translates them; such a lane
+    has no sizes. ``removal`` names what removing one of
+    its hosts does: ``"detach"`` (the machine stays) or ``"delete"``. A lane that declares
+    them adds ``billing`` (what its machines are billed for: ``"instance"``,
+    ``"run_command"``, ``"session"``) and ``shapes`` (each offered size's ``machine``,
+    ``vcpu`` and ``memory_gb``); such a lane offers each machine once, under the first of
+    its size keys the owner allows. A lane whose hosts' pod status is reused for a while
+    adds ``status_cache_secs``, those seconds capped at the cache's own bound
+    (``host_pods_status_cache.MAX_KEEP_SECS``). Every key is one the lanes in this
+    repository fill.
     """
     from kiro_crew.apps.host_pods_sdk import pods_offered
-    from kiro_crew.cloud.attach_engine import ATTACH_NOTICE
+    from kiro_crew.cloud.attach_engine import (
+        ATTACH_KEY_NOTICE,
+        ATTACH_KEY_NOTICE_ID,
+        ATTACH_NOTICE,
+        ATTACH_NOTICE_ID,
+    )
     from kiro_crew.platform.interfaces_pods import pod_parts
 
     pods = pods_offered(pod_parts(getattr(lane, "pod_transport", ())))
     attaches = getattr(lane, "attaches", False) is True
-    sizes = [] if attaches else list(allowed_sizes)
+    sizes = lane_sizes(lane, allowed_sizes)
+    shapes = _size_shapes(lane)
+    if shapes is not None:
+        machines: set = set()
+        offered = []
+        for key in sizes:
+            if key in shapes and shapes[key]["machine"] not in machines:
+                machines.add(shapes[key]["machine"])
+                offered.append(key)
+        sizes = offered
     label = str(getattr(lane, "label", "") or lane.id)
+    facts: dict[str, Any] = {}
+    billing = tuple(getattr(lane, "billing", ()) or ())
+    if billing:
+        facts["billing"] = [str(b) for b in billing]
+    if shapes is not None:
+        facts["shapes"] = {key: dict(shapes[key]) for key in sizes}
+    cache_secs = float(getattr(lane, "status_cache_secs", 0) or 0)
+    if cache_secs > 0:
+        from kiro_crew.apps.host_pods_status_cache import MAX_KEEP_SECS
+
+        facts["status_cache_secs"] = min(cache_secs, MAX_KEEP_SECS)
     return {
         "id": lane.id,
         "kind": lane.kind,
@@ -377,8 +414,56 @@ def lane_row(lane: Any, allowed_sizes: list[str]) -> dict[str, Any]:
         "bills": getattr(lane, "billed_to_owner", False) is True,
         "sizes": sizes,
         "default_size": sizes[0] if sizes else "",
-        "attach": {"notice": ATTACH_NOTICE} if attaches else False,
+        "attach": (
+            {
+                "notice": ATTACH_NOTICE,
+                "key_notice": ATTACH_KEY_NOTICE,
+                "notice_id": ATTACH_NOTICE_ID,
+                "key_notice_id": ATTACH_KEY_NOTICE_ID,
+            }
+            if attaches
+            else False
+        ),
         "removal": "detach" if attaches else "delete",
+        **facts,
+    }
+
+
+def lane_sizes(lane: Any, allowed_sizes: Sequence[str]) -> list[str]:
+    """The size keys an app may launch *lane* with, in the owner's order.
+
+    The owner's ``app_hosts.sizes`` that the lane knows: on a lane that declares
+    ``size_shapes``, only its own keys; on one that declares none, every key of the list.
+    None on a lane that attaches. ``lane_row`` offers these and ``launch`` admits only
+    these, so a key the lane does not know is refused before anything is created.
+    """
+    if getattr(lane, "attaches", False) is True:
+        return []
+    shapes = _size_shapes(lane)
+    return [key for key in allowed_sizes if shapes is None or key in shapes]
+
+
+def _size_on_lane(row: _Row, lane: Any, size: str, allowed_sizes: Sequence[str]) -> None:
+    """Refuse ``size_not_on_lane`` (through ``row``) when *lane* cannot take *size*."""
+    if size in lane_sizes(lane, allowed_sizes):
+        return
+    own = list(_size_shapes(lane) or {})
+    raise _refuse(
+        row,
+        SIZE_NOT_ON_LANE,
+        f"lane {lane.id!r} launches the sizes {own}; the owner allows "
+        f"{list(allowed_sizes)}, so this lane may use {lane_sizes(lane, allowed_sizes)}",
+    )
+
+
+def _size_shapes(lane: Any) -> Optional[dict[str, dict[str, Any]]]:
+    """The lane's ``size_shapes`` by size key, or ``None`` when it declares none."""
+    rows = tuple(getattr(lane, "size_shapes", ()) or ())
+    if not rows:
+        return None
+    return {
+        str(key): {"machine": str(machine), "vcpu": int(vcpu), "memory_gb": int(memory)}
+        for key, machine, vcpu, memory in rows
     }
 
 
@@ -489,6 +574,7 @@ def host_view(job: Any) -> dict[str, Any]:
 
     attached = is_attached(job)
     error, error_detail, error_source = _error_fields(job)
+    hidden = _owner_profile(job)
     return {
         "job_id": job.id,
         "provider_id": job.provider_id,
@@ -498,11 +584,7 @@ def host_view(job: Any) -> dict[str, Any]:
         "size_key": job.size_key,
         "label": job.label,
         "status": job.status,
-        "steps": (
-            []
-            if attached
-            else [{"key": s.key, "label": s.label, "state": s.state} for s in job.steps]
-        ),
+        "steps": [] if attached else [_step_view(s, hidden) for s in job.steps],
         "tag": job.tag,
         "instance_id": job.instance_id,
         "signin_skipped": job.signin_skipped,
@@ -528,11 +610,23 @@ def host_view(job: Any) -> dict[str, Any]:
         "error_detail": error_detail,
         "error_source": error_source,
         "forget_allowed_at": forget_allowed_at(job),
+        "may_remain": may_remain(job) if job.removal_failures and not job.removed_at else {},
         "pods": builtins.list(job.app_pods),
         "pods_offered": _pods_offered(job.provider_id),
         "can_run_pods": _can_run_pods(job),
         "removal": "detach" if attached else "delete",
         "attach": _attach_view(job) if attached else False,
+    }
+
+
+def _step_view(step: Any, hidden: str) -> dict[str, Any]:
+    """One launch step as an app sees it; ``detail`` is the lane's current sub-phase while
+    the step runs (``Closing the host's public ports``, ``Installing ...``), redacted."""
+    return {
+        "key": step.key,
+        "label": step.label,
+        "state": step.state,
+        "detail": _hide_name(_redacted(str(step.detail or "")), hidden),
     }
 
 
@@ -550,7 +644,10 @@ def _attach_view(job: Any) -> dict[str, Any]:
     (``0``: the owner's ssh configuration's),
     ``remote_user`` and ``hostname`` as ``ssh -G`` resolved them, ``host_key_checked``,
     ``via_proxy``, ``attached_at`` and the last ``preflight`` (with ``driver`` and
-    ``driver_reason``), ``{}`` before the first."""
+    ``driver_reason``), ``{}`` before the first; and the pods' key there
+    (``host_pods_key.view``): ``key_acknowledged``, ``key_delivered``,
+    ``key_remove_pending`` and ``key_remove_error``."""
+    from kiro_crew.apps.host_pods_key import view as key_view
     from kiro_crew.cloud.attach_engine import attach_port
 
     facts = getattr(job, "attach", None) or {}
@@ -564,6 +661,7 @@ def _attach_view(job: Any) -> dict[str, Any]:
         "via_proxy": facts.get("via_proxy") is True,
         "attached_at": facts.get("attached_at") or 0,
         "preflight": dict(preflight) if isinstance(preflight, dict) else {},
+        **key_view(job),
     }
 
 
@@ -970,6 +1068,7 @@ class AppHostsSDK:
                 raise _refuse(row, UNKNOWN_PROVIDER, f"no lane {lane!r} is offered to apps")
             if getattr(provisioner, "attaches", False):
                 raise _refuse(row, ATTACH_ONLY, "the owner attaches this lane's hosts")
+            _size_on_lane(row, provisioner, size, cfg.sizes)
             name, resolved_region = await asyncio.to_thread(
                 _resolve_profile, wanted_profile, wanted_region, row
             )
@@ -1031,6 +1130,10 @@ class AppHostsSDK:
                 raise LaunchRefused(
                     SIZE_NOT_ALLOWED, f"the owner allows {builtins.list(cfg.sizes)}"
                 )
+            if size not in lane_sizes(provisioner, cfg.sizes):
+                raise LaunchRefused(
+                    SIZE_NOT_ON_LANE, f"lane {provisioner.id!r} has no size {size!r}"
+                )
             if hours > cfg.lifetime_hours:
                 raise LaunchRefused(
                     LIFETIME_TOO_LONG, f"the owner allows at most {cfg.lifetime_hours} hours"
@@ -1077,7 +1180,8 @@ class AppHostsSDK:
         Removing a host already removed answers it again. Removing an attached host
         detaches it: the answer's ``removal`` is ``"detach"`` and it also carries the detach's
         ``left_behind`` (core's sentence on what stays on the host), ``pods_stopped``,
-        ``pods_left`` and ``cleaned``. Raises :class:`AppHostRefused`
+        ``pods_left``, ``cleaned`` and ``key_left`` (the pods' Kiro API key may still be
+        there). Raises :class:`AppHostRefused`
         for a host this app did not launch, and :class:`AppHostFailed` when the lane's
         teardown did not remove it; the host then stays live and the sweep retries it.
         """
@@ -1234,7 +1338,12 @@ def forget_allowed_at(job: Any) -> float:
 
 
 def may_remain(job: Any) -> dict[str, str]:
-    """The names of what *job*'s launch may have left in the cloud, for a check by hand."""
+    """The names of what *job*'s launch may have left in the cloud, for a check by hand.
+
+    On the host view of a host whose removal failed (``may_remain``), so the owner's
+    Forget confirm can name what may still cost money; and in the forget route's answer.
+    """
+    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
     from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 
     # The profile is a name from the owner's registry, which no app page is shown.
@@ -1250,6 +1359,32 @@ def may_remain(job: Any) -> dict[str, str]:
         names["stack"] = ec2.stack_name(job.tag)
         names["role"] = f"kirocrew-ec2-{job.tag}"
         names["instance_profile"] = f"kirocrew-ec2-{job.tag}"
+    if job.provider_id == LIGHTSAIL_PROVISIONER_ID and job.tag:
+        lane = getattr(job, "lane_state", None) or {}
+        names["lightsail_instance"] = job.tag
+        names["managed_node"] = job.instance_id or str(lane.get("node") or "")
+        node = names["managed_node"] or f"named {job.tag}"
+        if str(job.removal_error or "").startswith("host_identity_mismatch"):
+            # The name belongs to another instance, which removal kept on purpose.
+            arn = str(lane.get("instance_arn") or "")
+            recorded = [
+                f"Lightsail resource id {arn.rsplit('/', 1)[-1]}" if arn else "",
+                f"EC2 instance id {lane.get('ec2_id')}" if lane.get("ec2_id") else "",
+                f"managed node {lane.get('node')}" if lane.get("node") else "",
+            ]
+            names["delete_by_hand"] = (
+                f"The instance now named {job.tag} in the Lightsail console, Region "
+                f"{job.region}, is not the one this launch created: keep it. Before deleting "
+                "or deregistering anything, match it against what this launch recorded: "
+                + (", ".join(r for r in recorded if r) or "nothing was recorded")
+                + "."
+            )
+            return names
+        names["delete_by_hand"] = (
+            f"In the Lightsail console, Region {job.region}, delete the instance {job.tag}. "
+            f"In the Systems Manager console, Fleet Manager, same Region, deregister the "
+            f"managed node {node}."
+        )
     return names
 
 
@@ -1422,7 +1557,7 @@ def _teardown_confirmed(lane: str, out: Any, checks: int) -> Optional[bool]:
 
 
 #: What a detach adds to :meth:`AppHostsSDK.remove`'s answer for an attached host.
-DETACH_FACTS = ("left_behind", "pods_stopped", "pods_left", "cleaned")
+DETACH_FACTS = ("left_behind", "pods_stopped", "pods_left", "cleaned", "key_left")
 
 
 async def remove_host_facts(state: Any, job: Any, row: _Row) -> tuple[Any, dict[str, Any]]:
@@ -1787,6 +1922,7 @@ __all__ = [
     "NOT_ENABLED",
     "PERMISSION",
     "SIZE_NOT_ALLOWED",
+    "SIZE_NOT_ON_LANE",
     "SWEEP_SOURCE",
     "UNKNOWN_HOST",
     "UNKNOWN_PROFILE",
@@ -1800,6 +1936,7 @@ __all__ = [
     "tearing_down",
     "host_view",
     "lane_row",
+    "lane_sizes",
     "is_gone",
     "is_live",
     "offered_lanes",

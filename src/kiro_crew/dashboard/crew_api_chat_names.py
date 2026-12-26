@@ -21,7 +21,7 @@ CREATE_OPERATION_ID: Final = "post_v1_crew_chats"
 CHAT_PATH: Final = "/v1/crew/chats/{chat_id}"
 #: The OpenAPI ``operationId`` of that path's ``PATCH``.
 EDIT_OPERATION_ID: Final = "patch_v1_crew_chats_chat_id"
-#: The path of one chat's items (``crew_api_chat_items``), served to the machine owner.
+#: The path of one chat's items (``crew_api_chat_items``), served to no app.
 ITEMS_PATH: Final = "/v1/crew/chats/{chat_id}/items"
 #: The OpenAPI ``operationId`` of that path's ``GET``.
 ITEMS_OPERATION_ID: Final = "get_v1_crew_chats_chat_id_items"

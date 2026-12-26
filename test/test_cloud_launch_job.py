@@ -1388,3 +1388,17 @@ def test_a_new_tag_is_long_enough_that_two_gateways_never_draw_the_same_one() ->
     # The names built from the tag stay inside their limits.
     assert ec2.validate_tag(tag) == tag
     assert len(fargate_engine._started_by_for(tag)) <= runtask.STARTED_BY_MAX
+
+
+def test_a_lightsail_hosts_connect_step_does_not_claim_my_crews() -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew.cloud import launch_job as lj_mod
+    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
+
+    assert lj_mod.connect_done_detail(
+        SimpleNamespace(provider_id=LIGHTSAIL_PROVISIONER_ID), signed=True
+    ) == ("The host answered its check.")
+    assert lj_mod.connect_done_detail(SimpleNamespace(provider_id="aws_ec2"), signed=True) == (
+        "Added to My Crews."
+    )

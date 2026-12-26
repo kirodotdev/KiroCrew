@@ -1315,6 +1315,14 @@ rewritten on every claude-agent-acp seed and release) is sealed that way; sealed
 file it made an unrelated spawn refuse whenever a seed write landed between the pass and
 the pin.
 
+**Earlier versions of `config.json` are hidden, not sealed.** `config-history`
+(`config/config_history.py`) holds whole copies of the file, secrets the owner has since removed
+included, and no in-sandbox loader reads one. So the directory is a hidden leaf in every tier
+(`_CREW_HIDDEN_LEAVES`), created before the first spawn so the mask has a target
+(`_CREW_PRECREATE_HIDDEN_DIR_LEAVES`), and on the file tools' secret floor
+(`security.paths_lists`). A file set aside goes there too, and nowhere else: none is put beside
+`config.json`, which a sandbox can read. The folder must be this account's own, no link. `kirocrew config restore` refuses inside a sandbox.
+
 **The keystone config files are sealed by content, whole-file.** The seal on the four
 runtime-keystone files (`config.json`, `config.local.json`, `denied_commands.json`,
 `computer_use.json`) is a Linux per-FILE bind, and the kernel detaches a file bind whose
@@ -3305,6 +3313,20 @@ process that answered the approval, which is the process that serves the two
 mediated routes, so the tool works from member conversations the gateway
 proxies. A harness approving the call in another process mints nothing the
 gateway can redeem, and the claim is refused.
+
+### Owner actions an app's tool asks for (`owner_actions/`)
+
+An app's agent tool asks for an action only the machine's owner may take (attach a
+machine, forget a host, lend this computer's sign-in, restart the gateway, an app's own
+declared action) by returning an envelope, never by calling the owner's routes. Core reads
+the asking chat only from the session the transport attests, refuses an app's own chat
+and a teammate's turn, and asks the owner where the chat is. A live YOLO and an
+owner-set "Trust all tools" answer an owner action as they answer a confirm-only ask
+(`grant_answers.owner_action_answered_by`, the deny-rule decider at the `approve_for_me`
+stop), with no decision of its own; no mode answers a secret or a grant's creation. A secret is typed into the owner's dashboard card
+and reaches only the action. A late yes acts only on the facts the owner saw. The grants
+file and the line kept across a restart are MACed under vault subkeys. Contract:
+[owner-actions](owner-actions.md).
 
 ### AWS hand-out after a person's confirm (`aws_vend/`)
 
@@ -9496,6 +9518,24 @@ it already did on the dashboard (a tightening toward `POLICY ∩ PROFILE`). Ever
 grant that read the title, the payload's `kind` or a command — the read-only
 kind allow-list, the `_is_read_only_tool` title heuristic, trust-reads —
 stays downgraded for such a child exactly as before.
+
+**A codex child's parsed read, judged as its unknown command** (`acp/codex_child_reads.py`,
+issue #54524). codex-acp sends the `tool_call` frame of a command Codex parsed as
+one read, search or file listing with no `rawInput`, so every such child request
+was low-fidelity: the deny rules, the audit and Reads mode saw only its title,
+while the same child's other commands (which carry `rawInput`) were judged on
+their text. Its approval request states
+`rawInput: {command, cwd}`. Under the guards in `acp-client.md`, the session
+handle rebuilds a child's request exactly as the same child's `unknown` command
+with that text and cwd is built (Crew's own parser over the frame codex-acp sends
+for such a command, into fresh caches). The invariant: the child gains nothing,
+since under every mode it can already run that text as an unknown command. The
+rebuilt event is a shell event, so the deny catalog and the shell-class rules read
+the command, and the mode decides: Trust approves it after the gate; Reads
+approves it only when trust-reads would (`is_read_only_bash`, never git);
+Normal follows the shell ladder. So under Normal and Reads a child read can still
+show a card, a verified one. The dashboard runner's "downgrading auto-approve to
+interactive card" line is logged at WARNING.
 
 **"Always allow" for one MCP tool** (`dashboard/always_allow_tool.py`). Two dashboard
 surfaces write the same `@server/tool` entry to their own list,

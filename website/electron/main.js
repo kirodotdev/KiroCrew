@@ -1145,6 +1145,7 @@ app.whenReady().then(async () => {
       appName: app.name,
       log: glog,
     }),
+    hasTray: () => Boolean(windows.getTray()),
     openInApp: createOpenInApp({
       getWindow: () => dashboardWindowFor(windows, BACKEND_URL),
       base: BACKEND_URL,

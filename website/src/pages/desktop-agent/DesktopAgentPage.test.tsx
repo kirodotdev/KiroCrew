@@ -905,8 +905,8 @@ describe('desktop agent panel: the shortcut', () => {
     const notes = screen.getByTestId('desktop-agent-notes')
     expect(notes).toContainElement(link)
     // As wide as its words, at least the typing face, and no wider than the face may grow.
-    expect(notes).toHaveClass('w-max', 'min-w-59', 'max-w-full')
-    expect(notes).not.toHaveClass('w-59')
+    expect(notes).toHaveClass('w-max', 'min-w-68', 'max-w-full')
+    expect(notes).not.toHaveClass('w-68')
     expect(screen.getByTestId('desktop-agent-island').className).toContain('max-w-[min(340px,var(--da-room-w,340px))]')
   })
 

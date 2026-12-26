@@ -500,6 +500,7 @@ async def resume_after_restart(state: DashboardState) -> None:
     logs them instead (:func:`log_last_stop`).
     """
     try:
+        await _restore_owner_action_notes(state)
         ordered = await asyncio.to_thread(take_intent_ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
         if not cut_by_update:
@@ -563,6 +564,22 @@ async def resume_after_restart(state: DashboardState) -> None:
         )
     except Exception:
         logger.warning("Resume after restart failed", exc_info=True)
+
+
+async def _restore_owner_action_notes(state: DashboardState) -> None:
+    """Queue the lines an owner action kept for the chats its restart cut, before they resume.
+
+    A yes that restarts the gateway (``owner_actions.notes.ENDS_TURN``) keeps the asking
+    chat's line on disk, as the in-memory queue does not survive the restart.
+    """
+    from kiro_crew.owner_actions import notes
+
+    try:
+        told = await asyncio.to_thread(notes.take_kept)
+        for rec in told:
+            notes.queue_kept(state, rec)
+    except Exception:  # noqa: BLE001 - a lost line never holds the resume back
+        logger.warning("owner action notes not restored", exc_info=True)
 
 
 def schedule_resume_after_restart(state: DashboardState) -> None:

@@ -113,6 +113,28 @@ def sample_count(value: Any) -> int:
         return 1
 
 
+LENSES_FILE = ".github/review-prompts/gpt-review-lenses.md"
+
+
+def with_lenses(host: Any, lane: Any, workflow_text: str, show_base: Any) -> Any:
+    """``lane`` with CI's discovery lenses in its first pass, one per numbered sample."""
+    if os.path.basename(LENSES_FILE) not in workflow_text:
+        return lane
+    rc, text, _ = show_base(LENSES_FILE)
+    if rc != 0 or not text.strip():
+        raise host.ParityError(
+            "the base commit's workflow reads {}, which that commit does not have, so CI's "
+            "review stops there.".format(LENSES_FILE)
+        )
+    lines = ["LENS {}: {}".format(i, t.strip()) for i, t in enumerate(text.split("\n===\n"), 1)]
+    label, first = lane.stages[0]
+    ask = (
+        "CI's first review runs this pass once per lens. Use the LENS your dispatcher "
+        "numbered for you, or all of them when it gave no number."
+    )
+    return lane._replace(stages=[(label, "\n".join([first, ask, *lines])), *lane.stages[1:]])
+
+
 def print_extras(summary: dict[str, Any]) -> None:
     for name, why in sorted(summary.get("skipped", {}).items()):
         print("  SKIPPED  : [{}] {}".format(name, why))
@@ -125,9 +147,8 @@ def print_extras(summary: dict[str, Any]) -> None:
     for name, count in sorted(summary.get("samples", {}).items()):
         if count > 1:
             print(
-                "  SAMPLES  : [{}] dispatch {} parallel subagents on this one brief".format(
-                    name, count
-                )
+                "  SAMPLES  : [{}] dispatch {} parallel subagents on this one brief, "
+                "and give each its own number".format(name, count)
             )
 
 

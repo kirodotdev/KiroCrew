@@ -513,7 +513,23 @@ def _first_line(path: Path) -> str:
     if (cr := line.find("\r")) >= 0:
         # A "\r" or "\r\n" ends the line, as a text read's universal newlines do.
         line = line[:cr] + "\n"
-    return line if '"_type"' in line else ""
+    return line if _is_header(line) else ""
+
+
+def _is_header(line: str) -> bool:
+    """Whether *line*, a transcript's first, is its metadata line and not a message.
+
+    One that does not parse still counts when it names ``_type``: a torn header.
+    """
+    if line.startswith(('{"_type": "metadata"', '{"_type":"metadata"')):
+        return True  # as written; only another shape needs a parse
+    if '"_type"' not in line:
+        return False
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return True
+    return isinstance(record, dict) and record.get("_type") == "metadata"
 
 
 def _leading_row_bytes(path: Path, count: int) -> int | None:
@@ -887,7 +903,7 @@ class HistoryRewriteCoordinator:
             _require_readable_metadata(self._log, key, original)
             old_lines = old_text.splitlines(keepends=True)
             del old_text
-            if old_lines and '"_type"' in old_lines[0]:
+            if old_lines and _is_header(old_lines[0]):
                 old_lines = old_lines[1:]
             kept_serialized = {json.dumps(message, sort_keys=True) for message in messages}
             dropped: list[str] = []
@@ -976,7 +992,14 @@ class HistoryRewriteCoordinator:
         del self._log.rotation_waits[path.stem]
         return False
 
-    def _maybe_rotate(self, path: Path, key: str, *, drop_at_most: int | None = None) -> int:
+    def _maybe_rotate(
+        self,
+        path: Path,
+        key: str,
+        *,
+        drop_at_most: int | None = None,
+        may_drop: Callable[[list[str]], int] | None = None,
+    ) -> int:
         """Rotate an oversized transcript while its facade lock is held.
 
         ``key`` is the logical spelling used by cache readers.  The path stem is
@@ -989,7 +1012,10 @@ class HistoryRewriteCoordinator:
         a save cuts is marked ``retain``: archive retention leaves it, as it leaves
         rows in the live file, and only deleting the chat removes it. So are the
         segments that already hold rows it drops, which it does not archive again. It
-        waits while such a segment also holds a row it does not drop.
+        waits while such a segment also holds a row it does not drop. ``may_drop``
+        lowers the limit again from the file's message lines, once they are read.
+
+        A rotation that could not write notes the file's stem in ``rotation_failed``.
 
         Returns how many message rows left the live file (0 when it did not rotate).
         """
@@ -1044,6 +1070,7 @@ class HistoryRewriteCoordinator:
         ) as handle:
             text = handle.read()
         del data
+        crlf = "\r" in text
         if original is not None:
             # The metadata record the check above read whole, cut at its own
             # "\n" and written back escaped: a U+2028 inside one of its strings
@@ -1057,14 +1084,24 @@ class HistoryRewriteCoordinator:
             ]
             lines = [json.dumps(json.loads(head)) + "\n"] + [_lf(line) for line in disk_lines[1:]]
         else:
-            crlf = "\r" in text
             disk_lines = text.splitlines(keepends=True)
             lines = [_lf(line) for line in disk_lines] if crlf else disk_lines
         del text
-        metadata_line = lines[0] if lines and '"_type"' in lines[0] else ""
+        metadata_line = lines[0] if lines and _is_header(lines[0]) else ""
         message_lines = lines[1:] if metadata_line else lines[:]
         if not message_lines:
             return 0
+        if (
+            may_drop is not None
+            and (allowed := may_drop(message_lines)) < len(message_lines)
+            # Not when the held rows alone exceed the budget: the file must still shrink.
+            and sum(len(line.encode("utf-8", "replace")) for line in message_lines[allowed:])
+            <= _facade_session_max_bytes()
+        ):
+            drop_limit = allowed if drop_limit is None else min(drop_limit, allowed)
+            # As in ``save_rotation_limit``: a segment of a few rows is not worth one.
+            if drop_limit < _facade_session_keep_lines():
+                return 0
         # A file with no metadata line gets one here, so a truncating save pinned
         # at generation 0 sees this rotation too. Built before the rows are picked:
         # its bytes count against the budget.
@@ -1097,8 +1134,12 @@ class HistoryRewriteCoordinator:
                     drop_limit = stamp
 
         def kept_bytes(count: int) -> int:
-            return metadata_bytes + sum(
-                len(line.encode("utf-8")) for line in message_lines[-count:]
+            # Windows writes each line's end as two bytes; the lines here hold one.
+            ends = count + 1 if crlf else 0
+            return (
+                ends
+                + metadata_bytes
+                + sum(len(line.encode("utf-8")) for line in message_lines[-count:])
             )
 
         # First apply the line cap, then shrink the tail until it also fits the
@@ -1158,6 +1199,7 @@ class HistoryRewriteCoordinator:
                     path.stem,
                     exc_info=True,
                 )
+                self._log.rotation_failed.add(path.stem)
                 return 0
         to_archive = [line for i, line in enumerate(dropped) if i not in copies]
         try:
@@ -1183,6 +1225,7 @@ class HistoryRewriteCoordinator:
                 path.stem,
                 exc_info=True,
             )
+            self._log.rotation_failed.add(path.stem)
             return 0
         history_archive_text.remember_segment(archived, to_archive)
 

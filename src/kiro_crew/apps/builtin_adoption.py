@@ -223,6 +223,7 @@ def adoption_row(
     from the wheel pin, else from the copy the gateway recorded at adoption, and
     only for a record adopted from the pin's or marker's repository.
     """
+    from kiro_crew.apps.builtin_adoption_baseline import wheel_copy_ships
     from kiro_crew.apps.builtin_adoption_checks import ALL_REASON_CODES
     from kiro_crew.apps.builtin_adoption_state import read_ledger
     from kiro_crew.apps.manager import _builtin_owns_install
@@ -252,6 +253,8 @@ def adoption_row(
     row = {"state": state}
     if state in ("pending", "blocked") and ledger.reason in ALL_REASON_CODES:
         row["reason"] = ledger.reason
+        if not wheel_copy_ships(name):
+            row["copyGone"] = True
     return row
 
 
@@ -348,13 +351,14 @@ async def run_staging_pass(*, now: Callable[[], datetime]) -> dict[str, str]:
 
 async def stage_builtin_adoptions(
     *,
+    state: Any = None,
     now: Callable[[], datetime] | None = None,
     sleep: Callable[[float], Awaitable[Any]] | None = None,
 ) -> None:
     """Run STAGE passes in the background until nothing is pending and no pin raised."""
     from kiro_crew.apps.builtin_adoption_apply import staging_loop
 
-    await staging_loop(now=now, sleep=sleep)
+    await staging_loop(state=state, now=now, sleep=sleep)
 
 
 def pinned_tree_refusal(

@@ -1311,6 +1311,8 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: such a run off the owner's default harness.
 #: ``hosts``: machines the app launches in the owner's cloud account, which bill them. An
 #: install approves it only where its card showed it (``hosts_grant.approved_on_install``).
+#: ``ownerActions``: what an app's tools may ask the owner to do. An install approves only
+#: the kinds its card listed (``owner_actions_manifest.approved_kinds_on_install``).
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1321,6 +1323,7 @@ _OWNER_APPROVED_FAMILIES = (
     "agentTools",
     "harnessRequirements",
     "hosts",
+    "ownerActions",
 )
 
 

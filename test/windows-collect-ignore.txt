@@ -112,5 +112,6 @@ test_cloud_host_pod_runner.py      # the host pod job runs on POSIX hosts (fcntl
 test_host_pod_attached_sign_in_floor.py  # the host pod job runs on POSIX hosts (fcntl)
 test_host_pod_driver.py            # the host pod job runs on POSIX hosts (fcntl)
 test_host_pod_job_env.py           # the host pod job runs on POSIX hosts (fcntl)
+test_host_pod_key_rules.py         # the host pod job runs on POSIX hosts (fcntl)
 test_host_pod_overlap.py           # the host pod job runs on POSIX hosts (fcntl)
 test_host_pod_upstream.py          # imports the host pod job, which runs on POSIX hosts (fcntl)

@@ -46,6 +46,7 @@ from kiro_crew.executors import (
 )
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.dispatch import (
+    TOOLLESS_TURN_AGENT,
     consume_reinjection,
     rearm_reinjection,
     reinjection_landed,
@@ -140,11 +141,10 @@ if TYPE_CHECKING:
 # saturated pool reads as a clear turn error here rather than later as a stall.
 _BUILD_ADMISSION_TIMEOUT_SECS = 60.0
 
-#: ``build_message``'s keywords for a channel guest's session: the minimal build, with none of
-#: the owner's message hooks, memory, lessons or project. The groups are named because a turn
-#: that passes no project takes the engine's own folder as one.
+#: ``build_message``'s keywords for a channel guest's session, beside the minimal build that every
+#: session others read gets: none of the owner's message hooks, memory, lessons or project. The
+#: groups are named because a turn that passes no project takes the engine's own folder as one.
 _GUEST_SESSION_BUILD: dict[str, Any] = {
-    "minimal_context": True,
     "message_hooks": False,
     "context_groups": frozenset(),
 }
@@ -233,9 +233,9 @@ async def _session_replay_history(
             if _bg_seed is not None:
                 from kiro_crew import background_compaction_scope
 
-                if not background_compaction_scope.preview_on():
-                    # The preview was turned off since the switch: the ordinary tail.
-                    _reject_background_seed(session_key, "preview off")
+                if not background_compaction_scope.enabled():
+                    # The setting was turned off since the switch: the ordinary tail.
+                    _reject_background_seed(session_key, "setting off")
                     _bg_seed = None
             from kiro_crew.dashboard.background_compaction_rows import CorpusUnavailable
 
@@ -1250,7 +1250,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     "theme persona injection skipped: capabilities."
                     "theme_persona denied by governance policy"
                 )
-        if _persona_permitted:
+        if _persona_permitted and not turn._shared_session:
             persona_message = _maybe_inject_persona(
                 message,
                 _color_theme,
@@ -1411,9 +1411,10 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         )
         # Read by the helpers the tool gate decides by. A card's turn takes neither
         # grant, and a reply typed in a linked channel thread is not told: the note
-        # is for a person in the dashboard chat.
+        # is for a person in the dashboard chat. A guest's own agent has no tool to approve.
         _auto_approves = (
-            not turn._turn_actor
+            not (turn._guest_session and kiro_agent == TOOLLESS_TURN_AGENT)
+            and not turn._turn_actor
             and not turn._card_origin
             and not turn._directive_channel_origin
             and _session_auto_approves(state, slot)
@@ -1446,11 +1447,13 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
         if turn._mirror_reply_only and turn._directive_channel_origin:
             _slack_user_kwargs["judge_reply"] = True
+        if turn._shared_session:
+            # Others read this session's next reply, so the owner's message goes in as the
+            # channel sends theirs: the minimal build, and none of what that build still
+            # takes of where and how the owner keeps the tab.
+            folder_path, board_tags, _folder_steering_dirs = None, None, ()
         if turn._guest_session:
-            # The guest reads this session's next reply, so the owner's message goes in as
-            # the channel sends the guest's own: the minimal build, and none of what that
-            # build still takes of where and how the owner keeps the tab.
-            folder_path, board_tags, _thread_parent_kwargs = None, None, {}
+            _thread_parent_kwargs = {}
             _request_prefix_context = ""
             turn._request_prefix_context = _request_prefix_context
             if _needs_reinjection or (_context_is_new and not _provider_has_history):
@@ -1516,6 +1519,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 skill_trigger_text=_trigger_text,
                 trigger_skills=slot.trigger_skills,
                 **(_GUEST_SESSION_BUILD if turn._guest_session else _context_scope_kwargs(slot)),
+                **({"minimal_context": True} if turn._shared_session else {}),
                 # The same provenance the directive applier reads, so the
                 # prompt offers no tool that applier would refuse.
                 directive_user_origin=bool(turn._directive_user_origin),

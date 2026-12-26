@@ -220,15 +220,15 @@ async def _apply_builtin_adoptions(app: web.Application) -> None:
 def _kick_builtin_adoption_staging(state: DashboardState) -> None:
     """Fetch pinned former built-ins in the background, after the listener serves.
 
-    Never mutates an app record; the swap happens at the next boot. Nothing
-    waits on it, and it returns at once when nothing is pinned.
+    An app whose wheel copy is gone is swapped in as soon as it is fetched; any other
+    at the next boot. Nothing waits on it, and it returns at once when nothing is pinned.
     """
     from kiro_crew.apps.builtin_adoption import stage_builtin_adoptions
     from kiro_crew.apps.builtin_adoption_pins import adoption_pin_names
 
     if not adoption_pin_names():
         return
-    task = asyncio.create_task(stage_builtin_adoptions())
+    task = asyncio.create_task(stage_builtin_adoptions(state=state))
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 

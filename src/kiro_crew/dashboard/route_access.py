@@ -150,6 +150,20 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/cards/agent/request-hook"): RouteAccess("cards.request_hook", UNSTABLE),
     # Internal secret only (strict internal; dashboard/handlers/app_agent_tools.py).
     ("GET", "/api/app-tools/list"): RouteAccess("apps.agent_tools.list", UNSTABLE),
+    # Strict internal path: an app tool's request for an owner action, posted by the
+    # ``kirocrew-core`` server for an attested chat (handlers/owner_actions.py). It asks
+    # the owner there, or performs what a grant or a no-question read covers.
+    ("POST", "/api/owner-actions/agent/request"): RouteAccess("owner_actions.request", UNSTABLE),
+    # The one step of an ``owner.action`` card: only a step the change-card hook admitted
+    # for the owner's own press runs it (handlers/owner_actions.py).
+    ("POST", "/api/owner-actions/perform"): RouteAccess("owner_actions.perform", UNSTABLE),
+    # Standing grants for an app's owner actions (handlers/owner_actions.py): read and
+    # ended on the owner's own session, made only as the step of a grant card.
+    ("GET", "/api/owner-actions/grants"): RouteAccess("owner_actions.grants.read", UNSTABLE),
+    ("POST", "/api/owner-actions/grants"): RouteAccess("owner_actions.grants.make", UNSTABLE),
+    ("POST", "/api/owner-actions/grants/revoke"): RouteAccess(
+        "owner_actions.grants.revoke", UNSTABLE
+    ),
     # Strict internal path: the ``pinned_memory`` tool's gateway leg, called with
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
@@ -880,14 +894,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/bots"): RouteAccess("crew_api.bots.create", PREVIEW),
     # The user's dashboard chats as metadata (crew_api_chats): a verified app credential
     # whose grant holds the chat list scope, or the owner gate and then the machine owner
-    # alone. Reads only. Contract test: test_crew_api_chats.py.
+    # or a Shared Crew teammate (crew_api_teammate). Reads only.
+    # Contract tests: test_crew_api_chats.py, test_crew_api_teammate_chats.py.
     ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
     # Creates one through the dashboard's own create (crew_api_chat_create): the owner
     # gate and then the machine owner alone; no app.
     # Contract test: test_crew_api_chat_create.py.
     ("POST", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.create", PREVIEW),
     # One listed chat's finished turns as output items (crew_api_chat_items): the owner
-    # gate and then the machine owner alone; no app. Reads only.
+    # gate and then the machine owner or a teammate; no app. Reads only.
     # Contract test: test_crew_api_chat_items.py.
     ("GET", crew_api_chat_names.ITEMS_PATH): RouteAccess("crew_api.chats.items.list", PREVIEW),
     # One change to one of those chats: its title or its language model

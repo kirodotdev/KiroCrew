@@ -73,18 +73,17 @@ def approval_mode_part(
     auto_approves: bool,
     directive_user_origin: bool,
     interactive: bool,
-    minimal_context: bool,
     session_key: str | None,
 ) -> str:
     """The ``[APPROVAL MODE]`` note for this turn, or ``""``.
 
-    Only a turn a person sent (*directive_user_origin*) on an interactive,
-    full-context session whose tool approvals the chat's own grant answers
-    (*auto_approves*, from the caller that owns the slot). A cron, a wake, a
-    sub-agent's session and a peer send never get it, whatever the flag says:
-    none of them is answered by that grant today.
+    Only a turn a person sent (*directive_user_origin*) on an interactive session
+    whose tool approvals the chat's own grant answers (*auto_approves*, from the
+    caller that owns the slot). A minimal build does not matter: the owner's turn from
+    a group's tab is one. A cron, a wake, a sub-agent's session and a peer send never
+    get it: none of them is answered by that grant today.
     """
-    if not (auto_approves and directive_user_origin and interactive) or minimal_context:
+    if not (auto_approves and directive_user_origin and interactive):
         return ""
     if (session_key or "").startswith("subagent:"):
         return ""
@@ -166,6 +165,7 @@ def post_compaction_parts(
     spawns_forbidden: bool = False,
     history: Mapping[str, str] | None = None,
     agent_prompt_sent: bool = False,
+    tool_names_sent: bool = False,
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -193,7 +193,8 @@ def post_compaction_parts(
     *prompt_agent* names the agent whose contract that is; every other part is *agent*'s.
     *history* is what a restored Claude conversation shows of its agent prompt, None
     for one that began on this session's own envelope. *agent_prompt_sent*: this message
-    already carries that contract (:func:`switched_agent_part`).
+    already carries that contract (:func:`switched_agent_part`). *tool_names_sent*: it
+    already carries the tool-name rule (the header of a resume).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
@@ -272,7 +273,9 @@ def post_compaction_parts(
     _tool_names_part = _tool_names.tool_names_block(
         provider_type, agent, session_key=session_key, spawns_forbidden=spawns_forbidden
     )
-    if _session_head.holds(_held, _session_head.TOOL_NAMES_KEY, _tool_names_part):
+    if tool_names_sent or _session_head.holds(
+        _held, _session_head.TOOL_NAMES_KEY, _tool_names_part
+    ):
         blocks.charge_held(_tool_names_part)
     elif _tool_names_part:
         blocks.append_required(_tool_names_part)

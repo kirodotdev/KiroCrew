@@ -55,6 +55,7 @@ Every write is recorded in the Security Event Log without the key.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import os
 from collections.abc import Iterable
@@ -63,6 +64,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+from kiro_crew.dashboard.handlers.owner_action_answer import action_response
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +77,11 @@ _ALLOWED_PATH = ("pods", "host_login_allowed")
 #: A setting the config file did not hold before a write.
 _ABSENT: Any = object()
 
-#: ``caller`` of the machine owner's own request.
-_OWNER = "owner"
+#: The ``via= session= app= tool=`` words of the owner action being run, appended to every
+#: row it writes (``owner_actions.kinds_pods`` sets them around its call).
+_ACTOR_WORDS: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "pod_sign_in_actor_words", default=""
+)
 
 
 def _app_holds(app: str, path: str) -> bool:
@@ -96,7 +101,7 @@ def _audit(caller: str, operation: str, outcome: str, detail: str = "") -> None:
             operation=f"pods.sign_in.{operation}",
             outcome=outcome,
             source="dashboard",
-            resources=detail,
+            resources=" ".join(part for part in (detail, _ACTOR_WORDS.get()) if part),
         )
     except Exception:  # noqa: BLE001 -- the decision stands either way
         logger.warning("pod sign-in: could not record a security event", exc_info=True)
@@ -107,25 +112,30 @@ def _refuse(caller: str, operation: str, status: int, code: str, message: str) -
     return web.json_response({"error": message, "code": code}, status=status)
 
 
-async def _caller(request: web.Request, operation: str) -> tuple[str, web.Response | None]:
-    """``("owner" | "app:<name>", None)``, or the refusal to answer with."""
+async def _caller(request: web.Request, operation: str) -> tuple[Any, web.Response | None]:
+    """``(answerer, None)``, or the refusal to answer with.
+
+    The answerer (``owner_actions.model.Answerer``) is the machine owner by their own
+    dashboard user, or ``app:<name>`` for a granted app's page, which is not the owner.
+    """
     from kiro_crew.dashboard.handlers import kas_login
+    from kiro_crew.owner_actions.model import Answerer
 
     app = request.get("app")
     if isinstance(app, str) and app:
-        caller = f"app:{app}"
+        caller = Answerer(caller=f"app:{app}")
         if await asyncio.to_thread(_app_holds, app, request.path):
             return caller, None
         return caller, await asyncio.to_thread(
             _refuse,
-            caller,
+            caller.caller,
             operation,
             403,
             "app_not_granted",
             "This app has no approved grant for the pod sign-in.",
         )
     denied = await kas_login._require_machine_owner(request, f"pods_sign_in_{operation}")
-    return _OWNER, denied
+    return Answerer.of_request(request), denied
 
 
 def _launch_owns_pod_key() -> bool:
@@ -353,20 +363,44 @@ async def api_pod_sign_in_get(request: web.Request) -> web.Response:
 
 async def api_pod_sign_in_save(request: web.Request) -> web.Response:
     """POST /api/pods/sign-in {mode, key?, host_login_allowed?} -- save the choice."""
+    from kiro_crew.dashboard.handlers import kas_login
+
+    caller, denied = await _caller(request, "save")
+    if denied is not None:
+        return denied
+    body = await kas_login._read_json(request)
+    if not isinstance(body, dict):
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    kind = "pod_sign_in.set_key" if "key" in body else "pod_sign_in.set_mode"
+    return await _performed(request, kind, body, caller)
+
+
+async def _performed(request: web.Request, kind: str, body: dict, caller: Any) -> web.Response:
+    """Run owner action *kind* for this page's *caller* (the owner, or a granted app)."""
+    from kiro_crew.owner_actions.executor import perform
+    from kiro_crew.owner_actions.model import VIA_PAGE, Actor
+
+    actor = Actor(via=VIA_PAGE, caller=caller.caller, host_owner=caller.host_owner)
+    status, answer = await perform(request.app["state"], kind, body, actor)
+    return action_response(status, answer)
+
+
+async def save_choice(body: Any, caller: str, *, owner: bool) -> web.Response:
+    """Save ``{mode, key?, host_login_allowed?}`` for *caller*: the route's whole decision.
+
+    *caller* names who asked on every row; *owner* is whether that is the machine owner,
+    the only one who sets the key or the consent to lend this computer's sign-in.
+    """
     from kiro_crew.config.loader_credentials import CRED_POD_KIRO_API_KEY
     from kiro_crew.config.sections_pods import (
         POD_SIGN_IN_API_KEY,
         POD_SIGN_IN_HOST_LOGIN,
         POD_SIGN_IN_MODES,
     )
-    from kiro_crew.dashboard.handlers import agents, kas_login
+    from kiro_crew.dashboard.handlers import agents
     from kiro_crew.dashboard.handlers.kas_api_key import key_problem
     from kiro_crew.edition import is_lts
 
-    caller, denied = await _caller(request, "save")
-    if denied is not None:
-        return denied
-    body = await kas_login._read_json(request)
     if not isinstance(body, dict):
         return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     mode = body.get("mode")
@@ -383,7 +417,7 @@ async def api_pod_sign_in_save(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "key must be a string", "code": "invalid_key"}, status=400
         )
-    if "key" in body and caller != _OWNER:
+    if "key" in body and not owner:
         return await asyncio.to_thread(
             _refuse,
             caller,
@@ -401,7 +435,7 @@ async def api_pod_sign_in_save(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    if withdraw is False and caller != _OWNER:
+    if withdraw is False and not owner:
         return await asyncio.to_thread(
             _refuse,
             caller,
@@ -442,7 +476,7 @@ async def api_pod_sign_in_save(request: web.Request) -> web.Response:
                     "locked",
                     "This build does not lend this computer's sign-in to pods.",
                 )
-            if caller != _OWNER and not allowed:
+            if not owner and not allowed:
                 return await asyncio.to_thread(
                     _refuse,
                     caller,
@@ -463,7 +497,7 @@ async def api_pod_sign_in_save(request: web.Request) -> web.Response:
                     "`kirocrew kas login` on this computer first; `kirocrew doctor` "
                     "says whether a stored sign-in can renew.",
                 )
-            if caller == _OWNER:
+            if owner:
                 values["host_login_allowed"] = True
         # Only what this request changes is written, and checked against an override:
         # a value already in effect (pinned there or not) is neither.
@@ -532,14 +566,20 @@ async def api_pod_sign_in_save(request: web.Request) -> web.Response:
 
 async def api_pod_sign_in_remove(request: web.Request) -> web.Response:
     """POST /api/pods/sign-in/remove -- delete the key for pods; ``api_key`` goes to host."""
+    caller, denied = await _caller(request, "remove")
+    if denied is not None:
+        return denied
+    return await _performed(request, "pod_sign_in.remove_key", {}, caller)
+
+
+async def remove_key(caller: str, *, owner: bool) -> web.Response:
+    """Delete the key for pods for *caller*, the machine owner (*owner*) alone: the route's
+    decision."""
     from kiro_crew.config.loader_credentials import CRED_POD_KIRO_API_KEY
     from kiro_crew.config.sections_pods import POD_SIGN_IN_API_KEY, POD_SIGN_IN_HOST
     from kiro_crew.dashboard.handlers import agents
 
-    caller, denied = await _caller(request, "remove")
-    if denied is not None:
-        return denied
-    if caller != _OWNER:
+    if not owner:
         return await asyncio.to_thread(
             _refuse,
             caller,
