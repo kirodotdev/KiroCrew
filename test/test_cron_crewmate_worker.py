@@ -11,6 +11,7 @@ a member id) takes the same path. A non-crewmate job is unchanged.
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -28,6 +29,7 @@ from kiro_crew.execution_context import (
     read_session_execution,
 )
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
+from kiro_crew.testing.wait import await_until
 
 SLACK = {
     "name": "alpha",
@@ -37,13 +39,15 @@ SLACK = {
 }
 
 
-async def _cron_callback(monkeypatch, cfg):
+async def _cron_callback(monkeypatch, cfg, acquire_errors=None):
     from kiro_crew.slack import gateway
 
     monkeypatch.setattr(gateway.live, "snapshot", lambda: cfg)
     gw = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
     gw.sessions = MagicMock()
-    gw.sessions.get_or_create = AsyncMock(side_effect=RuntimeError("stop before the provider"))
+    gw.sessions.get_or_create = AsyncMock(
+        side_effect=acquire_errors or RuntimeError("stop before the provider")
+    )
     gw.sessions.get = MagicMock(return_value=None)
     gw.ctx_builder = MagicMock()
     gw.slack = gw.conv_log = gw.dashboard_state = gw.subagent_mgr = None
@@ -79,13 +83,19 @@ async def _fire(
     on_record: bool = True,
     bound_agent: str = "",
     user_doc: str = "",
+    agent_fields: dict | None = None,
+    job_model: str = "",
+    acquire_errors: list | None = None,
+    record_calls: list | None = None,
 ):
     write_member_home(config_dir(), "alpha")
-    if owns_file or bound_agent:
+    if owns_file or bound_agent or agent_fields:
         # A crewmate owns its file when its binding names it (``mate_file_for_member``).
         path = config_dir() / "config.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
-        doc["agents"]["alpha"]["kiro_agent"] = "alpha" if owns_file else bound_agent
+        if owns_file or bound_agent:
+            doc["agents"]["alpha"]["kiro_agent"] = "alpha" if owns_file else bound_agent
+        doc["agents"]["alpha"].update(agent_fields or {})
         path.write_text(json.dumps(doc), encoding="utf-8")
     if bound_agent:
         # The member's shared template: an installed user-level agent.
@@ -115,19 +125,25 @@ async def _fire(
             user_doc or json.dumps({"name": "alpha", "prompt": ""}), encoding="utf-8"
         )
     monkeypatch.setattr(mate_worker, "globally_disabled_refs", lambda names: [])
-    gw, callback = await _cron_callback(monkeypatch, cfg)
+    gw, callback = await _cron_callback(monkeypatch, cfg, acquire_errors)
     # The 1.0 capture: a member selection on the shared template.
     captured = ExecutionContext(
         "alpha", MemoryStoreRef("member-alpha", "alpha"), "member", "kirocrew"
     )
     job = CronJob(
-        id="hourly", name="hourly", message="read slack", execution_context=captured.to_record()
+        id="hourly",
+        name="hourly",
+        message="read slack",
+        execution_context=captured.to_record(),
+        model=job_model,
     )
     if prior_run:
         # What a fire under 1.0 left under the job's stable key.
         await asyncio.to_thread(bind_session_execution, "cron:hourly", captured)
     with pytest.raises(RuntimeError, match="stop before the provider"):
         await callback(job)
+    if record_calls is not None:
+        record_calls.extend(gw.sessions.get_or_create.call_args_list)
     return gw.sessions.get_or_create.call_args, captured
 
 
@@ -365,3 +381,446 @@ async def test_a_non_crewmate_cron_keeps_the_configured_backend(monkeypatch):
     monkeypatch.setattr(member_sessions, "_CREWMATE_WORKER_SLOTS", set())
     await _fire(monkeypatch, owns_file=False)
     assert not members.is_crewmate_worker_session("cron:hourly")
+
+
+async def _acquire_silent_model_refusal(
+    monkeypatch,
+    *,
+    carried_model: str = "bot-model",
+    carried_effort: str = "low",
+    retry_effort: str = "",
+    job_model: str = "",
+    refused: bool = True,
+    change_error: Exception | None = None,
+    is_new: bool = True,
+    change_effort=None,
+    claim: asyncio.Semaphore | None = None,
+):
+    from kiro_crew.slack import gateway
+
+    client = SimpleNamespace(
+        change_effort=change_effort or AsyncMock(side_effect=change_error),
+        is_kas_backend=False,
+        model_pin_refused=(job_model or carried_model) if refused else "",
+    )
+    gw = gateway.GatewayOrchestrator.__new__(gateway.GatewayOrchestrator)
+    gw.sessions = MagicMock()
+    gw.sessions.get_or_create = AsyncMock(return_value=(client, is_new, False))
+    if claim is not None:
+        # One caller holds the session at a time, as the manager's own claim does.
+        async def _claimed(*_args, **_kwargs):
+            await claim.acquire()
+            return client, is_new, False
+
+        gw.sessions.get_or_create = _claimed
+        gw.sessions.release = MagicMock(side_effect=lambda _key: claim.release())
+    gw.ctx_builder = SimpleNamespace(_session_memory_modes=None)
+    gw._cfg = None
+    execution = ExecutionContext(
+        "alpha", MemoryStoreRef("member-alpha", "alpha"), "template", MATE_WORKER_AGENT
+    )
+    job = CronJob(
+        id="hourly",
+        name="hourly",
+        message="read slack",
+        execution_context=execution.to_record(),
+        model=job_model,
+    )
+    monkeypatch.setattr(
+        gateway,
+        "_worker_run_pick",
+        lambda config, bound, scheduled: (carried_model, carried_effort, retry_effort),
+    )
+
+    result = await gateway.GatewayOrchestrator._acquire_with_model_fallback(
+        gw,
+        job,
+        execution,
+        f"worker:silent-refusal:{id(client)}",
+        MATE_WORKER_AGENT,
+        execution=execution,
+    )
+    return result, client, gw
+
+
+class TestWorkerCronPick:
+    """A Bot's scheduled turn on its worker starts on the pair its hand-offs take.
+
+    The worker allocation carries no crew name, so the factory's crew-pin tier
+    finds no Bot there. The fire hands the worker's model and effort over as
+    explicit arguments, the pick ``session_create`` makes for a worker it opens
+    (``worker_session_defaults``), through the same guards.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_credential_shaped_carried_model_is_not_logged(self, monkeypatch, caplog):
+        from kiro_crew.dashboard.session_control_parts.session_create_pins import (
+            _child_model_pin,
+        )
+
+        model = "sk-" + "proj-" + "a1B2c3D4e5" * 4
+        _, reason = _child_model_pin(model, "kas")
+        assert reason == "model id looks like a credential and was refused"
+
+        with caplog.at_level("WARNING"):
+            await _fire(monkeypatch, owns_file=True, agent_fields={"model": model})
+
+        messages = [record.getMessage() for record in caplog.records]
+        assert all(model not in message for message in messages)
+        assert any(
+            record.levelname == "WARNING"
+            and "cron 'hourly': the Bot's model is not carried" in record.getMessage()
+            for record in caplog.records
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_silently_refused_carried_model_pushes_the_worker_effort(self, monkeypatch):
+        result, client, gw = await _acquire_silent_model_refusal(
+            monkeypatch, carried_effort="high", retry_effort="high"
+        )
+
+        client.change_effort.assert_awaited_once_with("high")
+        gw.sessions.get_or_create.assert_awaited_once()
+        assert result[3] is False
+
+    @pytest.mark.asyncio
+    async def test_a_silently_refused_job_model_pushes_the_worker_effort(self, monkeypatch):
+        result, client, gw = await _acquire_silent_model_refusal(
+            monkeypatch,
+            carried_model="",
+            carried_effort="high",
+            retry_effort="high",
+            job_model="job-model",
+        )
+
+        client.change_effort.assert_awaited_once_with("high")
+        gw.sessions.get_or_create.assert_awaited_once()
+        assert result[3] is True
+
+    @pytest.mark.asyncio
+    async def test_a_silently_refused_carried_model_drops_the_bots_own_effort(self, monkeypatch):
+        result, client, gw = await _acquire_silent_model_refusal(monkeypatch, carried_effort="low")
+
+        client.change_effort.assert_not_awaited()
+        gw.sessions.get_or_create.assert_awaited_once()
+        assert result[3] is False
+
+    @pytest.mark.asyncio
+    async def test_an_accepted_carried_model_does_not_push_effort(self, monkeypatch):
+        result, client, gw = await _acquire_silent_model_refusal(
+            monkeypatch, carried_effort="high", retry_effort="high", refused=False
+        )
+
+        client.change_effort.assert_not_awaited()
+        gw.sessions.get_or_create.assert_awaited_once()
+        assert result[3] is False
+
+    @pytest.mark.asyncio
+    async def test_a_failed_live_effort_push_does_not_stop_the_acquire(self, monkeypatch, caplog):
+        with caplog.at_level("WARNING"):
+            result, client, gw = await _acquire_silent_model_refusal(
+                monkeypatch,
+                carried_effort="high",
+                retry_effort="high",
+                change_error=RuntimeError("push failed"),
+            )
+
+        client.change_effort.assert_awaited_once_with("high")
+        gw.sessions.get_or_create.assert_awaited_once()
+        gw.sessions.release.assert_not_called()
+        assert result[0] is client
+        assert any(
+            "hourly" in record.getMessage() and "RuntimeError" in record.getMessage()
+            for record in caplog.records
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_effort_push_gives_the_claim_back(self, monkeypatch):
+        """The caller records the claim only after the acquire returns. A deadline
+        that cancels the effort push releases it, or the job's next fire waits."""
+        claim = asyncio.Semaphore(1)
+        pushing = asyncio.Event()
+
+        async def _hung_push(_level):
+            pushing.set()
+            await asyncio.Event().wait()
+
+        fire = asyncio.create_task(
+            _acquire_silent_model_refusal(
+                monkeypatch,
+                carried_effort="high",
+                retry_effort="high",
+                change_effort=_hung_push,
+                claim=claim,
+            )
+        )
+        await await_until(pushing, what="the effort push to start")
+        fire.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await fire
+
+        next_fire = asyncio.ensure_future(
+            _acquire_silent_model_refusal(
+                monkeypatch, carried_effort="high", retry_effort="high", claim=claim
+            )
+        )
+        try:
+            result, client, gw = await await_until(
+                next_fire, what="the next fire's acquire of the same session"
+            )
+        finally:
+            next_fire.cancel()
+            await asyncio.gather(next_fire, return_exceptions=True)
+
+        client.change_effort.assert_awaited_once_with("high")
+        gw.sessions.release.assert_not_called()
+        assert result[0] is client
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "job_model, downgraded",
+        [
+            pytest.param("", False, id="a-carried-model"),
+            pytest.param("job-model", True, id="a-job-model"),
+        ],
+    )
+    async def test_a_retained_session_keeps_its_effort_after_a_startup_refusal(
+        self, monkeypatch, job_model, downgraded
+    ):
+        result, client, gw = await _acquire_silent_model_refusal(
+            monkeypatch,
+            carried_model="" if job_model else "bot-model",
+            carried_effort="high",
+            retry_effort="high",
+            job_model=job_model,
+            is_new=False,
+        )
+
+        client.change_effort.assert_not_awaited()
+        gw.sessions.get_or_create.assert_awaited_once()
+        assert result[1] is False
+        assert result[3] is downgraded
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_sends_no_model_does_not_read_the_refusal(self, monkeypatch):
+        from kiro_crew.slack import gateway
+
+        def _must_not_read(_client):
+            raise AssertionError("the pin refusal was read for a run that sent no model")
+
+        monkeypatch.setattr(gateway, "provider_model_pin_refused", _must_not_read)
+        result, client, gw = await _acquire_silent_model_refusal(
+            monkeypatch, carried_model="", carried_effort="high", retry_effort="high"
+        )
+
+        client.change_effort.assert_not_awaited()
+        gw.sessions.get_or_create.assert_awaited_once()
+        assert result[0] is client
+        assert result[3] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "fields, model, effort",
+        [
+            pytest.param({"reasoning_effort": "low"}, None, "low", id="the-bots-own-effort"),
+            pytest.param(
+                {"reasoning_effort": "low", "worker_reasoning_effort": "high"},
+                None,
+                "high",
+                id="the-worker-effort-wins",
+            ),
+            pytest.param(
+                {"reasoning_effort": "low", "worker_model": "auto"},
+                "auto",
+                None,
+                id="a-worker-model-drops-the-bots-own-effort",
+            ),
+            pytest.param(
+                {
+                    "reasoning_effort": "low",
+                    "worker_model": "auto",
+                    "worker_reasoning_effort": "max",
+                },
+                "auto",
+                "max",
+                id="a-worker-model-keeps-the-worker-effort",
+            ),
+            pytest.param(
+                {"model": "bot-model", "reasoning_effort": "low"},
+                "bot-model",
+                "low",
+                id="the-bots-own-model-and-effort",
+            ),
+            pytest.param(
+                {"model": "bot-model", "worker_model": "worker-model"},
+                "worker-model",
+                None,
+                id="the-worker-model-wins-over-the-bots-own",
+            ),
+            pytest.param({}, None, None, id="no-pin-leaves-the-default-to-the-factory"),
+        ],
+    )
+    async def test_the_worker_run_starts_on_the_pair_the_hand_off_takes(
+        self, monkeypatch, fields, model, effort
+    ):
+        call, _ = await _fire(monkeypatch, owns_file=True, agent_fields=fields)
+
+        assert call.kwargs["agent"] == MATE_WORKER_AGENT
+        assert call.kwargs["model"] == model
+        assert call.kwargs.get("reasoning_effort_override") == effort
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "fields, effort",
+        [
+            pytest.param(
+                {"model": "bot-model", "reasoning_effort": "low"}, None, id="no-worker-effort"
+            ),
+            pytest.param(
+                {"model": "bot-model", "worker_model": "auto", "reasoning_effort": "low"},
+                None,
+                id="a-worker-model-with-no-worker-effort",
+            ),
+            pytest.param(
+                {"model": "bot-model", "worker_reasoning_effort": "high"},
+                "high",
+                id="the-worker-effort",
+            ),
+        ],
+    )
+    async def test_a_job_that_names_its_model_keeps_it_and_takes_only_the_worker_effort(
+        self, monkeypatch, fields, effort
+    ):
+        call, _ = await _fire(
+            monkeypatch, owns_file=True, agent_fields=fields, job_model="job-model"
+        )
+
+        assert call.kwargs["model"] == "job-model"
+        assert call.kwargs.get("reasoning_effort_override") == effort
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "fields, effort",
+        [
+            pytest.param({"model": "bot-model", "reasoning_effort": "low"}, None, id="bots-own"),
+            pytest.param(
+                {
+                    "model": "bot-model",
+                    "reasoning_effort": "low",
+                    "worker_reasoning_effort": "high",
+                },
+                "high",
+                id="worker-effort-kept",
+            ),
+        ],
+    )
+    async def test_a_carried_model_the_guard_refuses_is_dropped_and_the_run_starts(
+        self, monkeypatch, fields, effort
+    ):
+        from kiro_crew.dashboard import session_control
+
+        asked = []
+
+        def unserved(model, backend):
+            asked.append(model)
+            return "not served"
+
+        monkeypatch.setattr(session_control, "_unserved_model_reason", unserved)
+        call, _ = await _fire(monkeypatch, owns_file=True, agent_fields=fields)
+
+        assert asked == ["bot-model"]
+        assert call.kwargs["model"] is None
+        assert call.kwargs.get("reasoning_effort_override") == effort
+
+    @pytest.mark.asyncio
+    async def test_a_model_the_worker_harness_does_not_serve_is_dropped(self, monkeypatch):
+        from kiro_crew.dashboard import session_control
+
+        asked = []
+
+        def foreign(model, *args, **kwargs):
+            asked.append(model)
+            return "the worker's harness does not serve it"
+
+        monkeypatch.setattr(session_control, "_inherited_pin_foreign_to_child", foreign)
+        call, _ = await _fire(
+            monkeypatch,
+            owns_file=True,
+            agent_fields={"model": "bot-model", "reasoning_effort": "low"},
+        )
+
+        assert asked == ["bot-model"]
+        assert call.kwargs["model"] is None
+        assert "reasoning_effort_override" not in call.kwargs
+
+    @pytest.mark.asyncio
+    async def test_the_model_retry_of_a_job_model_keeps_the_worker_effort(self, monkeypatch):
+        """A pinned job model the backend refuses retries on the default model."""
+        call, _ = await _fire(
+            monkeypatch,
+            owns_file=True,
+            agent_fields={"model": "bot-model", "worker_reasoning_effort": "high"},
+            job_model="gpt-6.3-astra",
+            acquire_errors=[
+                RuntimeError("model gpt-6.3-astra is not available"),
+                RuntimeError("stop before the provider"),
+            ],
+        )
+
+        assert "model" not in call.kwargs
+        assert call.kwargs["reasoning_effort_override"] == "high"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "fields, effort",
+        [
+            pytest.param({"model": "bot-model", "reasoning_effort": "low"}, None, id="bots-own"),
+            pytest.param(
+                {
+                    "model": "bot-model",
+                    "reasoning_effort": "low",
+                    "worker_reasoning_effort": "high",
+                },
+                "high",
+                id="worker-effort-kept",
+            ),
+        ],
+    )
+    async def test_the_model_retry_of_a_carried_model_drops_the_bots_own_effort(
+        self, monkeypatch, fields, effort
+    ):
+        """The first acquire asks for the Bot's model and the backend refuses it at start."""
+        gw_calls = []
+
+        call, _ = await _fire(
+            monkeypatch,
+            owns_file=True,
+            agent_fields=fields,
+            acquire_errors=[
+                RuntimeError("model bot-model is not available"),
+                RuntimeError("stop before the provider"),
+            ],
+            record_calls=gw_calls,
+        )
+
+        first, retry = gw_calls
+        assert first.kwargs["model"] == "bot-model"
+        assert first.kwargs["reasoning_effort_override"] == fields.get(
+            "worker_reasoning_effort", "low"
+        )
+        assert "model" not in retry.kwargs
+        assert retry.kwargs.get("reasoning_effort_override") == effort
+        assert call is retry
+
+    @pytest.mark.asyncio
+    async def test_a_run_not_on_the_worker_leaves_the_pin_to_the_factory(self, monkeypatch):
+        """The member route names the Bot (``crew_agent``), so the factory reads its pin."""
+        call, _ = await _fire(
+            monkeypatch,
+            owns_file=False,
+            agent_fields={"model": "bot-model", "reasoning_effort": "low"},
+        )
+
+        assert call.kwargs["crew_agent"] == "alpha"
+        assert call.kwargs["model"] is None
+        assert "reasoning_effort_override" not in call.kwargs
