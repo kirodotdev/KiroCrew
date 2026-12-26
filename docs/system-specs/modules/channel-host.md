@@ -1340,7 +1340,7 @@ callers hold up a worker for 30 s and the pause before its next try. If the work
 up on a `claim` while it waited, the service still does it: the row then waits for that
 lease to end, 60 s more at most. A call that is cut off is not done, and the caller makes
 it again.
-An inbox cannot be deleted, so an account with 1,000 of them can make no more: reuse a key.
+`forget(address)` removes an empty inbox and answers `busy` while a row waits, is leased or is parked in it, on the local file and over HTTP alike. The chat wakes call it at their start and once when an inbox is refused as `full`, for each chat that is gone for good with nothing waiting, no schedule and no Event subscription row (`ChatWakes.reclaim`); otherwise an account with 1,000 inboxes makes no more: reuse a key.
 
 **Service.** `python -m kiro_crew.portable_events.http --db FILE --tokens FILE --port N`
 serves the same calls. It binds loopback only: reach it from another machine through an

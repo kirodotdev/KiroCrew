@@ -4658,6 +4658,12 @@ answers `tools/list` from):
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
   when it is off. Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
+- **Resource wakes through the Event service:** with
+  `mcp_gateway.resource_subscriptions.event_service` on (default off) and
+  `channel_servers.wakes` set, `resource_subscribe` stays as it is and each of its
+  wakes is one event the Event service (`kiro_crew.events`) sends to the chat's
+  durable inbox, so an owed or waiting wake survives a restart; the 60 s fold
+  and 48 a day stay (`events/resource_source.py`)
 - **AWS access:** `aws_access` (optional `profile`, a profile name the owner gave,
   the default setup when left out; optional `task`, one line the person reads.
   Strict session identity only, and the gateway
