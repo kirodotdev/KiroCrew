@@ -3134,6 +3134,7 @@
       "result_undone": "Geri yüklendi: {{title}}",
       "retry": "Yeniden dene",
       "risk_code_exec": "Bu işlem, bu makinede üçüncü taraf kod çalıştırır.",
+      "risk_code_exec_on": "Bu işlem, {{machine}} üzerinde üçüncü taraf kod çalıştırır.",
       "risk_hook": "Bu komut, “{{runs_before}}” altında listelenen her adımdan önce bu bilgisayarda çalışır. <hooks>Kancalar</hooks> bölümünden kapatabilirsiniz.",
       "risk_widen": "Bu, botların size sormadan daha fazlasını yapmasına olanak tanır.",
       "risk_widen_ack": "Bunun izinleri genişlettiğini anlıyorum",
