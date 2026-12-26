@@ -966,9 +966,30 @@ def _restore_recent_sessions_steps(
         slot_name = _recent_session_slot_name(key)
         if slot_name is None or slot_name in state._slots:
             continue
-        meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
-            conv_log, key, s, folders_only=folders_only, cutoff=cutoff
-        )
+        try:
+            meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
+                conv_log, key, s, folders_only=folders_only, cutoff=cutoff
+            )
+        except Exception as exc:
+            # One chat whose read raises must not stop the rest. Nothing is written:
+            # its transcript stays as it is, and the next start reads it again.
+            from kiro_crew.dashboard import chat_trust_restart
+            from kiro_crew.history_files import transcript_stem
+
+            logger.warning(
+                "restore_recent_sessions: skipped %s: its transcript %s, or an earlier "
+                "part of the same chat, could not be read (%s)",
+                key,
+                # Built, not looked up: the lookup stats the file that just failed.
+                str(conv_log._dir / f"{transcript_stem(key)}.jsonl"),
+                # These two say where the read failed and quote no row. Any other
+                # error is named by its type only, and none is logged with its
+                # traceback: the text of one may quote a row.
+                str(exc) if isinstance(exc, (OSError, UnicodeDecodeError)) else type(exc).__name__,
+            )
+            # Its kept approval mode cannot be given back to a chat that is not built.
+            chat_trust_restart.note_restore_skipped(state, slot_name)
+            continue
         if meta is None or messages is None:
             continue
         try:
@@ -1069,29 +1090,49 @@ async def restore_recent_sessions_async(
         sessions = await asyncio.to_thread(
             recent_candidates, conv_log, named, folders_only=folders_only, cutoff=cutoff
         )
+
         for s in sessions:
             key = s.get("key", "")
             slot_name = _recent_session_slot_name(key)
             if slot_name is None or slot_name in state._slots:
                 continue
-            meta, messages, _member_id, agent, effort_marker, tail = await asyncio.to_thread(
-                _prefetch_recent_session,
-                conv_log,
-                key,
-                s,
-                folders_only=folders_only,
-                cutoff=cutoff,
-                # A tab a loop drives keeps its window (the next fire reads it),
-                # and so does every tab while which ones a loop drives is unknown.
-                row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
-            )
-            if meta is None or (messages is None and tail is None):
+            try:
+                meta, messages, _member_id, agent, effort_marker, tail = await asyncio.to_thread(
+                    _prefetch_recent_session,
+                    conv_log,
+                    key,
+                    s,
+                    folders_only=folders_only,
+                    cutoff=cutoff,
+                    # A tab a loop drives keeps its window (the next fire reads it),
+                    # and so does every tab while which ones a loop drives is unknown.
+                    row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
+                )
+                if meta is None or (messages is None and tail is None):
+                    continue
+                first_row_at = (
+                    await asyncio.to_thread(first_row_time, conv_log, key, meta)
+                    if not meta.get("created_at")
+                    else ""
+                )
+            except Exception as exc:
+                # As in the inline driver: skip this chat, write nothing, restore the rest.
+                from kiro_crew.dashboard import chat_trust_restart
+                from kiro_crew.history_files import transcript_stem
+
+                logger.warning(
+                    "restore_recent_sessions: skipped %s: its transcript %s, or an earlier "
+                    "part of the same chat, could not be read (%s)",
+                    key,
+                    str(conv_log._dir / f"{transcript_stem(key)}.jsonl"),
+                    (
+                        str(exc)
+                        if isinstance(exc, (OSError, UnicodeDecodeError))
+                        else type(exc).__name__
+                    ),
+                )
+                chat_trust_restart.note_restore_skipped(state, slot_name)
                 continue
-            first_row_at = (
-                await asyncio.to_thread(first_row_time, conv_log, key, meta)
-                if not meta.get("created_at")
-                else ""
-            )
             # POST-HOP REVALIDATION: the off-loop read left the pre-hop answers
             # seconds stale, so ask both again on the loop before mutating:
             #
