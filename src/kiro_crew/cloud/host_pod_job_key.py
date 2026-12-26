@@ -52,7 +52,6 @@ No verb prints the key, the private half or the pack.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import glob
 import json
 import os
@@ -151,6 +150,8 @@ def _locked(
     j: Any, secs: Optional[float] = LOCK_SECS, *, shared: bool = False, leaf: str = LOCK_LEAF
 ) -> Iterator[bool]:
     """Hold the named lock; a wait finishing a handoff must join its writer before cleanup."""
+    import fcntl  # POSIX only: the job runs on the host; a Windows gateway imports this module
+
     os.makedirs(j.ROOT, exist_ok=True)
     path = os.path.join(j.ROOT, leaf)
     try:  # create it, or open the one another verb made (never O_CREAT alone: Darwin)

@@ -207,6 +207,10 @@ SHIPPED = lightsail_install.Source(
 )
 
 
+_POSIX_SHELL = pytest.mark.skipif(os.name == "nt", reason="runs the scripts in a POSIX bash")
+
+
+@_POSIX_SHELL
 @pytest.mark.parametrize("source", [lightsail_install.Source(ref="v1.2.3"), SHIPPED])
 def test_the_run_script_starts_the_install_once_and_is_valid_shell(source) -> None:
     text = lightsail_install.run_script(source, 60)
@@ -296,6 +300,7 @@ def test_a_value_outside_its_pattern_is_refused(bad: dict) -> None:
         _render(**bad)
 
 
+@_POSIX_SHELL
 def test_the_user_data_is_valid_shell() -> None:
     done = subprocess.run(
         ["bash", "-n"], input=_render(), capture_output=True, text=True, encoding="utf-8"
@@ -309,6 +314,7 @@ def _shim(folder, name: str, body: str) -> None:
     path.chmod(0o755)
 
 
+@_POSIX_SHELL
 def test_the_run_script_installs_once_and_a_second_send_only_waits(tmp_path) -> None:
     """The real shell, with root, systemd and the network replaced by local stand-ins."""
     bin_dir, root = tmp_path / "bin", tmp_path / "root"

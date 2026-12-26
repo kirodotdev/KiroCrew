@@ -7572,7 +7572,7 @@
       },
       "owner_action_pod_hint": "Pod 是替这个应用干活的 {{productName}} 副本；{{user}} 是它在那台机器上使用的账号。",
       "owner_action_undo_attach": "以后要撤销，请让应用断开这台机器。",
-      "owner_action_undo_key": "以后要撤销，请让应用删除已保存的 Pod 密钥：密钥随即从每台已连接的机器上删除，已在运行的 Pod 在重启前仍用它登录。",
+      "owner_action_undo_key": "以后要撤销，请让应用删除已保存的 Pod 密钥：密钥随即从每台已连接机器上删除，正在运行的 Pod 重启前仍用它登录。",
       "owner_action_key_hint": "每个新 Pod 都会在所在机器上保存这把密钥的副本，并用它登录 Kiro。Pod 是替应用干活的 {{productName}} 副本。",
       "owner_action_unanswered": "如果到时无人回答，卡片会过期，什么都不会改变。",
       "kind_owner_action_grant": "无需询问即允许？",
