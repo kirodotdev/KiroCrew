@@ -43,19 +43,25 @@ export function createSlotStorageSweep(): (input: SlotStorageSweepInput) => numb
     // the chat store.
     for (const key of [...live]) if (isUnsafeKey(key)) live.add(`unsafe-key:${key}`)
     const held = slotListHoldTest(hold)
-    const names = (slot: string) => live.has(slot) || held(slot)
-    // A slot key can contain ':' (a channel key such as `slack:<thread>`), so
-    // the first segment is not always the slot. Match the whole rest or any
-    // prefix of it that ends at a ':'.
-    const namesSlot = (scoped: string): boolean => {
-      for (let end = scoped.indexOf(':'); end !== -1; end = scoped.indexOf(':', end + 1)) {
-        if (names(scoped.slice(0, end))) return true
-      }
-      return names(scoped)
-    }
-    return gcOrphanedStorage(live, scoped => namesSlot(scoped)
-      || TRANSCRIPT_HOSTS.some(host => scoped.startsWith(host) && namesSlot(scoped.slice(host.length))))
+    return gcOrphanedStorage(live, keepsSlotScoped(slot => live.has(slot) || held(slot)))
   }
+}
+
+/** The `isKept` test for `gcOrphanedStorage` that spares every key naming a
+ *  slot `names` accepts, directly or under a transcript host. The boot sweep in
+ *  `shell/appShell.tsx` uses it too. */
+export function keepsSlotScoped(names: (slot: string) => boolean): (scoped: string) => boolean {
+  // A slot key can contain ':' (a channel key such as `slack:<thread>`), so
+  // the first segment is not always the slot. Match the whole rest or any
+  // prefix of it that ends at a ':'.
+  const namesSlot = (scoped: string): boolean => {
+    for (let end = scoped.indexOf(':'); end !== -1; end = scoped.indexOf(':', end + 1)) {
+      if (names(scoped.slice(0, end))) return true
+    }
+    return names(scoped)
+  }
+  return scoped => namesSlot(scoped)
+    || TRANSCRIPT_HOSTS.some(host => scoped.startsWith(host) && namesSlot(scoped.slice(host.length)))
 }
 
 /** Host prefixes a hosted transcript puts before its slot in the virtualizer

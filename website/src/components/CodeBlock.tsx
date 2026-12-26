@@ -46,7 +46,8 @@ function verticalScroller(el: HTMLElement): HTMLElement | null {
 
 /** Whether the block is taller than the part of its scroller the header can
  *  stick in: the scroller's height less the transcript's top inset and less
- *  its bottom padding (the strip the floating composer covers). Only then does
+ *  its bottom padding (the strip the floating composer covers), and in the
+ *  top-down layout less its top padding too (the composer dock). Only then does
  *  the header need to stick: a block that fits shows its header and its last
  *  line together, and a sticky header on it only slides down over its code
  *  while it scrolls past the stop line.
@@ -87,8 +88,13 @@ function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>, headerR
     }
     const measure = () => {
       const inset = transcript ? parseFloat(transcript.dataset.transcriptTopInset ?? '') || 0 : 0
+      // Top-down (TranscriptScrollShell marks the scroller): the composer dock
+      // is the scroller's top padding and the inset counts from inside it, so
+      // that padding comes off the view as well. The bottom layout's top
+      // padding stays inside the view, as it always was.
+      const head = transcript?.hasAttribute('data-live-edge-at-top') ? parseFloat(getComputedStyle(transcript).paddingTop) || 0 : 0
       const floor = scroller ? parseFloat(getComputedStyle(scroller).paddingBottom) || 0 : 0
-      const view = (scroller ? scroller.clientHeight : window.innerHeight) - inset - floor
+      const view = (scroller ? scroller.clientHeight : window.innerHeight) - head - inset - floor
       setTall(el.getBoundingClientRect().height > view)
     }
     // The first measurement comes from the observer's first delivery, after
@@ -109,7 +115,7 @@ function useTallerThanView(rootRef: React.RefObject<HTMLElement | null>, headerR
       else measure()
     }
     const mo = scroller && typeof MutationObserver !== 'undefined' ? new MutationObserver(onMutation) : null
-    if (scroller) mo?.observe(scroller, { attributes: true, attributeFilter: transcript ? ['style', 'data-transcript-top-inset'] : ['style', 'class'] })
+    if (scroller) mo?.observe(scroller, { attributes: true, attributeFilter: transcript ? ['style', 'data-transcript-top-inset', 'data-live-edge-at-top'] : ['style', 'class'] })
     return () => {
       if (onWindow) window.removeEventListener('resize', measure)
       ro?.disconnect()

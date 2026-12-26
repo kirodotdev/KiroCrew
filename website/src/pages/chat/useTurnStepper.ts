@@ -10,6 +10,8 @@ export interface UseTurnStepperOptions {
   active: boolean
   /** The transcript's turns in order — the same list the turn minimap draws. */
   turns: readonly ChatSection[]
+  /** True when `turns` is in the top-down screen order (newest block first), so the announced position is the turn's chronological rank and still counts from the oldest turn. */
+  newestFirst?: boolean
   /** True while older history is not loaded yet, so positions count loaded turns only. */
   windowed: boolean
   /** The transcript scroll container. Rows inside it carry `data-display-index`. */
@@ -20,6 +22,23 @@ export interface UseTurnStepperOptions {
   jump: (displayIdx: number) => void
   /** The jump owner's step flash (`useJumpMark`'s `markStep`): the landed prompt's row flashes the ring a pinned-message jump draws. */
   flash?: (ts: string) => void
+}
+
+/**
+ * The 1-based number a turn list shows for each turn, by its index in screen
+ * order. The oldest turn is turn 1 in both layouts. A chronological list
+ * numbers by position. The top-down screen order (`newestFirst`) is not one run
+ * by age in either direction: blocks go newest first, and a steer or parked
+ * send follows its prompt inside its block. So each turn there takes its rank
+ * by message index. Single-sourced here for the stepper's announcement and
+ * every number the turn minimap shows.
+ */
+export function turnNumbers(turns: readonly ChatSection[], newestFirst = false): number[] {
+  const numbers = turns.map((_, index) => index + 1)
+  if (!newestFirst) return numbers
+  const byAge = turns.map((_, index) => index).sort((a, b) => turns[a].msgIdx - turns[b].msgIdx)
+  byAge.forEach((index, rank) => { numbers[index] = rank + 1 })
+  return numbers
 }
 
 function mountedRows(scroller: HTMLElement): MountedRow[] {
@@ -60,12 +79,12 @@ function mountedRows(scroller: HTMLElement): MountedRow[] {
  * past either end that has nowhere to go, so a Mac browser does not scroll a
  * page for it instead.
  */
-export function useTurnStepper({ active, turns, windowed, scrollerRef, landingInset, jump, flash }: UseTurnStepperOptions): string {
+export function useTurnStepper({ active, turns, newestFirst = false, windowed, scrollerRef, landingInset, jump, flash }: UseTurnStepperOptions): string {
   const [announcement, setAnnouncement] = useState('')
   // Read at keypress: registering once per activation keeps the stepper off the
   // per-token rebuild of `turns` while a reply streams.
-  const latest = useRef({ turns, windowed, landingInset, jump, flash })
-  latest.current = { turns, windowed, landingInset, jump, flash }
+  const latest = useRef({ turns, newestFirst, windowed, landingInset, jump, flash })
+  latest.current = { turns, newestFirst, windowed, landingInset, jump, flash }
   // `ChatSection.id` of the turn the last step landed on. By id, not display
   // index, so older history loading in above it does not move the reference.
   const landedRef = useRef<string | null>(null)
@@ -86,7 +105,7 @@ export function useTurnStepper({ active, turns, windowed, scrollerRef, landingIn
     document.addEventListener('wheel', forget, passiveCapture)
     document.addEventListener('touchstart', forget, passiveCapture)
     const unregister = registerTurnStepper((dir) => {
-      const { turns: list, windowed: partial, landingInset: inset, jump: go, flash: highlight } = latest.current
+      const { turns: list, newestFirst: reversed, windowed: partial, landingInset: inset, jump: go, flash: highlight } = latest.current
       const scroller = scrollerRef.current
       if (!scroller || list.length === 0) return false
       const stops = list.map(turn => turn.displayIdx)
@@ -110,7 +129,7 @@ export function useTurnStepper({ active, turns, windowed, scrollerRef, landingIn
       go(turn.displayIdx)
       if (highlight && turn.ts) highlight(turn.ts)
       setAnnouncement(i18nT('pages.chatPage.turn_minimap_active', {
-        position: i18nT(partial ? 'pages.chatPage.turn_minimap_meta_position_windowed' : 'pages.chatPage.turn_minimap_meta_position', { n: n + 1, count: list.length }),
+        position: i18nT(partial ? 'pages.chatPage.turn_minimap_meta_position_windowed' : 'pages.chatPage.turn_minimap_meta_position', { n: turnNumbers(list, reversed)[n], count: list.length }),
         prompt: turn.label,
       }))
       return true

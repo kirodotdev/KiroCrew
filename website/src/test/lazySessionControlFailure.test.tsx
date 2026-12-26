@@ -43,4 +43,23 @@ describe('LazySessionControlHost load failure', () => {
       error.mockRestore()
     }
   })
+
+  // The top-down layout opens the host below its chip, so the frame that stands in
+  // for it must open there too, or the popover jumps when the chunk arrives.
+  it.each([
+    { openBelow: false, expected: { bottom: `${window.innerHeight - 100 + 6}px`, top: '' } },
+    { openBelow: true, expected: { bottom: '', top: `${120 + 6}px` } },
+  ])('places the frame where the host opens (openBelow=$openBelow)', async ({ openBelow, expected }) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const props = { control: { key: 'k', label: 'Timer' }, session: { sessionKey: 's' }, anchorRect: new DOMRect(40, 100, 20, 20), openBelow, onClose: vi.fn() } as unknown as SessionControlHostProps
+      render(<LazySessionControlHost {...props} />)
+      await screen.findByRole('button', { name: i18nT('components.errorBoundary.try_again') }, { timeout: 5000 })
+      const frame = screen.getByTestId('session-control-frame')
+      expect(frame.style.bottom).toBe(expected.bottom)
+      expect(frame.style.top).toBe(expected.top)
+    } finally {
+      error.mockRestore()
+    }
+  })
 })

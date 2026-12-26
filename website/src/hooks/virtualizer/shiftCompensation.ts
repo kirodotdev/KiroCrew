@@ -128,11 +128,13 @@ export function useShiftCapture<T>(ctx: {
   getAltIdRef: Ref<((item: T, index: number) => string) | undefined>
   anchorIdOf: (item: T, index: number) => string
   follow: Pick<FollowState, 'stickRef'>
+  /** Where the live edge is; `'top'` puts history at the END (TRIGGER 9). */
+  followEdge: 'bottom' | 'top'
 }): ShiftCapture {
   const {
     items, getKey, sessionId, heightScopeKey, itemCount, onTopReached, windowRange, windowRangeRef,
     scrollerRef, elIndexRef, itemsRef, getKeyRef, getStableIdRef, anchorIdOf,
-    getAltIdRef,
+    getAltIdRef, followEdge,
   } = ctx
   const { stickRef } = ctx.follow
 
@@ -504,6 +506,42 @@ export function useShiftCapture<T>(ctx: {
    *  same reason (the mounted nodes' indices must still name their own rows), and
    *  the indices do not even shift here — only one row's identity does. */
   const rowSwapped = itemCount === prependPrev.count && sameSessionCount && frontKeyHeld && anyIndexMoved
+  // TRIGGER 9 -- an older page in the top-down layout. Turns are drawn newest
+  // first there, so history pages in at the END and index 0 holds: TRIGGERS 1
+  // and 8 never see it. A page that brings the oldest turn's opening prompt
+  // renames that row IN PLACE (its key flips from its last message to its
+  // lead, see rowKeys.ts), and React remounts it taller at its head. The
+  // splice capture below then reads a mid-list insert or swap, but it matches
+  // rows by their NEW display keys, so the reader's row is not a candidate,
+  // and the remounted node has no earlier height for the resize pass. So the
+  // reader's row is captured here by its stable id, with its lead and bottom,
+  // as TRIGGER 8 does, and part 2 holds its bottom when its head changed.
+  // The first changed row keeping its stable id at its own index is what
+  // tells this from a splice, which puts a different row there.
+  if (followEdge === 'top' && sameSessionCount && frontKeyHeld && anyIndexMoved
+    && !anchorCapturedThisRender && !stickRef.current && scrollerRef.current) {
+    const stableFn = getStableIdRef.current
+    const prevAt = prependPrev.items[movedIndex]
+    if (stableFn && prevAt !== undefined && stableFn(prevAt, movedIndex) === stableFn(items[movedIndex], movedIndex)) {
+      const nowIds = new Set<string>()
+      for (let i = 0; i < items.length; i++) nowIds.add(stableFn(items[i], i))
+      const a = captureTopAnchorFrom(scrollerRef.current, elIndexRef.current.entries(), (idx) => {
+        const it = prependPrev.items[idx]
+        const id = it === undefined ? null : stableFn(it, idx)
+        return id !== null && nowIds.has(id) ? id : null
+      })
+      if (a) {
+        shiftAnchorRef.current = { ...a, lead: prevLeadAt(a.index) }
+        shiftStageRef.current = 'ready'
+        anchorCapturedThisRender = true
+        // A changed count already re-runs part 2; an equal one needs the bump.
+        if (itemCount === prependPrev.count && !spliceBumpLatchRef.current) {
+          spliceBumpLatchRef.current = true
+          setSpliceCommit((n) => n + 1)
+        }
+      }
+    }
+  }
   // TRIGGERS 4, 5 and 6 — a mid-list splice: a row in, a row out, or one row
   // traded for another. All three capture the anchor, through the one capture
   // point and the one consumer: each is "a row came or went above the reader",

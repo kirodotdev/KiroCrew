@@ -73,6 +73,40 @@ describe('earlierAffordanceInView', () => {
     expect(earlierAffordanceInView({ top: 100, bottom: 100 }, viewport, 0)).toBe(false)
   })
 
+  it('admits a bottom-edge control 100 px below the viewport', () => {
+    const nearBelow = viewport.bottom + 100
+    expect(earlierAffordanceInView(
+      { top: nearBelow, bottom: nearBelow + 40 }, viewport, EARLIER_ADMISSION_LEAD_PX, 'bottom',
+    )).toBe(true)
+  })
+
+  it('refuses a bottom-edge control below the viewport by more than the lead', () => {
+    const nearBelow = viewport.bottom + 100
+    expect(earlierAffordanceInView(
+      { top: nearBelow, bottom: nearBelow + 40 }, viewport, EARLIER_ADMISSION_LEAD_PX, 'bottom',
+    )).toBe(true)
+    const farBelow = viewport.bottom + EARLIER_ADMISSION_LEAD_PX + 50
+    expect(earlierAffordanceInView(
+      { top: farBelow, bottom: farBelow + 40 }, viewport, EARLIER_ADMISSION_LEAD_PX, 'bottom',
+    )).toBe(false)
+  })
+
+  it('never extends the bottom-edge lead upward toward the live end', () => {
+    const nearAboveBottom = viewport.top - 100
+    expect(earlierAffordanceInView(
+      { top: nearAboveBottom - 40, bottom: nearAboveBottom }, viewport, EARLIER_ADMISSION_LEAD_PX, 'bottom',
+    )).toBe(false)
+  })
+
+  it('refuses a zero-height bottom-edge control on each boundary with no lead', () => {
+    const nearBelow = viewport.bottom + 100
+    expect(earlierAffordanceInView(
+      { top: nearBelow, bottom: nearBelow + 40 }, viewport, EARLIER_ADMISSION_LEAD_PX, 'bottom',
+    )).toBe(true)
+    expect(earlierAffordanceInView({ top: 700, bottom: 700 }, viewport, 0, 'bottom')).toBe(false)
+    expect(earlierAffordanceInView({ top: 100, bottom: 100 }, viewport, 0, 'bottom')).toBe(false)
+  })
+
   it('keeps the lead well under the distance to a long transcript head', () => {
     // A lead that grew to transcript scale would silently become "always on".
     expect(EARLIER_ADMISSION_LEAD_PX).toBeGreaterThan(0)

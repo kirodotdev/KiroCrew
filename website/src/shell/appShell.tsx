@@ -51,6 +51,7 @@ import { isPermissionRefusal } from '../api/apiError'
 import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { gcOrphanedStorage } from '../utils/storageGc'
+import { keepsSlotScoped } from '../utils/slotStorageSweep'
 import { useMetricsReadout } from './topbar/metricsReadout'
 import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
@@ -1119,7 +1120,7 @@ export function useAppShell() {
       // Run localStorage GC after we know which sessions are alive
       if (fetchSlots.fulfilled.match(action)) {
         const liveIds = new Set((action.payload as Array<{ key: string }>).map(s => s.key))
-        gcOrphanedStorage(liveIds)
+        gcOrphanedStorage(liveIds, keepsSlotScoped(slot => liveIds.has(slot)))
       }
     })
     // The boot notifications fetch is owned by the WebSocket first-connect

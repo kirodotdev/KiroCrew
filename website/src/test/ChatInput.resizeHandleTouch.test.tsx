@@ -140,3 +140,30 @@ describe('ChatInput composer resize handle', () => {
     expect(outer().style.minHeight).toBe(`${INPUT_DRAG_MIN_H}px`)
   })
 })
+
+describe('ChatInput composer resize handle in the top-down dock', () => {
+  it('renders no drag handle and renders the 6px spacer instead', () => {
+    restore = stubPointer({ [COARSE]: false, [NO_HOVER]: false })
+    renderWithProviders(<ChatInput {...defaultProps} openBelow />)
+    expect(screen.queryByTestId('composer-resize-handle')).toBeNull()
+    expect(outer().querySelectorAll('.cursor-row-resize')).toHaveLength(0)
+    expect(screen.getByTestId('composer-top-gap').className).toContain('h-[6px]')
+  })
+
+  it('ignores a stored manual height and leaves it in storage', () => {
+    restore = stubPointer({ [COARSE]: false, [NO_HOVER]: false })
+    localStorage.setItem('mc-input-height', String(MANUAL_H))
+    renderWithProviders(<ChatInput {...defaultProps} openBelow />)
+    expect(outer().style.minHeight).toBe('')
+    expect(localStorage.getItem('mc-input-height')).toBe(String(MANUAL_H))
+  })
+
+  it('keeps the handle and the stored height in the bottom layout', () => {
+    restore = stubPointer({ [COARSE]: false, [NO_HOVER]: false })
+    localStorage.setItem('mc-input-height', String(MANUAL_H))
+    renderWithProviders(<ChatInput {...defaultProps} openBelow={false} />)
+    expect(screen.getByTestId('composer-resize-handle')).toBeTruthy()
+    expect(screen.queryByTestId('composer-top-gap')).toBeNull()
+    expect(outer().style.minHeight).toBe(`${INPUT_DRAG_MIN_H}px`)
+  })
+})

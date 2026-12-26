@@ -1,4 +1,5 @@
 import { getCurrentSearchRange } from './domHighlight'
+import { coveredTopInset, uncoveredBandCentre } from '../hooks/virtualizer/anchorGeometry'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Threshold (ms) below which consecutive search-nav steps are treated as
@@ -524,6 +525,32 @@ export function scrollCurrentMatchIntoView(
   return () => { cancelledByCaller = true; stop(); cleanup() }
 }
 
+// The band the top-down dock covers. It lives with the virtualizer's reader-row
+// geometry, which picks the reader's row below the same band; the centred jumps
+// here read it from there.
+export { coveredTopInset, uncoveredBandCentre }
+
+/**
+ * `el.scrollIntoView({ block: 'center' })`, except that in a top-down
+ * transcript the element centres in the band below the dock. Outside that
+ * layout this IS the native call, unchanged.
+ */
+export function scrollElementToCenter(el: HTMLElement, behavior: ScrollBehavior = 'smooth'): void {
+  const scroller = el.closest('.chat-container')
+  const inset = scroller ? coveredTopInset(scroller) : 0
+  if (!scroller || inset <= 0) {
+    el.scrollIntoView({ behavior, block: 'center' })
+    return
+  }
+  const box = scroller.getBoundingClientRect()
+  const rect = el.getBoundingClientRect()
+  const top = scroller.scrollTop + (rect.top + rect.height / 2) - (box.top + uncoveredBandCentre(scroller, box.height))
+  const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+  const clamped = Math.max(0, Math.min(max, top))
+  if (typeof scroller.scrollTo === 'function') scroller.scrollTo({ top: clamped, behavior })
+  else scroller.scrollTop = clamped
+}
+
 /**
  * Scroll so `range` sits at the vertical centre of every scrollable ancestor
  * and of the viewport — what `Element.scrollIntoView({ block: 'center' })` does
@@ -549,7 +576,9 @@ export function scrollRangeToCenter(range: Range): void {
     if (overflowY !== 'auto' && overflowY !== 'scroll') continue
     const box = el.getBoundingClientRect()
     const before = el.scrollTop
-    el.scrollTop = before + (mid - (box.top + box.height / 2))
+    // In a top-down transcript the match centres in the band below the dock;
+    // every other scroller has inset 0 and centres on its full height.
+    el.scrollTop = before + (mid - (box.top + uncoveredBandCentre(el, box.height)))
     mid -= el.scrollTop - before
   }
   if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {

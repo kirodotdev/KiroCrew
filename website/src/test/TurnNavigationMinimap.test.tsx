@@ -100,6 +100,43 @@ describe('TurnNavigationMinimap', () => {
     view.unmount()
   })
 
+  // The top-down shell pays the composer dock's band as the scroller's top
+  // padding and marks the layout with a `[data-vc-leading]` child. With a
+  // 250px band, turn 1 (80 to 180) is wholly under the dock and turn 2 (240 to
+  // 340) shows below it.
+  function dockedScroller(topDown: boolean) {
+    const scroller = buildScroller()
+    scroller.style.paddingTop = '250px'
+    if (topDown) {
+      const leading = document.createElement('div')
+      leading.setAttribute('data-vc-leading', '')
+      scroller.prepend(leading)
+    }
+    return scroller
+  }
+
+  it('top-down layout: a turn wholly under the composer dock is not highlighted as on screen', async () => {
+    const scroller = dockedScroller(true)
+    const view = render(<TurnNavigationMinimap items={ITEMS} scrollerRef={{ current: scroller }} onNavigate={vi.fn()} />)
+    await screen.findByRole('button')
+    await waitFor(() => {
+      expect(screen.getAllByTestId('turn-navigation-marker').map(m => m.dataset.inView)).toEqual(['false', 'true', 'false'])
+    })
+    view.unmount()
+    scroller.remove()
+  })
+
+  it("bottom layout: a host's top padding does not hide a turn from the visible set, as on main", async () => {
+    const scroller = dockedScroller(false)
+    const view = render(<TurnNavigationMinimap items={ITEMS} scrollerRef={{ current: scroller }} onNavigate={vi.fn()} />)
+    await screen.findByRole('button')
+    await waitFor(() => {
+      expect(screen.getAllByTestId('turn-navigation-marker').map(m => m.dataset.inView)).toEqual(['true', 'true', 'false'])
+    })
+    view.unmount()
+    scroller.remove()
+  })
+
   it('re-measures on row mutations but not on streamed text inside a row', async () => {
     const scroller = buildScroller()
     render(<TurnNavigationMinimap items={ITEMS} scrollerRef={{ current: scroller }} onNavigate={vi.fn()} />)
@@ -466,6 +503,200 @@ describe('TurnNavigationMinimap', () => {
     await new Promise(resolve => requestAnimationFrame(resolve))
     expect(screen.queryByTestId('turn-navigation-minimap')).toBeNull()
     window.matchMedia = original
+  })
+})
+
+describe('TurnNavigationMinimap in the top-down layout (turns newest first)', () => {
+  // Screen order: marker i is turn `count - i`, so the top marker is the newest
+  // turn. Its message index says so: the newest prompt is the latest message.
+  const newestFirst = (count: number) => Array.from({ length: count }, (_, i) => ({
+    ...section(`t${count - i}`, i * 3 + 1, `Prompt ${count - i}`, ''),
+    msgIdx: (count - i) * 3,
+  }))
+
+  async function renderRail(count: number, windowed = false, items: ChatSection[] = newestFirst(count)) {
+    const scroller = buildScroller()
+    render(<TurnNavigationMinimap items={items} scrollerRef={{ current: scroller }} onNavigate={vi.fn()} windowed={windowed} newestFirst />)
+    const button = await screen.findByRole('button')
+    button.getBoundingClientRect = () => rect(100, 300, 8, 40)
+    act(() => button.focus())
+    return button
+  }
+
+  it('labels the top marker as the newest turn and the bottom marker as turn 1', async () => {
+    const button = await renderRail(12)
+    fireEvent.keyDown(button, { key: 'Home' })
+    expect(button.getAttribute('aria-label')).toBe('Turn 12 of 12: Prompt 12')
+    // The active title, its one neighbour (the turn below it) and the meta row.
+    expect(screen.getByRole('tooltip').textContent).toBe('#12Prompt 12#11Prompt 11Turn 12 of 12')
+    fireEvent.keyDown(button, { key: 'End' })
+    expect(button.getAttribute('aria-label')).toBe('Turn 1 of 12: Prompt 1')
+    expect(screen.getByRole('tooltip').textContent).toBe('#2Prompt 2#1Prompt 1Turn 1 of 12')
+  })
+
+  it('counts loaded turns from the oldest loaded one on a windowed rail', async () => {
+    const button = await renderRail(12, true)
+    fireEvent.keyDown(button, { key: 'Home' })
+    expect(button.getAttribute('aria-label')).toBe('Turn 12 of 12 loaded: Prompt 12')
+    expect(screen.getByTestId('turn-navigation-preview-meta').textContent).toBe('Turn 12 of 12 loaded')
+    fireEvent.keyDown(button, { key: 'End' })
+    expect(screen.getByTestId('turn-navigation-preview-meta').textContent).toBe('Turn 1 of 12 loaded')
+  })
+
+  it("a bucketed marker's meta row names its span oldest turn first", async () => {
+    const button = await renderRail(89)
+    // The newest turn keeps its own top marker; marker 1 of 88 older turns
+    // over 44 body ticks covers turns 88 and 87.
+    fireEvent.keyDown(button, { key: 'Home' })
+    expect(screen.getByTestId('turn-navigation-preview-meta').textContent).toBe('Turn 89 of 89')
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    expect(screen.getByTestId('turn-navigation-preview-meta').textContent).toBe('Turns 87\u201388 of 89')
+    expect(screen.getByRole('tooltip').textContent).toContain('#88Prompt 88')
+    // The bottom marker is the last body bucket, the mirror of main's first
+    // one: it covers the two oldest turns.
+    fireEvent.keyDown(button, { key: 'End' })
+    expect(screen.getByTestId('turn-navigation-preview-meta').textContent).toBe('Turns 1\u20132 of 89')
+  })
+
+  it('numbers a steer by its age, after the prompt it follows inside the newest block', async () => {
+    // Screen rows u1, a1, steer, live, u0, a0: the steer stays in u1's block.
+    // The turns in screen order are u1 (message 2), the steer (message 4) and
+    // u0 (message 0), so they are turns 2, 3 and 1.
+    const items = [
+      { ...section('u1', 0, 'Prompt 2', ''), msgIdx: 2 },
+      { ...section('steer', 2, 'Steer 3', ''), msgIdx: 4 },
+      { ...section('u0', 4, 'Prompt 1', ''), msgIdx: 0 },
+    ]
+    const button = await renderRail(3, false, items)
+    fireEvent.keyDown(button, { key: 'Home' })
+    expect(button.getAttribute('aria-label')).toBe('Turn 2 of 3: Prompt 2')
+    expect(screen.getByRole('tooltip').textContent).toBe('#2Prompt 2#3Steer 3Turn 2 of 3')
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    expect(button.getAttribute('aria-label')).toBe('Turn 3 of 3: Steer 3')
+    expect(screen.getByRole('tooltip').textContent).toBe('#2Prompt 2#3Steer 3#1Prompt 1Turn 3 of 3')
+    fireEvent.keyDown(button, { key: 'End' })
+    expect(button.getAttribute('aria-label')).toBe('Turn 1 of 3: Prompt 1')
+  })
+
+  it("a bucketed marker's span covers every turn it holds when a steer breaks the run by age", async () => {
+    // 133 turns: the newest keeps the top marker, and the other 132 go three
+    // per body tick. Marker 1 holds turn 132, then turn 130 and its steer
+    // (turn 131), so its two ends are not the span's ends.
+    const count = 133
+    const items = Array.from({ length: count }, (_, i) => {
+      const n = i === 2 ? 130 : i === 3 ? 131 : count - i
+      return { ...section(`t${n}`, i, `Prompt ${n}`, ''), msgIdx: n * 2 }
+    })
+    const button = await renderRail(count, false, items)
+    fireEvent.keyDown(button, { key: 'Home' })
+    fireEvent.keyDown(button, { key: 'ArrowDown' })
+    expect(screen.getByTestId('turn-navigation-preview-meta').textContent).toBe('Turns 130\u2013132 of 133')
+    expect(screen.getByRole('tooltip').textContent).toContain('#132Prompt 132')
+  })
+
+  it('bucketTurns mirrors the singleton to screen index 0 when the newest turn comes first', () => {
+    const buckets = bucketTurns(90, 0)
+    expect(buckets).toHaveLength(45)
+    expect(buckets[0]).toEqual({ first: 0, size: 1 })
+    // The buckets tile all 90 screen indexes in screen order, with no gap.
+    for (let b = 1; b < buckets.length; b++) {
+      expect(buckets[b].first).toBe(buckets[b - 1].first + buckets[b - 1].size)
+    }
+    expect(buckets[44].first + buckets[44].size).toBe(90)
+  })
+
+  it('past the cap the top marker is the newest turn alone and jumps to it', async () => {
+    const scroller = buildScroller()
+    const onNavigate = vi.fn()
+    const items = newestFirst(90)
+    render(<TurnNavigationMinimap items={items} scrollerRef={{ current: scroller }} onNavigate={onNavigate} newestFirst />)
+    const button = await screen.findByRole('button')
+    button.getBoundingClientRect = () => rect(100, 300, 8, 40)
+    const markers = screen.getAllByTestId('turn-navigation-marker')
+    expect(markers).toHaveLength(45)
+    expect(markers[0].dataset.targetDisplayIndex).toBe(String(items[0].displayIdx))
+    expect(markers[1].dataset.targetDisplayIndex).toBe(String(items[1].displayIdx))
+    act(() => button.focus())
+    fireEvent.keyDown(button, { key: 'Home' })
+    expect(screen.getByTestId('turn-navigation-preview-meta').textContent).toBe('Turn 90 of 90')
+    fireEvent.keyDown(button, { key: 'Enter' })
+    expect(onNavigate).toHaveBeenLastCalledWith(items[0].displayIdx)
+  })
+
+  it('the bottom layout keeps the singleton on the last screen index past the cap, as on main', () => {
+    const buckets = bucketTurns(90)
+    expect(buckets).toEqual(bucketTurns(90, 89))
+    // main's tiling: 44 body ticks over [0, 89), then the last index alone.
+    const per = 89 / 44
+    const main = Array.from({ length: 44 }, (_, b) => {
+      const first = Math.floor(b * per)
+      const end = b === 43 ? 89 : Math.floor((b + 1) * per)
+      return { first, size: Math.max(1, end - first) }
+    })
+    expect(buckets).toEqual([...main, { first: 89, size: 1 }])
+    expect(buckets).toHaveLength(45)
+    expect(buckets[44]).toEqual({ first: 89, size: 1 })
+    expect(buckets[0].first).toBe(0)
+    for (let b = 1; b < buckets.length; b++) {
+      expect(buckets[b].first).toBe(buckets[b - 1].first + buckets[b - 1].size)
+    }
+  })
+
+  /** Screen order of a top-down chat whose newest turn has two steers: the
+   *  prompt (#88) and its steers (#89, #90) at screen indexes 0, 1 and 2,
+   *  then the older turns newest first. */
+  const steeredTopDown = (count: number) => Array.from({ length: count }, (_, i) => {
+    const n = i < 3 ? count - 2 + i : count - i
+    return { ...section(`t${n}`, i * 3 + 1, `Prompt ${n}`, ''), msgIdx: n * 3 }
+  })
+
+  it('bucketTurns gives the newest steer its own bucket when it sits below its prompt', () => {
+    const buckets = bucketTurns(90, 2)
+    expect(buckets).toContainEqual({ first: 2, size: 1 })
+    expect(buckets).toHaveLength(45)
+  })
+
+  it('past the cap in top-down, a marker jumps to the newest steer', async () => {
+    const scroller = buildScroller()
+    const items = steeredTopDown(90)
+    expect(items[2].prompt).toBe('Prompt 90')
+    render(<TurnNavigationMinimap items={items} scrollerRef={{ current: scroller }} onNavigate={vi.fn()} newestFirst />)
+    await screen.findByRole('button')
+    const targets = screen.getAllByTestId('turn-navigation-marker').map((m) => m.dataset.targetDisplayIndex)
+    expect(targets).toContain(String(items[2].displayIdx))
+  })
+
+  it('bucketTurns with the live index on the last screen index equals main for every count', () => {
+    for (let count = 45; count <= 300; count++) {
+      const bodyTicks = 44
+      const per = (count - 1) / bodyTicks
+      const main = count <= 45
+        ? Array.from({ length: count }, (_, index) => ({ first: index, size: 1 }))
+        : [...Array.from({ length: bodyTicks }, (_, b) => {
+          const first = Math.floor(b * per)
+          const end = b === bodyTicks - 1 ? count - 1 : Math.floor((b + 1) * per)
+          return { first, size: Math.max(1, end - first) }
+        }), { first: count - 1, size: 1 }]
+      expect(bucketTurns(count, count - 1)).toEqual(main)
+      expect(bucketTurns(count)).toEqual(main)
+    }
+  })
+
+  it('bucketTurns tiles every screen index once with the live index alone, wherever it sits', () => {
+    for (const count of [46, 47, 90, 133, 500]) {
+      for (const live of [0, 1, Math.floor(count / 2), count - 2, count - 1]) {
+        const buckets = bucketTurns(count, live)
+        expect(buckets.length).toBeLessThanOrEqual(45)
+        expect(buckets[0].first).toBe(0)
+        for (let b = 1; b < buckets.length; b++) {
+          expect(buckets[b].first).toBe(buckets[b - 1].first + buckets[b - 1].size)
+        }
+        const last = buckets[buckets.length - 1]
+        expect(last.first + last.size).toBe(count)
+        expect(buckets.every((b) => b.size >= 1)).toBe(true)
+        expect(buckets).toContainEqual({ first: live, size: 1 })
+      }
+    }
   })
 })
 
