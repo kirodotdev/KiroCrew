@@ -1981,6 +1981,10 @@
         "clear_full": "Some items are still here: at most 500 waiting items can be off this list. Answer a few of them, then try again.",
         "reject_leads_to": "Reject once: this call does not run, and the agent is told. It can ask again or try another way.",
         "reject_request_leads_to": "Reject: the request does not run, and what asked for it is told it was refused."
+      },
+      "cronScriptOfferBar": {
+        "convert": "Convert",
+        "not_for_this_job": "Not for this job"
       }
     },
     "onboardingChapterShell": {

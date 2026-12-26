@@ -4592,6 +4592,11 @@
         "repeated_failures_body": "Certains appels d’outils de l’agent ont échoué encore et encore cette semaine. Ouvre cette note pour les voir et en transformer un en leçon.",
         "low_battery_title": "Hôte sur batterie",
         "low_battery_body": "Il reste {{n}}%. Branche l’ordinateur qui exécute {{productName}} pour que ses agents continuent de tourner.",
+        "cron_script_offer_title": "Convertir « {{name}} » en tâche de script ?",
+        "cron_script_offer_same_body": "Ses {{runs}} dernières exécutions réussies ont donné la même réponse, à part les nombres. Une tâche de script effectue la vérification sans tour de modèle. Ses exécutions ne coûtent donc aucun crédit et elle ne réveille sa discussion que lorsqu’un élément change.",
+        "cron_script_offer_same_bot_body": "Ses {{runs}} dernières exécutions réussies ont donné la même réponse, à part les nombres. Une tâche de script effectue la vérification sans tour de modèle. Ses exécutions ne coûtent donc aucun crédit et elle ne réveille {{bot}} que lorsqu’un élément change.",
+        "cron_script_offer_noop_body": "{{repeated}} de ses {{runs}} dernières exécutions réussies semblent n’avoir rien trouvé à faire. Une tâche de script effectue la vérification sans tour de modèle. Ses exécutions ne coûtent donc aucun crédit et elle ne réveille sa discussion que lorsqu’un élément change.",
+        "cron_script_offer_noop_bot_body": "{{repeated}} de ses {{runs}} dernières exécutions réussies semblent n’avoir rien trouvé à faire. Une tâche de script effectue la vérification sans tour de modèle. Ses exécutions ne coûtent donc aucun crédit et elle ne réveille {{bot}} que lorsqu’un élément change.",
         "mcp_share_paused_title": "Un serveur MCP partagé est en pause",
         "mcp_share_paused_body": "En pause : {{names}}. Vérifie les serveurs partagés et approuve la mise à jour pour le partager à nouveau.",
         "mcp_share_paused_link": "Vérifier les serveurs partagés",
@@ -4768,6 +4773,10 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Impossible de charger les infos du Bot : le nom et l'avatar de l'expéditeur ne sont pas affichés.",
         "retry": "Réessayer"
+      },
+      "cronScriptOfferBar": {
+        "convert": "Convertir",
+        "not_for_this_job": "Pas pour cette tâche"
       },
       "notificationCard": {
         "from_app": "De {{name}}"

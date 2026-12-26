@@ -5,8 +5,10 @@ cross-job queries.  Uses fcntl advisory locking for cross-process safety.
 
 Storage layout:
     ~/.kiro/crew/cron-history/
-        {job_id}.jsonl      — full records (including trace) for one job
-        _index.jsonl        — lightweight index (no trace) for list queries
+        {job_id}.jsonl                  — full records (including trace) for one job
+        {job_id}.script-offer            — durable once-per-job offer record
+        script-offer-pending/{job_id}    — offer awaiting note reconciliation
+        _index.jsonl                     — lightweight index (no trace) for list queries
 
 History is BEST-EFFORT.  When the directory cannot be created or written the
 store constructs anyway with ``enabled`` False: reads return empty, writes are
@@ -46,6 +48,13 @@ logger = logging.getLogger(__name__)
 #: newest first, then on the outcome line. To keep a run's narration or every
 #: link, raise ``cron_history.cron_summary_cap``.
 _SUMMARY_CAP = 200
+#: The file beside a job's runs that records it was offered a script job
+#: (``cron_service.script_offer``). Not ``.jsonl``, so no trim or read touches it.
+_SCRIPT_OFFER_SUFFIX = ".script-offer"
+#: One empty marker per claimed offer until the alert outcome is reconciled.
+_SCRIPT_OFFER_PENDING_DIR = "script-offer-pending"
+#: Recovery after a held script-offer file outlasts the bounded retry.
+_SCRIPT_OFFER_RETRY_HINT = "The next gateway start checks the offer again."
 _TRACE_CAP = 50 * 1024  # 50KB
 _MAX_RECORDS_PER_JOB = 100
 _MAX_INDEX_RECORDS = 2000
@@ -671,6 +680,154 @@ class CronHistoryStore:
             raise ValueError(f"Path traversal blocked: {job_id!r}")
         return path
 
+    def _script_offer_path(self, job_id: str) -> Path:
+        path = (self._dir / f"{job_id}{_SCRIPT_OFFER_SUFFIX}").resolve()
+        if path.parent != self._dir.resolve():
+            raise ValueError(f"Path traversal blocked: {job_id!r}")
+        return path
+
+    def _script_offer_pending_path(self, job_id: str) -> Path:
+        folder = self._dir / _SCRIPT_OFFER_PENDING_DIR
+        path = (folder / job_id).resolve()
+        if path.parent != folder.resolve():
+            raise ValueError(f"Path traversal blocked: {job_id!r}")
+        return path
+
+    def _remove_script_offer_file(self, path: Path) -> None:
+        """Remove *path* with sharing-violation retries. WORKER-THREAD ONLY."""
+        try:
+            platform_compat.remove_with_retry(
+                path, retry_hint=_SCRIPT_OFFER_RETRY_HINT, file_only=True
+            )
+        except FileNotFoundError:
+            return
+
+    def script_offer_claimed_sync(self, job_id: str) -> bool:
+        """Whether *job_id* was already offered a script job. WORKER-THREAD ONLY.
+
+        True also while the store is disabled: an offer the store cannot record
+        is not made (:meth:`claim_script_offer_sync`). Pending and settled offers
+        both have the same durable record.
+        """
+        if not self._enabled:
+            return True
+        return self._script_offer_path(job_id).exists()
+
+    def claim_script_offer_sync(self, job_id: str) -> bool:
+        """Reserve, once, a pending script-job offer. WORKER-THREAD ONLY.
+
+        The pending marker and durable record use ``O_EXCL``. The marker is created
+        first, so a stop before the alert outcome can be reconciled on the next
+        dashboard start. A failed record create removes the marker owned by this
+        call and answers False. ``delete_job_history`` removes both files.
+        """
+        if not self._enabled:
+            return False
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        pending_path = self._script_offer_pending_path(job_id)
+        try:
+            from kiro_crew.owner_only_files import ensure_directory
+
+            ensure_directory(pending_path.parent)
+            pending_fd = os.open(str(pending_path), flags, 0o600)
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            logger.warning(
+                "cron history: pending script offer for %s not recorded (%s)", job_id, exc
+            )
+            return False
+        os.close(pending_fd)
+
+        try:
+            fd = os.open(str(self._script_offer_path(job_id)), flags, 0o600)
+        except OSError as exc:
+            try:
+                self._remove_script_offer_file(pending_path)
+            except OSError as cleanup_exc:
+                logger.warning(
+                    "cron history: pending script offer for %s not released (%s)",
+                    job_id,
+                    cleanup_exc,
+                )
+            if not isinstance(exc, FileExistsError):
+                logger.warning("cron history: script offer for %s not recorded (%s)", job_id, exc)
+            return False
+        os.close(fd)
+        return True
+
+    def settle_script_offer_sync(self, job_id: str) -> None:
+        """Settle *job_id*'s pending offer, keeping its record and retrying a
+        sharing violation. WORKER-THREAD ONLY.
+        """
+        if not self._enabled:
+            return
+        try:
+            self._remove_script_offer_file(self._script_offer_pending_path(job_id))
+        except OSError as exc:
+            logger.warning("cron history: script offer for %s not settled (%s)", job_id, exc)
+
+    def release_script_offer_sync(self, job_id: str) -> None:
+        """Release *job_id*'s pending offer and record, retrying a sharing
+        violation. WORKER-THREAD ONLY.
+
+        The record is removed first. If that fails, the marker stays so a later
+        reconcile retries without allowing a duplicate offer.
+        """
+        if not self._enabled:
+            return
+        try:
+            self._remove_script_offer_file(self._script_offer_path(job_id))
+        except OSError as exc:
+            logger.warning("cron history: script offer for %s not released (%s)", job_id, exc)
+            return
+        try:
+            self._remove_script_offer_file(self._script_offer_pending_path(job_id))
+        except OSError as exc:
+            logger.warning(
+                "cron history: pending script offer for %s not released (%s)", job_id, exc
+            )
+
+    def has_pending_script_offers_sync(self) -> bool:
+        """Whether any offer marker is pending. WORKER-THREAD ONLY."""
+        if not self._enabled:
+            return False
+        folder = self._dir / _SCRIPT_OFFER_PENDING_DIR
+        try:
+            return next(folder.iterdir(), None) is not None
+        except FileNotFoundError:
+            return False
+
+    def reconcile_script_offers_sync(self, shown: Collection[str]) -> tuple[int, int]:
+        """Settle shown pending offers and release the rest. WORKER-THREAD ONLY.
+
+        Returns ``(settled, released)``. A missing folder or disabled store has no
+        pending offers. A malformed marker name is ignored.
+        """
+        if not self._enabled:
+            return 0, 0
+        folder = self._dir / _SCRIPT_OFFER_PENDING_DIR
+        try:
+            markers = list(folder.iterdir())
+        except FileNotFoundError:
+            return 0, 0
+        shown_ids = set(shown)
+        settled = 0
+        released = 0
+        for marker in markers:
+            job_id = marker.name
+            try:
+                self._script_offer_path(job_id)
+            except ValueError:
+                continue
+            if job_id in shown_ids:
+                self.settle_script_offer_sync(job_id)
+                settled += 1
+            else:
+                self.release_script_offer_sync(job_id)
+                released += 1
+        return settled, released
+
     def _lock_path(self) -> Path:
         return self._dir / ".history.lock"
 
@@ -948,6 +1105,8 @@ class CronHistoryStore:
             removed = job_path.exists()
             if removed:
                 job_path.unlink()
+            self._script_offer_path(job_id).unlink(missing_ok=True)
+            self._script_offer_pending_path(job_id).unlink(missing_ok=True)
             if self._index_path.exists():
                 lines = _raw_lines(self._index_path)
                 filtered = []
