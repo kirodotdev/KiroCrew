@@ -1787,3 +1787,20 @@ def test_a_configured_hooks_dir_without_hard_links_or_with_symlink_starts(
     monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
 
     _namespace_plan()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_two_hard_links_both_directly_in_configured_hooks_dir_start(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two names for one file both directly in agent.kiro_hooks_dir are both sealed read-only."""
+    from kiro_crew import sandbox_argv
+
+    configured = hooks.parents[2] / "custom-hooks"
+    configured.mkdir()
+    hook = configured / "gate.json"
+    hook.write_text("{}", encoding="utf-8")
+    os.link(hook, configured / "gate-alias.json")
+    monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+
+    _namespace_plan()

@@ -552,9 +552,7 @@ def _live_plan_host(
         broken_names=broken_hook_names,
         refuse_hard_links=True,
     )
-    configured_hook_roots = [
-        folder for folder in configured_hooks if os.path.isdir(folder) and folder not in hook_roots
-    ]
+    configured_hook_roots = [folder for folder in configured_hooks if folder not in hook_roots]
     if configured_hook_roots:
         _linked_kiro_hook_files(
             configured_hook_roots,

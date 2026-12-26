@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir, kiro_agents_dir
+from kiro_crew.sandbox_broken_hook_links import _broken_hook_link_seals
 from kiro_crew.sandbox_precreate import (
     _CEILING_TEMP_PREFIX,
     _CREW_NOFOLLOW_READONLY_DIR_LEAVES,
@@ -506,7 +507,7 @@ def _linked_kiro_hook_files(
         # A name that cannot be followed (a link loop) reads as not a folder, so one bad
         # entry does not drop the rest of its folder.
         try:
-            return entry.is_dir()
+            return entry.is_dir(follow_symlinks=follow_symlinks)
         except OSError:
             return False
 
@@ -533,6 +534,19 @@ def _linked_kiro_hook_files(
 
         def inside(name: str, folder: str = folder) -> bool:
             return os.path.commonpath([folder, name]) == folder
+
+        sealed_link_counts: dict[tuple[int, int], int] = {}
+        if not follow_symlinks:
+            for name in names:
+                entry_path = os.path.join(folder, name)
+                try:
+                    entry_info = os.lstat(entry_path)
+                except OSError as exc:
+                    refuse_if_unfinished(entry_path, exc)
+                    continue
+                if stat.S_ISREG(entry_info.st_mode):
+                    key = (entry_info.st_dev, entry_info.st_ino)
+                    sealed_link_counts[key] = sealed_link_counts.get(key, 0) + 1
 
         for name in names:
             path = os.path.join(folder, name)
@@ -601,6 +615,11 @@ def _linked_kiro_hook_files(
                     info = os.stat(resolved) if os.path.exists(resolved) else info
                 if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                     if (
+                        not follow_symlinks
+                        and sealed_link_counts.get((info.st_dev, info.st_ino), 0) >= info.st_nlink
+                    ):
+                        continue
+                    if (
                         refuse_hard_links
                         and platform_compat.IS_LINUX
                         and a_second_name_could_write(access_path, info, follow_links=follow_links)
@@ -646,112 +665,6 @@ def _linked_kiro_hook_files(
         list(dict.fromkeys(chain_links)),
         list(dict.fromkeys(way_folders)),
     )
-
-
-def _broken_hook_link_seals(
-    names: list[str],
-    sealed: list[str],
-    folder_sealable: Callable[[str], bool] | None,
-    work_folders: tuple[str, ...] = (),
-    owner_uid: int | None = None,
-) -> tuple[list[tuple[str, str]], list[str]]:
-    """Find candidate seals for a hook link that stops at an absent name.
-
-    *names* are the first missing names where a hooks-folder link's kernel lookup
-    stops, collected separately by ``_linked_kiro_hook_files``; *sealed* are the folders
-    already sealed whole. Such a hook cannot load (``gate.sh ->
-    ~/dotfiles/missing/../gate.sh`` with no ``missing``, or a link to a file that is
-    gone). Creating the missing final file, or creating a missing intermediate as a
-    folder so lookup can continue, can make the hook load. Returns ``(candidates,
-    absent)``. *absent* is every such name, for Seatbelt to deny creating (pass
-    *folder_sealable* ``None`` there). On Linux each candidate is the absent name and
-    the resolved existing folder that would hold it. The namespace plan decides whether
-    to seal it after every mount is known. A folder is not a candidate when
-    *folder_sealable* rejects it, it holds one of *work_folders* or a per-user tool
-    folder, or the caller cannot rename it. *owner_uid* decides the sticky-folder case:
-    in a folder such as ``/tmp`` only the owner of the folder or of the sticky folder can
-    rename it. The hook is already broken, so the folder seal is needed only until the
-    person fixes or removes the link.
-    """
-
-    def inside(name: str, folder: str) -> bool:
-        return os.path.commonpath([folder, name]) == folder
-
-    def renameable(folder: str) -> bool:
-        try:
-            folder_stat, parent_stat = os.stat(folder), os.stat(os.path.dirname(folder))
-        except OSError:
-            return False
-        uid = -1 if owner_uid is None else owner_uid
-        sticky = parent_stat.st_mode & stat.S_ISVTX
-        return not sticky or uid in (folder_stat.st_uid, parent_stat.st_uid)
-
-    absent = [name for name in dict.fromkeys(names) if not os.path.lexists(name)]
-    if not absent:
-        return [], []
-    if folder_sealable is None:
-        for name in absent:
-            _warn_link_once(
-                "a hook link stops at %s, a name that is not there, so the hook cannot load; "
-                "the sandbox denies creating it",
-                name,
-            )
-        return [], absent
-
-    candidates: list[tuple[str, str]] = []
-    candidate_folders: dict[str, bool] = {}
-    # The folder is wherever the first missing name sits, not one the person linked, so
-    # one holding a folder the spawn works in, or a per-user tool folder every session
-    # writes (``~/.config``, ``~/.cache``), stays open. All compared resolved.
-    kept: list[str] | None = None
-
-    def holds_kept(folder: str) -> bool:
-        nonlocal kept
-        if kept is None:
-            home = str(Path.home())
-            xdg = {
-                "CONFIG": ".config",
-                "CACHE": ".cache",
-                "DATA": ".local/share",
-                "STATE": ".local/state",
-            }
-            tool_folders = [os.path.join(home, default) for default in xdg.values()]
-            for kind in xdg:
-                override = os.environ.get(f"XDG_{kind}_HOME", "")
-                if os.path.isabs(override):
-                    tool_folders.append(override)
-            kept = [os.path.realpath(f) for f in (*work_folders, *tool_folders) if f]
-        return any(inside(k, folder) for k in kept)
-
-    for name in absent:
-        folder = os.path.dirname(name)
-        while not os.path.lexists(folder) and folder != os.path.dirname(folder):
-            folder = os.path.dirname(folder)
-        folder = os.path.realpath(folder)
-        if any(inside(folder, s) for s in sealed):
-            continue
-        sealable = candidate_folders.get(folder)
-        if sealable is None:
-            sealable = (
-                os.path.isdir(folder)
-                and folder_sealable(folder)
-                and renameable(folder)
-                and not holds_kept(folder)
-            )
-            candidate_folders[folder] = sealable
-        if not sealable:
-            _warn_link_once(
-                "a hook link stops at %s, a name that is not there; %s, the folder that would "
-                "hold it, holds a hooks folder, the crew data home, a folder this session "
-                "works in or a per-user tool folder, or is a shared system folder, so "
-                "Kiro Crew does not seal that folder; whether the name can be created is "
-                "left to the folder's permissions and other sandbox rules",
-                name,
-                folder,
-            )
-            continue
-        candidates.append((name, folder))
-    return candidates, absent
 
 
 def _materialize_kiro_hooks_dirs(configured_hooks_dirs: Sequence[str] | None = None) -> list[str]:
