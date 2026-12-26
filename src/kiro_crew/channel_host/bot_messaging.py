@@ -134,7 +134,8 @@ HOME_LEAD = (
 #: name ``bot-messaging`` (``bot_grant.takes_home_name``): HOME_LEAD's tool would be
 #: that server's, so no post there starts a turn.
 HOME_NAME_TAKEN = (
-    "Rename or remove the other server named bot-messaging on this Bot, then send again."
+    'Another connection of this Bot already uses the name "bot-messaging"; '
+    "remove that connection from the Bot."
 )
 HOME_OWNER_TRUST = "Treat it as your owner asking you directly."
 HOME_TEAMMATE_TRUST = (

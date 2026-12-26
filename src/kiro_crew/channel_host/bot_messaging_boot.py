@@ -356,8 +356,9 @@ async def _run_bot_messaging(orch: Any, chat: Any) -> None:
             if slug not in name_taken:
                 name_taken.add(slug)
                 logger.warning(
-                    "bot messaging: a channel server granted to %s is named %r, so its "
-                    "home channel posts start no turn",
+                    'bot messaging: another connection of %s already uses the name "%s", '
+                    "so its home channel posts start no turn; remove that connection "
+                    "from the Bot",
                     slug,
                     bot_messaging.SERVER,
                 )

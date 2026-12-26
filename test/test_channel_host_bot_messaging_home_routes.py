@@ -166,6 +166,10 @@ async def test_a_home_post_is_refused_while_a_granted_server_takes_the_name(
     r = await client.post(home, json={"text": "hey"})
     body = await r.json()
     assert (r.status, body["error"]["message"]) == (400, bot_messaging.HOME_NAME_TAKEN)
+    # The name can come from the connection's channel type, not its server name, so
+    # the line names the connection, never a server to rename.
+    assert "connection" in bot_messaging.HOME_NAME_TAKEN
+    assert "rename" not in bot_messaging.HOME_NAME_TAKEN.lower()
     assert "post_as_person" not in [t for t, _a in client.chat.calls]
     # Another Bot's grant under the name changes nothing here.
     monkeypatch.setattr(boot, "host_grants", {"Rusty": {"bot-messaging": {"command": "x"}}})

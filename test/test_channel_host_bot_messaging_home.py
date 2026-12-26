@@ -228,7 +228,8 @@ async def test_no_home_post_starts_a_turn_while_a_granted_server_takes_the_name(
     taken = [
         r
         for r in caplog.records
-        if r.name == bot_messaging_boot.__name__ and "named 'bot-messaging'" in r.getMessage()
+        if r.name == bot_messaging_boot.__name__
+        and 'already uses the name "bot-messaging"' in r.getMessage()
     ]
     assert len(taken) == 1
 
