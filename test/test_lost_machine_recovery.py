@@ -12,6 +12,8 @@ import asyncio
 import functools
 from types import SimpleNamespace
 
+import pytest
+
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -74,7 +76,7 @@ async def test_a_lost_workspace_resets_its_session_without_waiting_for_the_relay
         await closing.wait()  # a close that waits on the dead machine
         order.append("close done")
 
-    lost = object()  # the provider whose runtime lost the machine
+    lost = SimpleNamespace()  # the provider whose runtime lost the machine
 
     async def reset(keys, provider=None) -> int:
         order.append(f"reset {list(keys)} {provider is lost}")
@@ -302,7 +304,7 @@ async def test_a_machine_lost_while_its_session_starts_is_retired_once_it_is_reg
     monkeypatch.setattr(session_environment, "_RETIRE_RETRY_SECONDS", 0)
     found = [0, 0, 1]  # not registered yet, then registered
     asked: list[tuple[str, bool]] = []
-    lost = object()  # every retry names the provider that lost the machine
+    lost = SimpleNamespace()  # every retry names the provider that lost the machine
 
     async def reset(keys, provider=None) -> int:
         asked.extend((key, provider is lost) for key in keys)
@@ -336,6 +338,26 @@ async def test_a_retire_whose_runtime_ended_never_resets_a_newer_session(monkeyp
 
     session_environment.register_session_resetter(reset)
     await session_environment.retire_session_on_lost_workspace(
-        "dashboard:chat-26", close, object(), lambda: runtime_alive[0]
+        "dashboard:chat-26", close, SimpleNamespace(), lambda: runtime_alive[0]
     )
     assert asked == ["dashboard:chat-26"]
+
+
+@sync
+async def test_a_retired_provider_is_refused_when_it_registers_and_another_is_not():
+    from kiro_crew import session_environment
+
+    async def reset(keys, provider=None) -> int:
+        return 0
+
+    async def close() -> None:
+        return None
+
+    session_environment.register_session_resetter(reset)
+    lost, replacement = SimpleNamespace(), SimpleNamespace()
+    await session_environment.retire_session_on_lost_workspace(
+        "dashboard:chat-27", close, lost, lambda: False
+    )
+    with pytest.raises(session_environment.SessionEnvironmentUnavailable):
+        session_environment.refuse_if_workspace_lost(lost)
+    session_environment.refuse_if_workspace_lost(replacement)

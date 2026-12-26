@@ -1394,13 +1394,6 @@ async def _start_kiro_runtime_impl(
         if _set_model_ms is not None:
             phases["set_model"] = _set_model_ms
             turn_timing.phase("set_model", _set_model_ms)
-        if remote is not None and getattr(remote.launch, "guest_found_gone", False) is True:
-            # Found gone while the session was set up: no session may run on it.
-            from kiro_crew.session_environment import SessionEnvironmentUnavailable
-
-            raise SessionEnvironmentUnavailable(
-                "Its remote workspace machine is gone; the next message starts a new one."
-            )
 
         # A live reload re-sends exactly the policy this SID stated.
         self.kas_memory_mode = handle.kas_memory_mode

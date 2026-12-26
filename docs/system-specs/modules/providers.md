@@ -1351,11 +1351,13 @@ then resets the session through the gateway's
 `SessionManager.reset_after_turns` (registered at boot) with `provider=` the
 provider that lost the machine: only a session still holding that provider is
 reset, a busy one when its turn ends, and that deferred reset is declined in
-the pop's lock hold when a provider was adopted in place meanwhile. A start
-whose machine was found gone before its session setup finished fails
-(`SessionEnvironmentUnavailable`) and registers no session. One found gone
-after that, which the reset cannot find until it registers, is asked again
-every second for up to 120 s while the runtime that lost the machine runs. Its next message starts a fresh runtime. A deleted machine is
+the pop's lock hold when a provider was adopted in place meanwhile. The retire
+also records the loss on that provider, and a session still starting is
+refused when it registers (`session_environment.refuse_if_workspace_lost`,
+checked in `get_or_create`'s registration lock hold): its start fails with
+`SessionEnvironmentUnavailable` and its runtime is stopped. Another provider
+under the key is not affected. A reset that finds no session yet is asked
+again every second for up to 120 s while the runtime that lost the machine runs. Its next message starts a fresh runtime. A deleted machine is
 replaced there (`created`), and the conversation resumes and says the workspace
 is new; another machine under the name is refused there, as at any start
 (`check_identity`), and never touched.

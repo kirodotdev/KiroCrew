@@ -354,33 +354,3 @@ async def test_developer_off_keeps_local_start_for_other_placements(
     runtime.spawn.assert_awaited_once()
     runtime.set_remote_workspace.assert_not_called()
     prepare.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_a_machine_found_gone_while_the_session_sets_up_fails_the_start(setup, monkeypatch):
-    # The session would register only after setup, so a reset asked before then
-    # finds nothing: the start itself refuses to hand out a dead workspace.
-    section, provider, runtime = setup
-    section.coder_url = "https://coder.example"
-    provider._client.backend = ACP_BACKEND_KAS
-    provider._client._model = "auto"
-    launch = MagicMock(workspace_server=AsyncMock(return_value={}), guest_found_gone=False)
-    prepared = SimpleNamespace(
-        launch=launch, workdir="/workspace/app", profile_name="Sprite", created=False
-    )
-    monkeypatch.setattr(session_launch, "prepare_for_session", AsyncMock(return_value=prepared))
-    runtime.spawn = AsyncMock()
-    runtime.kill = AsyncMock()
-
-    async def create_session(*args, **kwargs):
-        launch.guest_found_gone = True
-        return MagicMock()
-
-    runtime.create_session = AsyncMock(side_effect=create_session)
-    monkeypatch.setattr(acp_facade, "AcpSessionProvider", MagicMock())
-    with pytest.raises(SessionEnvironmentUnavailable, match="machine is gone"):
-        await asyncio.wait_for(
-            start._start_kiro_runtime_impl(provider, {}, {}), FALLBACK_TIMEOUT_SECS
-        )
-    runtime.kill.assert_awaited_once()
-    assert provider._client is not acp_facade.AcpSessionProvider.return_value

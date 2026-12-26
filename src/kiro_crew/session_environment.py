@@ -275,6 +275,19 @@ _RETIRE_WAIT_SECONDS = 120.0
 _RETIRE_RETRY_SECONDS = 1.0
 
 
+#: Set on a provider whose remote workspace machine was found gone.
+_WORKSPACE_LOST_ATTR = "remote_workspace_lost"
+
+
+def refuse_if_workspace_lost(provider: object) -> None:
+    """Raise :class:`SessionEnvironmentUnavailable` when ``provider``'s remote
+    workspace machine was found gone, so a session is never registered on it."""
+    if getattr(provider, _WORKSPACE_LOST_ATTR, False) is True:
+        raise SessionEnvironmentUnavailable(
+            "Its remote workspace machine is gone; the next message starts a new one."
+        )
+
+
 def register_session_resetter(reset: Callable[..., Awaitable[int]]) -> None:
     """Name the gateway's session reset (``SessionManager.reset_after_turns``): called
     with the keys and ``provider=``, it resets only a session holding that provider."""
@@ -300,6 +313,8 @@ async def retire_session_on_lost_workspace(
     runtime that lost the machine still runs, and a reset that finds no such
     session is retried only while it does.
     """
+    # Kept on the provider, so a session still starting is refused when it registers.
+    setattr(provider, _WORKSPACE_LOST_ATTR, True)
     logger.warning(
         "Session %s: its remote workspace machine is gone; the next message starts a new one",
         session_key,

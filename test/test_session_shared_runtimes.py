@@ -1421,3 +1421,40 @@ class TestReloadDefersABusySession:
             replacement.shutdown.assert_not_awaited()
         finally:
             await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
+
+    @pytest.mark.asyncio
+    async def test_a_provider_whose_machine_was_found_gone_while_starting_never_registers(
+        self, cfg
+    ):
+        """A retire that runs before the session registers finds nothing to reset, so
+        registration itself refuses the provider; the next start under the key works."""
+        from kiro_crew.session_environment import SessionEnvironmentUnavailable
+
+        made = _mock_provider_factory()
+        started: list = []
+
+        def factory(*args, **kwargs):
+            provider = made(*args, **kwargs)
+            if not started:
+
+                async def lose_the_machine(*args, **kw):
+                    provider.remote_workspace_lost = True  # what the retire records
+
+                provider.start = AsyncMock(side_effect=lose_the_machine)
+            started.append(provider)
+            return provider
+
+        mgr = SessionManager(cfg, provider_factory=factory)
+        try:
+            with (
+                patch.object(mgr, "_dispatch_hard_kill") as hard_kill,
+                pytest.raises(SessionEnvironmentUnavailable, match="machine is gone"),
+            ):
+                await mgr.get_or_create("chat")
+            assert not mgr.has_session("chat")
+            hard_kill.assert_called_once_with(started[0])
+
+            fresh, _, _ = await mgr.get_or_create("chat")
+            assert fresh is started[1] and mgr.has_session("chat")
+        finally:
+            await asyncio.wait_for(mgr.close_all(), timeout=FALLBACK_TIMEOUT_SECS)
