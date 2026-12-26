@@ -415,6 +415,29 @@ async def test_a_record_kept_first_is_replaced_removed_or_left(tmp_path, end) ->
     assert store.claims == {}
 
 
+def test_a_sweep_leaves_out_a_caller_whose_folder_cannot_be_read(tmp_path, monkeypatch) -> None:
+    clock = _Clock()
+    store = idem.IdempotencyStore(directory=tmp_path, clock=clock)
+    record = dict.fromkeys(idem._FIELDS) | {"created_at": clock.now, "kind": idem.BODY}
+    callers = [letter * 64 for letter in "abc"]
+    for caller in callers:
+        store.save(caller, "f" * 64, record)
+    clock.now += idem.TTL_SECS + 1
+    ages = store._ages
+
+    def unreadable(caller: str) -> Any:
+        if caller == callers[1]:
+            raise PermissionError
+        return ages(caller)
+
+    monkeypatch.setattr(store, "_ages", unreadable)
+
+    assert store.sweep() == 2
+
+    assert store._counts == {callers[0]: 0, callers[1]: 1, callers[2]: 0}
+    assert [path.parent.name for path in tmp_path.rglob("*.json")] == [callers[1]]
+
+
 @pytest.mark.asyncio
 async def test_the_disk_holds_no_key_and_no_request_body(api) -> None:
     await _post(api, {"prompt": "REQUEST-TEXT"}, **{"X-Test-Grant": "g-a"})
