@@ -5020,6 +5020,16 @@
       "your_role": "역할",
       "translucent_panels_short_desc": "상단 바와 메시지 상자를 반투명 유리처럼 만들어 아래 내용이 비쳐 보이게 합니다."
     },
+    "pageIntro": {
+      "schedule_title": "처음이신가요? 스케줄이란",
+      "schedule_body": "스케줄은 정해진 시간에 작업을 실행하고 결과를 알려 줍니다. 이 창을 닫아도 실행됩니다. 예: 평일 오전 8:45마다 풀 리퀘스트 브리핑.",
+      "schedule_body_while_running": "스케줄은 Crew가 실행 중인 동안 정해진 시간에 작업을 실행하고 결과를 알려 줍니다. 예: 평일 오전 8:45마다 풀 리퀘스트 브리핑.",
+      "schedule_example_prompt": "평일 오전 8:45마다 열려 있는 내 풀 리퀘스트를 브리핑해 줘",
+      "set_up_in_chat": "채팅에서 설정하기",
+      "turn_off": "페이지 가이드 끄기",
+      "close": "이 가이드 닫기",
+      "save_failed": "선택을 저장할 수 없습니다. 다음에 방문할 때 페이지 가이드를 다시 닫으세요."
+    },
     "pastedChip": {
       "collapse_paste": "붙여넣기 접기",
       "expand_paste": "붙여넣기 펼치기",
@@ -13148,7 +13158,7 @@
         "crew_reply_status": "답장 아래 작업자 상태",
         "crew_reply_status_desc": "conductor의 최근 답장 아래 한 줄로 작업자들이 하는 일을 보여 줍니다. 누르면 작업자가 열립니다.",
         "first_run_cards": "새 채팅에 시작 카드 세 장",
-        "first_run_cards_desc": "카드를 클릭하면 그 텍스트가 바로 전송됩니다.",
+        "first_run_cards_desc": "카드를 클릭하면 그 텍스트가 바로 전송됩니다. 페이지의 용도를 알려 주는 페이지 가이드도 표시합니다.",
         "crew_api_data": "Crew API를 통한 아티팩트",
         "crew_api_data_desc": "대상: 아티팩트 목록, 아티팩트의 버전 목록과 댓글. 페이지가 열리지 않으면 끄세요.",
         "kas_subagents_permissions": "하위 에이전트는 자기 채팅이 승인 없이 실행하는 것만 승인 없이 실행합니다. 셸이 미리 승인되어 있어도 denyByDefault 목록은 계속 적용됩니다.",
