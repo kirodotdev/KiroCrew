@@ -562,7 +562,9 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
     worker's mirror of it (``mirror``) is never applied: the board's copy already was.
     Any other worker-log report predates board copies (or was written when the board
     had no unit): it is applied as before until the item holds a board copy, and adds
-    only its event line after that, so it cannot undo a newer report.
+    only its event line after that, so it cannot undo a newer report. One stamped
+    before the item's latest bind is an earlier worker's: it sets no status, reason
+    or wake_at, which that bind cleared.
     """
     action = _as_str(data.get("action"))
     actor = _as_str(data.get("actor"))
@@ -580,13 +582,15 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
         elif item.get("_board_reported"):
             _work_apply_event(item, data, stamp_ms, action)
             return
+        earlier = data.get("board_copy") is not True and stamp_ms < item.get("_bound_ms", 0)
         for name in _WORK_WORKER_FIELDS:
-            if name in data:
+            if name in data and not (earlier and name == "status"):
                 item[name] = _work_field(name, data[name])
         # Every report REPLACES the reason, the wake_at and the discussion, so an
         # absent one is a cleared one rather than "unchanged". wake_at and discussion
         # are held only while set, as the store's record holds them.
-        item["reason"] = _work_reason(data.get("reason"))
+        if not earlier:
+            item["reason"] = _work_reason(data.get("reason"))
         if data.get("board_copy") is True:
             # Only the board's copy, which folds in the board's own order. A worker-log
             # report the operator's rebuild joins may fold after a newer verdict, so it
@@ -594,7 +598,7 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             # rebuilt ``fail`` after a retry; carry the store's clear on the entry if
             # such boards need it.
             item["verdict"] = verdict_after_report(item.get("status"), item.get("verdict"))
-        for held in ("wake_at", "discussion"):
+        for held in ("discussion",) if earlier else ("wake_at", "discussion"):
             value = _work_field(held, data.get(held))
             if value:
                 item[held] = value
@@ -661,6 +665,9 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             # The bound worker has not reported, so any wake_at held here was left by
             # an earlier worker, as the store's bind drops it.
             item.pop("wake_at", None)
+            item["status"] = None
+            item["reason"] = None
+            item["_bound_ms"] = stamp_ms
         if action in ("bind", "retire"):
             # Where remote ingest stands belongs to one binding.
             for name in _WORK_PEER_KEYS:
@@ -840,7 +847,8 @@ def _work_render(state: dict[str, Any]) -> WorkBoardView:
         rendered = {
             key: value
             for key, value in item.items()
-            if key not in ("events", "_unrecorded", "_board_reported", *_WORK_PEER_KEYS)
+            if key
+            not in ("events", "_unrecorded", "_board_reported", "_bound_ms", *_WORK_PEER_KEYS)
         }
         rendered["schema"] = 1
         if (
