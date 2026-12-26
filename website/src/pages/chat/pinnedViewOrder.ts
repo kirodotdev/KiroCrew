@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { PINNED_VIEWS, type ViewKind } from '../../hooks/usePanelTabs'
+import { mergeVisibleReorder } from '../../lib/appNavHidden'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 
@@ -32,20 +33,6 @@ export function resolvePinnedViewOrder(raw: string | null): ViewKind[] {
     }
   }
   return [...kept, ...PINNED_VIEWS.filter(k => !kept.includes(k))]
-}
-
-/**
- * `order` with the views in `visibleNext` put back in that order, in the
- * positions they held. A view the host withholds (`hiddenViews`) is not in the
- * drag's list, and it keeps its own position instead of being dropped or
- * moved to the end.
- */
-export function applyVisiblePinnedOrder(order: readonly ViewKind[], visibleNext: readonly string[]): ViewKind[] {
-  const visible = order.filter(k => visibleNext.includes(k))
-  if (visible.length !== visibleNext.length) return [...order]
-  const queue = visibleNext as readonly ViewKind[]
-  let i = 0
-  return order.map(k => (visibleNext.includes(k) ? queue[i++] : k))
 }
 
 const listeners = new Set<() => void>()
@@ -87,8 +74,9 @@ function subscribe(cb: () => void): () => void {
   }
 }
 
-/** Persist `order` and tell every mounted side panel. */
-export function writePinnedViewOrder(order: readonly ViewKind[]): void {
+/** Persist `order` and tell every mounted side panel. Unknown and repeated ids
+ *  are dropped, as `resolvePinnedViewOrder` drops them from a stored value. */
+export function writePinnedViewOrder(order: readonly string[]): void {
   const next = resolvePinnedViewOrder(JSON.stringify(order))
   const current = readOrder()
   if (next.every((k, i) => k === current[i])) return
@@ -122,11 +110,16 @@ export function __resetPinnedViewOrderForTests(): void {
 }
 registerModuleStateReset(__resetPinnedViewOrderForTests)
 
-/** The stored order, and a setter that takes the drag's list of visible views. */
+/**
+ * The stored order, and a setter that takes the drag's list of visible views.
+ * A view the host withholds (`hiddenViews`) is not in that list, and
+ * `mergeVisibleReorder` keeps it in its own slot instead of moving it to the end.
+ */
 export function usePinnedViewOrder(): [ViewKind[], (visibleNext: readonly string[]) => void] {
   const order = useSyncExternalStore(subscribe, readOrder, readOrder)
   const reorder = useCallback((visibleNext: readonly string[]) => {
-    writePinnedViewOrder(applyVisiblePinnedOrder(readOrder(), visibleNext))
+    const current = readOrder()
+    writePinnedViewOrder(mergeVisibleReorder(current, current.filter(k => visibleNext.includes(k)), visibleNext))
   }, [])
   return [order, reorder]
 }

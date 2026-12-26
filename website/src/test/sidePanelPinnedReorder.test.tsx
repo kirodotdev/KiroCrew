@@ -52,7 +52,7 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 import SidePanel from '../pages/chat/SidePanel'
 import { PINNED_VIEWS, usePanelTabs, offerPanelView, __resetPanelTabs, type PanelTab } from '../hooks/usePanelTabs'
 import {
-  PINNED_VIEW_ORDER_KEY, applyVisiblePinnedOrder, isDefaultPinnedViewOrder, resetPinnedViewOrder,
+  PINNED_VIEW_ORDER_KEY, isDefaultPinnedViewOrder, resetPinnedViewOrder,
   resolvePinnedViewOrder, usePinnedViewOrder, writePinnedViewOrder,
 } from '../pages/chat/pinnedViewOrder'
 import { usePinnedViews } from '../pages/chat/usePinnedViews'
@@ -106,12 +106,19 @@ describe('pinned view order helpers', () => {
 
   it('puts a drag of the visible views back into their slots, leaving a hidden one in place', () => {
     // The Members page withholds Changes: the drag sees only Artifacts and Files.
-    expect(applyVisiblePinnedOrder(['changes', 'artifacts', 'files'], ['files', 'artifacts'])).toEqual(['changes', 'files', 'artifacts'])
-    expect(applyVisiblePinnedOrder(['artifacts', 'changes', 'files'], ['files', 'artifacts'])).toEqual(['files', 'changes', 'artifacts'])
+    const a = renderHook(() => usePinnedViewOrder())
+    act(() => a.result.current[1](['files', 'artifacts']))
+    expect(a.result.current[0]).toEqual(['changes', 'files', 'artifacts'])
+    act(() => writePinnedViewOrder(['artifacts', 'changes', 'files']))
+    act(() => a.result.current[1](['files', 'artifacts']))
+    expect(a.result.current[0]).toEqual(['files', 'changes', 'artifacts'])
   })
 
   it('ignores a drag list that is not made of the stored views', () => {
-    expect(applyVisiblePinnedOrder(['changes', 'artifacts', 'files'], ['files', 'summary'])).toEqual(['changes', 'artifacts', 'files'])
+    const a = renderHook(() => usePinnedViewOrder())
+    act(() => a.result.current[1](['files', 'summary']))
+    expect(a.result.current[0]).toEqual(['changes', 'artifacts', 'files'])
+    expect(localStorage.getItem(PINNED_VIEW_ORDER_KEY)).toBeNull()
   })
 
   it('persists a reorder and hands every reader the new order', () => {
