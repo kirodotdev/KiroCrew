@@ -393,7 +393,9 @@ def _carry_group(
     open_units: "list[str] | None" = None
     watermark: "str | None" = None
     searched = 0
-    for entry in handle.iter_from(at if at > 0 else 2, known=KNOWN_TYPES):
+    # No ``known=``: every record counts toward the head search, an ignorable app guest entry
+    # included, so the search stops at its limit; only a carry entry is read as one.
+    for entry in handle.iter_from(at if at > 0 else 2):
         data = entry.data
         mine = (
             entry.type == SLOT_CARRY_ENTRY_TYPE

@@ -1248,6 +1248,30 @@ def test_a_late_carry_is_found_where_its_successors_close_says(carrying, monkeyp
     assert len(reads) <= 2, f"{len(reads)} closes read: the late group was not found"
 
 
+def test_the_head_search_for_a_carry_counts_records_it_does_not_know(carrying):
+    """Fail-before: an ignorable type this build does not know was skipped uncounted."""
+    slot = "chat-unknown-head"
+    previous = _long_slot(slot, 2)
+    path = lg.crew_log_root(lg.KIND_SESSION) / _store_name(previous) / "log.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    # The newest unit's carry group sits after more records than the head search reads, each of
+    # an ignorable type a later build wrote.
+    head = [json.loads(line) for line in lines if json.loads(line)["type"] != "session/carried"]
+    group = [json.loads(line) for line in lines if json.loads(line)["type"] == "session/carried"]
+    path.write_text("\n".join(json.dumps(e) for e in head) + "\n", encoding="utf-8")
+    with path.open("a", encoding="utf-8") as handle:
+        seq = head[-1]["seq"]
+        for number in range(projection.CARRY_HEAD_RECORDS + 10):
+            seq += 1
+            later = {**head[-1], "seq": seq, "type": "later/recorded", "data": {"n": number}}
+            handle.write(json.dumps({**later, "ignorable": True}) + "\n")
+    log = CrewLog.open(lg.KIND_SESSION, previous)
+    for entry in group:
+        log.append("session/carried", entry["data"], src="gateway")
+
+    assert projection._carry_group(previous, slot, 0) is None
+
+
 def test_units_closed_destroyed_are_neither_closed_again_nor_retried(carrying):
     """Fail-before: destroyed units stayed in ``open_units`` and held the watermark back."""
     slot = "chat-destroyed-batch"
