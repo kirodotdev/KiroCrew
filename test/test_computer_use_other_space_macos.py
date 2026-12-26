@@ -67,6 +67,7 @@ from kiro_crew.computer_use.types import (
     PolicyConfig,
 )
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 # The ``fakes`` fixture replaces ctypes.CDLL and find_library, so the shared macOS handle
 # caches are put back after each test (see conftest.py).
@@ -1074,6 +1075,47 @@ def test_a_second_launch_says_where_the_window_is():
     refusal = backend.running_refusal("Slides", _parked_app())
     assert "on another desktop" in refusal.text
     assert "on screen" not in refusal.text
+
+
+class TestACredentialInATitle:
+    """The replies show the title without it; the rules read the title the app gave."""
+
+    def test_no_reply_about_a_window_there_shows_it(self, fakes: _Fakes, parked, monkeypatch):
+        secret = github_classic()
+        title = f"Plan {secret}"
+        _stage_windows(fakes, [(title, _THERE, True)])
+        (app,) = [a for a in apps_macos.list_apps() if a.pid == _PID]
+        snap = snapshot_macos.build_snapshot(app, _req())
+        monkeypatch.setattr(backend, "await_launched_window", lambda find, **_kw: (find(), 0.0))
+        spawned: list[str] = []
+        launched = backend.run_launch(
+            "Slides",
+            resolve=lambda _q: ("/Slides.app", "Slides"),
+            find=lambda _q: app if spawned else None,
+            spawn=spawned.append,
+        )
+        assert launched.ok
+        assert title == app.window_title == snap.window_title
+        for reply in (
+            render.render_apps((app,)),
+            render.render_tree(snap, text_limit=200),
+            backend.running_refusal("Slides", app).text,
+            launched.text,
+        ):
+            assert secret not in reply and "Plan" in reply
+        assert all(
+            render.OTHER_SPACE_MARK in reply
+            for reply in (render.render_apps((app,)), render.render_tree(snap, text_limit=200))
+        )
+
+    def test_a_rule_finds_what_no_reply_would_show(self, fakes: _Fakes, parked, monkeypatch):
+        secret = github_classic()
+        _stage_windows(fakes, [(f"Plan {secret}", _THERE, True)])
+        allowed = apps_macos.other_space_macos.target_may_be_driven
+        assert allowed(_THERE, _PID) is True
+        blocked = PolicyConfig(extra_denied_apps=(secret,))
+        monkeypatch.setattr(enable_state, "load_policy_config", lambda _state=None: blocked)
+        assert allowed(_THERE, _PID) is False
 
 
 class TestLaunching:
