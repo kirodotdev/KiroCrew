@@ -17,7 +17,7 @@ import zoneinfo
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
-from kiro_crew import cli_doctor
+from kiro_crew import cli_doctor, platform_compat
 from kiro_crew.doctor_checks import render
 
 # Top-level entries that hold a Python virtual environment rather than user
@@ -483,10 +483,17 @@ def _doctor_path_launcher() -> None:
         # or pasted into a command, which is the first thing someone does with it.
         print(f"{render._INDENT}on PATH:      {os.path.realpath(on_path)}")
         print(f"{render._INDENT}this install: {os.path.realpath(running)}")
+        if platform_compat.IS_WINDOWS:
+            remediation = (
+                "On Windows, `kirocrew setup` does not change PATH; put the Scripts "
+                "folder of the install you want to own the name earlier on PATH."
+            )
+        else:
+            remediation = "Run `kirocrew setup` from the install you want to own the name."
         render._print_wrapped(
             "Both can coexist — the wheel keeps its own updates — but `kirocrew` in a "
             "terminal runs the one on PATH, which may be a different version or "
-            "channel. Run `kirocrew setup` from the install you want to own the name."
+            f"channel. {remediation}"
         )
     if found.lower().endswith((".cmd", ".bat")):
         # cmd.exe parses a batch launcher's arguments before Python sees them, so
