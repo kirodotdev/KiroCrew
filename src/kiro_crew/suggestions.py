@@ -19,11 +19,13 @@ from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.dashboard.chat_title import _ui_language
+from kiro_crew.edition_locks import preview_on
 from kiro_crew.history import TranscriptWithheld, is_incognito_transcript
 from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
+from kiro_crew.milestones import no_message_sent_yet
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -418,11 +420,18 @@ def get_suggestions_cache(state: DashboardState) -> SuggestionsCache:
 # ── HTTP Handler ──
 
 
+def _first_session() -> bool:
+    """Whether the ``first_run_cards`` preview is on and no message was sent yet. Blocking."""
+    return preview_on("first_run_cards") and no_message_sent_yet()
+
+
 async def api_suggestions(request: web.Request) -> web.Response:
     """GET /api/suggestions — return pre-computed contextual suggestions.
 
     Query params:
         force=1  — force a fresh generation (ignores cache age)
+
+    In the first session (``_first_session``) nothing is generated, ``force`` included.
     """
     state: DashboardState = request.app["state"]
     cache = get_suggestions_cache(state)
@@ -435,7 +444,10 @@ async def api_suggestions(request: web.Request) -> web.Response:
     # is answered with no wait, before the refresh it starts can replace it.
     waits = force or cache.generated_at == 0
 
-    if force:
+    if await asyncio.to_thread(_first_session):
+        # No set is written or served: the start screen draws its first-run cards.
+        cache = SuggestionsCache()
+    elif force:
         try:
             await asyncio.wait_for(refresh_suggestions(state, cache), timeout=45)
         except (asyncio.TimeoutError, Exception):
