@@ -523,6 +523,7 @@ def connections_for(
     shared: dict[str, dict[str, Any]] | None = None,
     listening: Callable[[str], bool] = lambda server: True,
     held: dict[str, str] | None = None,
+    held_by: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """What the Bots page shows for Bot *bot*: every entry given to it. Blocking.
 
@@ -617,7 +618,10 @@ def connections_for(
                 row["refused_senders"] = _refused(status, ct.user_id, row["allow_senders"])
             if held_why == "same_bot_twice":
                 # The Bot whose entry runs on this bot id, for the row's words.
-                row["held_by"] = _wecom_bot_holder(servers, env, name, held or {})
+                # The Bot of the entry the host found on this bot id as it runs it,
+                # named by its entry when that names no Bot.
+                holder = (held_by or {}).get(name, "")
+                row["held_by"] = (grant_bot(servers.get(holder)) or holder) if holder else ""
             row["taken_over"] = stopped == "taken_over"
             row["credentials_rejected"] = stopped == "credentials_rejected"
             row["unreachable"] = stopped == "unreachable"
@@ -644,28 +648,6 @@ def grant_bot(raw: Any) -> str:
     for grant in bots.values() if isinstance(bots, dict) else ():
         if isinstance(grant, dict) and isinstance(grant.get("bot"), str) and grant["bot"]:
             return grant["bot"]
-    return ""
-
-
-def _wecom_bot_holder(
-    servers: dict[str, Any], env: dict[str, Any], skip: str, held: dict[str, str]
-) -> str:
-    """The Bot of the entry that has the WeCom bot id *env* names: another entry in
-    *servers* the host did not hold back, "" for none. Blocking (a ``secret://`` id is
-    read from the vault)."""
-    from kiro_crew.channel_host.app_previews import entry_bot_id
-
-    want = entry_bot_id({str(k): str(v) for k, v in env.items()})
-    if not want:
-        return ""
-    for name, raw in sorted(servers.items()):
-        if name == skip or name in held or not isinstance(raw, dict):
-            continue
-        raw_env = raw.get("env")
-        other_env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
-        if entry_bot_id({str(k): str(v) for k, v in other_env.items()}) == want:
-            # A hand-written entry that names no Bot is named by its entry.
-            return grant_bot(raw) or name
     return ""
 
 

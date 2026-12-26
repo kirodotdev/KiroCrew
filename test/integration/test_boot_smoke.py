@@ -544,6 +544,7 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The entries the boot's host held back (a chat app's preview off, a WeCom AI bot
     # in use), replaced whole by each boot that starts a host.
     ("kiro_crew.channel_host.boot", "host_held"): "rebuilt by each boot",
+    ("kiro_crew.channel_host.boot", "host_held_by"): "rebuilt by each boot",
     # Which apps have a public id, mapped to their version: each boot's
     # refresh_public_app_ids swaps in a new dict read from that boot's install
     # records, so no earlier boot's map carries over.

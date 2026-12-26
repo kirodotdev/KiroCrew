@@ -83,8 +83,12 @@ def held_back(
     host_preview: str,
     orch: Any,
     running: Mapping[str, ServerSpec] | None = None,
+    holders: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """``{entry name: why}`` for each of *specs* the host does not start now. Blocking.
+
+    *holders*, when given, gets ``{entry name: the entry that has its bot id}`` for each
+    one held as :data:`SAME_BOT_TWICE`, so the Bots page names who has it.
 
     A WeCom AI bot belongs to the entry *running* (``{name: the spec it runs}``) has on
     that bot id now, so a save never takes it from the Bot that has it, even when the
@@ -111,6 +115,8 @@ def held_back(
             # A second Bot on one WeCom AI bot would take it from the first, in every
             # Slack transport: it is refused, never grouped (``grouping.NEVER_GROUPED``).
             held[spec.name] = SAME_BOT_TWICE
+            if holders is not None:
+                holders[spec.name] = taken[bot_id]
             logger.warning(
                 "channel host: not starting %s: %s already uses the same WeCom AI bot; "
                 "give each Bot its own",

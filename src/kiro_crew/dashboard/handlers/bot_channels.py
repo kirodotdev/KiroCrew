@@ -108,6 +108,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         config_applied,
         config_denied,
         config_held,
+        config_held_by,
         config_shared,
         host_running,
         server_listening,
@@ -126,6 +127,7 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         config_shared(),
         server_listening,
         config_held(),
+        config_held_by(),
     )
     for row in connections:
         if row["channel_type"] == "slack":

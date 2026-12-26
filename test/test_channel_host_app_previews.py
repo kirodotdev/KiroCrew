@@ -330,6 +330,7 @@ def test_a_row_held_for_a_bot_id_in_use_names_the_bot_that_has_it(tmp_path: Path
         tmp_path,
         applied,
         held={"wecom-momo": app_previews.SAME_BOT_TWICE},
+        held_by={"wecom-momo": "wecom-kiki"},
     )
     assert row["held"] == app_previews.SAME_BOT_TWICE and row["held_by"] == "Kiki"
 
@@ -345,22 +346,32 @@ def test_concurrent_removals_never_leave_a_slack_bot_hearing_nobody() -> None:
     assert refused.value.code == "missing_allow_senders"
 
 
-def test_a_held_row_names_the_bot_that_runs_on_the_bot_id(tmp_path: Path) -> None:
+def test_the_host_names_the_entry_that_has_the_bot_id(tmp_path: Path) -> None:
     def wecom(bot: str) -> dict[str, Any]:
         raw = _entry("wecom", WECOM_BOT_ID="aib-1", WECOM_BOT_SECRET="secret://s")
         raw["bots"] = {bot.lower(): {"bot": bot, "allow_senders": ["bob"]}}
         return raw
 
-    # Zed runs on the id; Ann and Bea, both held, would otherwise name each other.
+    # Zed runs on the id; Ann and Bea, both saved on it, are held and named after Zed.
     servers = {"wecom-ann": wecom("Ann"), "wecom-bea": wecom("Bea"), "wecom-zed": wecom("Zed")}
+    specs = [_spec(n, raw) for n, raw in servers.items()]
+    holders: dict[str, str] = {}
+    held = app_previews.held_back(
+        specs, frozenset({"wecom_v2"}), "slack_v2", ORCH_OFF, {"wecom-zed": specs[2]}, holders
+    )
+    assert held == {n: app_previews.SAME_BOT_TWICE for n in ("wecom-ann", "wecom-bea")}
+    assert holders == {"wecom-ann": "wecom-zed", "wecom-bea": "wecom-zed"}
     servers["wecom-ann"]["bots"] = {"momo": {"bot": "Momo", "allow_senders": ["bob"]}}
     applied = {name: entry_fingerprint(raw) for name, raw in servers.items()}
-    held = {n: app_previews.SAME_BOT_TWICE for n in ("wecom-ann", "wecom-bea")}
-    [row] = bot_channels.connections_for(servers, "Momo", "momo", tmp_path, applied, held=held)
+    [row] = bot_channels.connections_for(
+        servers, "Momo", "momo", tmp_path, applied, held=held, held_by=holders
+    )
     assert row["held_by"] == "Zed"
     # A hand-written entry with an unreadable bots map is named by its entry.
     servers["wecom-zed"]["bots"] = ["not", "a", "map"]
-    [row] = bot_channels.connections_for(servers, "Momo", "momo", tmp_path, applied, held=held)
+    [row] = bot_channels.connections_for(
+        servers, "Momo", "momo", tmp_path, applied, held=held, held_by=holders
+    )
     assert row["held_by"] == "wecom-zed"
 
 
@@ -372,6 +383,6 @@ def test_a_named_restart_holds_a_wecom_server_on_a_bot_id_a_kept_one_runs_on() -
     slack = _spec("slack-c", _entry("slack"))
     # Only B restarts; A keeps running on X, so B waits.
     wanted = {"wecom-a": a_old, "wecom-b": b_new, "slack-c": slack}
-    assert _takes_kept_bot_id(wanted, frozenset({"wecom-b"})) == ["wecom-b"]
+    assert _takes_kept_bot_id(wanted, frozenset({"wecom-b"})) == {"wecom-b": "wecom-a"}
     # Both restart together: the host's own check (held_back) decides then.
-    assert _takes_kept_bot_id(wanted, frozenset({"wecom-a", "wecom-b"})) == []
+    assert _takes_kept_bot_id(wanted, frozenset({"wecom-a", "wecom-b"})) == {}

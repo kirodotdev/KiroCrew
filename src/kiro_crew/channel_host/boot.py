@@ -59,6 +59,9 @@ host_denied: frozenset[str] = frozenset()
 #: (``app_previews.held_back``): their app's preview is off, or the built-in WeCom
 #: uses the same bot. The Bots page says which.
 host_held: dict[str, str] = {}
+#: ``{entry name: entry name}``: for each entry :data:`host_held` holds as
+#: ``same_bot_twice``, the entry that has its WeCom bot id as the host runs it.
+host_held_by: dict[str, str] = {}
 #: ``{Bot name: {alias: facade entry}}`` for the grants the running host serves
 #: (``bot_grant.grant_facades``), empty while none runs: a Bot chat mounts these,
 #: so its tools and its inbound messages change together, in that same read.
@@ -99,16 +102,17 @@ def wildcard_bot_turn_limit(orch: Any) -> int:
     return max(1, (live.snapshot() or orch._cfg).slack.trusted_bot_turn_limit)
 
 
-def _takes_kept_bot_id(wanted: dict[str, Any], names: frozenset[str]) -> list[str]:
-    """The servers of *names* in *wanted* that sign in on a WeCom bot id a server of
-    *wanted* outside *names* runs on. Blocking (a ``secret://`` id is read)."""
+def _takes_kept_bot_id(wanted: dict[str, Any], names: frozenset[str]) -> dict[str, str]:
+    """``{server: the kept server that runs on its bot id}`` for the servers of *names*
+    in *wanted* that sign in on a WeCom bot id a server of *wanted* outside *names*
+    runs on. Blocking (a ``secret://`` id is read)."""
     from kiro_crew.channel_host.app_previews import entry_bot_id
 
     def bot_id(spec: Any) -> str:
         return entry_bot_id(spec.env) if spec.policy_member == "wecom" else ""
 
-    kept = {bot_id(s) for n, s in wanted.items() if n not in names} - {""}
-    return [n for n, s in wanted.items() if n in names and bot_id(s) in kept]
+    kept = {bot_id(s): n for n, s in wanted.items() if n not in names and bot_id(s)}
+    return {n: kept[bot_id(s)] for n, s in wanted.items() if n in names and bot_id(s) in kept}
 
 
 def running_turn(orch: Any, session_key: str) -> asyncio.Future[Any] | None:
@@ -147,6 +151,11 @@ def config_applied() -> dict[str, str]:
 def config_held() -> dict[str, str]:
     """The entries the running host holds back, and why (:data:`host_held`)."""
     return host_held
+
+
+def config_held_by() -> dict[str, str]:
+    """Who has the bot id of each entry held as ``same_bot_twice`` (:data:`host_held_by`)."""
+    return host_held_by
 
 
 def config_denied() -> frozenset[str]:
@@ -375,6 +384,7 @@ async def _start_channel_host(
     shared_read: dict[str, dict[str, Any]] = {}
     #: The entries the last read held back, and why (``app_previews.held_back``).
     held: dict[str, str] = {}
+    held_by: dict[str, str] = {}
 
     def regroup_once() -> None:
         nonlocal regroup
@@ -465,6 +475,7 @@ async def _start_channel_host(
             if isinstance(raw, dict) and isinstance(raw.get("bots"), dict)
         )
         parsed = len(specs) == len(servers) and sum(len(s.bots) for s in specs) == bot_count
+        configured = list(specs)
         if not over_relay:
             from kiro_crew.bot_channels import MANAGED_BY
             from kiro_crew.channel_host.slack_relay import lacks_own_app
@@ -484,13 +495,22 @@ async def _start_channel_host(
                     ", ".join(tokenless),
                 )
                 specs = [s for s in specs if s.name not in tokenless]
-        nonlocal held
-        held = await asyncio.to_thread(held_back, specs, on, PREVIEW_NAME, orch, dict(running))
+        nonlocal held, held_by
+        held_by = {}
+        held = await asyncio.to_thread(
+            held_back, specs, on, PREVIEW_NAME, orch, dict(running), held_by
+        )
         specs = [s for s in specs if s.name not in held]
-        # An entry left out above (held, or with no tokens) is still configured: the
-        # group it belongs to is not known whole, so no group's state is inferred
-        # orphaned and dropped (``grouping.clear_stale``) until it runs again.
-        parsed = parsed and len(specs) == len(servers)
+        # An entry left out above (held, or with no tokens) is still configured: a
+        # group it could belong to is not known whole, so no group's state is inferred
+        # orphaned and dropped (``grouping.clear_stale``) until it runs again. An entry
+        # of an app whose entries never group (WeCom) belongs to no group.
+        from kiro_crew.channel_host.grouping import NEVER_GROUPED
+
+        starting = {s.name for s in specs}
+        parsed = parsed and all(
+            s.policy_member in NEVER_GROUPED for s in configured if s.name not in starting
+        )
         denied = await asyncio.to_thread(
             lambda: {s.name for s in specs if not permitted(s.policy_member)}
         )
@@ -528,8 +548,8 @@ async def _start_channel_host(
         specs: Collection[ServerSpec], denied: frozenset[str], entries: dict[str, str]
     ) -> None:
         """Say what the host runs, for the Bots page and for a Bot chat's facades."""
-        global host_entries, host_denied, host_grants, host_shared, host_held
-        host_entries, host_denied, host_held = entries, denied, held
+        global host_entries, host_denied, host_grants, host_shared, host_held, host_held_by
+        host_entries, host_denied, host_held, host_held_by = entries, denied, held, held_by
         host_grants = grant_facades(list(specs), str(home))
         host_shared = shared_read
 
@@ -823,6 +843,7 @@ async def _start_channel_host(
     owed: set[str] = set()
 
     async def apply(restart: Collection[str]) -> list[str]:
+        nonlocal held, held_by
         from kiro_crew.config.loader import KiroCrewConfig
 
         async with applying:
@@ -866,9 +887,20 @@ async def _start_channel_host(
                 # A named WeCom server may not sign in on a bot id a server this apply
                 # keeps still runs on: WeCom would move the connection and stop the
                 # other one. It is held until that one lets the id go.
-                for name in await asyncio.to_thread(_takes_kept_bot_id, wanted, names):
+                # Every other entry keeps the hold the host decided for it last.
+                held = {
+                    **{n: w for n, w in host_held.items() if n not in names},
+                    **{n: w for n, w in held.items() if n in names},
+                }
+                held_by = {
+                    **{n: h for n, h in host_held_by.items() if n not in names},
+                    **{n: h for n, h in held_by.items() if n in names},
+                }
+                taking = await asyncio.to_thread(_takes_kept_bot_id, wanted, names)
+                for name, holder in taking.items():
                     wanted.pop(name, None)
                     held[name] = SAME_BOT_TWICE
+                    held_by[name] = holder
                 entries = {
                     **{n: e for n, e in host_entries.items() if n not in names},
                     **{n: e for n, e in entries.items() if n in names},
@@ -992,7 +1024,8 @@ async def stop_channel_host(orch: Any) -> None:
     """Stop the host and its servers, bot messaging's too; safe to call again (the pre-exec stops may)."""
     from kiro_crew.channel_host.bot_messaging_boot import stop_bot_messaging
 
-    global host_entries, host_denied, host_grants, host_shared, host_held, _apply, _listens
+    global host_entries, host_denied, host_grants, host_shared, host_held, host_held_by
+    global _apply, _listens
     _apply = None
     _listens = None
     await stop_bot_messaging(orch)
@@ -1010,6 +1043,7 @@ async def stop_channel_host(orch: Any) -> None:
     host_grants = {}
     host_shared = {}
     host_held = {}
+    host_held_by = {}
     unregister = getattr(orch, "_channel_host_unregister", None)
     if unregister is not None:
         orch._channel_host_unregister = None

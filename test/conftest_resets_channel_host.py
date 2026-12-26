@@ -31,6 +31,7 @@ def _forget_channel_host_start():
             boot.host_grants = {}
             boot.host_shared = {}
             boot.host_held = {}
+            boot.host_held_by = {}
             boot._apply = None
             boot._listens = None
         auto_boot = sys.modules.get("kiro_crew.channel_host.auto_boot")
