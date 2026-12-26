@@ -25,6 +25,7 @@ from kiro_crew.monitoring.pull_request import (
     opaque_provider_check_identity,
     provider_error_result,
     provider_failure_result,
+    provider_timestamp,
 )
 from kiro_crew.monitoring.targets import (
     GitLabHostNotAllowed,
@@ -141,6 +142,10 @@ class GitLabMergeRequestProvider:
                 notes_complete=notes_complete,
                 merged_results_sha=merged_results_sha,
             )
+            raw_state = str(mr.get("state", "")).lower()
+            ended_at = provider_timestamp(
+                mr.get("merged_at") if raw_state == "merged" else mr.get("closed_at")
+            )
         except PullRequestProviderError as exc:
             return provider_failure_result(exc)
         except PermissionError:
@@ -170,6 +175,7 @@ class GitLabMergeRequestProvider:
         return build_pull_request_probe_result(
             facts,
             previous_observation=previous_observation,
+            ended_at=ended_at,
         )
 
     def _gitlab_hosts(self) -> tuple[str, ...]:
