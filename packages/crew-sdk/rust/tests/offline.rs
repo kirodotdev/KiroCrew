@@ -589,6 +589,347 @@ async fn an_events_filter_sends_the_chat_and_repeated_bots() {
 }
 
 #[tokio::test]
+async fn an_events_filter_sends_since_only_when_set() {
+    let cases = [
+        (EventsFilter::default(), ""),
+        (
+            EventsFilter {
+                since: Some(42),
+                ..Default::default()
+            },
+            "?since=42",
+        ),
+        (
+            EventsFilter {
+                chat: Some("chat_1".into()),
+                since: Some(42),
+                ..Default::default()
+            },
+            "?chat=chat_1&since=42",
+        ),
+    ];
+    let fake = fake(vec![sse(""); cases.len()]).await;
+    for (i, (filter, query)) in cases.into_iter().enumerate() {
+        let mut events = fake.crew().stream_events(filter).await.unwrap();
+        assert!(events.next().await.is_none());
+        assert_eq!(fake.seen()[i].target, format!("/v1/crew/events{query}"));
+    }
+}
+
+const QUESTION_ID: &str = "que_00000000000000000000000000000000";
+
+/// A waiting question with the fields every kind has, and `more` on top.
+fn question(more: serde_json::Value) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "id": QUESTION_ID, "object": "question", "kind": "choice", "state": "pending",
+        "ended_reason": null, "chat": "chat_1", "created_at": 1, "expires_at": 2, "ended_at": null
+    });
+    for (name, value) in more.as_object().unwrap() {
+        body[name.as_str()] = value.clone();
+    }
+    body
+}
+
+#[tokio::test]
+async fn an_event_stream_yields_question_events_and_a_type_it_does_not_know() {
+    // The owner's stream names the chat; a chat's own stream names the turn.
+    for (chat, name, place) in [
+        (None, "chat", serde_json::json!("chat_1")),
+        (Some("chat_1".to_owned()), "turn", serde_json::json!(3)),
+    ] {
+        let mut requested = serde_json::json!({"question_id": QUESTION_ID, "kind": "choice"});
+        requested[name] = place.clone();
+        let mut resolved = serde_json::json!({
+            "question_id": QUESTION_ID, "state": "expired", "ended_reason": "timeout"
+        });
+        resolved[name] = place;
+        let sent = [
+            ("question.requested", requested),
+            ("some.future_event", serde_json::json!({"new": [1]})),
+            ("question.resolved", resolved),
+        ];
+        let mut frames = String::new();
+        for (seq, (kind, data)) in sent.iter().enumerate() {
+            let body = serde_json::json!({
+                "seq": seq, "event_id": format!("evt_{seq}"), "type": kind, "created_at": 1, "data": data
+            });
+            frames.push_str(&format!("event: {kind}\ndata: {body}\n\n"));
+        }
+        let fake = fake(vec![sse(&frames)]).await;
+        let filter = EventsFilter {
+            chat,
+            ..Default::default()
+        };
+        let mut events = fake.crew().stream_events(filter).await.unwrap();
+        for (kind, data) in sent {
+            let event = events.next().await.unwrap().unwrap();
+            assert_eq!(event.type_, kind);
+            assert_eq!(serde_json::Value::Object(event.data), data);
+        }
+        assert!(events.next().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_refused_answer_is_a_typed_error_that_says_how_the_question_ended() {
+    let answer: types::OwnerQuestionAnswer =
+        serde_json::from_value(serde_json::json!({"action": "decline"})).unwrap();
+    for (line, status, code, state, ended_reason) in [
+        (
+            "409 Conflict",
+            409,
+            "question_already_resolved",
+            Some("expired"),
+            Some("timeout"),
+        ),
+        ("409 Conflict", 409, "some_future_code", None, None),
+        (
+            "422 Unprocessable Content",
+            422,
+            "some_future_code",
+            None,
+            None,
+        ),
+    ] {
+        let mut body = serde_json::json!({"error": {
+            "type": "conflict_error", "code": code, "message": "no", "param": null, "request_id": "req_1"
+        }});
+        if let (Some(state), Some(reason)) = (state, ended_reason) {
+            body["error"]["state"] = state.into();
+            body["error"]["ended_reason"] = reason.into();
+        }
+        let fake = fake(vec![json(line, body)]).await;
+        let error =
+            api::answer_owner_question(&fake.crew(), QUESTION_ID, &answer, &Default::default())
+                .await
+                .unwrap_err();
+        let refusal = error.api().expect("a refusal");
+        assert_eq!(
+            (refusal.status, refusal.code.as_deref()),
+            (status, Some(code))
+        );
+        let inner = &refusal.body.as_ref().unwrap()["error"];
+        assert_eq!(inner["state"].as_str(), state);
+        assert_eq!(inner["ended_reason"].as_str(), ended_reason);
+    }
+}
+
+#[tokio::test]
+async fn the_owner_question_operations_send_their_method_path_query_and_body() {
+    let page = serde_json::json!({
+        "object": "list", "data": [question(serde_json::json!({}))], "has_more": false
+    });
+    let answers = [
+        serde_json::json!({"action": "accept", "answers": {"q1": "A, B"}}),
+        serde_json::json!({"action": "accept", "content": {"size": 2.5, "tags": ["a"]}}),
+        serde_json::json!({"action": "cancel"}),
+    ];
+    let mut replies = vec![json("200 OK", page.clone()), json("200 OK", page)];
+    replies.resize(
+        3 + answers.len(),
+        json("200 OK", question(serde_json::json!({}))),
+    );
+    let fake = fake(replies).await;
+    let crew = fake.crew();
+
+    let all = api::list_owner_questions(&crew, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(all.data[0].id, QUESTION_ID);
+    let params = api::ListOwnerQuestionsParams {
+        state: Some("expired".into()),
+        chat: Some("chat_1".into()),
+        after: Some(QUESTION_ID.into()),
+        limit: Some(5),
+        ..Default::default()
+    };
+    api::list_owner_questions(&crew, &params).await.unwrap();
+    api::get_owner_question(&crew, QUESTION_ID, &Default::default())
+        .await
+        .unwrap();
+    for body in &answers {
+        let body: types::OwnerQuestionAnswer = serde_json::from_value(body.clone()).unwrap();
+        api::answer_owner_question(&crew, QUESTION_ID, &body, &Default::default())
+            .await
+            .unwrap();
+    }
+
+    let root = "/v1/crew/owner/questions";
+    let seen = fake.seen();
+    let targets: Vec<_> = seen
+        .iter()
+        .map(|s| (s.method.as_str(), s.target.clone()))
+        .collect();
+    let answered = ("POST", format!("{root}/{QUESTION_ID}/answer"));
+    assert_eq!(
+        targets,
+        [
+            ("GET", root.to_owned()),
+            (
+                "GET",
+                format!("{root}?state=expired&chat=chat_1&after={QUESTION_ID}&limit=5")
+            ),
+            ("GET", format!("{root}/{QUESTION_ID}")),
+            answered.clone(),
+            answered.clone(),
+            answered,
+        ]
+    );
+    assert!(seen[..3].iter().all(|s| s.body.is_empty()));
+    for (request, body) in seen[3..].iter().zip(&answers) {
+        let sent: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(&sent, body);
+    }
+}
+
+/// The loop of the README's "Waiting questions".
+async fn waiting_questions(crew: &Crew) -> Result<Vec<types::OwnerQuestion>, Error> {
+    let mut found = Vec::new();
+    let mut params = api::ListOwnerQuestionsParams {
+        limit: Some(100),
+        ..Default::default()
+    };
+    loop {
+        let page = api::list_owner_questions(crew, &params).await?;
+        params.after = page.data.last().map(|question| question.id.clone());
+        found.extend(page.data);
+        if !page.has_more {
+            return Ok(found);
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_page_of_the_waiting_questions_is_read_and_one_is_answered() {
+    let second_id = format!("que_{}", "1".repeat(32));
+    let first = question(serde_json::json!({}));
+    let second = question(serde_json::json!({"id": second_id}));
+    let page = |row: &serde_json::Value, has_more: bool| {
+        json(
+            "200 OK",
+            serde_json::json!({"object": "list", "data": [row], "has_more": has_more}),
+        )
+    };
+    let fake = fake(vec![
+        page(&first, true),
+        page(&second, false),
+        json("200 OK", second.clone()),
+    ])
+    .await;
+    let crew = fake.crew();
+
+    let waiting = waiting_questions(&crew).await.unwrap();
+    let ids: Vec<_> = waiting.iter().map(|q| q.id.as_str()).collect();
+    assert_eq!(ids, [QUESTION_ID, second_id.as_str()]);
+    let body = types::OwnerQuestionAnswer {
+        action: types::OwnerQuestionAnswerAction::Accept,
+        answers: Some([("q1".to_owned(), "A".to_owned())].into()),
+        content: None,
+    };
+    api::answer_owner_question(&crew, &waiting[1].id, &body, &Default::default())
+        .await
+        .unwrap();
+
+    // Whole targets, so a `chat` filter on any request fails here.
+    let root = "/v1/crew/owner/questions";
+    let seen = fake.seen();
+    let sent: Vec<_> = seen
+        .iter()
+        .map(|s| (s.method.as_str(), s.target.clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("GET", format!("{root}?limit=100")),
+            ("GET", format!("{root}?after={QUESTION_ID}&limit=100")),
+            ("POST", format!("{root}/{second_id}/answer")),
+        ]
+    );
+    let answered: serde_json::Value = serde_json::from_str(&seen[2].body).unwrap();
+    assert_eq!(
+        answered,
+        serde_json::json!({"action": "accept", "answers": {"q1": "A"}})
+    );
+}
+
+#[tokio::test]
+async fn an_owner_question_parses_with_every_field_of_its_kind() {
+    let bodies = [
+        question(serde_json::json!({
+            "background": "What led here", "why_you": "Only you know",
+            "questions": [{
+                "id": "q1", "question": "Which one?", "header": "Pick", "multi_select": true,
+                "recommended": "A", "recommended_reason": "It is safe",
+                "options": [
+                    {"label": "A", "description": "the first", "consequence": "It stays"},
+                    {"label": "B", "description": "the second"}
+                ]
+            }]
+        })),
+        question(serde_json::json!({
+            "kind": "form", "message": "From the server", "mcp_server": "files",
+            "tool_name": "open", "tool_call_id": "call_1",
+            "fields": [
+                {
+                    "name": "size", "kind": "number", "required": true, "title": "Size",
+                    "description": "How big", "default": 1.5, "minimum": 0.5, "maximum": 9.5
+                },
+                {
+                    "name": "mail", "kind": "string", "required": false,
+                    "min_length": 3, "max_length": 40, "format": "email"
+                },
+                {
+                    "name": "tags", "kind": "multi_enum", "required": false,
+                    "options": [{"value": "a", "label": "Tag A"}],
+                    "default": ["a"], "min_items": 1, "max_items": 2
+                }
+            ]
+        })),
+        question(serde_json::json!({
+            "kind": "link", "message": "From the server", "mcp_server": "files",
+            "tool_name": "open", "tool_call_id": "call_1", "url": "https://example.invalid/sign-in"
+        })),
+        question(serde_json::json!({
+            "kind": "some_future_kind", "state": "some_future_state",
+            "ended_reason": "some_future_reason", "ended_at": 2
+        })),
+    ];
+    for body in bodies {
+        let fake = fake(vec![json("200 OK", body.clone())]).await;
+        let read = api::get_owner_question(&fake.crew(), QUESTION_ID, &Default::default())
+            .await
+            .unwrap();
+        // `extra` holds what the generated type does not declare.
+        assert!(read.extra.is_empty(), "{:?}", read.extra);
+        for field in read.fields.iter().flatten() {
+            assert!(field.extra.is_empty(), "{:?}", field.extra);
+        }
+        for asked in read.questions.iter().flatten() {
+            assert!(asked.extra.is_empty(), "{:?}", asked.extra);
+            for option in &asked.options {
+                assert!(option.extra.is_empty(), "{:?}", option.extra);
+            }
+        }
+        assert_eq!(serde_json::to_value(&read).unwrap(), body);
+    }
+}
+
+#[tokio::test]
+async fn the_capabilities_say_whether_questions_can_be_answered() {
+    for offered in [Some(true), Some(false), None] {
+        let mut body = serde_json::json!({"api_version": {"current": "1.0"}, "features": {}});
+        if let Some(offered) = offered {
+            body["features"]["mid_turn_question"] = offered.into();
+        }
+        let fake = fake(vec![json("200 OK", body)]).await;
+        let found = api::get_capabilities(&fake.crew(), &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(found.features.mid_turn_question, offered);
+    }
+}
+
+#[tokio::test]
 async fn conversation_and_chat_are_refused_without_sending() {
     let fake = fake(vec![]).await;
     let error = fake

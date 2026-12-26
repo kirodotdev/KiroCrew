@@ -222,6 +222,9 @@ class Features(BaseModel):
     instance_events: bool | None = None
     mcp_tools: bool | None = None
     mid_turn_question: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner answers them.
+    """
     tool_call_details: bool | None = None
     """
     Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
@@ -1514,6 +1517,90 @@ class OwnerKeyResultsWrite(BaseModel):
     member: str
 
 
+class OwnerQuestionAnswer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    action: Literal["accept", "decline", "cancel"]
+    """
+    accept answers, or agrees to open the link. decline refuses. cancel closes the question with no choice. On a choice, decline and cancel both dismiss the card.
+    """
+    answers: dict[str, str] | None = None
+    """
+    accept on a choice only: one text per question, keyed by its id. An option's label, or the person's own words.
+    """
+    content: dict[str, Any] | None = None
+    """
+    accept on a form only: the fields' values, keyed by name.
+    """
+
+
+class Option(BaseModel):
+    label: str
+    value: str
+
+
+class OwnerQuestionField(BaseModel):
+    """
+    One field of a form, as the dashboard's card receives it. Limits the server did not set are left out.
+    """
+
+    default: Any | None = None
+    """
+    The value the server suggests.
+    """
+    description: str | None = None
+    format: str | None = None
+    kind: str
+    """
+    string, number, integer, boolean, enum or multi_enum. Open set.
+    """
+    max_items: int | None = None
+    max_length: int | None = None
+    maximum: float | None = None
+    min_items: int | None = None
+    min_length: int | None = None
+    minimum: float | None = None
+    name: str
+    """
+    The key of its value in content.
+    """
+    options: list[Option] | None = None
+    required: bool
+    title: str | None = None
+
+
+class Option1(BaseModel):
+    consequence: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. What the agent says choosing this option leads to. Absent when it sent none.
+    """
+    description: str
+    label: str
+
+
+class OwnerQuestionItem(BaseModel):
+    header: str
+    id: str
+    """
+    q1, q2 and so on, the key of its answer.
+    """
+    multi_select: bool
+    """
+    More than one option may be chosen. The answer joins the labels with a comma and a space.
+    """
+    options: list[Option1]
+    question: str
+    recommended: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. The label of the one option of this question the agent recommends, exactly as in options. It is on the question, not on the option. Nothing is chosen by it. Absent when the agent recommends none.
+    """
+    recommended_reason: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason.
+    """
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]
@@ -2122,6 +2209,7 @@ class Error1(BaseModel):
         Field(
             examples=[
                 "invalid_request",
+                "invalid_answer",
                 "unsupported_parameter",
                 "unsupported_tool_type",
                 "invalid_scope",
@@ -2144,6 +2232,7 @@ class Error1(BaseModel):
                 "chat_busy",
                 "chat_read_only",
                 "approval_already_resolved",
+                "question_already_resolved",
                 "grant_request_already_resolved",
                 "resync_required",
                 "payload_too_large",
@@ -2172,6 +2261,10 @@ class Error1(BaseModel):
     ]
     """
     Open enum: a client treats an unknown code by its HTTP status. The examples are the known values, not all of them; the table is in the RFC. stale_session_reauth (401): this first-party session signed in before an owner was configured, the owner check does not accept it, and the user has to sign in again. grant_paused is 403 (the user has to resume it; it is not rate limiting). prune_in_progress (503): the Bot roster is being tidied; retry later.
+    """
+    ended_reason: str | None = None
+    """
+    Only on question_already_resolved: why it ended; left out when it was answered.
     """
     entitlement: str | None = None
     """
@@ -2209,6 +2302,10 @@ class Error1(BaseModel):
     retry_after: Annotated[int | None, Field(ge=0)] = None
     """
     Only on 429: seconds to wait before retrying, the same as the Retry-After header; not sent with grant_paused.
+    """
+    state: str | None = None
+    """
+    Only on question_already_resolved: the state the question ended in.
     """
     type: Annotated[
         str,
@@ -2262,7 +2359,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 
@@ -2711,6 +2808,84 @@ class OwnerApproval(BaseModel):
 
 class OwnerApprovalList(BaseModel):
     data: list[OwnerApproval]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
+class OwnerQuestion(BaseModel):
+    """
+    Proposed amendment, 2026-12-23. What a question asks (message, mcp_server, tool_name, tool_call_id, questions, fields and url) is there only while it is pending, and only what its kind has. An ended question keeps its id, kind, state, times and chat.
+    """
+
+    background: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. What the agent says led to the question. Absent when it sent none.
+    """
+    chat: Annotated[str, Field(pattern="^chat_")]
+    """
+    The chat that waits, as GET /v1/crew/chats lists it.
+    """
+    created_at: int
+    ended_at: int | None
+    ended_reason: str | None
+    """
+    Why it ended, null while pending and when answered. declined: dismissed (a choice), declined or cancelled. expired: timeout. withdrawn: turn_cancelled (the turn was stopped), superseded (the person sent a message instead) or tool_cancelled (the tool call that asked is gone). Open set.
+    """
+    expires_at: int
+    """
+    When the wait ends with no answer.
+    """
+    fields: list[OwnerQuestionField] | None = None
+    """
+    form only.
+    """
+    id: Annotated[str, Field(pattern="^que_[0-9a-f]{32}$")]
+    """
+    que_ and 128 random bits.
+    """
+    kind: str
+    """
+    choice: a question card an agent asks, one to four questions with options. form: a form of an MCP server or of the agent. link: an MCP server asks the person to open a page. Open set.
+    """
+    mcp_server: str | None = None
+    """
+    form and link. The MCP server that asks, null when none is known, as for a form of the agent's own. A client shows it with the question.
+    """
+    message: str | None = None
+    """
+    form and link. The text of who asks, the MCP server or the agent. It is not the user's.
+    """
+    object: Literal["question"]
+    questions: list[OwnerQuestionItem] | None = None
+    """
+    choice only. Every one needs an answer.
+    """
+    state: str
+    """
+    Known values: pending, answered, declined, expired, withdrawn. Open set: a later server may send others.
+    """
+    tool_call_id: str | None = None
+    """
+    form and link. The engine's id of the call.
+    """
+    tool_name: str | None = None
+    """
+    form and link. The tool that was called.
+    """
+    url: str | None = None
+    """
+    link only. The page to open. It can hold a one-time secret, so a client shows its host first, opens it only when the person asks, and does not store or log it.
+    """
+    why_you: str | None = None
+    """
+    Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. Why, as the agent says, only the person can decide. Absent when it sent none.
+    """
+
+
+class OwnerQuestionList(BaseModel):
+    data: list[OwnerQuestion]
     first_id: str | None = None
     has_more: bool
     last_id: str | None = None

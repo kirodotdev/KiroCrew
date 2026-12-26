@@ -377,6 +377,9 @@ export type Capabilities = {
         inbound_webhooks?: boolean;
         instance_events?: boolean;
         mcp_tools?: boolean;
+        /**
+         * Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner answers them.
+         */
         mid_turn_question?: boolean;
         /**
          * Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
@@ -930,6 +933,10 @@ export type Error = {
     error: {
         code: ErrorCode;
         /**
+         * Only on question_already_resolved: why it ended; left out when it was answered.
+         */
+        ended_reason?: string;
+        /**
          * Only on entitlement_required: the missing entitlement, for example memory.read.
          */
         entitlement?: string;
@@ -968,6 +975,10 @@ export type Error = {
          * Only on 429: seconds to wait before retrying, the same as the Retry-After header; not sent with grant_paused.
          */
         retry_after?: number;
+        /**
+         * Only on question_already_resolved: the state the question ended in.
+         */
+        state?: string;
         type: ErrorType;
     };
 };
@@ -1003,7 +1014,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'question.requested' | 'question.resolved' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
 };
 
 export type EventPage = {
@@ -2370,6 +2381,162 @@ export type OwnerKeyResultsWrite = {
     }>;
     member: string;
 };
+
+/**
+ * Proposed amendment, 2026-12-23. What a question asks (message, mcp_server, tool_name, tool_call_id, questions, fields and url) is there only while it is pending, and only what its kind has. An ended question keeps its id, kind, state, times and chat.
+ */
+export type OwnerQuestion = {
+    /**
+     * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. What the agent says led to the question. Absent when it sent none.
+     */
+    background?: string;
+    /**
+     * The chat that waits, as GET /v1/crew/chats lists it.
+     */
+    chat: string;
+    created_at: number;
+    ended_at: number | null;
+    /**
+     * Why it ended, null while pending and when answered. declined: dismissed (a choice), declined or cancelled. expired: timeout. withdrawn: turn_cancelled (the turn was stopped), superseded (the person sent a message instead) or tool_cancelled (the tool call that asked is gone). Open set.
+     */
+    ended_reason: string | null;
+    /**
+     * When the wait ends with no answer.
+     */
+    expires_at: number;
+    /**
+     * form only.
+     */
+    fields?: Array<OwnerQuestionField>;
+    /**
+     * que_ and 128 random bits.
+     */
+    id: string;
+    /**
+     * choice: a question card an agent asks, one to four questions with options. form: a form of an MCP server or of the agent. link: an MCP server asks the person to open a page. Open set.
+     */
+    kind: string;
+    /**
+     * form and link. The MCP server that asks, null when none is known, as for a form of the agent's own. A client shows it with the question.
+     */
+    mcp_server?: string | null;
+    /**
+     * form and link. The text of who asks, the MCP server or the agent. It is not the user's.
+     */
+    message?: string;
+    object: 'question';
+    /**
+     * choice only. Every one needs an answer.
+     */
+    questions?: Array<OwnerQuestionItem>;
+    state: OwnerQuestionState;
+    /**
+     * form and link. The engine's id of the call.
+     */
+    tool_call_id?: string | null;
+    /**
+     * form and link. The tool that was called.
+     */
+    tool_name?: string | null;
+    /**
+     * link only. The page to open. It can hold a one-time secret, so a client shows its host first, opens it only when the person asks, and does not store or log it.
+     */
+    url?: string;
+    /**
+     * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. choice only, about the whole card, and only while it is pending. Why, as the agent says, only the person can decide. Absent when it sent none.
+     */
+    why_you?: string;
+};
+
+export type OwnerQuestionAnswer = {
+    /**
+     * accept answers, or agrees to open the link. decline refuses. cancel closes the question with no choice. On a choice, decline and cancel both dismiss the card.
+     */
+    action: 'accept' | 'decline' | 'cancel';
+    /**
+     * accept on a choice only: one text per question, keyed by its id. An option's label, or the person's own words.
+     */
+    answers?: {
+        [key: string]: string;
+    };
+    /**
+     * accept on a form only: the fields' values, keyed by name.
+     */
+    content?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * One field of a form, as the dashboard's card receives it. Limits the server did not set are left out.
+ */
+export type OwnerQuestionField = {
+    /**
+     * The value the server suggests.
+     */
+    default?: unknown;
+    description?: string;
+    format?: string;
+    /**
+     * string, number, integer, boolean, enum or multi_enum. Open set.
+     */
+    kind: string;
+    max_items?: number;
+    max_length?: number;
+    maximum?: number;
+    min_items?: number;
+    min_length?: number;
+    minimum?: number;
+    /**
+     * The key of its value in content.
+     */
+    name: string;
+    options?: Array<{
+        label: string;
+        value: string;
+    }>;
+    required: boolean;
+    title?: string;
+};
+
+export type OwnerQuestionItem = {
+    header: string;
+    /**
+     * q1, q2 and so on, the key of its answer.
+     */
+    id: string;
+    /**
+     * More than one option may be chosen. The answer joins the labels with a comma and a space.
+     */
+    multi_select: boolean;
+    options: Array<{
+        /**
+         * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. What the agent says choosing this option leads to. Absent when it sent none.
+         */
+        consequence?: string;
+        description: string;
+        label: string;
+    }>;
+    question: string;
+    /**
+     * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. The label of the one option of this question the agent recommends, exactly as in options. It is on the question, not on the option. Nothing is chosen by it. Absent when the agent recommends none.
+     */
+    recommended?: string;
+    /**
+     * Accepted by maintainer bolichen97 on 2026-12-26, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58009#issuecomment-8103275581. Why the agent recommends that option. There only with recommended, and absent when it gave no reason.
+     */
+    recommended_reason?: string;
+};
+
+export type OwnerQuestionList = {
+    data: Array<OwnerQuestion>;
+    first_id?: string | null;
+    has_more: boolean;
+    last_id?: string | null;
+    object: 'list';
+};
+
+export type OwnerQuestionState = 'pending' | 'answered' | 'declined' | 'expired' | 'withdrawn';
 
 /**
  * This grant's quota and usage.
@@ -8583,6 +8750,199 @@ export type ResumeOwnerGrantResponses = {
 };
 
 export type ResumeOwnerGrantResponse = ResumeOwnerGrantResponses[keyof ResumeOwnerGrantResponses];
+
+export type ListOwnerQuestionsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * pending, answered, declined, expired or withdrawn. Default: pending.
+         */
+        state?: OwnerQuestionState;
+        /**
+         * Only questions of this chat, a chat_ id GET /v1/crew/chats lists. Such a read does not let a question card open.
+         */
+        chat?: string;
+        /**
+         * Start after this que_ id. It must be in the list the other parameters select.
+         */
+        after?: string;
+        limit?: number;
+    };
+    url: '/v1/crew/owner/questions';
+};
+
+export type ListOwnerQuestionsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListOwnerQuestionsError = ListOwnerQuestionsErrors[keyof ListOwnerQuestionsErrors];
+
+export type ListOwnerQuestionsResponses = {
+    /**
+     * The questions
+     */
+    200: OwnerQuestionList;
+};
+
+export type ListOwnerQuestionsResponse = ListOwnerQuestionsResponses[keyof ListOwnerQuestionsResponses];
+
+export type GetOwnerQuestionData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * que_ id
+         */
+        question_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/questions/{question_id}';
+};
+
+export type GetOwnerQuestionErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerQuestionError = GetOwnerQuestionErrors[keyof GetOwnerQuestionErrors];
+
+export type GetOwnerQuestionResponses = {
+    /**
+     * The question
+     */
+    200: OwnerQuestion;
+};
+
+export type GetOwnerQuestionResponse = GetOwnerQuestionResponses[keyof GetOwnerQuestionResponses];
+
+export type AnswerOwnerQuestionData = {
+    body: OwnerQuestionAnswer;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * que_ id
+         */
+        question_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/questions/{question_id}/answer';
+};
+
+export type AnswerOwnerQuestionErrors = {
+    /**
+     * 400: invalid_request, invalid_answer. invalid_answer: the answer does not fit the question; it goes on waiting for another one, and the message names the field and never its value.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * question_already_resolved: the question was answered, declined, expired or withdrawn before; the error carries state and, when there is one, ended_reason
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of the body is not JSON. A compressed body is unsupported_content_encoding. It is refused before the route, so its answer is not this error object: the code is at the top level, and the two headers are absent. Either way the question goes on waiting.
+     */
+    415: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type AnswerOwnerQuestionError = AnswerOwnerQuestionErrors[keyof AnswerOwnerQuestionErrors];
+
+export type AnswerOwnerQuestionResponses = {
+    /**
+     * The question after the answer
+     */
+    200: OwnerQuestion;
+};
+
+export type AnswerOwnerQuestionResponse = AnswerOwnerQuestionResponses[keyof AnswerOwnerQuestionResponses];
 
 export type ListSchedulesData = {
     body?: never;

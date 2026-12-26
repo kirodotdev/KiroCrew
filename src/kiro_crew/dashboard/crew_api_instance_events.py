@@ -114,6 +114,8 @@ from kiro_crew.dashboard.crew_api_event_records import (
     _FIELDS,
     _GAP,
     EVENTS_KIND,
+    QUESTION_REQUESTED,
+    QUESTION_RESOLVED,
     EventLog,
     _is_int,
 )
@@ -165,6 +167,8 @@ TYPES: Final = (
     CHAT_UPDATED,
     CHAT_CLOSED,
     CHAT_TURN_STARTED,
+    QUESTION_REQUESTED,
+    QUESTION_RESOLVED,
     *RESPONSE_ENDS,
 )
 #: The ``data`` keys of a wake's turn event.
@@ -176,7 +180,13 @@ _CHAT_DATA: Final = {
     CHAT_UPDATED: frozenset({"chat", "changed", "status"}),
     CHAT_CLOSED: frozenset({"chat"}),
     CHAT_TURN_STARTED: frozenset({"chat", "turn"}),
+    QUESTION_REQUESTED: frozenset({"chat", "question_id", "kind"}),
+    QUESTION_RESOLVED: frozenset({"chat", "question_id", "state"}),
 }
+#: The keys a chat event may hold besides.
+_CHAT_DATA_MAY: Final = {QUESTION_RESOLVED: frozenset({"ended_reason"})}
+#: The keys that hold one word or id each.
+_CHAT_WORDS: Final = ("result", "status", "question_id", "kind", "state", "ended_reason")
 
 #: A grant's id as local authorization makes it: ``grt_`` and ``token_urlsafe(12)``.
 _GRANT_ID: Final = re.compile(r"grt_[A-Za-z0-9_-]{16}")
@@ -236,17 +246,17 @@ def _checked(raw: Any, after: int) -> dict[str, Any]:
 
 def _chat_data(kind: str, conversation: Any, data: dict[str, Any]) -> bool:
     """Whether a chat event's line holds what it may: no conversation, a ``chat_`` id,
-    and for its type an integer turn, a result word, or the changed field names and a
-    status word."""
-    if conversation is not None or set(data) != _CHAT_DATA[kind]:
+    and for its type an integer turn, a result word, the changed field names and a
+    status word, or a question's id and state words."""
+    must = _CHAT_DATA[kind]
+    may = _CHAT_DATA_MAY.get(kind, frozenset())
+    if conversation is not None or not must <= set(data) <= must | may:
         return False
     if not (isinstance(data["chat"], str) and data["chat"].startswith("chat_")):
         return False
     if "turn" in data and not _is_int(data["turn"]):
         return False
-    if "result" in data and not isinstance(data["result"], str):
-        return False
-    if "status" in data and not isinstance(data["status"], str):
+    if not all(isinstance(data[word], str) for word in _CHAT_WORDS if word in data):
         return False
     if "changed" in data:
         changed = data["changed"]
@@ -401,6 +411,7 @@ class InstanceLog(EventLog):
         self,
         kind: str,
         conversation: str | None,
+        /,
         keys: tuple[str, ...] = (OWNER_STREAM,),
         response: str | None = None,
         **data: Any,
@@ -425,10 +436,11 @@ class InstanceLog(EventLog):
         for key in keys:
             self._wake(key)
 
-    def closed_cleanly(self) -> None:
+    def closed_cleanly(self, keep: frozenset[str] = frozenset()) -> None:
         """The gateway is stopping: remove the open markers this process wrote, except
         beside a stream that is broken in memory only, whose marker is all that tells
-        the next process, and none while a change is in flight (:meth:`change`): its
+        the next process, and beside the streams in *keep*, which hold a question whose
+        end is not written, and none while a change is in flight (:meth:`change`): its
         event may not be written before the process ends. Blocks; never raises."""
         with RETENTION_LOCK:
             if self._changes:
@@ -438,7 +450,7 @@ class InstanceLog(EventLog):
                 )
                 return
             for key in list(self._promised):
-                if key in self._unmarked:
+                if key in self._unmarked or key in keep:
                     continue
                 self._promised.discard(key)
                 try:
@@ -480,6 +492,8 @@ __all__ = [
     "CONVERSATION_DELETED",
     "GRANT_REVOKED",
     "OWNER_STREAM",
+    "QUESTION_REQUESTED",
+    "QUESTION_RESOLVED",
     "TYPES",
     "InstanceLog",
     "gateway_instance_log",
