@@ -736,7 +736,8 @@ def _restage_databases(
     that was not copied consistently.
     """
     for src in sorted(src_dir.rglob("*")):
-        if src.suffix not in _DB_SUFFIXES:
+        # Case-folded: Windows drops `X.DB-wal` with the sidecar globs, so `X.DB` needs this.
+        if src.suffix.lower() not in _DB_SUFFIXES:
             continue
         dst = dst_dir / src.relative_to(src_dir)
         # The DESTINATION first, before the source is stat-ed: an entry the walk declined
@@ -765,6 +766,15 @@ def _restage_databases(
         # Spelled `relative_to(bundle_root).as_posix()` to match the restore side's own
         # key for the same set, so the two ends of the invariant read the same.
         rel = dst.relative_to(bundle_root).as_posix()
+        # An empty uppercase placeholder with no journal keeps its zero-byte copy. Lowercase
+        # names still go through the backup: restore refuses a zero-byte `.db`.
+        if (
+            src.suffix not in _DB_SUFFIXES
+            and src_st.st_size == 0
+            and not is_product_tree_database(rel)
+            and not any(os.path.lexists(f"{src}{tail}") for tail in ("-wal", "-journal"))
+        ):
+            continue
         outcome = _copy_database_consistently(
             src,
             dst,
