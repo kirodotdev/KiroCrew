@@ -552,12 +552,13 @@ class _ObservedLock:
         self._entered = entered
         self.held = False
 
-    def __enter__(self) -> "_ObservedLock":
-        self._entered()
-        self.held = True
-        return self
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        if blocking:
+            self._entered()
+            self.held = True
+        return blocking
 
-    def __exit__(self, *_exc) -> None:
+    def release(self) -> None:
         self.held = False
 
 
@@ -576,6 +577,7 @@ class _SkyLight:
         monkeypatch.setattr(macos_skylight, "_DELAY_BEFORE_FOCUS_RELEASE", 0.0)
 
     capability = macos_skylight.SkyLightCapability()
+    get_front_process = None
 
     @staticmethod
     def _built(*_args, **_kwargs):

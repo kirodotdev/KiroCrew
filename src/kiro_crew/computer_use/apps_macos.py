@@ -51,6 +51,7 @@ import plistlib
 import threading
 import time
 from dataclasses import dataclass, replace
+from typing import Callable
 
 from kiro_crew.computer_use import enable_state, floors, macos_ffi
 
@@ -596,6 +597,12 @@ def is_modal_dialog(window_id: int, pid: int) -> bool:
     return False
 
 
+#: Each pid whose window is borrowed, and how to ask whether it is really in front. Written
+#: by ``macos_skylight.key_window`` alone, and kept until the app itself says that it is not
+#: in front any more.
+borrowed_fronts: "dict[int, Callable[[], bool | None]]" = {}
+
+
 def is_frontmost(pid: int) -> "bool | None":
     """Is *pid* the active app, the one the operator's keystrokes go to?
 
@@ -620,7 +627,16 @@ def is_frontmost(pid: int) -> "bool | None":
     ``None`` too while this process does not hold the Accessibility grant: the
     application element is then ``macos_ffi.AX_NOT_GRANTED``, which sends nothing and
     answers the read ``kAXErrorAPIDisabled``, as macOS would.
+
+    An app whose window this process has borrowed (``macos_skylight.key_window``) calls
+    itself frontmost while another one is, so the window server answers for it instead.
     """
+    window_server = borrowed_fronts.get(int(pid))
+    return reads_as_frontmost(pid) if window_server is None else window_server()
+
+
+def reads_as_frontmost(pid: int) -> "bool | None":
+    """What *pid* says of itself, a borrowed window's app included. See :func:`is_frontmost`."""
     try:
         with macos_ffi.ax_application(int(pid)) as app_elem:
             return macos_ffi.ax_bool_opt(app_elem, AX_FRONTMOST)
@@ -643,6 +659,7 @@ __all__ = [
     "on_screen_windows",
     "point_verdict",
     "read_bundle_plist",
+    "reads_as_frontmost",
     "reset_identity_cache",
     "resolve_app",
     "resolve_identity",

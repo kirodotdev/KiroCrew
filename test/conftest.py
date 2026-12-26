@@ -416,6 +416,7 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
     _fresh_computer_use_warning,
     _fresh_macos_keyboard_layout,
     _fresh_windows_uia_client_facts,
+    _reset_skylight_binding,
 )
 from conftest_resets_config_history import _forget_config_history_failure  # noqa: E402,F401
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers

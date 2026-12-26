@@ -66,6 +66,7 @@ from kiro_crew.computer_use import (
     session_macos,
     set_value_macos,
     snapshot_macos,
+    type_text_macos,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.backend import run_guarded as _guarded
@@ -125,10 +126,6 @@ from kiro_crew.computer_use.types import (
     PermissionProbe,
     SnapshotRequest,
 )
-
-# The AX attribute set so typed keystrokes land in the addressed element rather
-# than wherever the target app last had focus.
-AX_FOCUSED = "AXFocused"
 
 logger = logging.getLogger(__name__)
 
@@ -725,34 +722,44 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
 
         def run() -> DriverResult:
             nonlocal focused
-            if rec is not None:
-                with _addressed(app, rec, budget) as element:
-                    if isinstance(element, DriverResult):
-                        return element
-                    # Focus the addressed element first, so the keystrokes land
-                    # where the model aimed rather than wherever the target app
-                    # last had focus.
-                    focus_err = macos_ffi.ax_set_true(element, AX_FOCUSED)
-                # REFUSE on a focus failure — do not fall through to app-scoped
-                # input. ``policy.check_input_target`` cleared the element the model
-                # ADDRESSED (that is where ``ElementRec.secure`` comes from), so if
-                # focus did not move, ``post_text`` delivers to whatever the app
-                # already had focused — which can be the password field the check
-                # just refused to write into. Typing blind past a failed aim is the
-                # one case where "best effort" defeats the secure-field floor.
-                if focus_err != macos_ffi.AX_ERR_SUCCESS:
-                    return _focus_failed(app, rec, focus_err)
-                focused = True
             # Unicode key events rather than a per-character keycode lookup: this
             # is layout-independent and can emit characters the US layout cannot
             # reach in one keystroke. Verified byte-identical round-trip.
-            macos_ffi.post_text(app.pid, text)
-            target = "the focused element" if rec is None else f"element {rec.index}"
+            if rec is None:
+                macos_ffi.post_text(app.pid, text)
+                return DriverResult(
+                    ok=True,
+                    text=f"typed {len(text)} character(s) into the focused element",
+                    app=app,
+                )
+            with _addressed(app, rec, budget) as element:
+                if isinstance(element, DriverResult):
+                    return element
+                native = type_text_macos.is_native(element)
+                seen = type_text_macos.look(app, element, text, budget) if native else None
+                # Focus the addressed element first, so the keystrokes land
+                # where the model aimed rather than wherever the target app
+                # last had focus.
+                with type_text_macos.aimed(app, element, borrow=native) as aim:
+                    # REFUSE on a focus failure — do not fall through to app-scoped
+                    # input. ``policy.check_input_target`` cleared the element the model
+                    # ADDRESSED (that is where ``ElementRec.secure`` comes from), so if
+                    # focus did not move, ``post_text`` delivers to whatever the app
+                    # already had focused — which can be the password field the check
+                    # just refused to write into. Typing blind past a failed aim is the
+                    # one case where "best effort" defeats the secure-field floor.
+                    if aim.err != macos_ffi.AX_ERR_SUCCESS:
+                        return _focus_failed(app, rec, aim.err)
+                    focused = aim.wrote
+                    # Inside both blocks: the element stays live for the reading.
+                    sent, note = type_text_macos.type_into(app, text, seen, aim.borrowed)
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
+                ok=True,
+                text=f"typed {sent} character(s) into element {rec.index}{note}",
+                app=app,
             )
 
-        result = _guarded("type_text", run)
+        result = _guarded("type_text", lambda: type_text_macos.in_turn(run))
         # ``AXFocused`` in a background app moves only that app's own focus. In the
         # frontmost app it moves the operator's caret, and nothing moves it back. Read
         # after the post, so an app that came forward meanwhile counts, and for a
@@ -797,18 +804,23 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 with _addressed(app, rec, budget) as element:
                     if isinstance(element, DriverResult):
                         return element
-                    focus_err = macos_ffi.ax_set_true(element, AX_FOCUSED)
-                # Same hole, same fix, the other keyboard verb — a keystroke
-                # delivered to a focus the model did not address can reach the
-                # secure field the policy check just cleared us away from.
-                if focus_err != macos_ffi.AX_ERR_SUCCESS:
-                    return _focus_failed(app, rec, focus_err)
-                focused = True
-            macos_ffi.post_key(app.pid, keycode, flags, name=key)
+                    borrow = type_text_macos.borrows(key, flags) and type_text_macos.is_native(
+                        element
+                    )
+                    with type_text_macos.aimed(app, element, borrow=borrow) as aim:
+                        # Same hole, same fix, the other keyboard verb — a keystroke
+                        # delivered to a focus the model did not address can reach the
+                        # secure field the policy check just cleared us away from.
+                        if aim.err != macos_ffi.AX_ERR_SUCCESS:
+                            return _focus_failed(app, rec, aim.err)
+                        focused = aim.wrote
+                        type_text_macos.press(app, keycode, flags, key, aim.borrowed)
+            else:
+                macos_ffi.post_key(app.pid, keycode, flags, name=key)
             command = bool(flags & keymap.FLAG_COMMAND)
             return DriverResult(ok=True, text=f"sent {key}", app=app)
 
-        result = _guarded("press_key", run)
+        result = _guarded("press_key", lambda: type_text_macos.in_turn(run))
         # One probe answers both questions below, so a reply can never say the app is
         # in the background and that the key took the user's focus. A Cmd chord asked
         # it before the post; any other key asks it after the post, as in
