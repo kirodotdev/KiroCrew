@@ -202,8 +202,9 @@ def is_valid_row(server: object, tool: object, field: object) -> bool:
 
 
 #: The reviewed defaults: the body of a sent or drafted mail, a posted message, a
-#: created page. Each field is text the server delivers or stores; none is a field
-#: the server runs. Additive only, and only for a field with that meaning.
+#: created page, a written or edited note. Each field is text the server delivers
+#: or stores; none is a field the server runs. Additive only, and only for a field
+#: with that meaning.
 DEFAULT_BODY_FIELDS: tuple[BodyField, ...] = (
     BodyField("gmail", "send_email", "body"),
     BodyField("gmail", "draft_email", "body"),
@@ -211,6 +212,9 @@ DEFAULT_BODY_FIELDS: tuple[BodyField, ...] = (
     BodyField("outlook", "draft_email", "body"),
     BodyField("slack", "post_message", "text"),
     BodyField("notion", "create_page", "content"),
+    BodyField("obsidian", "write_note", "content"),
+    BodyField("obsidian", "patch_note", "oldString"),
+    BodyField("obsidian", "patch_note", "newString"),
 )
 
 

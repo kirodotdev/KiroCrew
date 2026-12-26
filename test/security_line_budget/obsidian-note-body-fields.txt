@@ -1,0 +1,2 @@
++4
+Three reviewed `DEFAULT_BODY_FIELDS` rows in `security/mcp_body_fields.py` for the `obsidian` server's note text (`write_note` `content`, `patch_note` `oldString` and `newString`), so a note that reads like shell text is judged as a document and not refused by an argv floor, plus one line of the list's comment naming notes.
