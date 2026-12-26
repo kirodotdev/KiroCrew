@@ -628,6 +628,7 @@ def _forget_pinned_gateway_spec_path():
         module = sys.modules.get("kiro_crew.env")
         if module is not None:
             module._PINNED_GATEWAY_SPEC_PATH = None
+            module._RESCANNED_NODE_DIRS = ()
 
     forget()
     yield

@@ -1519,6 +1519,76 @@ The CSRF origin check still applies: the listener's own origins
 check accept exactly those. Rules and platform status are in
 [shared-crew.md](shared-crew.md) section 2.
 
+#### `tailscale serve`: the owner needs no token
+
+Under the Shared Crew preview with the direct listener on (`dashboard.shared_crew.tailnet_direct`),
+`dashboard.tailscale.trust_identity` and a non-empty `allowed_logins`, the owner's own
+request through `tailscale serve` is admitted without a token (`tailnet_serve_owner.admit`, an arm
+of `_token_flow` before token extraction). All of these must hold, else the request
+runs the token flow unchanged:
+
+1. The loopback client is the Tailscale daemon, proved by the kernel
+   (`tailnet_proxy_proof`) from the process that holds the socket, and `whois` of its
+   single forwarded tailnet address names a login on `allowed_logins`, neither this
+   machine's own address (a local process dialling its own MagicDNS name is not the
+   owner's device; the direct listener's `self_connection`) nor a tagged node. Only
+   macOS reads the holding pid (`proves_holder`). Linux reads the socket owner's
+   uid, which any other process of that uid shares (a root TCP proxy relaying a
+   client-written header), so the arm is off there and Linux keeps the token flow;
+   so does every host with no proof (Windows).
+2. That login is this machine's own Tailscale user: the gate's owner has a user id
+   and the login equals the owner's case-insensitively. A forwarded peer carries no
+   user id, so the login is the only comparison, as it is for every other decision on
+   the serve path (the allowlist, session pins, a person's Shared Crew identity).
+3. The operator opted in: `trust_identity` is true, the policy is fully readable
+   (`identity_unknown` false) and the configured `allowed_logins` names the owner,
+   whatever the live access set says. A degraded policy makes the token flow
+   stricter and grants nothing here.
+4. No `X-Internal-Secret`, no query or cookie token claiming an app, no bearer on
+   any path (a programmatic client's credential, as on `/v1/chat/completions`; the
+   dashboard never sends one) and no `?token=` on a Crew API (`/v1/`) path, whose
+   rules stay its own. A strict internal path (an agent tool's leg) never takes the
+   arm; a mixed one (`/api/chat`, `/api/models`, ...) does, in the loopback branch
+   before its cookie check.
+5. The connection reached the gateway through serve's HTTP handler. A raw TCP
+   forward (`TCPForward`, from `tailscale serve --tcp`) passes the client's own
+   `X-Forwarded-For` through, so a tailnet peer could name the owner's address.
+   The first request of each connection reads the daemon's `serve status` for a
+   forward to the port the gateway bound, and the daemon's `status` for this
+   machine's current addresses, login and user id (about 30 ms; a status with no tailnet address counts as unreadable). A definite answer
+   is kept for that connection, which keeps the nature it was accepted with; a
+   forward, or a read that fails, leaves the request to the token flow, and a failed
+   read is asked again on the next request. A node that runs the Tailscale SSH server (`Self.SSH_HostKeys` in the status) is
+   treated the same way: `ssh -L` relays raw bytes to loopback from the daemon. The arm
+   cannot tell a connection serve's HTTP handler accepted from one that was already open
+   when a forward was removed, so Crew never creates a TCP forward to its port and the
+   operator must not add one. The owner's login, user id and the
+   machine's own address are therefore the daemon's current answer, not the gate's
+   start-up snapshot (`tailnet_serve_owner._machine`).
+6. The request carries no sign-in link (`?token=`) and no session cookie that
+   validates. A link or a valid cookie stays with the token flow, which exchanges
+   the link and bounds what the session may mint (`/api/auth/mobile-link`); the
+   check runs only for a peer that otherwise qualifies, so an install without the
+   arm validates each credential once. A stale link in the address bar therefore
+   gets the token flow's refusal, and the bare URL signs the owner in.
+
+The request then takes the direct listener's owner shape: the owner's dashboard
+subject with `auth_owner_whois`, `auth_tailnet_direct` set (`auth_method:
+tailnet_direct`), `auth_token` empty, no cookie minted, the Shared Crew actor the
+serve-attributed owner, and `_caller_bounds` lending no lifetime so a token-free
+request cannot mint a bearer link. `DELETE /api/shared-crew/tailscale/credential`
+and `DELETE /api/sessions` need `X-Kirocrew-Confirm: irreversible`, else 428
+(`tailnet_owner.admit_owner`, shared with the direct listener).
+
+Because nothing is stored, the session cannot expire, be rotated or end at a gateway
+restart. An open WebSocket or event stream is re-verified every 60 s like the direct
+listener's (`tailnet_serve_owner.run_with_reverify`): a peer the daemon no longer
+names as the owner, or cannot name at all, or a machine the daemon cannot be
+read for, loses the connection.
+Every device signed in to the owner's Tailscale user is the owner, including a lost
+unlocked phone, which is the trust this arm adds. Pinned by
+`test_token_auth_serve_owner.py`.
+
 #### Link re-exchange is deliberately allowed (the link is not single-use)
 
 Presenting the same `?token=` link again within its link click window succeeds, and each presentation re-exchanges it for a fresh session cookie bound to the presenting peer (`test_link_token_still_reusable_via_query_param_after_exchange`; `test_url_token_exchanged_for_distinct_session_cookie`). This is deliberate: remote-instance iframes re-derive `/?token=` on navigation, and self-nudge polling re-opens the same URL, so refusing the second presentation would break both.

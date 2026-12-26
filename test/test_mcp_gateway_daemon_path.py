@@ -181,7 +181,7 @@ def test_operator_configured_extra_dir_reaches_the_daemon(
     parts = env["PATH"].split(os.pathsep)
 
     assert parts[0] == extra
-    augmented = augmented_path(minimal).split(os.pathsep)
+    augmented = env_mod.dedup_path(augmented_path(minimal)).split(os.pathsep)
     assert parts[-len(augmented) :] == augmented
     assert parts == [extra, *augmented]
 
@@ -198,7 +198,7 @@ def test_a_contributed_dir_that_duplicates_a_guess_leads_and_appears_once(
     monkeypatch.setattr(env_mod, "_config_path_dirs", ())
     monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
     minimal = os.pathsep.join(["/usr/bin", "/bin"])
-    augmented = augmented_path(minimal).split(os.pathsep)
+    augmented = env_mod.dedup_path(augmented_path(minimal)).split(os.pathsep)
     # Everything ahead of the inherited entries is this module's own guess block.
     builtin_block = augmented[: augmented.index(minimal.split(os.pathsep)[0])]
     assert len(builtin_block) >= 2, "need a guess that is not already first"

@@ -502,6 +502,17 @@ the same and the difference is the whole security story:
   not widen the network bind or change authentication — every request still
   needs a dashboard session.
 
+  Under the Shared Crew preview with `dashboard.shared_crew.tailnet_direct` on and the
+  identity trust below, opening `https://<your-tailnet-name>/` from **another** device
+  signed in to your own Tailscale user needs no token: the daemon names you, you are the
+  owner, and nothing is stored, so it keeps working across gateway restarts and token
+  rotation. The machine running the gateway still needs a sign-in link, and so does
+  any request the kernel cannot prove came through the daemon. A teammate's device and
+  a tagged node need a link too, and must also pass the identity and allowlist checks.
+  Anyone who holds a device signed in to your Tailscale user is you, so lock the devices
+  you own. This works on macOS only for now: on Linux the kernel proof names only the
+  socket owner's user, so serve keeps asking for a token there.
+
   Optionally, opt in to **identity-pinned sessions** so the session pin binds to
   your device's daemon-verified tailnet identity instead of the tunnel's shared
   loopback address (and the audit trail names your login instead of

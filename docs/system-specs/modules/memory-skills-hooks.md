@@ -13136,11 +13136,19 @@ the re-injection mark below, so a slim resume without it sends none of them: the
 history still holds what the last full send gave. A provider that does not report
 compaction, or no provider to ask, may have lost them, so that resume re-sends
 them through the post-compaction helpers (`context_assembly/turn.py` →
-`lessons_parts`, `steering_parts`) and their gates; a minimal turn gets none of them.
+`lessons_parts`, `steering_parts`) and their gates. A minimal turn resumes slim too.
+Its history holds the agent prompt its minimal start sent, so it gets the marker,
+the date and its identity, and never those blocks or the critical rules. Where the
+history may have been compacted unseen (a provider that does not report compaction,
+no provider to ask, an unread mark), it gets the agent prompt again as well, because
+its session holds nothing else that says how to work. A channel guest's resume always
+gets the prompt of the owner's agent: its session runs the tool-less agent, so the
+engine never learns the other one, and only a message brings an edit of its prompt.
 A resume whose transcript was compacted since its last re-injection
 (`needs_reinjection=True`) sends the whole `post_compaction_parts` set instead,
 agent prompt, memory navigation, skills index and reply preferences included, less a
-block the resumed session's head holds. The
+block the resumed session's head holds and the `[TOOL NAMES]` block, which the header of
+the resume has sent. The
 mark that says so survives a restart (`session_compaction_mark.py` owns its
 copy): `mark_needs_reinjection` copies it to the
 session map (`session_map.COMPACTED_FLAG`), and so do the arms that keep a session
@@ -13158,11 +13166,11 @@ it is not the public turn's slim-resume path.
 | Block | Slim resume |
 |---|---|
 | Thread history | Native provider history retained; no duplicate block |
-| Memory, skills, agent prompt | No full reinjection; re-sent after a compaction. On Claude Code a named agent's prompt also when the restored history lacks it as it is now |
+| Memory, skills, agent prompt | No full reinjection; re-sent after a compaction. On Claude Code a named agent's prompt also when the restored history lacks it as it is now; on a minimal turn the agent prompt also when the history may have been compacted unseen, and on a channel guest's turn the prompt of the owner's agent every time |
 | Owner preferences, lessons, steering resources, folder steering | Not re-sent where the provider reports compaction; re-sent after a compaction, and on every resume where it does not |
 | Date, runtime, UI language | Refreshed minimal header |
 | Member essentials/rules | Not re-sent where the provider reports compaction and the restored history holds them: the resume adopts the receipts its native session earned under the provider idle expiry ended (`EssentialDelivery.adopt_retained`, [providers](providers.md)); a changed snapshot, a compaction since, an unread mark or a gateway restart sends it |
-| Critical rules | Re-sent after the marker (same variant and opt-out as the session start); a re-injecting resume sends them with the post-compaction parts unless the session head holds them |
+| Critical rules | Re-sent after the marker (same variant and opt-out as the session start), not on a minimal turn; a re-injecting resume sends them with the post-compaction parts unless the session head holds them |
 | Cross-tab history | Not injected |
 
 Post-compaction reinjection separately refreshes bounded skill discovery,

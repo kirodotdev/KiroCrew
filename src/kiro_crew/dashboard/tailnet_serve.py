@@ -562,6 +562,39 @@ def serve_state(port: int, *, https_port: int = SERVE_HTTPS_PORT) -> ServeState:
     )
 
 
+def _tcp_forward_targets(node: Any) -> list[str]:
+    """Every ``TCPForward`` target in a serve status document."""
+    found: list[str] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "TCPForward" and isinstance(value, str):
+                found.append(value)
+            else:
+                found.extend(_tcp_forward_targets(value))
+    elif isinstance(node, list):
+        for value in node:
+            found.extend(_tcp_forward_targets(value))
+    return found
+
+
+def tcp_forwards_to(port: int) -> bool | None:
+    """Whether serve relays raw TCP to local *port*; ``None`` when that cannot be read.
+
+    A raw TCP forward hands the dashboard the client's own bytes, so a header such
+    as ``X-Forwarded-For`` is whatever the client wrote. Only an HTTP serve handler
+    writes it itself.
+    """
+    rc, out, _err = _run(["serve", "status", "--json"], _READ_TIMEOUT_SECS)
+    if rc != 0:
+        return None
+    try:
+        doc = json.loads(out or "null")
+    except ValueError:
+        return None
+    suffix = f":{port}"
+    return any(t.rstrip("/").endswith(suffix) for t in _tcp_forward_targets(doc))
+
+
 def manual_publish_command(port: int, *, https_port: int = SERVE_HTTPS_PORT) -> str:
     """The ``tailscale serve`` command that publishes gateway *port* on *https_port*.
 
