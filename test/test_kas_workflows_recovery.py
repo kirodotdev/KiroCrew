@@ -314,11 +314,21 @@ async def test_binding_a_channel_tab_advances_the_revision(tmp_path, monkeypatch
 
 
 def test_a_tab_listed_twice_keeps_both_sessions():
-    """The bound channel session is the tab's current one, so it comes first."""
-    chats = ChatSessions({"tab": (("s-dash",), "/a")}).with_chats({"tab": (("s-thread",), "/b")})
-    assert chats.sessions_of("tab") == ("s-thread", "s-dash")
+    """The dashboard ids and folder keep their place; the channel ones come after."""
+    chats = ChatSessions({"tab": (("s-dash",), "/a"), "other": (("s-o",), "/c")}).with_chats(
+        {"tab": (("s-thread",), "/b")}
+    )
+    assert chats.sessions_of("tab") == ("s-dash", "s-thread")
     assert chats.chat_of("s-dash") == "tab" and chats.chat_of("s-thread") == "tab"
-    assert chats.folders() == ["/b", "/a"]
+    assert chats.folders() == ["/a", "/c", "/b"]
+
+
+def test_a_merged_tab_s_dashboard_sessions_fill_the_capped_list_first():
+    """Channel ids never push a dashboard id out of the capped run list."""
+    dash = tuple(f"s-dash-{i}" for i in range(router_base.MAX_CHAT_SESSIONS_LISTED))
+    thread = tuple(f"s-thread-{i}" for i in range(router_base.MAX_CHAT_SESSIONS_LISTED))
+    chats = ChatSessions({"tab": (dash, "/a")}).with_chats({"tab": (thread, "/a")})
+    assert chats.sessions_of("tab")[: router_base.MAX_CHAT_SESSIONS_LISTED] == dash
 
 
 def test_a_merged_tab_keeps_its_own_newest_session():
@@ -328,6 +338,16 @@ def test_a_merged_tab_keeps_its_own_newest_session():
     ).with_chats({"tab": (("s-thread",), "/a")})
     assert chats.chat_of("s-dash") == "tab"
     assert chats.chat_of("s-thread") == "tab"
+
+
+def test_a_later_chat_that_lists_a_channel_id_keeps_it_as_on_main():
+    """A dashboard chat after the tab in the map that lists the channel session's id
+    (a fork of the thread's session) keeps it; the merge never takes a mapped id."""
+    chats = ChatSessions(
+        {"tab": (("s-dash",), "/a"), "fork": (("s-fork", "s-thread"), "/a")}
+    ).with_chats({"tab": (("s-thread",), "/a")})
+    assert chats.chat_of("s-thread") == "fork"
+    assert chats.sessions_of("tab") == ("s-dash", "s-thread")
 
 
 @pytest.mark.asyncio

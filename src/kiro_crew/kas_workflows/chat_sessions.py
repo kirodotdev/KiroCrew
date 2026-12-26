@@ -22,28 +22,29 @@ class ChatSessions:
 
     *chats* maps a chat's slot key to ``(session ids newest first, folder)``. A session
     id listed under two chats belongs to the one it is the newest id of, else to the
-    first chat that lists it.
+    first chat that lists it. Ids :meth:`with_chats` merges in come after: one a chat
+    already holds keeps that chat.
     """
 
     def __init__(
         self,
         chats: Mapping[str, tuple[tuple[str, ...], str]] | None = None,
         *,
-        other_folders: Mapping[str, str] | None = None,
-        other_newest: Mapping[str, str] | None = None,
+        merged: Mapping[str, tuple[tuple[str, ...], str]] | None = None,
     ) -> None:
         self._chats = dict(chats or {})
-        # A merged chat's second folder (:meth:`with_chats`), listed right after its own.
-        self._other_folders = dict(other_folders or {})
-        # A merged chat's own newest id, which stays its newest as on the unmerged map.
-        self._other_newest = dict(other_newest or {})
+        # A bound tab's channel session (:meth:`with_chats`): its ids after the tab's own,
+        # its folder after every chat's own.
+        self._merged = dict(merged or {})
         self._by_session: dict[str, str] = {}
         for slot_key, (sids, _folder) in self._chats.items():
-            newest = (*sids[:1], self._other_newest.get(slot_key, ""))
-            for sid in filter(None, newest):
-                self._by_session.setdefault(sid, slot_key)
+            if sids:
+                self._by_session.setdefault(sids[0], slot_key)
         for slot_key, (sids, _folder) in self._chats.items():
             for sid in sids[1:]:
+                self._by_session.setdefault(sid, slot_key)
+        for slot_key, (sids, _folder) in self._merged.items():
+            for sid in sids:
                 self._by_session.setdefault(sid, slot_key)
 
     def chat_of(self, session_id: str) -> str | None:
@@ -51,44 +52,37 @@ class ChatSessions:
         return self._by_session.get(session_id)
 
     def sessions_of(self, slot_key: str) -> tuple[str, ...]:
-        """*slot_key*'s session ids, newest first; empty for a chat the map does not hold."""
-        held = self._chats.get(slot_key)
-        return held[0] if held else ()
+        """*slot_key*'s session ids, its own newest first, then its channel session's."""
+        own = self._chats.get(slot_key, ((), ""))[0]
+        channel = self._merged.get(slot_key, ((), ""))[0]
+        return tuple(dict.fromkeys((*own, *channel)))
 
     def folders(self) -> list[str]:
-        """Every chat's folder, once each, in the map's order."""
-        listed = (
-            folder
-            for slot_key, (_sids, own) in self._chats.items()
-            for folder in (own, self._other_folders.get(slot_key, ""))
-        )
+        """Every chat's folder, once each, in the map's order; channel folders after."""
+        listed = [own for _sids, own in self._chats.values()]
+        listed.extend(folder for _sids, folder in self._merged.values())
         return list(dict.fromkeys(folder for folder in listed if folder))
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ChatSessions):
             return NotImplemented
-        mine = (self._chats, self._other_folders, self._other_newest)
-        return mine == (other._chats, other._other_folders, other._other_newest)
+        return (self._chats, self._merged) == (other._chats, other._merged)
 
     __hash__ = None  # type: ignore[assignment]
 
     def with_chats(self, extra: Mapping[str, tuple[tuple[str, ...], str]]) -> ChatSessions:
         """A copy that also lists *extra*'s chats.
 
-        *extra* holds a tab's bound channel session, which its turns and runs use now,
-        so a chat in both lists *extra*'s ids first; both folders stay in :meth:`folders`.
+        *extra* holds a tab's bound channel session, which its turns and runs use now.
+        The session map's chats stay as they are, so a capped read of a tab's ids, its
+        folder's place and which chat each mapped id belongs to are what they were;
+        *extra*'s ids come after the tab's own, and its folder after every chat's own.
         """
-        chats = dict(self._chats)
-        others = dict(self._other_folders)
-        newest = dict(self._other_newest)
+        merged = dict(self._merged)
         for slot_key, (sids, folder) in extra.items():
-            held_sids, held_folder = chats.get(slot_key, ((), ""))
-            chats[slot_key] = (tuple(dict.fromkeys((*sids, *held_sids))), folder or held_folder)
-            if held_folder and folder and held_folder != folder:
-                others[slot_key] = held_folder
-            if held_sids and sids and held_sids[0] != sids[0]:
-                newest[slot_key] = held_sids[0]
-        return ChatSessions(chats, other_folders=others, other_newest=newest)
+            held_sids, held_folder = merged.get(slot_key, ((), ""))
+            merged[slot_key] = (tuple(dict.fromkeys((*held_sids, *sids))), held_folder or folder)
+        return ChatSessions(self._chats, merged=merged)
 
 
 def read_chat_sessions() -> ChatSessions:
