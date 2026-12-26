@@ -1165,6 +1165,7 @@ def _spawn_plan(
     )
     plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
+    _refuse_a_window_that_drops_a_rule(plan)
     for name, folder, reason in plan.broken_hook_folders:
         if reason:
             _warn_link_once(
@@ -1185,6 +1186,39 @@ def _spawn_plan(
                 folder,
             )
     return plan
+
+
+def _refuse_a_window_that_drops_a_rule(plan: sandbox_plan.ConfinementPlan) -> None:
+    """Refuse a pinned window, named through a link, that would open what a rule closes.
+
+    Binding a window covers every mount at and below it, and the launcher puts the masks and
+    seals below it back by name. One the host records under the resolved name, below a window
+    named as ``$HOME`` is written, would be missed, and the child would reach its path. One
+    the window lies in is not put back either; only a caller's mask is there to be opened. An
+    absent path counts: the child could create what the host then loads. A read-only window
+    is a seal itself. Folders are compared by identity too, for a file system that ignores
+    case. Two are not counted: a parent pin, as the kernel refuses to rename a folder mounted
+    on under any name, and ``plan.operator_readonly``, which every window wins over.
+    """
+    from kiro_crew.sandbox_moved_stores import _inside  # on use, as in _moved_stores
+
+    real_path = os.path.realpath
+    masks = [mask for mask in plan.masks if not mask.cancelled]
+    for window in plan.identities.private_dir_ids:
+        real = real_path(window)
+        if real == window or window not in plan.windows:
+            continue
+        seals = () if window in plan.readonly_windows else plan.readonly
+        around = [*(mask.path for mask in masks if mask.origin == "tier"), *seals]
+        dropped = any(_inside(real, real_path(path)) for path in around)
+        for rules in ([mask.path for mask in masks], seals):
+            kept = {real_path(path) for path in rules if sandbox_plan.path_within(path, window)}
+            dropped |= any(_inside(path, real) for path in {*map(real_path, rules)} - kept)
+        if dropped:
+            raise SandboxCeilingUnsealable(
+                f"the data window {safe_terminal_line(window)} would open a path the sandbox "
+                "hides or seals, which the launcher would not close again. Refusing the spawn."
+            )
 
 
 def _build_launcher_script(

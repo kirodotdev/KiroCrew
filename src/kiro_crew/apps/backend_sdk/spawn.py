@@ -511,7 +511,7 @@ class SpawnMasks:
     ``hidden`` is every mask. The other fields are set only by ``hide_data_home``
     (:mod:`~kiro_crew.apps.backend_sdk.data_home_mask`): the working directory's
     window and its identity, the ceilings' read-only window and files, and ``cwd``,
-    the resolved directory the child starts in, which is also the window's path.
+    the resolved directory the child starts in, which the window opens.
     """
 
     hidden: tuple[str, ...] = ()

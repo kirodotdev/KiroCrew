@@ -14208,7 +14208,8 @@ ceiling would leave out the secrets beside it as well.
 runs commands the app did not write reaches no chat, memory, other app or secret. Its
 masks are `data_home_mask.whole_data_home`'s: every resolved root the data home is
 reached at (`config_dir()`, its `apps` folder when that resolves elsewhere, and
-`~/.kiro/crew` and `~/.kirocrew` when they exist, the outermost only), appended to the
+`~/.kiro/crew` and `~/.kirocrew` when they exist, the outermost only; on Linux, on a home
+that is a link, as `config_dir()` is written through it), appended to the
 caller's `extra_hidden_dirs` and everything `hide_data_home_secrets` hides, which it
 implies, so it is a superset of level 21. Inside those roots only two things are
 re-opened, both through the chokepoint's narrowing primitives and never through

@@ -3,10 +3,10 @@
 ``hide_data_home`` on the backend SDK's spawn names asks for this. The child gets a mask
 over every root the gateway's data home is reached at: the live ``config_dir()``, its
 ``apps`` folder when that resolves somewhere else, and the default ``~/.kiro/crew`` and
-``~/.kirocrew`` when they exist. Each root is spelled by the path it resolves to, so the
-Linux launcher and the macOS profile name the same directory, and everything
-``hide_data_home_secrets`` hides is hidden as well. Inside that mask two things stay
-reachable, and nothing else:
+``~/.kirocrew`` when they exist. Each root is spelled by the path it resolves to, or on
+Linux, on a home that is a link, as ``config_dir()`` is written through that link
+(:func:`_launcher_names`), and everything ``hide_data_home_secrets`` hides is hidden as
+well. Inside that mask two things stay reachable, and nothing else:
 
 * **The four governance ceilings** (``spawn.READABLE_CEILING_LEAVES``), readable and
   never writable at every data home: each file as a read-only copy on Linux (taken when
@@ -14,8 +14,8 @@ reachable, and nothing else:
   over the live directory. A hidden ceiling reads as the permissive default, so hiding
   one would remove it.
 * **The child's working directory**, when it sits strictly inside the calling app's own
-  ``data_dir``: one read-write window at the resolved path, pinned by the device and
-  inode read here. The child starts in that resolved path. Its ancestors and siblings,
+  ``data_dir``: one read-write window, pinned by the device and inode read here. The
+  child starts in the directory's resolved path. Its ancestors and siblings,
   the rest of ``data_dir`` included, stay masked.
 
 Only the working directory can open a window: no list and no other keyword names a
@@ -56,7 +56,8 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterable
+import sys
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -284,6 +285,30 @@ def _refuse_linked_layout(roots: tuple[str, ...]) -> None:
             raise _unavailable("the data home is reached through a link the sandbox masks by name")
 
 
+def _launcher_names() -> Callable[[str], str]:
+    """Gives, for a resolved path, the name the Linux launcher is to know it by.
+
+    On a home that is a link (``/home/u -> /mnt/home/u``) ``config_dir()`` is written through
+    it, and so is every leaf the sandbox records and pins there. The launcher looks each one
+    up by name, so a mask of the resolved data home would hide them under names it does not
+    know, and it would refuse the child. A path in that home is therefore handed over as
+    ``config_dir()`` is written. A path elsewhere, a data home written resolved, and the
+    macOS profile, which matches resolved paths, keep the resolved name. So does a data home
+    reached through another link (a linked ``~/.kiro``), whose child the launcher still
+    refuses. The platform decides, not the backend probe: one that fails here may pass when
+    the spawn is admitted.
+    """
+    from kiro_crew.config.paths import config_dir
+
+    home, live = str(Path.home()), str(config_dir())
+    real = os.path.realpath(home)
+    linked = os.path.normpath(home) == home != real and spawn._within(live, home)
+    linked = linked and os.path.realpath(live) == real + live[len(home) :]
+    if not linked or not sys.platform.startswith("linux"):
+        return lambda path: path
+    return lambda path: home + path[len(real) :] if spawn._within(path, real) else path
+
+
 def _ceilings(homes: tuple[str, ...]) -> tuple[list[str], list[str], list[WindowId]]:
     """``(files, windows, window ids)`` that keep the ceilings readable at each data home.
 
@@ -479,19 +504,22 @@ def whole_data_home(
     if caller is not None and caller[1] is not None:
         # A context passed as the value is checked on every spawn, a cwd or none.
         _own_data_dir(caller)
-    roots, homes, spellings = data_home_roots(hide_kiro_home)
+    resolved_roots, homes, spellings = data_home_roots(hide_kiro_home)
+    named = _launcher_names()
+    roots = tuple(map(named, resolved_roots))
     _refuse_linked_layout(roots)
     files, readonly, readonly_ids = _ceilings(homes)
     work_dir: str | None = None
     window: WindowId | None = None
     if cwd is not None:
         work_dir, window = exempt_cwd(cwd, spellings, caller, hidden)
+    window_ids = (*((window,) if window else ()), *readonly_ids)
     return spawn.SpawnMasks(
         hidden=tuple(dict.fromkeys((*hidden, *roots))),
-        private_dirs=(window[0],) if window else (),
-        private_dir_ids=(*((window,) if window else ()), *readonly_ids),
-        readonly_windows=tuple(dict.fromkeys(readonly)),
-        expose_files=tuple(dict.fromkeys(files)),
+        private_dirs=(named(window[0]),) if window else (),
+        private_dir_ids=tuple((named(path), dev, ino) for path, dev, ino in window_ids),
+        readonly_windows=tuple(dict.fromkeys(map(named, readonly))),
+        expose_files=tuple(dict.fromkeys(map(named, files))),
         cwd=work_dir,
         cwd_id=window,
     )
