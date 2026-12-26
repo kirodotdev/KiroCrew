@@ -68,8 +68,10 @@ from kiro_crew.session_pid_orphan_kill import (
     _kill_orphan_gatewayd,
     _kill_orphan_mcp_descendants,
     _orphan_descendants,
+    _pid_parent_and_token,
     _sel_orphan_kill,
     _sel_orphan_work_kill,
+    _start_token_holds,
 )
 from kiro_crew.session_pid_orphan_scan import (
     _ORPHAN_MIN_AGE_SECONDS,
@@ -1304,7 +1306,7 @@ def kill_orphan_mcps(pids: list[int]) -> int:
             # be TERMed. TERM-first so the daemon drains its own backends.
             gw_age = _linux_pid_age(pid) if sys.platform == "linux" else 0.0
             if gw_age >= _ORPHAN_MIN_AGE_SECONDS and _is_sweepable_orphan_gatewayd(cmdline):
-                killed += _kill_orphan_gatewayd(pid, cmdline)
+                killed += _kill_orphan_gatewayd(pid, cmdline, root_token)
                 continue
             # Work-class orphan (KIROCREW_SPAWNED marker, no launcher shape).
             # Re-verify the full identity — including the age floor — right
@@ -1312,7 +1314,11 @@ def kill_orphan_mcps(pids: list[int]) -> int:
             work_age = _linux_pid_age(pid) if sys.platform == "linux" else 0.0
             if _is_sweepable_orphan_work(pid, cmdline, work_age):
                 killed += _kill_orphan_work_tree(
-                    pid, cmdline, work_age, budget=_ORPHAN_SWEEP_MAX_KILLS - killed
+                    pid,
+                    cmdline,
+                    work_age,
+                    budget=_ORPHAN_SWEEP_MAX_KILLS - killed,
+                    root_token=root_token,
                 )
                 continue
         except (
@@ -1343,7 +1349,9 @@ def kill_orphan_mcps(pids: list[int]) -> int:
     return killed
 
 
-def _kill_orphan_work_tree(pid: int, cmdline: bytes, age_seconds: float, budget: int) -> int:
+def _kill_orphan_work_tree(
+    pid: int, cmdline: bytes, age_seconds: float, budget: int, root_token: str | None
+) -> int:
     """SIGKILL a confirmed work-class orphan and its WHOLE subtree, leaf-first.
 
     Deliberately NOT :func:`_kill_pid_tree`: that helper only reaps
@@ -1360,6 +1368,11 @@ def _kill_orphan_work_tree(pid: int, cmdline: bytes, age_seconds: float, budget:
     :data:`_ORPHAN_SWEEP_MAX_KILLS` cap covers subtree members too; if the
     budget runs out mid-subtree the survivors are re-reaped next sweep cycle.
 
+    Every signal is pinned to a start token: the root to *root_token*, and each
+    descendant to the token read with its parent edge. A descendant is kept only
+    when, at its edge read, its parent is kept and still holds the token it was
+    kept with.
+
     Returns the number of processes killed.
     """
     if budget <= 0:
@@ -1372,13 +1385,28 @@ def _kill_orphan_work_tree(pid: int, cmdline: bytes, age_seconds: float, budget:
         descendants = _get_child_pids(pid)
     except Exception:
         logger.debug("Error enumerating descendants of work orphan %s", pid, exc_info=True)
+    tree: dict[int, str | None] = {pid: root_token}
+    pinned: list[tuple[int, str | None]] = []
+    for child in descendants:
+        live_ppid, token = _pid_parent_and_token(child)
+        if live_ppid is None or token is None or live_ppid not in tree:
+            continue
+        if not _start_token_holds(live_ppid, tree[live_ppid]):
+            continue
+        tree[child] = token
+        pinned.append((child, token))
+    if not _start_token_holds(pid, root_token):
+        logger.debug("Orphan work sweep: skipping pid=%d, start identity changed", pid)
+        return 0
     my_pid = os.getpid()
     basename = _work_orphan_basename(cmdline).decode("utf-8", errors="replace")
     killed = 0
-    for target in [*reversed(descendants), pid]:
+    for target, token in [*reversed(pinned), (pid, root_token)]:
         if killed >= budget:
             break  # global kill cap exhausted; next sweep cycle finishes the job
         if target <= 0 or target == my_pid:
+            continue
+        if not _start_token_holds(target, token):
             continue
         try:
             platform_compat.kill_pid(target, platform_compat.SIGKILL)
@@ -1478,7 +1506,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.session_pid_orphan_kill import (  # noqa: F401
         _GATEWAYD_TERM_GRACE_SECONDS,
         _WINDOWS_ORPHAN_EXIT_WAIT_SECS,
-        _pid_parent_and_token,
         _prune_from_orphan_walk,
         _sel_orphan_mcp_subtree_kill,
     )
