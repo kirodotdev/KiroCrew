@@ -10829,6 +10829,8 @@
         "throttle_resuming": "Les requêtes sont limitées — fin de cette réponse…"
       },
       "gatewayNotice": {
+        "context_overflow_cancelled": "Récupération de la discussion trop grande annulée : rien n'a été exécuté.",
+        "context_overflow_compacting": "⟳ Cette discussion est trop volumineuse pour une requête : compactage puis reprise…",
         "terminal_output_not_read": "L'agent ne peut pas voir la sortie de cette commande. Colle-la dans ton message si l'agent en a besoin.",
         "terminal_output_waiting": "L'agent recevra la sortie de cette commande avec ton prochain message.",
         "turn_limit_minutes_many": "{{count}} minutes",

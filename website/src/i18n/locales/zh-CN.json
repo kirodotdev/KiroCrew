@@ -10367,6 +10367,8 @@
         "throttle_resuming": "请求触发限流，正在完成此回答…"
       },
       "gatewayNotice": {
+        "context_overflow_cancelled": "超大对话恢复已取消，什么都没运行。",
+        "context_overflow_compacting": "⟳ 这个聊天太大，一次请求装不下——正在压缩后继续…",
         "terminal_output_not_read": "智能体看不到这条命令的输出。如果智能体需要，请把它粘贴到你的消息里。",
         "terminal_output_waiting": "智能体会随你的下一条消息收到这条命令的输出。",
         "turn_limit_minutes_other": "{{count}} 分钟",

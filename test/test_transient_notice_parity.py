@@ -424,7 +424,7 @@ def test_every_cancelled_replay_wording_has_its_own_token() -> None:
             assert cancel_notice_meta(family, revocation) == {"notice": token}
             seen.setdefault(token, set()).add(text)
     # One wording per token, and every wording of every family covered.
-    assert len(seen) == 12
+    assert len(seen) == 13
     assert all(len(texts) == 1 for texts in seen.values()), seen
 
 

@@ -70,6 +70,7 @@ if TYPE_CHECKING:
         _fallback_swap_for_turn,
         _has_user_queued_followup,
         _should_suppress_requeue,
+        capabilities_of,
         crew_log_emit,
         effective_session_key,
         fallback_rewound_transient_budget,
@@ -88,6 +89,7 @@ if TYPE_CHECKING:
         _shared_dependency_delay,
         _turn_retry_outcomes,
     )
+    from kiro_crew.dashboard.chat_turn.turn_context import _restore_skills_context_after_compaction
     from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation, _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_failures import _on_acp_error_card, _on_error
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
@@ -228,6 +230,61 @@ async def _recover_posttoken_transient(
     # (_prompt_depth != 0) — do NOT requeue; partial + notice already
     # shown, so the streamed answer survives in the transcript. The
     # allowance is left UNconsumed so a later turn can still recover once.
+
+
+async def _overflow_compacted(turn) -> bool:
+    """Compact an oversized conversation in place; True when the turn may go on.
+
+    Only a harness that keeps its session across a compaction is tried: its
+    ``/compact`` drops old images and tool results, so it can succeed where the
+    automatic one was refused. Nothing is discarded, so a failure just leaves the
+    error card. Shares the one-shot, so a second overflow ends on that card.
+    """
+    client = turn.client
+    if (
+        turn._prompt_depth != 0
+        or turn._escalation.one_shot_spent
+        or not capabilities_of(client).keeps_session_across_compaction
+    ):
+        return False
+    if not _replay_owes_delivery(turn) and (
+        _should_suppress_requeue(turn.slot)
+        or _stop_pressed(turn)
+        or _has_user_queued_followup(turn.slot)
+        or person_pending_steers(turn.slot)
+    ):
+        return False
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    # Read before the compaction, which takes minutes: a Stop landing during it
+    # must veto the replay.
+    turn._overflow_stop_gens = (
+        getattr(turn.slot, "_stop_generation", 0),
+        _session_stop_generation(turn),
+    )
+    await _persist_partial_reply(turn, "error: context overflow")
+    turn._escalation.arm_discard(clear_streak=True)
+    turn.slot.append(
+        "error",
+        "⟳ This chat grew too big for one request — compacting it and continuing…",
+        "msg msg-err",
+        meta={
+            "kind": TRANSIENT_RETRY_KIND,
+            **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_COMPACTING),
+        },
+    )
+    budget = turn.state.sessions.compact_wait_budget_secs()
+    try:
+        await asyncio.wait_for(client.compact(), timeout=budget)
+        result = await client.wait_for_compaction(timeout=budget)
+    except Exception:
+        logger.warning("Overflow compaction failed for slot %s", turn.slot.key, exc_info=True)
+        return False
+    if result.get("type") != "completed":
+        logger.warning("Overflow compaction %s for slot %s", result.get("type"), turn.slot.key)
+        return False
+    _restore_skills_context_after_compaction(turn)
+    return effective_session_key(turn.slot) == turn.session_key
 
 
 async def _binding_rebuild_allowed(turn) -> bool:
@@ -751,6 +808,57 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
             stop_gen=_binding_stop_gen,
             session_stop_gen=_binding_session_stop_gen,
         )
+
+
+#: Tool calls of the interrupted turn named to the fresh conversation.
+_OVERFLOW_LISTED_CALLS = 30
+
+
+async def _on_acp_context_overflow(turn: _ChatTurn, exc) -> None:
+    """Carry on after :func:`_overflow_compacted` made the conversation fit."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import POSTTOKEN_RECOVERY_PREFIX
+
+    slot = turn.slot
+    if not turn._turn_emitted and _replay_owes_delivery(turn):
+        _requeue_owed_completion(turn)
+        return
+    if turn._turn_emitted or turn._turn_thought or turn._turn_tool_calls:
+        # Work already landed, so the request is not sent again.
+        text = (
+            f"{POSTTOKEN_RECOVERY_PREFIX}\n"
+            "The conversation grew too big for one request and was compacted. Old images "
+            "and long tool results may be gone. Check the current state before repeating "
+            "anything that changes it, read large files and images in small parts, then "
+            "finish the request."
+        )
+        payload = RecoveryPayload.CONTINUATION
+        extra_meta = provenance = None
+    else:
+        text = turn._message_without_merge_cards
+        payload = payload_for_replay(turn._is_synthetic)
+        provenance = turn._current_recovery_provenance
+        extra_meta = None
+        if turn._attachment_meta:
+            extra_meta = {k: list(v) for k, v in turn._attachment_meta.items()}
+        elif turn._attachments:
+            extra_meta = {"files": list(turn._attachments)}
+    qid = _queue_recovery(
+        turn,
+        0,
+        text,
+        kind=SYNTHETIC_RECOVERY_KIND,
+        payload=payload,
+        extra_meta=extra_meta,
+        provenance=provenance,
+    )
+    stop_gen, session_stop_gen = turn._overflow_stop_gens
+    replays_of(slot).arm(
+        ReplayFamily.CONTEXT_OVERFLOW,
+        entry_id=qid or "",
+        session_key=turn.session_key,
+        stop_gen=stop_gen,
+        session_stop_gen=session_stop_gen,
+    )
 
 
 async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) -> None:

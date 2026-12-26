@@ -4535,6 +4535,8 @@
         "throttle_resuming": "Requests are being throttled — finishing this answer…"
       },
       "gatewayNotice": {
+        "context_overflow_cancelled": "Oversized-chat recovery cancelled — nothing was run.",
+        "context_overflow_compacting": "⟳ This chat grew too big for one request — compacting it and continuing…",
         "terminal_output_not_read": "The agent can't see this command's output. Paste it into your message if the agent needs it.",
         "terminal_output_waiting": "The agent gets this command's output with your next message.",
         "turn_limit_minutes_one": "{{count}}-minute",

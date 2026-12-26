@@ -1251,6 +1251,13 @@ judges) replaces this recycle only when the provider swaps conversations in plac
 `_start_fresh_conversation`'s reset fallback would pop it under them, so a `_bg`
 that cannot swap in place recycles here as before.
 
+A dashboard turn refused as `context_overflow` on a harness that keeps its session
+across compaction (`keeps_session_across_compaction`) runs `/compact` in place and
+goes on once (`acp_recovery._overflow_compacted`). The manual compaction drops old
+images and tool results, so it can succeed where the automatic one was refused.
+Nothing is discarded: a failed compaction, or a second overflow, ends on the error
+card.
+
 ### Multiplexed _bg runtime
 
 `get_bg_session()` acquires a `_bg` handle, dispatching by the background

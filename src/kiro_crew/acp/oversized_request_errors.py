@@ -63,7 +63,8 @@ _RE_ADAPTER_INPUT_TOO_LONG = re.compile(
 # stderr, a user's own text) does not.
 _RE_REQUEST_SIZE_EXCEEDED = re.compile(
     r"^\s*(?:Encountered an error in the response stream:\s*)?(?:Internal error:\s*)?"
-    r"(?:API Error:\s*\d{3}\s+)?Request exceeds the maximum allowed size\b",
+    r"(?:API Error:\s*\d{3}\s+)?(?:Request exceeds the maximum allowed size"
+    r"|The request exceeds the size limit for processing)\b",
     re.IGNORECASE,
 )
 

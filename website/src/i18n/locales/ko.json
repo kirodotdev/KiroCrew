@@ -10367,6 +10367,8 @@
         "throttle_resuming": "요청이 제한되고 있습니다 — 이 답변을 마무리하는 중…"
       },
       "gatewayNotice": {
+        "context_overflow_cancelled": "너무 큰 채팅 복구가 취소되었습니다. 아무것도 실행되지 않았습니다.",
+        "context_overflow_compacting": "⟳ 이 채팅은 한 번의 요청에 담기엔 너무 큽니다. 압축한 뒤 계속합니다…",
         "terminal_output_not_read": "에이전트는 이 명령의 출력을 볼 수 없습니다. 에이전트에게 필요하면 메시지에 붙여 넣으세요.",
         "terminal_output_waiting": "에이전트는 다음 메시지와 함께 이 명령의 출력을 받습니다.",
         "turn_limit_minutes_other": "{{count}}분",

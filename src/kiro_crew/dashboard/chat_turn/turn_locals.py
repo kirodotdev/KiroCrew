@@ -523,6 +523,8 @@ class _ChatTurn:
     label: "str"
     memory_store: "str | None"
     needs_conversation_discard: "bool"
+    #: (slot, session) Stop counts read before an overflow compaction.
+    _overflow_stop_gens: "tuple[int, int]"
     needs_session_reset: "bool"
     owner_agent: "str"
     owner_app: "str"
