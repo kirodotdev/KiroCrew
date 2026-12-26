@@ -47,11 +47,12 @@ vi.mock('framer-motion', async () => {
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
 vi.mock('../components/ProjectPicker', () => ({ default: () => null }))
 vi.mock('../pages/chat/ChatSettings', () => ({
-  loadChatConfig: () => ({ tagColumnsEnabled: false, confirmCloseSession: false }),
+  loadChatConfig: () => ({ tagColumnsEnabled: mocks.board, confirmCloseSession: false }),
   saveChatConfig: vi.fn(),
 }))
 
 const mocks = vi.hoisted(() => ({
+  board: false,
   chatFolders: vi.fn(),
   collapseAllChatFolders: vi.fn(),
   updateChatFolder: vi.fn(),
@@ -76,6 +77,8 @@ import ChatSidebar from '../pages/ChatSidebar'
 import type { RootState } from '../store'
 import type { ChatFolder, ChatSlot } from '../types'
 
+const BOARD_COLUMNS = [{ id: 'col-idle', name: '', tag_ids: [], mode: 'any', order: 0, source: 'state', state_key: 'idle' }]
+
 function renderSidebar(slots: ChatSlot[], folders: ChatFolder[]) {
   const store = createTestStore({
     dashboard: {
@@ -89,6 +92,7 @@ function renderSidebar(slots: ChatSlot[], folders: ChatFolder[]) {
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false }, mutations: { retry: false } } })
   qc.setQueryData(['chat-folders'], folders)
+  if (mocks.board) qc.setQueryData(['tag-columns'], BOARD_COLUMNS)
   return { store, ...render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
@@ -105,7 +109,7 @@ function renderSidebar(slots: ChatSlot[], folders: ChatFolder[]) {
   ) }
 }
 
-afterEach(() => { vi.clearAllMocks(); localStorage.clear() })
+afterEach(() => { vi.clearAllMocks(); localStorage.clear(); mocks.board = false })
 
 describe('chat sidebar Sessions menu offline', () => {
   it('closes a Sessions menu left open when the pane goes offline', async () => {
@@ -130,5 +134,22 @@ describe('chat sidebar Sessions menu offline', () => {
     expect(await findByTestId('folder-order-name')).toBeTruthy()
     act(() => { store.dispatch(sseDisconnected()) })
     await waitFor(() => expect(queryByTestId('folder-order-name')).toBeNull())
+  })
+
+  it("refuses the board notice's Show while the pane is offline", async () => {
+    // The notice opens Sort and filter on its folder list, and the menu's sort
+    // rows write a setting: an open now would let a pick queue for reconnect.
+    mocks.board = true
+    const folders = [{ id: 'gone', name: 'gone', collapsed: false, order: 0 }, { id: 'work', name: 'work', collapsed: false, order: 1 }]
+    mocks.chatFolders.mockResolvedValue(folders)
+    localStorage.setItem('mc-flat-hidden-folders', JSON.stringify(['gone']))
+    const slots = [{ key: 'chat-1-100', title: 'in gone', running: false, messages: 2, folder_id: 'gone' }] as ChatSlot[]
+    const { findByTestId, queryByTestId, store } = renderSidebar(slots, folders)
+    act(() => { store.dispatch(sseDisconnected()) })
+    fireEvent.click(await findByTestId('board-hidden-folders'))
+    expect(queryByTestId('folder-filter-show-all')).toBeNull()
+    act(() => { store.dispatch(sseConnected()) })
+    fireEvent.click(await findByTestId('board-hidden-folders'))
+    expect(await findByTestId('folder-filter-show-all')).toBeTruthy()
   })
 })
