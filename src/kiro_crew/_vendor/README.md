@@ -454,6 +454,15 @@ names on Windows".
   the import would inherit it (see the first bullet under "What was changed").
   `test/test_vendored_llama_payload.py::TestVendoredLoaderLibPathPrecedence`
   executes this file's prefix and fails if the order changes or the key drifts.
+- `llama_cpp/_ctypes_extensions.py`, `load_shared_library` — on Windows the
+  `bin` and `lib` folders under `CUDA_PATH` and `HIP_PATH` are added to the DLL
+  search path only when they exist. Upstream adds them unchecked, and
+  `os.add_dll_directory` raises `FileNotFoundError` for a missing folder, so a
+  `CUDA_PATH` left behind by a removed toolkit stopped the bundled CPU runtime
+  from loading (issue #59402). An existing folder is still added, for an
+  operator's GPU build. `test/test_vendored_llama_payload.py::TestVendoredLoaderToolkitDllDirs`
+  runs the loader with `sys.platform` stubbed and fails if the divergence goes
+  missing.
 
 ### Updating the vendored tree (checksum manifest)
 

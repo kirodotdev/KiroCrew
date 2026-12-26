@@ -60,12 +60,13 @@ def load_shared_library(lib_base_name: str, base_path: pathlib.Path):
 
     if sys.platform == "win32" and sys.version_info >= (3, 8):
         os.add_dll_directory(str(base_path))
-        if "CUDA_PATH" in os.environ:
-            os.add_dll_directory(os.path.join(os.environ["CUDA_PATH"], "bin"))
-            os.add_dll_directory(os.path.join(os.environ["CUDA_PATH"], "lib"))
-        if "HIP_PATH" in os.environ:
-            os.add_dll_directory(os.path.join(os.environ["HIP_PATH"], "bin"))
-            os.add_dll_directory(os.path.join(os.environ["HIP_PATH"], "lib"))
+        # kiro_crew DIVERGENCE FROM UPSTREAM llama-cpp-python: add a CUDA or HIP folder only when it exists (#59402).
+        for toolkit in ("CUDA_PATH", "HIP_PATH"):
+            if toolkit in os.environ:
+                for leaf in ("bin", "lib"):
+                    dll_dir = os.path.join(os.environ[toolkit], leaf)
+                    if os.path.isdir(dll_dir):
+                        os.add_dll_directory(dll_dir)
         cdll_args["winmode"] = ctypes.RTLD_GLOBAL
 
     if sys.platform == "emscripten":
