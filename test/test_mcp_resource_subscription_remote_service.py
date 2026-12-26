@@ -1,5 +1,5 @@
-"""The subscription service around remote holders: the dormant-record reviver,
-the restart-gated switch, and the service's close.
+"""The subscription service around remote holders: where remote records are kept,
+the dormant-record reviver, the restart-gated switch, and the service's close.
 
 Split from ``test_mcp_resource_subscription_remote.py`` (whose fixtures and
 helpers it uses) to keep each file under the line cap.
@@ -8,13 +8,16 @@ helpers it uses) to keep each file under the line cap.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
 import pytest_asyncio
 from fake_streamable_http_mcp_server import FakeStreamableHttpServer
 from test_mcp_resource_subscription_remote import (
+    SERVER,
     SESSION,
+    URI,
     URI2,
     _service,
     _subscribed,
@@ -58,6 +61,36 @@ def _stdio(session: str = SESSION) -> HolderRecord:
         initialize={"protocolVersion": "2025-06-18"},
         uris=["file:///notes.md"],
     )
+
+
+def _remote(session: str = SESSION) -> HolderRecord:
+    return HolderRecord(
+        session_key=session,
+        channel_id="",
+        server=SERVER,
+        register={},
+        initialize={},
+        transport="http",
+        url="https://files.example/mcp",
+        agent="agent-a",
+        uris=[URI],
+    )
+
+
+def test_remote_records_outlive_a_build_that_rewrites_the_store_without_them(tmp_path):
+    store = ResourceSubscriptionStore(tmp_path / "subscriptions.json")
+    store.put(_remote())
+    store.put(_stdio())
+    main = json.loads(store.path.read_text())
+    assert [h["server"] for h in main["holders"]] == ["local-docs"]
+    # A build that predates remote records rewrites the store from what it reads.
+    main["holders"].append(_stdio("dashboard:other").to_json())
+    store.path.write_text(json.dumps(main))
+    assert {(r.session_key, r.server) for r in store.load()} == {
+        (SESSION, "local-docs"),
+        ("dashboard:other", "local-docs"),
+        (SESSION, SERVER),
+    }
 
 
 @pytest.mark.asyncio

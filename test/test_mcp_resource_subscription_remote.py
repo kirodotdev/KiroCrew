@@ -315,7 +315,9 @@ async def test_the_bearer_is_presented_fresh_and_leaks_nowhere(tmp_path, server,
         assert server.calls.count("initialize") == 1
         server.push(URI)
         await async_wait_until(lambda: sink.of(EVENT_UPDATED, URI))
-        store_text = (tmp_path / "store" / "subscriptions.json").read_text()
+        # A remote record lives in its own file; the stdio store holds none of it.
+        assert json.loads((tmp_path / "store" / "subscriptions.json").read_text())["holders"] == []
+        store_text = (tmp_path / "store" / "remote-subscriptions.json").read_text()
         record = json.loads(store_text)["holders"][0]
         assert record["transport"] == "http" and "register" not in record
         for secret in ("tok-1", "tok-2"):
@@ -620,6 +622,38 @@ async def test_a_close_cancelled_part_way_still_closes_every_holder(tmp_path):
     gate.set()
     await service.close()  # the stop path's retry waits for the same close
     assert closed == ["first", "second"]
+
+
+@pytest.mark.asyncio
+async def test_with_no_broker_a_stored_stdio_record_waits_and_takes_no_pin(tmp_path, server):
+    from kiro_crew.mcp_gateway import resource_subscriptions as rs
+
+    store = ResourceSubscriptionStore(tmp_path / "store" / "subscriptions.json")
+    stdio = HolderRecord(
+        session_key=OTHER,
+        channel_id="",
+        server="local-docs",
+        register={"server": "local-docs"},
+        initialize={"protocolVersion": "2025-06-18"},
+        uris=["file:///notes.md"],
+    )
+    store.put(stdio)
+    sink, vault = RecordingSink(), _Vault()
+    service = _service(tmp_path, sink, vault, {"url": server.url})
+    service._remote_only = True  # started with no broker
+    service._settings = lambda: McpResourceSubscriptionsConfig(
+        enabled=True, remote_enabled=True, max_pinned_backends=1
+    )
+    await service.start()
+    try:
+        (record,) = service.records(OTHER)
+        assert record.dormant_reason == rs._NO_BROKER
+        assert service.pinned_backends() == set()
+        # The one pin is free for a reachable remote server.
+        await _subscribed(service)
+        assert service.records(SESSION)
+    finally:
+        await service.close()
 
 
 @pytest.mark.asyncio

@@ -195,6 +195,8 @@ class SubscribeRefused(Exception):
         self.code = code
 
 
+_NO_BROKER = "no MCP server is routed through the gateway now; it resumes when the gateway starts"
+
 #: §4.11: a session's url entry for a server, ``None`` when that server is not one.
 RemoteEntryLookup = Callable[[str, str], Awaitable[Optional[RemoteEntry]]]
 
@@ -385,10 +387,13 @@ class ResourceSubscriptionService:
         remote_connector: Optional[Callable[[str], Awaitable[Any]]] = None,
         remote_still_admitted: Optional[Callable[[HolderRecord], Awaitable["bool | str"]]] = None,
         revive_interval_secs: float = REVIVE_INTERVAL_SECS,
+        remote_only: bool = False,
     ) -> None:
         self._store = store
         #: The one close of this service's holders, once :meth:`close` took them.
         self._closing: Optional[asyncio.Future[None]] = None
+        #: No broker runs: stored stdio records are kept unstarted, taking no pin.
+        self._remote_only = remote_only
         #: How often dormant remote records are asked again (:meth:`revive_dormant`).
         self._revive_interval = revive_interval_secs
         #: ``remote_enabled`` as it read when this service started: a switch turned
@@ -510,6 +515,12 @@ class ResourceSubscriptionService:
             # its session still has the entry (§4.11): otherwise it is kept, takes
             # no pin, and nothing dials out until the session subscribes again.
             dormant = await self._dormant_remote_keys(records, settings)
+            if self._remote_only:
+                # No broker (remote subscriptions alone): a stdio record is kept,
+                # takes no pin, and restores with the service a broker starts.
+                for record in records:
+                    if not record.remote:
+                        dormant.setdefault(record.key, _NO_BROKER)
             for loaded in records:
                 record = loaded if shared else _unshared(loaded)
                 if (

@@ -317,6 +317,131 @@ class TestInitMcpGateway:
             stop_service.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("remote", [True, False])
+    async def test_remote_subscriptions_start_with_no_stdio_server_routed(self, remote):
+        orch = _make_orchestrator()
+        orch._cfg.mcp_gateway.stub_servers = []
+        orch._cfg.mcp_gateway.resource_subscriptions.enabled = True
+        orch._cfg.mcp_gateway.resource_subscriptions.remote_enabled = remote
+        orch.dashboard_state = MagicMock()
+        service_started = asyncio.Event()
+        start_service = AsyncMock(side_effect=lambda *_args, **_kwargs: service_started.set())
+        stop_service = AsyncMock()
+        with (
+            patch(
+                "kiro_crew.mcp_gateway.resource_subscriptions.start_active_service",
+                start_service,
+            ),
+            patch(
+                "kiro_crew.mcp_gateway.resource_subscriptions.stop_active_service",
+                stop_service,
+            ),
+        ):
+            await orch._init_mcp_gateway()
+            assert orch._mcp_gateway_manager is None  # no broker
+            task = getattr(orch, "_mcp_resource_subscription_task", None)
+            if not remote:
+                assert task is None
+                return
+            assert task is not None
+            orch._mcp_launch_approval_ready.set()
+            await finished(service_started.wait(), "remote-only subscription service")
+            socket_path = start_service.await_args.args[0]
+            assert socket_path() is None  # no broker socket: remote holders only
+            assert start_service.await_args.kwargs["remote_only"] is True
+            assert start_service.await_args.kwargs["remote_entry"] is not None
+            await orch._stop_mcp_broker()
+        assert task.done()
+        stop_service.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_a_remote_only_service_serves_until_a_ready_broker_replaces_it(self, tmp_path):
+        orch = _make_orchestrator()
+        orch._cfg.mcp_gateway.stub_servers = []
+        orch._cfg.mcp_gateway.resource_subscriptions.enabled = True
+        orch._cfg.mcp_gateway.resource_subscriptions.remote_enabled = True
+        orch.dashboard_state = MagicMock()
+        orch.dashboard_state._listener_bound_port = 0
+        starts: list = []
+        start_service = AsyncMock(side_effect=lambda *args, **_kw: starts.append(args[0]))
+        stop_service = AsyncMock()
+        manager = MagicMock()
+        manager.start = AsyncMock(return_value=False)  # the stdio daemon does not come up
+        manager.shutdown = AsyncMock()
+        manager.socket_path = tmp_path / "gw.sock"
+        with (
+            patch("kiro_crew.slack.gateway.is_gateway_supported", return_value=True),
+            patch(
+                "kiro_crew.slack.gateway.rewrite_kwargs",
+                side_effect=_gateway_rewrite_inputs(tmp_path),
+            ),
+            patch("kiro_crew.slack.gateway.rewrite_agents", return_value=(None, {})),
+            patch("kiro_crew.slack.gateway.GatewayManager", return_value=manager),
+            patch(
+                "kiro_crew.mcp_gateway.resource_subscriptions.start_active_service",
+                start_service,
+            ),
+            patch(
+                "kiro_crew.mcp_gateway.resource_subscriptions.stop_active_service",
+                stop_service,
+            ),
+            patch.object(type(orch), "_mcp_gateway_start_retry_delay", lambda *_a: 3600.0),
+        ):
+            await orch._init_mcp_gateway()
+            orch._mcp_launch_approval_ready.set()
+            await async_wait_until(lambda: len(starts) == 1)
+            remote_only = orch._mcp_resource_subscription_task
+            # The first stdio server is routed, and its daemon fails to start.
+            await orch._init_mcp_gateway(stub_servers=frozenset({"alpha-mcp"}))
+            assert orch._mcp_resource_subscription_task is remote_only
+            assert not remote_only.done() and not stop_service.await_count
+            # Its retry succeeds later: the broker's service replaces the remote-only one.
+            orch._mark_mcp_broker_ready(
+                manager, MagicMock(), manager.socket_path, frozenset(), False
+            )
+            await async_wait_until(lambda: len(starts) == 2)
+            assert remote_only.done() and stop_service.await_count == 1
+            assert starts[0]() is None and starts[1]() == manager.socket_path
+            await orch._stop_mcp_broker()
+
+    @pytest.mark.asyncio
+    async def test_a_stop_during_a_service_handoff_still_ends_the_new_task(self):
+        orch = _make_orchestrator()
+        orch._cfg.mcp_gateway.resource_subscriptions.enabled = True
+        orch._cfg.mcp_gateway.resource_subscriptions.remote_enabled = True
+        orch.dashboard_state = MagicMock()
+        orch._mcp_launch_approval_ready.set()
+        release, old_running, calls = asyncio.Event(), asyncio.Event(), []
+
+        async def start_service(*_args, **_kwargs):
+            calls.append(1)
+            if len(calls) == 1:  # the remote-only service: slow to wind down
+                old_running.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    await release.wait()
+                    raise
+
+        with (
+            patch(
+                "kiro_crew.mcp_gateway.resource_subscriptions.start_active_service",
+                start_service,
+            ),
+            patch("kiro_crew.mcp_gateway.resource_subscriptions.stop_active_service", AsyncMock()),
+        ):
+            orch._start_remote_only_subscriptions()
+            await finished(old_running.wait(), "remote-only service start")
+            orch._start_resource_subscriptions(lambda: None)  # a broker's replaces it
+            new = orch._mcp_resource_subscription_task
+            await asyncio.sleep(0)  # the handoff is now waiting on the old task
+            stopping = asyncio.ensure_future(orch._stop_resource_subscriptions())
+            await asyncio.sleep(0)
+            release.set()
+            await finished(stopping, "stop during a handoff")
+        assert new.done() and len(calls) == 1  # the new service never started
+
+    @pytest.mark.asyncio
     async def test_start_retires_a_dashboard_session_only_on_recorded_closure(self, tmp_path):
         """A tab past the restore budget or with an uncommitted close is not closed.
 
@@ -995,6 +1120,21 @@ class TestStopAndApplyMcpBroker:
         orch._mcp_gateway_manager = mgr
         await orch._stop_mcp_broker()
         assert orch._mcp_gateway_manager is None
+
+    @pytest.mark.asyncio
+    async def test_a_boot_apply_with_nothing_routed_still_starts_remote_subscriptions(self):
+        orch = _make_orchestrator()
+        orch._mcp_gateway_manager = None
+        orch._mcp_stub_servers_started = frozenset()  # unchanged: nothing routed before
+        remote_only = MagicMock()
+        orch._start_remote_only_subscriptions = remote_only
+        orch._init_mcp_gateway = AsyncMock()
+        cfg = KiroCrewConfig()
+        cfg.mcp_gateway.stub_servers = []
+        with patch.object(KiroCrewConfig, "load", return_value=cfg):
+            await orch._apply_mcp_stub()
+        remote_only.assert_called_once_with()
+        orch._init_mcp_gateway.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_apply_stub_starts_the_broker_with_the_configured_set(self):

@@ -146,8 +146,10 @@ async def start_active_service(
     backends_shared: Callable[[], bool] = lambda: True,
     backend_spawn_wait_secs: float = HANDSHAKE_TIMEOUT_SECS,
     remote_entry: Optional[Any] = None,
+    remote_only: bool = False,
 ) -> ResourceSubscriptionService:
-    """Start the process's service on the broker's socket.
+    """Start the process's service on the broker's socket; with *remote_only* (no
+    broker) it holds remote subscriptions alone.
 
     *sink* is called with the service before it starts and answers the
     :data:`EventSink` every event of that service goes to, so a sink that needs
@@ -170,6 +172,7 @@ async def start_active_service(
             if remote_entry is not None
             else None
         ),
+        remote_only=remote_only,
     )
     # Bound before anything can emit: nothing does until ``start``.
     service._sink = sink(service)

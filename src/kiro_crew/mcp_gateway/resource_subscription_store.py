@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 
 STORE_DIR_LEAF = "mcp-resource-subscriptions"
 STORE_LEAF = "subscriptions.json"
+#: Remote (url) records, beside :data:`STORE_LEAF`: a build that predates them
+#: rewrites that file from the rows it can read, and never touches this one.
+REMOTE_STORE_LEAF = "remote-subscriptions.json"
 #: Largest serialized Register or initialize container retained in one record.
 RETAINED_CONTAINER_MAX_BYTES = 256 * 1024
 _VERSION = 1
@@ -243,6 +246,7 @@ class ResourceSubscriptionStore:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.remote_path = path.with_name(REMOTE_STORE_LEAF)
 
     @contextmanager
     def _locked(self, deadline: float | None = None) -> Iterator[None]:
@@ -262,45 +266,63 @@ class ResourceSubscriptionStore:
                 yield
 
     def _read(self) -> list[HolderRecord]:
+        remote = self._read_file(self.remote_path)
+        keys = {r.key for r in remote}
+        # A remote row the main file still holds (written before the split) is read
+        # until the next write moves it to the remote file.
+        return [r for r in self._read_file(self.path) if r.key not in keys] + remote
+
+    def _read_file(self, path: Path) -> list[HolderRecord]:
         try:
-            raw = self.path.read_bytes()
+            raw = path.read_bytes()
         except FileNotFoundError:
             return []
         except OSError as exc:
-            raise StoreUnreadable(f"{self.path}: {exc}") from exc
+            raise StoreUnreadable(f"{path}: {exc}") from exc
         try:
             doc = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise StoreUnreadable(f"{self.path}: {exc}") from exc
+            raise StoreUnreadable(f"{path}: {exc}") from exc
         if not isinstance(doc, dict) or not isinstance(doc.get("holders"), list):
-            raise StoreUnreadable(f"{self.path}: not a subscription store")
+            raise StoreUnreadable(f"{path}: not a subscription store")
         records = []
         for entry in doc["holders"]:
             record = HolderRecord.from_json(entry)
             if record is None:
                 logger.warning(
                     "resource subscriptions: dropping a malformed entry in %s",
-                    _log_safe_identifier(str(self.path)),
+                    _log_safe_identifier(str(path)),
                 )
                 continue
             records.append(record)
         return records
 
     def _write(self, records: list[HolderRecord]) -> None:
+        remote = [r for r in records if r.remote]
+        if remote or self._exists(self.remote_path):
+            self._write_file(self.remote_path, remote)
+        self._write_file(self.path, [r for r in records if not r.remote])
+
+    def _write_file(self, path: Path, records: list[HolderRecord]) -> None:
         doc = {"version": _VERSION, "holders": [r.to_json() for r in records]}
         atomic_write(
-            self.path, json.dumps(doc, indent=2).encode("utf-8"), fsync=True, restrict_to_owner=True
+            path, json.dumps(doc, indent=2).encode("utf-8"), fsync=True, restrict_to_owner=True
         )
+
+    @staticmethod
+    def _exists(path: Path) -> bool:
+        """Whether *path* exists; any other stat error counts as there (the read says)."""
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return True
 
     def _absent(self) -> bool:
         """Whether no store file exists; any other stat error is left to the read."""
-        try:
-            self.path.stat()
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        return False
+        return not self._exists(self.path) and not self._exists(self.remote_path)
 
     def load(self) -> list[HolderRecord]:
         # No file means nothing to read; taking the lock would create its
