@@ -1293,9 +1293,10 @@ def _resume_point(unit_id: str, seq: int) -> "Any":
         if log is None:
             return None
         cursor = ReadCursor()
-        for entry in log.iter_from(1, known=None, cursor=cursor):
-            if entry.seq >= seq:
-                break
+        # The first entry at or after *seq* is all this needs; reaching it still decodes the
+        # records below it (shortcut: tracked in #59696, store the point with the carry instead).
+        for _entry in log.iter_from(seq, known=None, cursor=cursor):
+            break
         point = cursor.at
         return point if point is not None and point.seq <= seq else None
     except Exception:

@@ -1133,13 +1133,13 @@ def test_a_first_rollover_with_the_prime_budget_at_zero_folds_nothing_from_recor
 
 def test_a_unit_that_cannot_be_read_for_uncarried_entries_is_asked_again(carrying, monkeypatch):
     """Fail-before: the unit was kept open and left out of ``open_units``, so it stayed open."""
-    from kiro_crew.crew_log import store, store_retention
+    from kiro_crew.crew_log import store
 
     slot = "chat-unreadable"
     previous = _long_slot(slot, 4, closed=False)
     target = f"{slot}-s2"
     broken = {"on": True}
-    real = store_retention.first_entry_of_types
+    real = store.first_entry_of_types
 
     def flaky(directory, types, *args, **kwargs):
         if (
@@ -1150,7 +1150,7 @@ def test_a_unit_that_cannot_be_read_for_uncarried_entries_is_asked_again(carryin
             raise OSError("transient")
         return real(directory, types, *args, **kwargs)
 
-    monkeypatch.setattr(store_retention, "first_entry_of_types", flaky)
+    # Through the facade, which reaches every module that binds the name.
     monkeypatch.setattr(store, "first_entry_of_types", flaky)
     _open_next(slot, f"{slot}-next", previous)
     named = [e for e in _entries_of(f"{slot}-next") if e["type"] == "session/carried"]
