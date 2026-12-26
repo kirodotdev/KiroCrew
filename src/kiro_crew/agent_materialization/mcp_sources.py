@@ -23,7 +23,7 @@ from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import user_json
+from kiro_crew import platform_compat, user_json
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
 from kiro_crew.agent_spec_format import mcp_file_digest
@@ -1320,9 +1320,9 @@ def _resolve_spec_command(
     *,
     server: str | None = None,
 ) -> tuple[str | None, str]:
-    # Resolution must search the same home/login-expanded values the spec emits.
+    # Resolve the home/login-expanded values the spec emits, on the app's current runtime.
     if isinstance(cmd, str):
-        cmd = expand_spec_args([cmd], server=server)[0]
+        cmd = platform_compat.current_bundle_command(expand_spec_args([cmd], server=server)[0])
     return resolve_command(
         cmd, _expand_env_values(env, server=server) if isinstance(env, dict) else env
     )

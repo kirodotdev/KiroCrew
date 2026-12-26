@@ -350,12 +350,13 @@ def _commands_diverged(source_cmd: str, agent_cmd: str) -> bool:
     does not resolve is therefore divergence.
 
     *source_cmd* is compared with its home/login names expanded
-    (``env.expand_spec_args``), the form the agent config resolves and stores.
+    (``env.expand_spec_args``) and a moved desktop-app runtime followed
+    (``current_bundle_command``), the form the agent config resolves and stores.
     """
     from kiro_crew.env import expand_spec_args as _expand
 
     if isinstance(source_cmd, str):
-        source_cmd = _expand([source_cmd])[0]
+        source_cmd = platform_compat.current_bundle_command(_expand([source_cmd])[0])
     if source_cmd == agent_cmd:
         return False
     # Two RESOLVED paths for one binary, differing only in separator flavour or
