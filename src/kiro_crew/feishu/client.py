@@ -92,7 +92,8 @@ _BOT_INFO_RETRY_MAX_SECS = 600.0
 
 # Feishu refuses a send over its frequency limit (5 per second per user and per
 # group) with one of these codes. The refused message was not sent, so the same
-# chunk is sent again after the one-second window, a bounded number of times.
+# message (a text chunk or a picture) is sent again after the one-second window,
+# a bounded number of times.
 _RATE_LIMIT_CODES = frozenset({230020, 99991400})
 _RATE_LIMIT_RETRY_SECS = 1.0
 _RATE_LIMIT_ATTEMPTS = 3
@@ -482,22 +483,48 @@ class LarkClient:
         chunks = await asyncio.to_thread(_graded_chunks, text)
         if not chunks:
             return True
-        loop = asyncio.get_running_loop()
         for chunk in chunks:
-            for attempt in range(1, _RATE_LIMIT_ATTEMPTS + 1):
-                try:
-                    await loop.run_in_executor(self._executor, send, target, chunk)
-                    break
-                except FeishuRateLimited as exc:
-                    if attempt == _RATE_LIMIT_ATTEMPTS:
-                        logger.error("Feishu send failed (to %s): %s", target, exc)
-                        return False
-                    logger.info("Feishu send rate-limited (to %s); retrying: %s", target, exc)
-                    await asyncio.sleep(_RATE_LIMIT_RETRY_SECS)
-                except Exception as exc:
-                    logger.error("Feishu send failed (to %s): %s", target, exc)
-                    return False
+            try:
+                await self._post_retrying(send, target, chunk)
+            except Exception as exc:
+                logger.error("Feishu send failed (to %s): %s", target, exc)
+                return False
         return True
+
+    async def _post_retrying(
+        self,
+        post: Callable[..., Any],
+        *args: Any,
+        still_allowed: Callable[[], bool] | None = None,
+    ) -> Any:
+        """Run the blocking *post* on a reply worker; resend one refused for frequency.
+
+        A message Feishu refused for frequency was not sent, so it is sent again
+        after the one-second window, up to ``_RATE_LIMIT_ATTEMPTS`` times in all.
+        The last refusal, and any other error, raises. A *still_allowed* check is
+        asked on the worker right before every attempt's post, so a recipient
+        revoked during an await, a retry delay or the wait for a free worker is
+        not sent to; a False answer raises.
+        """
+        loop = asyncio.get_running_loop()
+
+        def _checked_post() -> Any:
+            # shortcut: a reload between this check and the REST call itself is not
+            # seen; closing that needs the roster read under a lock the reload takes.
+            if still_allowed is not None and not still_allowed():
+                raise RuntimeError("the recipient left the allow-list before the send")
+            return post(*args)
+
+        def _attempt() -> Awaitable[Any]:
+            return loop.run_in_executor(self._executor, _checked_post)
+
+        for _ in range(_RATE_LIMIT_ATTEMPTS - 1):
+            try:
+                return await _attempt()
+            except FeishuRateLimited as exc:
+                logger.info("Feishu send rate-limited (to %s); retrying: %s", args[0], exc)
+                await asyncio.sleep(_RATE_LIMIT_RETRY_SECS)
+        return await _attempt()
 
     def _sync_create(self, receive_id_type: str, receive_id: str, text: str) -> None:
         """Blocking REST create; call only from a worker thread."""
@@ -605,40 +632,55 @@ class LarkClient:
         Uploads the bytes with ``im.v1.image.create`` (``image_type=message``),
         then replies ``msg_type=image`` with the returned ``image_key``. A refusal
         at either step (an app without the ``im:resource`` grant, an image Feishu
-        rejects) is logged and returned as False, never raised.
+        rejects) is logged and returned as False, never raised. An image message
+        refused for frequency is sent again as a text chunk is; the bytes are
+        uploaded once.
         """
         loop = asyncio.get_running_loop()
         try:
-            await loop.run_in_executor(self._executor, self._sync_image_reply, message_id, data)
+            image_key = await loop.run_in_executor(self._executor, self._sync_upload_image, data)
+            # Uploaded once; only the message is sent again on a frequency refusal.
+            await self._post_retrying(
+                self._sync_post_reply, message_id, "image", json.dumps({"image_key": image_key})
+            )
         except Exception as exc:
             logger.error("Feishu image reply failed (message_id=%s): %s", message_id, exc)
             return False
         return True
 
-    async def send_new_image(self, receive_id_type: str, receive_id: str, data: bytes) -> bool:
+    async def send_new_image(
+        self,
+        receive_id_type: str,
+        receive_id: str,
+        data: bytes,
+        *,
+        still_allowed: Callable[[], bool] | None = None,
+    ) -> bool:
         """Send *data* as a NEW image message to *receive_id*.  True on success.
 
         The unprompted counterpart of :meth:`send_image_reply`, as
         :meth:`send_new` is of :meth:`send_reply`: the same upload, then
-        ``im.v1.message.create`` with ``msg_type=image``. A refusal at either step
-        is logged and returned as False, never raised.
+        ``im.v1.message.create`` with ``msg_type=image``, resent on a frequency
+        refusal as the reply is. The caller's *still_allowed* check is asked
+        on the reply worker right before each message attempt's post, the first
+        after the upload included. A refusal at either step, or a False check, is logged and
+        returned as False, never raised.
         """
         loop = asyncio.get_running_loop()
         try:
-            await loop.run_in_executor(
-                self._executor, self._sync_image_create, receive_id_type, receive_id, data
+            image_key = await loop.run_in_executor(self._executor, self._sync_upload_image, data)
+            await self._post_retrying(
+                self._sync_post_create,
+                receive_id_type,
+                receive_id,
+                "image",
+                json.dumps({"image_key": image_key}),
+                still_allowed=still_allowed,
             )
         except Exception as exc:
             logger.error("Feishu image send failed (%s): %s", receive_id_type, exc)
             return False
         return True
-
-    def _sync_image_create(self, receive_id_type: str, receive_id: str, data: bytes) -> None:
-        """Blocking upload + new image message; call only from a worker thread."""
-        image_key = self._sync_upload_image(data)
-        self._sync_post_create(
-            receive_id_type, receive_id, "image", json.dumps({"image_key": image_key})
-        )
 
     async def upload_new_file(
         self, data: bytes, *, as_image: bool, file_name: str = "", file_type: str = "stream"
@@ -685,11 +727,6 @@ class LarkClient:
         return await asyncio.get_running_loop().run_in_executor(
             self._executor, self._sync_post_create, receive_id_type, receive_id, msg_type, content
         )
-
-    def _sync_image_reply(self, message_id: str, data: bytes) -> None:
-        """Blocking upload + image reply; call only from a worker thread."""
-        image_key = self._sync_upload_image(data)
-        self._sync_post_reply(message_id, "image", json.dumps({"image_key": image_key}))
 
     def _sync_upload_image(self, data: bytes, client: Any = None) -> str:
         """Blocking ``im.v1.image.create``; returns the image_key or raises.
