@@ -42,6 +42,7 @@ from kiro_crew.slack.interactions_context import (
     register_view_handler,
 )
 from kiro_crew.slack.message_gate import turn_admitted
+from kiro_crew.slack.reconnect import client_after_reconnect
 from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT, shared_command_refused
 from kiro_crew.start_priority import StartPriority
 
@@ -215,10 +216,11 @@ _REVIEW_AUTH_DENIED_MSG = (
 
 async def _delete_review_placeholder(channel: str, thread_ts: str) -> None:
     """Clear the 'Awaiting review…' thread status indicator."""
-    if not _orch or not _orch.slack:
+    slack = await client_after_reconnect(_orch)
+    if not slack:
         return
     try:
-        await _orch.slack.set_thread_status(channel, thread_ts, "")
+        await slack.set_thread_status(channel, thread_ts, "")
     except Exception:
         logger.debug("Failed to clear review thread status", exc_info=True)
 
@@ -276,14 +278,15 @@ async def _restore_review_card(
     original card was deleted when it opened, so a fresh card is the only way
     back to the text.
     """
-    if not _orch or not _orch.slack:
-        return
     from kiro_crew.slack.blocks import review_draft_blocks
     from kiro_crew.slack.handler import _review_drafts_set
 
     _review_drafts_set(draft_key, text, requester)
+    slack = await client_after_reconnect(_orch)
+    if not slack:
+        return
     try:
-        await _orch.slack.post_ephemeral(
+        await slack.post_ephemeral(
             channel,
             caller,
             text,
@@ -296,9 +299,10 @@ async def _restore_review_card(
 
 async def _handle_review_approve(payload: dict, action: dict) -> None:
     """Post the approved draft to the channel."""
-    if not _orch or not _orch.slack:
-        return
     caller = payload.get("user", {}).get("id", "")
+    slack = await client_after_reconnect(_orch, caller)
+    if not slack:
+        return
     parsed = _parse_draft_key(action.get("value", ""))
     if not parsed:
         return
@@ -328,7 +332,7 @@ async def _handle_review_approve(payload: dict, action: dict) -> None:
     draft, _ = redact_exfiltration_urls(draft)
     draft, _ = redact_credentials(draft)
     try:
-        await _orch.slack.post_message(channel, draft, thread_ts)
+        await slack.post_message(channel, draft, thread_ts)
     except SlackApiError:
         # Popped first so a double press cannot post twice; put it back when
         # Slack answered with an error, so the buttons still on screen can
@@ -348,7 +352,8 @@ async def _handle_review_approve(payload: dict, action: dict) -> None:
     _cred_redactions, _url_redactions = count_redaction_tags(draft)
     if _cred_redactions > 0 or _url_redactions > 0:
         try:
-            await _orch.slack.post_message(
+            slack = await client_after_reconnect(_orch)
+            await slack.post_message(
                 channel, redaction_notice(_cred_redactions, _url_redactions), thread_ts
             )
         except Exception:
@@ -502,13 +507,14 @@ async def _handle_review_edit_submit(payload: dict) -> None:
         return
 
     from kiro_crew.slack.code_channels.routing import shared_user_refused_here
-    from kiro_crew.slack.handler import _review_drafts_get, _review_drafts_pop
+    from kiro_crew.slack.handler import _review_drafts_get, _review_drafts_pop, _review_drafts_set
 
+    slack = await client_after_reconnect(_orch, caller)
     _, requester = _review_drafts_get(draft_key)
     # A code channel is the owner's (slack.shared_access): the modal may have opened
     # before Slack Code went on, so a shared user's edit is not posted there.
     if not _can_act_on_review_draft(caller, requester) or (
-        is_shared_listed(caller) and await shared_user_refused_here(_orch.slack, channel)
+        is_shared_listed(caller) and await shared_user_refused_here(slack, channel)
     ):
         sel().log_api_access(
             caller=caller,
@@ -525,16 +531,22 @@ async def _handle_review_edit_submit(payload: dict) -> None:
 
     # Claim the draft: a stale modal whose draft was already approved, cancelled
     # or expired must not post.
+    slack = await client_after_reconnect(_orch)
     stored, requester = _review_drafts_pop(draft_key)
     if not stored:
         logger.warning("Review edit submit: no draft found for %s", draft_key)
+        return
+    if not slack:
+        # The reconnect was refused, so nothing can be posted: keep the edited text.
+        _review_drafts_set(draft_key, edited, requester)
+        logger.warning("Review edit submit: no Slack client for %s; draft kept", draft_key)
         return
     to_post, _ = redact_exfiltration_urls(edited)
     to_post, _ = redact_credentials(to_post)
     from slack_sdk.errors import SlackApiError
 
     try:
-        await _orch.slack.post_message(channel, to_post, thread_ts)
+        await slack.post_message(channel, to_post, thread_ts)
     except SlackApiError:
         # Only when Slack answered with an error: a dropped connection may have
         # posted it already, and a second card would invite a double post.
@@ -644,6 +656,7 @@ async def _handle_review_revise_submit(payload: dict) -> None:
 
     from kiro_crew.slack.handler import _review_drafts_get, _review_drafts_pop
 
+    slack = await client_after_reconnect(_orch, caller)
     _, requester = _review_drafts_get(draft_key)
     from kiro_crew.slack.code_channels.routing import shared_user_refused_here
 
@@ -654,7 +667,7 @@ async def _handle_review_revise_submit(payload: dict) -> None:
     if not _can_act_on_review_draft(caller, requester) or (
         is_shared_listed(caller)
         and (
-            await shared_user_refused_here(_orch.slack, channel)
+            await shared_user_refused_here(slack, channel)
             or await shared_user_refused_for_session(caller, _dest, thread_ts, channel)
             or _revision_destination(thread_ts) != _dest
         )
@@ -684,13 +697,15 @@ async def _handle_review_revise_submit(payload: dict) -> None:
             error="shared user command",
         )
         try:
-            await _orch.slack.post_ephemeral(
-                channel, caller, SHARED_OWNER_ONLY_TEXT, thread_ts=thread_ts
-            )
+            slack = await client_after_reconnect(_orch)
+            await slack.post_ephemeral(channel, caller, SHARED_OWNER_ONLY_TEXT, thread_ts=thread_ts)
         except Exception:
             logger.debug("review revise: refusal notice failed", exc_info=True)
         return
-    # Before the pop, so a refused revision keeps the draft.
+    # Both before the pop, so a revision that cannot run keeps the draft.
+    slack = await client_after_reconnect(_orch, caller)
+    if not slack:
+        return
     if not turn_admitted(
         _orch, channel=channel, sender_id=caller, thread_ts=thread_ts, entry="review_revise"
     ):
@@ -723,7 +738,7 @@ async def _handle_review_revise_submit(payload: dict) -> None:
     async def _do_revise() -> None:
         try:
             await handle_message(
-                _orch.slack,  # type: ignore[arg-type]
+                slack,
                 _orch.sessions,  # type: ignore[arg-type]
                 channel,
                 revision_prompt,
