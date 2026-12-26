@@ -330,6 +330,20 @@ def test_only_security_report_skips_the_member_store_repair(
     assert ("repair_legacy_member_stores" in booted) is repaired
 
 
+@pytest.mark.parametrize(
+    ("argv", "repaired"),
+    [(("slack-posts",), False), (("ledger-sweep",), True)],
+    ids=["slack-posts", "ledger-sweep"],
+)
+def test_the_read_only_slack_posts_listing_skips_the_member_store_repair(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...], repaired: bool
+) -> None:
+    for module in ("kiro_crew.slack.sent_log", "kiro_crew.ledger_sweep"):
+        monkeypatch.setattr(importlib.import_module(module), "run_command", lambda **_kw: None)
+    _run(monkeypatch, *argv)
+    assert ("repair_legacy_member_stores" in booted) is repaired
+
+
 def test_an_unexpected_boot_error_does_not_stop_a_standalone_command(
     booted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
