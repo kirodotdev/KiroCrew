@@ -608,6 +608,9 @@ class TestShim:
             "listening": [],
         }
 
+
+@POSIX_ONLY
+class TestLauncherFallback:
     def test_falls_back_to_the_direct_launch_when_the_app_is_gone(self, tmp_path):
         target = _exe(tmp_path / "target", '#!/bin/sh\necho direct "$@"\n')
         launcher = tmp_path / "live-gateway"
