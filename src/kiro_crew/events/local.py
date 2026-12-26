@@ -25,7 +25,9 @@ from kiro_crew.events.api import (
     HEALTH_OK,
     HEALTH_RETRYING,
     HEALTHS,
+    HEALTHS_ENDED,
     NOTE_MAX,
+    PAGE_ROWS,
     ROWS_PER_MAKER,
     SOURCE_KINDS,
     TYPE_MATCH,
@@ -60,6 +62,13 @@ CREATE TABLE IF NOT EXISTS subscription(
 );
 CREATE INDEX IF NOT EXISTS subscription_source ON subscription(source_key);
 CREATE INDEX IF NOT EXISTS subscription_owner ON subscription(made_by, created, id);
+CREATE TABLE IF NOT EXISTS outbox(
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  row_id TEXT NOT NULL,
+  key TEXT NOT NULL,
+  body TEXT NOT NULL,
+  UNIQUE(row_id, key)
+);
 """
 
 
@@ -165,9 +174,11 @@ class LocalEvents:
             raise Refused("bad_arguments", "grant must be text")
         kind = source["kind"]
         with self._db() as db:
+            # An ended row reads nothing, so it holds no place.
             held = db.execute(
-                "SELECT count(*) FROM subscription WHERE made_by=? AND source_key LIKE ? AND id!=?",
-                (made_by, f"{kind}:%", row_id),
+                f"""SELECT count(*) FROM subscription WHERE made_by=? AND source_key LIKE ?
+                    AND id!=? AND health NOT IN ({",".join("?" * len(HEALTHS_ENDED))})""",
+                (made_by, f"{kind}:%", row_id, *HEALTHS_ENDED),
             ).fetchone()[0]
             if held >= ROWS_PER_MAKER[kind]:
                 raise Refused("limit", f"{made_by} already holds {held} {kind} subscriptions")
@@ -194,13 +205,95 @@ class LocalEvents:
         return _row(raw)
 
     def delete(self, *, id: str) -> None:
+        """Delete row *id* and every send its outbox still holds."""
         with self._db() as db:
             db.execute("DELETE FROM subscription WHERE id=?", (id,))
+            db.execute("DELETE FROM outbox WHERE row_id=?", (id,))
+
+    # -- the outbox: what a row still sends, in order ---------------------
+
+    def take(
+        self,
+        id: str,
+        *,
+        state: dict[str, Any],
+        entries: list[tuple[str, dict[str, Any]]] | None = None,
+        health: str | None = None,
+        reason: str = "",
+        clear: bool = False,
+    ) -> bool:
+        """In ONE transaction: store row *id*'s *state* (and *health*), and add each
+        ``(key, body)`` of *entries* to its outbox in order, a key it already holds
+        once; *clear* empties the outbox first. False when the row is gone (nothing is
+        written)."""
+        if health is not None and health not in HEALTHS:
+            raise ValueError(health)
+        with self._db() as db:
+            if health is None:
+                done = db.execute(
+                    "UPDATE subscription SET state=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), id),
+                ).rowcount
+            else:
+                done = db.execute(
+                    "UPDATE subscription SET state=?, health=?, reason=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), health, reason[:NOTE_MAX], id),
+                ).rowcount
+            if not done:
+                return False
+            if clear:
+                db.execute("DELETE FROM outbox WHERE row_id=?", (id,))
+            db.executemany(
+                "INSERT OR IGNORE INTO outbox(row_id, key, body) VALUES(?,?,?)",
+                [(id, key, json.dumps(body, sort_keys=True)) for key, body in entries or ()],
+            )
+        return True
+
+    def outbox_head(self, id: str) -> tuple[int, dict[str, Any]] | None:
+        """The first send row *id*'s outbox holds: ``(seq, body)``, or None."""
+        with self._db() as db:
+            raw = db.execute(
+                "SELECT seq, body FROM outbox WHERE row_id=? ORDER BY seq LIMIT 1", (id,)
+            ).fetchone()
+        return (raw["seq"], json.loads(raw["body"])) if raw else None
+
+    def outbox_done(self, id: str, seq: int, state: dict[str, Any] | None = None) -> None:
+        """Remove send *seq* of row *id*, with the row's new *state* in the same step."""
+        with self._db() as db:
+            db.execute("DELETE FROM outbox WHERE row_id=? AND seq=?", (id, seq))
+            if state is not None:
+                db.execute(
+                    "UPDATE subscription SET state=? WHERE id=?",
+                    (json.dumps(state, sort_keys=True), id),
+                )
+
+    def outbox_size(self, id: str) -> int:
+        with self._db() as db:
+            return int(
+                db.execute("SELECT count(*) FROM outbox WHERE row_id=?", (id,)).fetchone()[0]
+            )
+
+    def outbox_rows(self) -> list[str]:
+        """The rows whose outbox holds a send."""
+        with self._db() as db:
+            raws = db.execute("SELECT DISTINCT row_id FROM outbox ORDER BY row_id").fetchall()
+        return [raw["row_id"] for raw in raws]
 
     def get(self, id: str) -> dict[str, Any] | None:
         with self._db() as db:
             raw = db.execute("SELECT * FROM subscription WHERE id=?", (id,)).fetchone()
         return _row(raw) if raw else None
+
+    def page(self, *, owner: str, after: str | None = None) -> dict[str, Any]:
+        """``{rows, next}``: *owner*'s rows by id; pass ``next`` as *after*."""
+        with self._db() as db:
+            raws = db.execute(
+                """SELECT * FROM subscription WHERE made_by=? AND (? IS NULL OR id>?)
+                   ORDER BY id LIMIT ?""",
+                (owner, after, after, PAGE_ROWS + 1),
+            ).fetchall()
+        rows = [_row(raw) for raw in raws[:PAGE_ROWS]]
+        return {"rows": rows, "next": rows[-1]["id"] if len(raws) > PAGE_ROWS else None}
 
     def rows(self, source: str) -> list[dict[str, Any]]:
         """Every row of *source* (``kind:server``), oldest first."""
@@ -214,6 +307,15 @@ class LocalEvents:
         """Every row, oldest first."""
         with self._db() as db:
             raws = db.execute("SELECT * FROM subscription ORDER BY created, id").fetchall()
+        return [_row(raw) for raw in raws]
+
+    def rows_of_kind(self, kind: str) -> list[dict[str, Any]]:
+        """Every row whose source is of *kind*, oldest first."""
+        with self._db() as db:
+            raws = db.execute(
+                "SELECT * FROM subscription WHERE source_key LIKE ? ORDER BY created, id",
+                (f"{kind}:%",),
+            ).fetchall()
         return [_row(raw) for raw in raws]
 
     def owing(self) -> list[dict[str, Any]]:
@@ -330,11 +432,14 @@ class LocalEvents:
             raw = db.execute("SELECT pending FROM subscription WHERE id=?", (id,)).fetchone()
         return raw["pending"] if raw else None
 
-    def pending_ids(self) -> list[str]:
-        """The rows that owe a written-ahead send."""
+    def pending_ids(self, kind: str) -> list[str]:
+        """The rows of source *kind* that owe a written-ahead send. Each source recovers
+        its own rows alone, so a source that is off sends nothing."""
         with self._db() as db:
             raws = db.execute(
-                "SELECT id FROM subscription WHERE pending IS NOT NULL ORDER BY id"
+                """SELECT id FROM subscription WHERE pending IS NOT NULL AND source_key LIKE ?
+                   ORDER BY id""",
+                (f"{kind}:%",),
             ).fetchall()
         return [raw["id"] for raw in raws]
 
