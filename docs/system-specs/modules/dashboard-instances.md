@@ -364,8 +364,11 @@ of the summary's sources is read, noted or sent (`_run_once` filters, and
 `_still_wanted` checks again once the session is had, for the owner's yes and today's
 policy both, `_effectively_on`), and a turn-off is seen by the send gate too
 (`_REVOKED`, set before the off is saved), so a prompt waiting for the send permit is
-not sent after it; so is every yes a toggle drops with a definition the page no longer
-holds, and every yes of a deleted Bot (`forget`). A failed save puts it back as it was. That gate stays in memory: the transport calls it on the event loop
+not sent after it; so is every yes a toggle drops with a definition the page in force
+does not hold, and every yes of a deleted Bot (`forget`). A failed save puts it back as
+it was. A known limit: a page apply or a policy change that lands after the session
+check and before the send is not seen at that gate, so one prompt of that definition can
+still go out; its answer is dropped and every later tick is refused (#59716). That gate stays in memory: the transport calls it on the event loop
 under its write lock, where no file is read. The bar's state read lists each summary
 (`summaries`): whether it is on, whether today's policy refuses it (`refused`: it does
 not run, its row reads "blocked by the security policy and not running", and the owner
@@ -408,6 +411,22 @@ to `MAX_MARKED_ROWS` (64).
 | Reply in flight | nothing | not sent, or not written | written only if on | lost; nothing written | not written |
 | Shared-session notice | nothing | next tick blanks | (no call) | mark kept | next tick blanks |
 | Name reused | new definition runs, replaces it | old answer blanked | an old definition's is dropped | mark kept | as Off or Refused |
+
+The mark also notes the definition the text was written for (`_note_shown`). A field
+whose mark notes another definition, or none, is blanked even while the summary is on
+(`_answered`, `_shows_other_definition`): the name kept with a new prompt or source
+never shows the old question's answer. A blank on an on summary is allowed only then.
+The definition is noted only once the append is taken (a failed one leaves the text's
+earlier note as it was), and a blank is sent once per folded record (`blanked`), so a
+fold that has not caught up yet is not blanked again. The yes is read at the session
+check under the toggle's own lock, after the prompt is held as waiting, so a turn-off
+either is read there or stops it at the send gate.
+
+| Name kept with a new definition | Its source has a record | Its source has no record yet |
+|---|---|---|
+| New one on | old text blanked, then its own answer | old text blanked once; its answer once a record lands |
+| New one off | old text blanked once | old text blanked once |
+| Mark with no definition noted (an older book) | read as unknown: blanked once, then its own answer | blanked once |
 
 Each cell that writes is a test in `test/test_dashboard_page_summaries_states.py`, or in
 `test/test_dashboard_page_summaries.py` where one already pinned it.

@@ -184,8 +184,8 @@ def test_a_reused_name_turned_on_replaces_the_old_answer(wired, monkeypatch) -> 
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
     wired["yes"] = "file"
     assert page_summaries.turn_on(SLUG, page_summaries.definition_digest(shorter), audit=_NO_AUDIT)
-    assert _tick() == 1 and len(wired["calls"]) == 2
-    assert wired["records"][-1] == "CI is green."  # written for the new definition
+    assert _tick() == 2 and len(wired["calls"]) == 2
+    assert wired["records"][-2:] == ["", "CI is green."]  # the old one blanked, then its own
 
 
 def test_refused_with_a_saved_yes_runs_once_the_policy_allows_it(  # noqa: F811
@@ -247,21 +247,22 @@ def test_a_turn_on_needs_its_audit() -> None:
         page_summaries.turn_on(SLUG, DIGEST)  # type: ignore[call-arg]
 
 
-def test_a_failed_second_turn_off_keeps_the_first_ones_stop(
+def test_a_failed_second_turn_off_keeps_the_first_ones_stop(  # noqa: F811
     wired, monkeypatch  # noqa: F811
 ) -> None:
     from kiro_crew import atomic_write as atomic_write_module
 
-    page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
-    assert (SLUG, DIGEST) in page_summaries._REVOKED
-
-    def broken(*_a: Any, **_k: Any) -> None:
-        raise OSError("disk full")
-
-    monkeypatch.setattr(atomic_write_module, "atomic_write", broken)
-    with pytest.raises(OSError):
+    with page_summaries._pending_send(SLUG, DIGEST):
         page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
-    assert (SLUG, DIGEST) in page_summaries._REVOKED
+        assert (SLUG, DIGEST) in page_summaries._REVOKED
+
+        def broken(*_a: Any, **_k: Any) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(atomic_write_module, "atomic_write", broken)
+        with pytest.raises(OSError):
+            page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
+        assert (SLUG, DIGEST) in page_summaries._REVOKED
 
 
 def test_a_yes_dropped_with_an_old_definition_stops_its_queued_prompt(  # noqa: F811
@@ -273,12 +274,182 @@ def test_a_yes_dropped_with_an_old_definition_stops_its_queued_prompt(  # noqa: 
     page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT)
     shorter = {**SUMMARY, "prompt": "Say it shorter."}
     monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
-    page_summaries.turn_on(SLUG, page_summaries.definition_digest(shorter), audit=_NO_AUDIT)
-    assert (SLUG, DIGEST) in page_summaries._REVOKED
+    with page_summaries._pending_send(SLUG, DIGEST):
+        page_summaries.turn_on(SLUG, page_summaries.definition_digest(shorter), audit=_NO_AUDIT)
+        assert (SLUG, DIGEST) in page_summaries._REVOKED
 
 
 def test_deleting_a_bot_stops_its_queued_prompts(wired) -> None:  # noqa: F811
     wired["yes"] = "file"
     page_summaries.turn_on(SLUG, DIGEST, audit=_NO_AUDIT)
-    page_summaries.forget(SLUG)
-    assert (SLUG, DIGEST) in page_summaries._REVOKED
+    with page_summaries._pending_send(SLUG, DIGEST):
+        page_summaries.forget(SLUG)
+        assert (SLUG, DIGEST) in page_summaries._REVOKED
+
+
+def test_a_stop_is_held_only_while_its_prompt_waits(wired) -> None:  # noqa: F811
+    """The send gate's stops are bounded by the prompts waiting, not by every
+    definition ever turned off: none is kept with nothing waiting, and each goes
+    when its prompt is sent or given up."""
+    page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
+    assert page_summaries._REVOKED == set()
+    with page_summaries._pending_send(SLUG, DIGEST):
+        with page_summaries._pending_send(SLUG, DIGEST):
+            page_summaries.turn_on(SLUG, DIGEST, on=False, audit=_NO_AUDIT)
+        assert (SLUG, DIGEST) in page_summaries._REVOKED  # one still waits
+    assert page_summaries._REVOKED == set() and page_summaries._PENDING == {}
+
+
+# ── a name kept with a new definition ──
+
+NEW_DEF = {**SUMMARY, "from": ["deploys"], "prompt": "Say whether deploys are healthy."}
+
+
+def _reuse(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
+    """The page keeps the name and gives it NEW_DEF, whose source has no record."""
+    assert _tick() == 1 and world["records"] == ["CI is green."]
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [NEW_DEF])
+    world["yes"] = "file"
+    if on:
+        page_summaries.turn_on(SLUG, page_summaries.definition_digest(NEW_DEF), audit=_NO_AUDIT)
+
+
+def test_a_reused_name_on_with_no_record_yet_blanks_the_old_answer_once(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """The new question has no data to answer from: the old answer is not left under
+    it, though the new definition is on."""
+    _reuse(wired, monkeypatch, on=True)
+    assert _tick() == 1 and wired["records"] == ["CI is green.", ""]
+    assert _tick() == 0 and len(wired["records"]) == 2 and len(wired["calls"]) == 1
+
+
+def test_a_reused_name_off_with_no_record_yet_blanks_the_old_answer_once(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    _reuse(wired, monkeypatch, on=False)
+    assert _tick() == 1 and wired["records"] == ["CI is green.", ""]
+    assert _tick() == 0 and len(wired["records"]) == 2
+
+
+def test_a_reused_name_on_whose_source_lands_writes_its_own_answer(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    _reuse(wired, monkeypatch, on=True)
+    assert _tick() == 1  # blanked
+    wired["latest"]["deploys"] = {"data": {"state": "green"}}
+    monkeypatch.setattr(
+        page_summaries,
+        "_summarize",
+        _answering("Deploys are green."),
+    )
+    assert _tick() == 1 and wired["records"][-1] == "Deploys are green."
+    assert _tick() == 0  # its own answer stays
+
+
+def test_an_answer_with_no_noted_definition_is_blanked_once_then_rewritten(  # noqa: F811
+    wired,  # noqa: F811
+) -> None:
+    """A book written before the definition was noted: the shown text's definition is
+    unknown, so it is blanked once, and the summary, on, writes its own again."""
+    assert _tick() == 1
+    book = page_summaries._read_book()
+    book[SLUG][SUMMARY["name"]] = {"shown": True, "hash": "old", "at": 1.0}  # no note
+    page_summaries._write_book(book)
+    assert _tick() >= 1 and wired["records"][-2:] == ["", "CI is green."]
+    row = page_summaries._read_book()[SLUG][SUMMARY["name"]]
+    assert row.get("definition") == DIGEST
+    assert _tick() == 0
+
+
+def _answering(text: str) -> Any:
+    from test_dashboard_page_summaries import _sent
+
+    async def summarize(_state, summary, inputs, slot, slug="", digest=""):
+        await _sent(slug, summary, slot, digest)
+        return text
+
+    return summarize
+
+
+def test_the_consent_check_at_the_session_is_serialized_with_a_toggle(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    """The yes is read under the toggle's own lock: a prompt that confirms during a
+    turn-off either confirms first, and is waiting so the off stops it, or reads the
+    saved off."""
+    import contextlib
+
+    held: list[bool] = []
+    inside = [False]
+    real = page_summaries._yes_locked
+
+    @contextlib.contextmanager
+    def recording(slug: str) -> Any:
+        with real(slug):
+            inside[0] = True
+            try:
+                yield
+            finally:
+                inside[0] = False
+
+    def effectively_on(_slug: str, _summary: Any) -> bool:
+        held.append(inside[0])
+        return True
+
+    monkeypatch.setattr(page_summaries, "_yes_locked", recording)
+    monkeypatch.setattr(page_summaries, "_effectively_on", effectively_on)
+    page_summaries._still_wanted(SLUG, SUMMARY, "slot-1")
+    assert held == [True]
+
+
+def test_a_failed_write_never_claims_the_old_text_for_the_new_definition(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    _reuse(wired, monkeypatch, on=True)
+    wired["latest"]["deploys"] = {"data": {"state": "green"}}
+    monkeypatch.setattr(page_summaries, "_summarize", _answering("Deploys are green."))
+    monkeypatch.setattr(page_summaries, "_record", lambda *_a: False)  # every append fails
+    _tick()
+    row = page_summaries._read_book()[SLUG][SUMMARY["name"]]
+    assert row.get("shown") is True
+    assert row.get("definition") != page_summaries.definition_digest(NEW_DEF)
+
+
+def test_a_blank_the_fold_has_not_caught_up_with_is_not_written_again(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    assert _tick() == 1
+    appended: list[str] = []
+
+    def record(_slot, _slug, _member, name, text, digest="", _blank=False):
+        appended.append(text)  # taken by the log; the fold still shows the old text
+        return True
+
+    monkeypatch.setattr(page_summaries, "_record", record)
+    _off(wired)
+    _tick()
+    _tick()
+    assert appended == [""]
+
+
+def test_a_reused_name_off_whose_source_has_a_record_is_blanked_once(  # noqa: F811
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    assert _tick() == 1
+    shorter = {**SUMMARY, "prompt": "Say it shorter."}
+    monkeypatch.setattr(page_summaries, "applied_summaries", lambda _slug: [shorter])
+    _off(wired)
+    assert _tick() == 1 and wired["records"] == ["CI is green.", ""]
+    assert _tick() == 0 and len(wired["calls"]) == 1
+
+
+def test_an_unnoted_mark_with_no_record_yet_is_blanked_once(
+    wired, monkeypatch  # noqa: F811
+) -> None:
+    _reuse(wired, monkeypatch, on=True)
+    book = page_summaries._read_book()
+    book[SLUG][SUMMARY["name"]] = {"shown": True, "at": 1.0}  # an older book: no note
+    page_summaries._write_book(book)
+    assert _tick() == 1 and wired["records"][-1] == ""
+    assert _tick() == 0 and len(wired["calls"]) == 1

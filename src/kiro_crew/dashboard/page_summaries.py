@@ -60,9 +60,43 @@ _RUNNING: set[str] = set()
 _AGAIN: set[str] = set()
 #: The book paths already logged as unreadable, so a broken book is said once.
 _UNREADABLE_LOGGED: set[str] = set()
-#: ``(slug, definition digest)`` the owner turned off in this process, read by the
-#: memory-only send gate: a prompt already past its checks is not sent after the off.
+#: ``(slug, definition digest)`` of the prompts past their checks and not yet sent or
+#: given up, with how many wait (:func:`_pending_send`).
+_PENDING: dict[tuple[str, str], int] = {}
+#: Those of :data:`_PENDING` whose yes was taken back meanwhile, read by the
+#: memory-only send gate. Bounded by the prompts waiting: an entry goes with its last.
 _REVOKED: set[tuple[str, str]] = set()
+#: Guards both: the toggle writes them from a worker thread, the run on the loop.
+_SEND_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _pending_send(slug: str, definition: str) -> Any:
+    """Hold *definition*'s prompt as waiting for the send gate while the block runs;
+    its stop, if any, goes with the last such prompt."""
+    key = (slug, definition)
+    with _SEND_LOCK:
+        _PENDING[key] = _PENDING.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _SEND_LOCK:
+            left = _PENDING.get(key, 1) - 1
+            if left > 0:
+                _PENDING[key] = left
+            else:
+                _PENDING.pop(key, None)
+                _REVOKED.discard(key)
+
+
+def _stop_waiting(keys: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Stop the waiting prompts of *keys* at the send gate; the stops it added."""
+    with _SEND_LOCK:
+        added = {k for k in keys if k in _PENDING} - _REVOKED
+        _REVOKED.update(added)
+    return added
+
+
 _TASKS: set[asyncio.Task[int]] = set()
 
 
@@ -222,20 +256,21 @@ def turn_on(
             except Exception as exc:
                 raise TurnOnNotAudited(str(exc)) from exc
         # Every yes this write takes away, an explicit off or one of a definition the
-        # page no longer holds, is stopped at the send gate before it is saved, so a
+        # page in force does not hold, is stopped at the send gate before it is saved, so a
         # prompt of it waiting for the send permit is not sent.
         dropped = {(slug, d) for d in saved - (kept & current)} | (
             set() if on else {(slug, digest)}
         )
-        added = dropped - _REVOKED
-        _REVOKED.update(dropped)
+        added = _stop_waiting(dropped)
         try:
             atomic_write(_yes_path(slug), json.dumps(sorted(kept & current)) + "\n")
         except BaseException:
-            _REVOKED.difference_update(added)  # not saved: as it was before
+            with _SEND_LOCK:
+                _REVOKED.difference_update(added)  # not saved: as it was before
             raise
         if on:
-            _REVOKED.discard((slug, digest))
+            with _SEND_LOCK:
+                _REVOKED.discard((slug, digest))
         else:
             try:
                 audit(summary, False)
@@ -446,18 +481,20 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
         # a name the book marks as answered can show one, so a page whose summaries are
         # all off and blank reads no log.
         off = [s for s in applied if s not in summaries]
-        off = await asyncio.to_thread(_answered, slug, off)
-        if not summaries and not off:
+        # An on one too, while its field may show text another definition wrote (the
+        # name kept with a new prompt or source, or a mark with no definition noted).
+        clear = await asyncio.to_thread(_answered, slug, off, summaries)
+        if not summaries and not clear:
             return 0
         latest = await asyncio.to_thread(latest_records, slot)
-        cleared = await _clear_answers(slot, slug, member, off, latest)
+        cleared = await _clear_answers(slot, slug, member, clear, latest)
         if not summaries:
             return cleared
         if _shared_backend(state):
             # Said before a session is had (getting the shared one, setting its model and
             # recycling it would cost its other callers something, for nothing), once
             # per summary however its data moves, and with no place taken.
-            return await _say_shared(slot, slug, member, summaries, latest)
+            return cleared + await _say_shared(slot, slug, member, summaries, latest)
         try:
             book = await asyncio.to_thread(_read_book_strict)
         except Exception:
@@ -473,7 +510,7 @@ async def _run_once(state: Any, slug: str, member: str, slot: str) -> int:
             # Kept as counted, so a time from a clock that was far ahead ends an hour on
             # (``_book_call`` with no place to take).
             await asyncio.to_thread(_book_call, slug, time.time(), None)
-        ran = 0
+        ran = cleared
         # Off the loop: ``due`` makes every source page-safe and hashes it, which for
         # large records takes long enough to stall every other request.
         todo = await asyncio.to_thread(due, summaries, latest, seen, time.time())
@@ -556,6 +593,10 @@ async def _clear_answers(
     """Blank the shown answer of each of *summaries* (all off) that still shows one; the
     name's mark (:func:`_note_shown`) goes only once the field is seen blank."""
     cleared = 0
+    try:
+        marks = (await asyncio.to_thread(_read_book_strict)).get(slug) or {}
+    except (OSError, ValueError):
+        marks = {}
     for summary in summaries:
         row = latest.get(summary["name"])
         data = row.get("data") if isinstance(row, dict) else None
@@ -567,10 +608,18 @@ async def _clear_answers(
         )
         if shows:
             # The mark stays: a blank the log took is not yet one the page shows, and
-            # a turn-on or page change meanwhile refuses it. A later read decides.
+            # a turn-on or page change meanwhile refuses it. A later read decides; one
+            # still showing the record a blank was sent over is not blanked again.
+            seen = inputs_hash({"row": row})[:16]
+            mark = marks.get(summary["name"]) if isinstance(marks, dict) else None
+            if isinstance(mark, dict) and mark.get("blanked") == seen:
+                continue
             if await asyncio.to_thread(
                 _record_if_current, slot, slug, member, summary, "", "", True
             ):
+                await asyncio.to_thread(
+                    _note_shown, slug, summary["name"], True, keep_owner=True, blanked=seen
+                )
                 cleared += 1
             continue
         if latest:  # a fold not built yet shows nothing, and says nothing of the row
@@ -578,22 +627,32 @@ async def _clear_answers(
     return cleared
 
 
-def _answered(slug: str, summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Those of *summaries* whose name the book marks as maybe showing text
-    (:func:`_note_shown`). Blocking. An unreadable book marks none: nothing is cleared,
-    as nothing runs."""
-    if not summaries:
+def _answered(
+    slug: str, off: list[dict[str, Any]], on: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """The summaries to clear: those of *off* whose name the book marks as maybe showing
+    text (:func:`_note_shown`), and those of *on* whose mark notes another definition,
+    or none. Blocking. An unreadable book marks none: nothing is cleared, as nothing
+    runs."""
+    on = on or []
+    if not off and not on:
         return []
     try:
         rows = _read_book_strict().get(slug)
     except Exception:
         return []
     rows = rows if isinstance(rows, dict) else {}
-    return [
-        s
-        for s in summaries
-        if isinstance(rows.get(s["name"]), dict) and rows[s["name"]].get("shown") is True
-    ]
+    marked = [s for s in [*off, *on] if _shown_by(rows, s) is not None]
+    return [s for s in marked if s in off or _shown_by(rows, s) != definition_digest(s)]
+
+
+def _shown_by(rows: Any, summary: dict[str, Any]) -> str | None:
+    """The definition the book notes as writing *summary*'s shown text: ``None`` for a
+    field it marks blank, ``""`` for one marked with no definition noted (unknown)."""
+    row = rows.get(summary["name"]) if isinstance(rows, dict) else None
+    if not (isinstance(row, dict) and row.get("shown") is True):
+        return None
+    return str(row.get("definition") or "")
 
 
 async def _paused(slug: str) -> bool:
@@ -697,14 +756,34 @@ def _mark(slug: str, name: str, digest: str, at: float) -> None:
         _write_book(book)
 
 
-def _note_shown(slug: str, name: str, shown: bool) -> None:
-    """Mark *name*'s field as maybe showing text (before any nonblank write), or as blank
-    (only once it is seen blank), from a strict read. A mark with no field behind it
-    costs one more look; a field with no mark would never be cleared."""
+def _note_shown(
+    slug: str,
+    name: str,
+    shown: bool,
+    definition: str = "",
+    *,
+    keep_owner: bool = False,
+    blanked: str = "",
+) -> None:
+    """Mark *name*'s field as maybe showing text written for *definition* (before any
+    nonblank write), or as blank (only once it is seen blank), from a strict read. A
+    mark with no field behind it costs one more look; a field with no mark would never
+    be cleared. *keep_owner* leaves a marked field's noted definition as it is (before
+    an append that may fail). *blanked* notes the folded record a blank was sent over,
+    so the same record is not blanked twice."""
     with _book_locked():
         book = _read_book_strict()
         rows = _rows(book, slug, name)
-        rows[name] = {**(rows.get(name) or {}), "shown": shown, "at": time.time()}
+        old = rows.get(name) or {}
+        row = {**old, "shown": shown, "at": time.time()}
+        if not (keep_owner and old.get("shown") is True):
+            row.pop("definition", None)
+            if shown and definition:
+                row["definition"] = definition
+        row.pop("blanked", None)
+        if blanked:
+            row["blanked"] = blanked
+        rows[name] = row
         _write_book(book)
 
 
@@ -768,8 +847,14 @@ def _still_wanted(
         raise _NotSent("the Bot is paused")
     if slug and summary not in applied_summaries(slug):
         raise _NotSent("the page in force has another definition")
-    if slug and not _effectively_on(slug, summary):
-        raise _NotSent("the owner has not turned this summary on, or today's policy refuses it")
+    if slug:
+        # Under the toggle's own lock: this prompt is already waiting
+        # (:func:`_pending_send`), so a turn-off either lands first and is read here, or
+        # after, and stops it at the send gate.
+        with _yes_locked(slug):
+            wanted = _effectively_on(slug, summary)
+        if not wanted:
+            raise _NotSent("the owner has not turned this summary on, or today's policy refuses it")
     if digest:
         found = _inputs_of(summary, latest_records(slot))
         if found is None or found[1] != digest:
@@ -818,7 +903,8 @@ def _send_gate(pause_key: str, slug: str = "", definition: str = "") -> None:
     watcher armed, the off-loop check in :func:`_confirm_still_wanted` is the last one.
     A source replaced meanwhile does not stop it: the answer is kept with the digest it
     was made from, and the next run redoes it. Turned off meanwhile (``_REVOKED``,
-    set before the off is saved), the summary is not sent."""
+    set before the off is saved, for a prompt :func:`_pending_send` holds), the summary
+    is not sent."""
     from kiro_crew import crew_pause
     from kiro_crew.config import live
     from kiro_crew.config.loader import DEGRADED_WHOLE_CONFIG
@@ -826,7 +912,9 @@ def _send_gate(pause_key: str, slug: str = "", definition: str = "") -> None:
 
     if pause_key and crew_pause.root_paused(pause_key):
         raise _NotSent("the Bot is paused")
-    if slug and (slug, definition) in _REVOKED:
+    with _SEND_LOCK:  # a set lookup only: nothing waits under it
+        stopped = bool(slug) and (slug, definition) in _REVOKED
+    if stopped:
         raise _NotSent("the owner turned the summary off")
     if not crew_log_emit.enabled():
         raise _NotSent("the crew log does not record")
@@ -873,21 +961,24 @@ async def _summarize(
         _send_gate(pause_key, slug, definition)
         booked["sent"] = True
 
+    # Waiting from here until sent or given up, so a turn-off meanwhile stops it.
+    waiting = _pending_send(slug, definition) if slug else contextlib.nullcontext()
     try:
-        text = await run_bg_oneliner(
-            sessions,
-            prompt,
-            model=cfg.agent.resolve_model(ROLE),
-            sel_source="dashboard_summary",
-            timeout=TIMEOUT_S,
-            crew_log_kind="summary",
-            crew_log_session_key=slot,
-            confirm_session=confirm,
-            prompt_gate=gate,
-            # One call per place taken: a rejected model's fallback would be a second
-            # prompt on it. A later tick tries again.
-            retry_rejected_model=False,
-        )
+        with waiting:
+            text = await run_bg_oneliner(
+                sessions,
+                prompt,
+                model=cfg.agent.resolve_model(ROLE),
+                sel_source="dashboard_summary",
+                timeout=TIMEOUT_S,
+                crew_log_kind="summary",
+                crew_log_session_key=slot,
+                confirm_session=confirm,
+                prompt_gate=gate,
+                # One call per place taken: a rejected model's fallback would be a
+                # second prompt on it. A later tick tries again.
+                retry_rejected_model=False,
+            )
     except _SharedSession:  # the multiplexed runtime fell back to the shared session
         # Said on the page, as an over-budget note is: nothing went out; its place stays.
         return SHARED_SESSION_TEXT
@@ -950,19 +1041,40 @@ def _record_if_current(
         with instance_store.write_lock(slug):
             if summary not in applied_summaries(slug):
                 return False
-            # Text needs the summary on, a blank needs it off: a reply that arrives after
-            # Turn off is dropped, and a turn-on racing the clean-up keeps its answer.
-            if _effectively_on(slug, summary) == blank:
+            # Text needs the summary on; a blank needs it off, or the field's text to be
+            # another definition's: a reply that arrives after Turn off is dropped, and
+            # a turn-on racing the clean-up keeps its own answer.
+            name, own = str(summary["name"]), definition_digest(summary)
+            on = _effectively_on(slug, summary)
+            if not blank and not on:
+                return False
+            if blank and on and not _shows_other_definition(slug, summary):
                 return False
             if not blank:
                 # Marked first, so a stop after the append still leaves the clean-up
                 # a name to look at.
-                _note_shown(slug, str(summary["name"]), True)
-            return _record(slot, slug, member, str(summary["name"]), text, digest, blank)
+                # The text already there keeps the definition it was noted with until
+                # this append is taken.
+                _note_shown(slug, name, True, own, keep_owner=True)
+            written = _record(slot, slug, member, name, text, digest, blank)
+            if written and not blank:
+                _note_shown(slug, name, True, own)
+            return written
     except (instance_store.InstanceError, OSError, ValueError):
         # The lock not had, or the book not readable for the mark: nothing written.
         logger.warning("page summary for %s: not written", slug, exc_info=True)
         return False
+
+
+def _shows_other_definition(slug: str, summary: dict[str, Any]) -> bool:
+    """Whether the book notes *summary*'s shown text as another definition's, or as of
+    no noted one. Blocking; an unreadable book says no, so nothing is blanked."""
+    try:
+        rows = _read_book_strict().get(slug)
+    except (OSError, ValueError):
+        return False
+    shown_by = _shown_by(rows, summary)
+    return shown_by is not None and shown_by != definition_digest(summary)
 
 
 def _effectively_on(slug: str, summary: dict[str, Any]) -> bool:
@@ -1014,7 +1126,7 @@ def forget(slug: str) -> None:
     try:
         with _yes_locked(slug):
             # Its yeses go with it: a prompt of one still waiting is not sent.
-            _REVOKED.update((slug, d) for d in turned_on(slug))
+            _stop_waiting({(slug, d) for d in turned_on(slug)})
             _yes_path(slug).unlink(missing_ok=True)
     except Exception:
         logger.warning(

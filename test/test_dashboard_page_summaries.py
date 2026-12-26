@@ -11,8 +11,6 @@ import pytest
 from kiro_crew.artifact_store import dashboard_package as pkg
 from kiro_crew.artifact_store.model import ArtifactValidationError
 from kiro_crew.dashboard import page_summaries
-
-
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -250,8 +248,9 @@ def test_a_new_prompt_over_the_same_data_is_a_new_summary(wired, monkeypatch) ->
         "applied_summaries",
         lambda _slug: [{**SUMMARY, "prompt": "Say it shorter."}],
     )
-    assert _tick() == 1
-    assert len(wired["calls"]) == 2
+    # The old answer is blanked first, as another definition's, then the new one lands.
+    assert _tick() == 2
+    assert len(wired["calls"]) == 2 and wired["records"][-2:] == ["", "CI is green."]
 
 
 def test_a_failed_call_counts_against_the_limit(wired, monkeypatch) -> None:
@@ -1254,9 +1253,10 @@ def test_a_turn_off_while_a_prompt_waits_for_the_send_stops_it(wired, monkeypatc
     monkeypatch.setattr(crew_pause, "root_paused", lambda _slot: False)
     digest = page_summaries.definition_digest(SUMMARY)
     page_summaries._send_gate("s1", "ada-bot", digest)
-    page_summaries.turn_on("ada-bot", digest, on=False, audit=_NO_AUDIT)
-    with pytest.raises(page_summaries._NotSent, match="turned the summary off"):
-        page_summaries._send_gate("s1", "ada-bot", digest)
+    with page_summaries._pending_send("ada-bot", digest):  # the prompt waits
+        page_summaries.turn_on("ada-bot", digest, on=False, audit=_NO_AUDIT)
+        with pytest.raises(page_summaries._NotSent, match="turned the summary off"):
+            page_summaries._send_gate("s1", "ada-bot", digest)
     page_summaries.turn_on("ada-bot", digest, audit=_NO_AUDIT)
     page_summaries._send_gate("s1", "ada-bot", digest)
 

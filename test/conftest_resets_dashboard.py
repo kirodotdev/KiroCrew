@@ -403,7 +403,7 @@ def _forget_page_summary_runs():
 
     ``page_summaries`` holds its runs in flight (``_TASKS``, ``_RUNNING``, ``_AGAIN``)
     and logs an unreadable book once a path (``_UNREADABLE_LOGGED``), and the turn-offs
-    the send gate reads (``_REVOKED``); a later test on
+    the send gate reads (``_REVOKED``, ``_PENDING``); a later test on
     the worker would otherwise find a Bot already running or a note already given.
     """
 
@@ -423,6 +423,7 @@ def _forget_page_summary_runs():
         module._AGAIN.clear()
         # The turn-offs the send gate reads: one test's off is no later test's.
         module._REVOKED.clear()
+        module._PENDING.clear()
         module._UNREADABLE_LOGGED.clear()
 
     clear()
