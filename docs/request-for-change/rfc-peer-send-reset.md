@@ -1,11 +1,11 @@
 ---
 title: Peer-sent reset -- a session sent work by another session may drop its own chat context
-status: draft
+status: accepted
 author: Pearcekieser, with kirocrew-worker
 created: 2026-10-09
 last-audited: 2026-11-22
 audited-at: 322beeccc1
-doc-pr: null
+doc-pr: 18338
 implementation-prs: []
 tracking-issues: [17471]
 supersedes: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Peer-sent reset
 
-- Status: draft. Not yet implemented; [#17493](https://github.com/kirodotdev/KiroCrew/pull/17493) was closed unmerged on 2026-11-01. Acceptance of the scope in section 3 is requested from a maintainer. The operator who runs the worker fleet asked for it in [#17471](https://github.com/kirodotdev/KiroCrew/issues/17471). This document lands on its own first, as GOVERNANCE.md asks of an RFC, so the implementation's First Principles lane can read the decision off the base branch.
+- Status: accepted. Accepted 2026-12-17 by maintainer bolichen97, section 3 as written, in [the scope sign-off on #18338](https://github.com/kirodotdev/KiroCrew/pull/18338#issuecomment-7792642109). The implementation PR still needs its own review against this text, in particular the turn-boundary re-check in `chat_turn/session_reset.py`. Not yet implemented; [#17493](https://github.com/kirodotdev/KiroCrew/pull/17493) was closed unmerged on 2026-11-01. The operator who runs the worker fleet asked for it in [#17471](https://github.com/kirodotdev/KiroCrew/issues/17471). This document landed on its own first in [#18338](https://github.com/kirodotdev/KiroCrew/pull/18338), as GOVERNANCE.md asks of an RFC, so the implementation's First Principles lane can read the decision off the base branch.
 - Adds a second case to the human-only `reset_conversation` gate, beside the conductor round-close case in [rfc-conductor-round-reset.md](rfc-conductor-round-reset.md). That document says the gate opens in "exactly one case"; this one adds another in its own document, so the conductor decision is not edited and does not extend to this one.
 - Measured at `bdb1c87ff6`; the cited code paths re-checked at `322beeccc1`.
 
