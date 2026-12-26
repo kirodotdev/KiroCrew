@@ -72,6 +72,11 @@ class _Store:
         _Store.homes.append(home)
 
 
+class _CursorStore:
+    def __init__(self, home: str) -> None:
+        self.home = home
+
+
 class _State:
     def __init__(self) -> None:
         self.transports: list[Any] = []
@@ -92,6 +97,7 @@ def _fakes(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(gw, "WeixinTransport", _Transport)
     _floor_monkeypatch.setattr(gw, "WeixinDispatcher", _Dispatcher)
     _floor_monkeypatch.setattr(gw, "ContextTokenStore", _Store)
+    _floor_monkeypatch.setattr(gw, "SyncCursorStore", _CursorStore)
     _floor_monkeypatch.setattr(gw, "TypingTicketCache", lambda: "typing-cache")
     _floor_monkeypatch.setattr(gw, "data_home", lambda: "/data-home")
     _floor_monkeypatch.setattr(gw, "_resolve_proxy", lambda: None)
@@ -103,7 +109,7 @@ def _orch(**overrides: Any) -> Any:
         "_weixin_token": "tok",
         "_weixin_account_id": "acct1",
         "_weixin_allowed_user_ids": ["u1"],
-        "sessions": object(),
+        "sessions": SimpleNamespace(is_busy=lambda key: False),
         "ctx_builder": object(),
         "_cfg": SimpleNamespace(agent=SimpleNamespace(approval_mode="interactive")),
         "dashboard_state": _State(),
@@ -151,6 +157,8 @@ class TestStart:
         assert (client.token, client.account_id) == ("tok", "acct1")
         assert _Store.homes == ["/data-home"]
         transport = _Transport.instances[0]
+        # The poll cursor is kept next to the reply context.
+        assert transport.kwargs["cursor_store"].home == "/data-home"
         assert transport.kwargs["dm_policy"] == "allowlist"
         assert transport.kwargs["allowed_user_ids"] == {"u1"}
         assert _Dispatcher.instances[0].kwargs["typing_cache"] == "typing-cache"
@@ -160,6 +168,7 @@ class TestStart:
         client = await _start(_orch(_weixin_base_url="https://ilink.example", _weixin_home="/h"))
         assert client.base_url == "https://ilink.example"
         assert _Store.homes == ["/h"]
+        assert _Transport.instances[0].kwargs["cursor_store"].home == "/h"
 
 
 class TestBadge:

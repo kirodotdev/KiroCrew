@@ -205,8 +205,15 @@ class WeixinDispatcher:
 
     # ── Turn dispatch (transport's dispatch callback) ──────────────────────
 
-    async def handle_message(self, inbound: InboundMessage) -> None:
-        """Reserve and drive one authorized inbound Weixin callback."""
+    async def handle_message(self, inbound: InboundMessage) -> str | bool | None:
+        """Reserve and drive one authorized inbound Weixin callback.
+
+        Returns the session key the message was steered into when it was folded
+        into a running turn: the transport waits for that session's turn before
+        it counts the message as answered. Returns False when the message was
+        neither run nor spooled (the shutdown gate refused it and the spool write
+        failed), so the transport never counts it as handled. Else None.
+        """
         assert self.client is not None, "WeixinDispatcher.client must be set"
         inbound_route = InboundRoute(
             conversation_id=inbound.conversation_id,
@@ -219,13 +226,14 @@ class WeixinDispatcher:
         # may be long-lived. A task-done lease could therefore stay held until
         # disconnect and defer every later update; this scope releases exactly
         # when this one callback returns.
-        async with hold_inbound_callback(
+        admission = hold_inbound_callback(
             self.sessions,
             channel_type="weixin",
             route=inbound_route,
-        ) as admitted:
+        )
+        async with admission as admitted:
             if not admitted:
-                return
+                return False if admission.spooled is False else None
             # Recheck governance only after this accepted callback is visible;
             # the off-loop policy read must not precede reservation. Only a
             # message this dispatcher acts on as /stop claims the pure-cancel
@@ -234,10 +242,10 @@ class WeixinDispatcher:
             if not await inbound_permitted(
                 "weixin", text=stop_text, has_attachments=bool(inbound.attachments)
             ):
-                return
-            await self._handle_admitted(inbound)
+                return None
+            return await self._handle_admitted(inbound)
 
-    async def _handle_admitted(self, inbound: InboundMessage) -> None:
+    async def _handle_admitted(self, inbound: InboundMessage) -> str | bool | None:
         """Drive one callback after update admission has been reserved."""
         user_id = inbound.user_id
         text = inbound.text
@@ -265,21 +273,21 @@ class WeixinDispatcher:
                 if not saved:
                     message += "\n⚠️ 新对话无法保存，重启后可能恢复到上一段对话。"
                 await self._say(user_id, message)
-                return
+                return None
             if cmd == "help":
                 await self._say(user_id, build_help())
-                return
+                return None
             if cmd == "stop":
                 # Before any turn dispatch: /stop is the one message that must not
                 # be folded into the running turn it exists to abort.
                 await self._handle_stop(user_id)
-                return
+                return None
             if cmd == "dashboard":
                 await self._handle_dashboard(user_id)
-                return
+                return None
             self._conv.clear_awaiting(user_id)
             await self._handle_compact(user_id)
-            return
+            return None
 
         # ── Attachment ingestion (mirrors Telegram/Discord) ──
         # Ingestion produces temp files whose paths are inlined into the text,
@@ -305,12 +313,12 @@ class WeixinDispatcher:
                 inbound, user_id, text
             )
             if ingested is None:
-                return
+                return None
             text = ingested
             inbound.text = text
 
         try:
-            await self._drive(
+            return await self._drive(
                 inbound,
                 user_id,
                 text,
@@ -379,7 +387,7 @@ class WeixinDispatcher:
         original_text: str = "",
         original_attachments: tuple[str, ...] = (),
         images: Sequence[str] = (),
-    ) -> None:
+    ) -> str | bool | None:
         """Session acquisition + turn dispatch for one already-ingested message.
 
         ``original_text`` / ``original_attachments`` (one name per attachment) are
@@ -394,8 +402,7 @@ class WeixinDispatcher:
         # mint a new key and miss the running turn).
         session_key = self._session_key(user_id)
         if self.sessions.is_busy(session_key):
-            await self._handle_busy(inbound, session_key)
-            return
+            return await self._handle_busy(inbound, session_key)
 
         messaging = self._live_cfg().messaging
         self._conv.maybe_rotate(
@@ -434,7 +441,7 @@ class WeixinDispatcher:
         # The turn skeleton (acquire -> identity -> context -> TurnDriver ->
         # guarded post-turn -> finally close/release) lives once in
         # messaging.dispatch. Only the weixin-specific pieces are injected.
-        await drive_turn(
+        outcome = await drive_turn(
             ChannelTurn(
                 start_priority=person_priority(inbound.person_origin),
                 channel_type="weixin",
@@ -504,6 +511,12 @@ class WeixinDispatcher:
             ctx_builder=self.ctx_builder,
         )
         self._conv.record_turn_end(user_id, time.time())
+        # Refused by shutdown between admission and the prompt, with no spool
+        # entry (``spooled`` is set only on that refusal): never run and never
+        # recorded, so it is not handled.
+        if getattr(outcome, "spooled", None) is False:
+            return False
+        return None
 
     async def _uploads_restricted(self, session_key: str) -> bool:
         """True when this session must not ship local file bytes to Weixin.
@@ -528,19 +541,18 @@ class WeixinDispatcher:
             persisted_probe=_probe_persisted_session,
         )
 
-    async def _handle_busy(self, inbound: InboundMessage, session_key: str) -> None:
+    async def _handle_busy(self, inbound: InboundMessage, session_key: str) -> str | bool | None:
         """Mid-turn message: fold into the running turn via steer.
 
         ``steer()`` returning True only means the session exists, not that a turn
         is active, so it can't detect the is_busy->finished race. Gate on
         ``has_active_turn`` (parity with Telegram/WeCom): if the turn already
         finished, run the message as a fresh turn (safe — is_busy is now False,
-        so no re-entry loop).
+        so no re-entry loop). Returns *session_key* when the message was steered.
         """
         assert self.client is not None
         if not self.sessions.is_busy(session_key):
-            await self.handle_message(inbound)
-            return
+            return await self.handle_message(inbound)
         provider = self.sessions.get_provider(session_key)
         steer = getattr(provider, "steer", None)
         has_active = getattr(provider, "has_active_turn", None)
@@ -553,8 +565,9 @@ class WeixinDispatcher:
         )
         if steered:
             await self._say(inbound.user_id, _STEER_MERGED)
-        else:
-            await self._say(inbound.user_id, _STEER_UNAVAILABLE)
+            return session_key
+        await self._say(inbound.user_id, _STEER_UNAVAILABLE)
+        return None
 
     # ── Helpers ────────────────────────────────────────────────────────────
 
