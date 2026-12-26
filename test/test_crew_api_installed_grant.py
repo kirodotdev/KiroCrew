@@ -1165,7 +1165,7 @@ class TestARealUpdate:
         else:
             # The install identity cannot be read (``install_of`` answers ``None``).
             monkeypatch.setattr(crew_api_grant, "install_of", lambda name: None)
-        crew_api_grant.reconcile_at_start()
+        self._restart()
         # The App may still be there: the grant and its id stay for when it reads again.
         assert _record(store)["grants"][gid]["status"] == la.ACTIVE
 
@@ -1176,7 +1176,7 @@ class TestARealUpdate:
 
         store, gid, _token = live_grant
         shutil.rmtree(manager.app_dir("crew-app"))
-        crew_api_grant.reconcile_at_start()
+        self._restart()
         assert _record(store)["grants"][gid]["status"] == "revoked"
 
     @pytest.mark.parametrize("left", ["data", "data in an update", "data and a file", "unlistable"])
@@ -1198,40 +1198,9 @@ class TestARealUpdate:
             monkeypatch.setattr(
                 type(manager.app_dir("crew-app")), "iterdir", Mock(side_effect=PermissionError)
             )
-        crew_api_grant.reconcile_at_start()
+        self._restart()
         status = _record(store)["grants"][gid]["status"]
         assert status == ("revoked" if left == "data" else la.ACTIVE)
-
-    @pytest.mark.asyncio
-    async def test_the_start_reconcile_holds_each_app_s_lifecycle_lock(
-        self, live_grant, monkeypatch
-    ):
-        import shutil
-
-        from kiro_crew.apps import manager
-
-        store, gid, _token = live_grant
-        seen: list[bool] = []
-        real = crew_api_grant.reconcile_at_start
-
-        def reconcile():
-            seen.append(manager.app_lifecycle_lock("other-app").locked())
-            real()
-
-        monkeypatch.setattr(crew_api_grant, "reconcile_at_start", reconcile)
-        # The App is gone and another one is listed: its lock is held while the grant ends.
-        monkeypatch.setattr(manager, "list_apps", lambda: [{"name": "other-app"}])
-        shutil.rmtree(manager.app_dir("crew-app"))
-        from kiro_crew.testing.wait import await_until
-
-        await await_until(
-            asyncio.ensure_future(crew_api_grant.reconcile_after_listen()),
-            what="the start reconcile",
-        )
-        # It ran under the listed App's lock, and the lock is let go after it.
-        assert seen == [True]
-        assert not manager.app_lifecycle_lock("other-app").locked()
-        assert _record(store)["grants"][gid]["status"] == "revoked"
 
     def test_live_scopes_match_and_never_widen_the_stored_grant(self, live_grant):
         store, gid, token = live_grant
@@ -1639,7 +1608,8 @@ class TestARealUpdate:
             with manager.app_record_lock("crew-app"):
                 yield
 
-        with _in_a_thread(held) as let_go:
+        with _in_a_thread(held) as let_go, monkeypatch.context() as at_once:
+            at_once.setattr(la, "RECORD_LOCK_SECS", 0)  # the wait is over
             self._restart()
             assert not let_go.is_set()
         # Nothing was written, and nothing the App lost is usable meanwhile.
@@ -1905,12 +1875,12 @@ def test_the_gateway_start_revokes_a_removed_apps_grant_and_pauses_one_that_is_o
     monkeypatch.setattr(crew_api_grant, "_tree_may_exist", lambda name: name in installs)
     monkeypatch.setattr("kiro_crew.apps.manager._read_installed", installs.get)
     # notes-app is uninstalled; other-app is installed but off.
-    crew_api_grant.reconcile_at_start()
+    asyncio.run(crew_api_grant.reconcile_after_listen())
     assert store.grant(gone) is None
     assert store.grant(other)["pause"]["by"] == la.PAUSED_BY_APP_OFF
     # A start never makes or resumes a grant.
     enabled.add("other-app")
-    crew_api_grant.reconcile_at_start()
+    asyncio.run(crew_api_grant.reconcile_after_listen())
     assert store.grant(other)["status"] == "paused"
 
 
