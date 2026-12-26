@@ -42,6 +42,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.config.sections_shared_crew import NO_CREW_LIMIT
 from kiro_crew.shared_crew import admission_gate, admission_start_now
 from kiro_crew.shared_crew.admission import (
     InvalidTransition,
@@ -85,6 +86,8 @@ async def api_capacity(request: web.Request) -> web.Response:
     budget = admission_gate.actor_budget(request)
     body = service.capacity(budget).to_dict()
     body["start_now"] = admission_start_now.forced_in_use(service)  # read with the counts
+    # Only a set Crew limit is shared, so only then can a forced turn delay someone else's.
+    body["crew_concurrency_set"] = service.limits.crew_active < NO_CREW_LIMIT
     body["effective"] = service.limits.to_dict()
     report = await service.containment_report() if service.enabled else None
     body["containment"] = None if report is None else report.to_dict()

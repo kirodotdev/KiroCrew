@@ -15,6 +15,7 @@ from test_shared_crew_entry_points import ALICE
 from test_shared_crew_entry_points import service as _service
 from test_shared_crew_teammate_owner_access import OWNER, TEAMMATES, _fresh, _publish  # noqa: F401
 
+from kiro_crew.config.sections_shared_crew import effective_limits, shared_crew_config_from
 from kiro_crew.dashboard.token_auth import _start_now_refused
 from kiro_crew.shared_crew import admission_entry
 from kiro_crew.shared_crew import admission_start_now as sn
@@ -194,6 +195,18 @@ async def test_the_capacity_answer_carries_start_now_usage(service):
     _pend(work_id)
     await _call()
     assert await usage() == {"in_use": 1, "max": sn.START_NOW_EXTRA_MAX}
+
+
+@pytest.mark.asyncio
+async def test_the_capacity_answer_says_whether_a_crew_limit_is_set(service):
+    async def flag() -> bool:
+        resp = await routes_admission.api_capacity(make_mocked_request("GET", "/x"))
+        return json.loads(resp.text)["crew_concurrency_set"]
+
+    assert await flag() is True
+    unset = effective_limits(shared_crew_config_from({"admission_enabled": True}))
+    await service.set_limits(unset)
+    assert await flag() is False
 
 
 @pytest.mark.asyncio

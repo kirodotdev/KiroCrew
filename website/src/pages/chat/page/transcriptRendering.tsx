@@ -57,6 +57,7 @@ import { quoteMarkRef } from '../quotedReply'
 import type { RefusedPressAction } from './turnActions'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { continuesAuthorRun } from '../../../api/sharedCrewUi'
+import { queuedAdmissionRow } from '../shared-crew/queuedAdmissionRow'
 import { mayEdit } from '../../../api/editRule'
 import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../../hooks/useSteerRetract'
@@ -67,23 +68,6 @@ import { isMarkedReply, type ReplyUnreadMark } from './replyUnreadMark'
  *  the registry default that reads this set is never reached here. Frozen and
  *  shared so the per-row context does not allocate. */
 const NO_AUTO_DENIED = new Set<string>()
-
-/** The row that may carry the Shared Crew "Queued" line: the newest user row,
- *  and only while the session has no queue-stack rows (a busy session's queued
- *  sends are those rows, not this bubble). -1 for none. Once per array. */
-const queuedSendRowCache = new WeakMap<readonly ChatMessage[], number>()
-function queuedSendRow(messages: readonly ChatMessage[]): number {
-  const cached = queuedSendRowCache.get(messages)
-  if (cached !== undefined) return cached
-  let found = -1
-  if (!messages.some(m => m.role === 'queued')) {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user') { found = i; break }
-    }
-  }
-  queuedSendRowCache.set(messages, found)
-  return found
-}
 
 /** For a host that offers no Mark as unread: the stable forwarder needs a function. */
 const noUnreadToggle = () => {}
@@ -257,9 +241,10 @@ export function useTranscriptRendering({
     return map
   }, [messages])
 
-  const activeSlotTitle = filteredSlots.find(s => s.key === activeSlot)?.title
+  const activeSlotRow = filteredSlots.find(s => s.key === activeSlot)
+  const activeSlotTitle = activeSlotRow?.title
   // Decides which more private forks the message menu offers (only stricter modes).
-  const activeSlotMemoryMode = filteredSlots.find(s => s.key === activeSlot)?.memory_mode
+  const activeSlotMemoryMode = activeSlotRow?.memory_mode
 
   // Forks of this session, by the row each was cut after. Rebuilt every render but
   // kept by its content key, so an ordinary slot-list frame keeps the same index and
@@ -472,7 +457,9 @@ export function useTranscriptRendering({
               renderContent={renderUserContentCb}
               canEdit={!slotRunning && !regenerating && !!activeSlot && !activeSlotRemoteBound && mayEdit(editViewer, m.meta as Record<string, unknown> | undefined)}
               slotRunning={slotRunning}
-              showQueuedSend={queuedSendRow(ctx.messages) === i}
+              showQueuedSend={queuedAdmissionRow(ctx.messages, !!activeSlotRow?.admission_queued, activeSlotRow?.admission_work_id) === i}
+              admissionQueued={activeSlotRow?.admission_queued}
+              admissionWorkId={activeSlotRow?.admission_work_id}
               continuesRun={continuesAuthorRun(ctx.messages, i)}
               messageIndex={i}
               messageTs={m.ts || ''}
@@ -636,7 +623,7 @@ export function useTranscriptRendering({
       bubble,
     ])
     return { renderers, fallback: bubble }
-  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
+  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, activeSlotRow?.admission_queued, activeSlotRow?.admission_work_id, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
 
   const showSectionMarkers = useChatSetting('showSectionMarkers')
   const renderMessage = useCallback((i: number, m: ChatMessage) => {
