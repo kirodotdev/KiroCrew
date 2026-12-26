@@ -10002,7 +10002,11 @@
         "follow_default_done_one": "{{count}} chat now follows the Default Model setting.",
         "follow_default_done_other": "{{count}} chats now follow the Default Model setting.",
         "follow_default_changed": "Nothing was changed. Some chats changed after the count. Press the button again to see the new count.",
-        "follow_default_failed": "Couldn't update the chats. Try again."
+        "follow_default_failed": "Couldn't update the chats. Try again.",
+        "background_compaction": "Compact long chats in the background",
+        "background_compaction_desc": "{{productName}} writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+        "background_compaction_cost": "Each summary is one extra request on the chat's model, which uses credits.",
+        "failed_to_save_background_compaction": "Failed to save background compaction"
       },
       "displayPanel": {
         "color": "Color {{n}}",
@@ -11849,9 +11853,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
         "visual_refresh": "Visual refresh",
         "visual_refresh_desc": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-        "background_compaction": "Summarize long Kiro Agent chats ahead of time",
-        "background_compaction_desc": "{{productName}} writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-        "background_compaction_cost": "Each summary is one extra request on the chat's model, which uses credits.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
         "app_browser_sdk": "App browser access",

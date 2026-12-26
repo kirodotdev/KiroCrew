@@ -13476,9 +13476,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet की टेस्ट मशीनें तुम्हारे नाम से साइन इन करती हैं, जब तक उनका अपना साइन-इन न हो। उनकी चैट तुम्हारे प्लान में गिनी जाती हैं।",
         "visual_refresh": "विज़ुअल रिफ़्रेश",
         "visual_refresh_desc": "डैशबोर्ड का बन रहा नया रूप। अभी कुछ नहीं बदला है।",
-        "background_compaction": "लंबी Kiro Agent चैट का पहले से सारांश बनाओ",
-        "background_compaction_desc": "{{productName}} लंबी चैट का सारांश पहले से लिख देता है, ताकि चैट अपना इतिहास छोटा करने के लिए कम रुके। शेड्यूल किए गए काम इसमें शामिल नहीं हैं।",
-        "background_compaction_cost": "हर सारांश चैट के मॉडल को एक अतिरिक्त अनुरोध है, जिसमें क्रेडिट लगते हैं।",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "सेटिंग्स > रिमोट क्रू के “Crew जोड़ो” में Kiro द्वारा संभाली जाने वाली रिमोट मशीनें जोड़ता है। जब तक तुम उनका कंपनी साइन-इन इस्तेमाल करते हो, इस कंप्यूटर पर एजेंट से चैट नहीं कर सकते।",
         "app_browser_sdk": "ऐप ब्राउज़र एक्सेस",
@@ -17508,7 +17505,11 @@
         "default_session_folder_none": "कोई नहीं (बिना फ़ोल्डर)",
         "default_session_folder_deleted": "हटाया गया फ़ोल्डर",
         "default_session_folder_save_failed": "डिफ़ॉल्ट फ़ोल्डर सहेजा नहीं जा सका। फिर से कोशिश करो।",
-        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।"
+        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।",
+        "background_compaction": "लंबी चैट को बैकग्राउंड में कॉम्पैक्ट करो",
+        "background_compaction_desc": "{{productName}} लंबी चैट का सारांश पहले से लिख देता है, ताकि चैट अपना इतिहास छोटा करने के लिए कम रुके। शेड्यूल किए गए काम इसमें शामिल नहीं हैं।",
+        "background_compaction_cost": "हर सारांश चैट के मॉडल को एक अतिरिक्त अनुरोध है, जिसमें क्रेडिट लगते हैं।",
+        "failed_to_save_background_compaction": "बैकग्राउंड कॉम्पैक्शन सहेजा नहीं जा सका"
       },
       "computerUsePanel": {
         "more_title": "अधिक",
