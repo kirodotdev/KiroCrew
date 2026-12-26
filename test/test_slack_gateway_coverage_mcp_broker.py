@@ -762,6 +762,36 @@ class TestFailedMcpBrokerStartIsRetried:
         assert getattr(orch, "_mcp_gateway_start_retry", None) is None
 
     @pytest.mark.asyncio
+    async def test_a_stop_inside_the_first_start_ends_the_daemon_it_spawns(self, tmp_path):
+        """A restart a few seconds into the start lands here. The start is not cut in
+        the middle of its spawn, and its manager is known to the stop."""
+        orch = self._orchestrator()
+        lock, entered, stopping = asyncio.Lock(), asyncio.Event(), asyncio.Event()
+        daemon: list[str] = []
+
+        async def _start() -> bool:
+            async with lock:
+                entered.set()
+                await stopping.wait()
+                daemon.append("spawned")
+                return True
+
+        async def _shutdown() -> None:
+            stopping.set()
+            async with lock:
+                daemon.append("ended")
+
+        manager = MagicMock(start=_start, shutdown=_shutdown)
+        with contextlib.ExitStack() as stack:
+            self._broker_seams(stack, tmp_path, MagicMock(return_value=manager))
+            orch._mcp_auto_share_task = asyncio.create_task(orch._init_mcp_gateway())
+            await finished(entered.wait(), "the boot start reaching its spawn")
+            await finished(orch._stop_mcp_broker_for_exit(), "the exit stop")
+
+        assert daemon == ["spawned", "ended"]
+        assert orch._mcp_gateway_manager is None and orch._mcp_gateway_pending is None
+
+    @pytest.mark.asyncio
     async def test_stop_lets_an_in_flight_retry_start_finish_before_shutdown(self, tmp_path):
         """A start terminating its daemon has already cleared its process handle;
         cancelled there, it would skip the SIGKILL and reap and the shutdown after

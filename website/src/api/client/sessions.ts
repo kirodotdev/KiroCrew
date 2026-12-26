@@ -5,6 +5,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { whileSessionLoads } from '../sessionLoading'
 import { CONFIRM_IRREVERSIBLE_HEADER } from '../sharedCrewInvites'
 import type { CrewBoardAction, CrewBoardActionResult, WorkBoardResponse, WorkerGuidanceState } from '../crewBoard'
 
@@ -230,7 +231,7 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
      * silently inherit MCP-only auth and 403 every call from here.
      */
     crewBoard: (conductor: string) =>
-      get(`/api/crew-board?conductor=${encodeURIComponent(conductor)}`).then(jCrewBoard) as Promise<WorkBoardResponse>,
+      whileSessionLoads(() => get(`/api/crew-board?conductor=${encodeURIComponent(conductor)}`).then(jCrewBoard)) as Promise<WorkBoardResponse>,
     /**
      * Act on one ORPHANED item. The worker session key is never sent and never
      * returned: the server resolves it from the store, which is what lets this call

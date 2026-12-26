@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -98,6 +99,8 @@ STAGING_DIR = "desktop-update"
 RESULT_FILE = "desktop_update_result.json"
 HELPER_LOG = "desktop-update.log"
 GATEWAY_OUTPUT = "desktop-update-gateway"
+#: The helper's locked directory with the copy of the installer it runs.
+RUN_COPY_PREFIX = "kirocrew-update-"
 #: Carries the gateway's own ``PSModulePath`` past the helper to its successor.
 SUCCESSOR_MODULE_PATH_ENV = "KC_GATEWAY_PSMODULEPATH"
 
@@ -757,7 +760,7 @@ def _unlink_quietly(path: Path) -> None:
 
 
 def _prune_staging(keep: Path) -> None:
-    """Drop installers staged for other versions; they are 400 MB each."""
+    """Drop installers staged for other versions, and run copies a helper left; they are 400 MB each."""
     try:
         entries = list(keep.parent.iterdir())
     except OSError:
@@ -765,6 +768,8 @@ def _prune_staging(keep: Path) -> None:
     for entry in entries:
         if entry != keep and entry.is_file() and entry.suffix in (".exe", ".part"):
             _unlink_quietly(entry)
+        elif entry.name.startswith(RUN_COPY_PREFIX) and entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
 
 
 def drop_staged_installer(version: str) -> None:
@@ -983,6 +988,13 @@ function Restart-Gateway {
 }
 $proc = $null
 $RunDir = $null
+# The copy is read-only to everyone, but the right to delete what is in it comes with
+# the directory. Remove-Item asks the file for that right and is refused, and giving
+# the file its rights back with Set-Acl takes a privilege an ordinary account lacks.
+function Remove-RunCopy {
+  if (-not $RunDir -or -not (Test-Path -LiteralPath $RunDir)) { return }
+  try { [IO.Directory]::Delete($RunDir, $true) } catch { Log "run copy not removed: $_" }
+}
 Save-Started
 try {
   Log "waiting for pids $($WaitPids -join ',') to exit"
@@ -1017,7 +1029,7 @@ try {
   if ($base.StartsWith($system + '\', [StringComparison]::OrdinalIgnoreCase)) {
     $base = Join-Path ([Environment]::GetFolderPath('Windows')) 'Temp'
   }
-  $RunDir = Join-Path $base ('kirocrew-update-' + [guid]::NewGuid().ToString('N'))
+  $RunDir = Join-Path $base ($RunCopyPrefix + [guid]::NewGuid().ToString('N'))
   $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $trusted = @('S-1-5-18', 'S-1-5-32-544', $me) | Select-Object -Unique
   New-Item -ItemType Directory -Path $RunDir | Out-Null
@@ -1056,6 +1068,9 @@ try {
   $proc = Start-Process -FilePath $run -ArgumentList '/S', "/$Scope", "/D=$dest" -PassThru -WindowStyle Hidden
   Save-Started $proc.Id
   if (-not $proc.WaitForExit($InstallSecs * 1000)) { throw "the installer did not finish within $InstallSecs seconds" }
+  # 5: too little disk space for the new version beside the old one
+  # (website/electron/build/installer-switch.nsh).
+  if ($proc.ExitCode -eq 5) { throw 'the disk has too little free space; free at least 2 GB' }
   if ($proc.ExitCode -ne 0) { throw "the installer exited with $($proc.ExitCode)" }
   $now = $null
   foreach ($h in 'HKLM:', 'HKCU:') {
@@ -1076,13 +1091,7 @@ try {
   Log "update failed: $_"
   Finish $false ("The update to $Version did not install: " + $_.Exception.Message)
 } finally {
-  if ($RunDir -and (Test-Path -LiteralPath $RunDir)) {
-    try {
-      # The copy is read-only to everyone; give the directory's rights back to it so it can go.
-      Get-ChildItem -LiteralPath $RunDir -File | ForEach-Object { $a = Get-Acl -LiteralPath $_.FullName; $a.SetAccessRuleProtection($false, $false); Set-Acl -LiteralPath $_.FullName -AclObject $a }
-      Remove-Item -LiteralPath $RunDir -Recurse -Force
-    } catch { Log "run copy not removed: $_" }
-  }
+  Remove-RunCopy
   if ($proc -and -not $proc.HasExited) {
     # The installer outlived its bound and may still be replacing files: a
     # gateway started now would serve from a half-written tree, so it stays
@@ -1114,6 +1123,7 @@ def helper_script(plan: HelperPlan) -> str:
             f"$RestartArgv = {_ps_array(plan.restart_argv)}",
             f"$RestartCwd = {_ps_literal(plan.restart_cwd or plan.install_dir)}",
             f"$GatewayOutput = {_ps_literal(plan.gateway_output)}",
+            f"$RunCopyPrefix = {_ps_literal(RUN_COPY_PREFIX)}",
             f"$WaitSecs = {HELPER_WAIT_EXIT_SECS}",
             f"$InstallSecs = {HELPER_INSTALL_SECS}",
         ]

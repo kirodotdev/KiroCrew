@@ -84,11 +84,15 @@ def screen_app_path(path: Path) -> str | Containment:
     lasting and as :attr:`Containment.UNCHECKED` when one of its checks did not
     complete. An ``OSError`` or ``ValueError`` from the screen is also
     :attr:`Containment.UNCHECKED`: the path was not judged.
+
+    The gate judges the realpath the screen has just taken on this thread
+    (``canonical_gate``): inline on a worker, where a pass over every app would send two
+    requests per path to the resolver children, and bounded on the event loop.
     """
     from kiro_crew import hooks
 
     try:
-        screened = hooks.screen_file_path(str(path))
+        screened = hooks.screen_file_path(str(path), canonical_gate=True)
     except (OSError, ValueError):
         return Containment.UNCHECKED
     if isinstance(screened, str):

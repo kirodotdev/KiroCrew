@@ -265,7 +265,9 @@ def test_run_publishes_ready_before_wait_and_starts_dispatchers_afterward():
     cron = source.index("await self._start_cron_after_memory_ready()")
     heartbeat = source.index("await self._init_heartbeat()")
 
-    assert ready < signals < waited < subagent_dispatch < dashboard_workers < cron < heartbeat
+    # The handlers come before the first step that starts a process (``start_stop.py``).
+    assert signals < source.index("cleanup_orphaned_sessions, narrow_with_leaders=False")
+    assert ready < waited < subagent_dispatch < dashboard_workers < cron < heartbeat
     admission = next(
         node
         for node in ast.walk(tree)

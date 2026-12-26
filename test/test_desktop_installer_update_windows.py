@@ -195,6 +195,48 @@ def test_a_process_left_in_the_install_dir_is_named_by_image_and_pid(tmp_path):
     assert named in log, log
 
 
+def test_the_locked_copy_of_the_installer_goes_with_the_helper(tmp_path):
+    # The sha512 is wrong, so the helper stops after it has locked its copy. An account
+    # without administrator rights could not delete that copy (400 MB) through Set-Acl.
+    installer = tmp_path / "KiroCrew-Setup.exe"
+    installer.write_bytes(b"MZ not an installer")
+    script = desktop.helper_script(
+        desktop.HelperPlan(
+            wait_pids=(),
+            installer=str(installer),
+            sha512="A" * 86 + "==",
+            size=installer.stat().st_size,
+            publishers=("Example Publisher",),
+            version="0.13.1",
+            scope=desktop.SCOPE_CURRENT_USER,
+            install_dir=str(tmp_path / "app"),
+            result_path=str(tmp_path / desktop.RESULT_FILE),
+            log_path=str(tmp_path / desktop.HELPER_LOG),
+        )
+    )
+    proc = subprocess.run(
+        [
+            desktop._powershell(),
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+            base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=default_timeout(),
+        env=platform_compat.windows_powershell_env(os.environ),
+        stdin=subprocess.DEVNULL,
+    )
+    assert proc.returncode == 0, proc.stderr
+    log = (tmp_path / desktop.HELPER_LOG).read_text(encoding="utf-8-sig")
+    assert "does not match the sha512" in log, log
+    assert "run copy not removed" not in log, log
+    assert not list(tmp_path.glob(desktop.RUN_COPY_PREFIX + "*"))
+
+
 def test_a_helper_ended_while_it_waits_is_named_as_ended(tmp_path):
     # A Python child stands in for the gateway the helper waits for; the helper
     # is the real one, started by the hand-off's own detached spawn.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from itertools import chain, islice
 from typing import Any
 from urllib.parse import unquote
@@ -25,14 +24,6 @@ class ClearedName(str):
     """A name that may name a new chat: judged, a saved chat's, or the gateway's own code's."""
 
     reuse_only = False
-
-
-class StillLoading(web.HTTPConflict):
-    """The owner's own tab, which the startup restore has yet to bring: main's 409."""
-
-    def __init__(self) -> None:
-        body = {"error": "Session is still loading", "code": "session_loading"}
-        super().__init__(text=json.dumps(body), content_type="application/json")
 
 
 class OpenChatName(ClearedName):
@@ -81,7 +72,11 @@ async def usable(
 ) -> Any:
     """The verdict on *name*, reuse only while its chat is open (the route decides who may use
     it, or with *own* only its app) or when it resumes from its own *transcript*, for an app
-    *app*'s own; else ``None``. *key*: the chat's key, where the route folds *name* its own way."""
+    *app*'s own; else ``None``. *key*: the chat's key, where the route folds *name* its own way.
+
+    The chat such a name finds may be on its way back after a restart: the owner, and the app
+    whose chat it is, wait for it, and ``owed_tabs.ChatStillLoading`` says it was not in time."""
+    from kiro_crew.dashboard import owed_tabs, tab_waits
     from kiro_crew.dashboard.slot_ownership import app_owns_slot_session, app_owns_transcript_meta
     from kiro_crew.dashboard.state import _normalize_slot_key as fold
 
@@ -90,8 +85,10 @@ async def usable(
     if not await asyncio.to_thread(holds_credential, name, app):
         return ClearedName(name)
     key = key or fold(name)
-    if not (app or transcript) and await state.session_still_loading(key):
-        raise StillLoading  # answered here, before a route writes the name anywhere
+    if app and not transcript:
+        await tab_waits.until_free(state, key, app=app)
+    elif not transcript and await state.session_still_loading(key):
+        raise owed_tabs.ChatStillLoading  # answered here, before a route writes the name anywhere
     slot = state._slots.get(key)
     if slot is not None and not (own and app and not app_owns_slot_session(app, slot)):
         return OpenChatName(name)

@@ -161,11 +161,8 @@ async def test_app_startup_hooks_find_admission_ready(monkeypatch):
     def install(_state):
         order.append("wiring")
 
-    async def startup(**_kwargs):
+    async def startup(_name, **_kwargs):
         order.append("app hooks")
-
-    async def no_pause(_what):
-        return None
 
     async def no_watcher(_broadcast):
         return None
@@ -176,13 +173,19 @@ async def test_app_startup_hooks_find_admission_ready(monkeypatch):
     monkeypatch.setattr(server, "on_gateway_startup", startup)
     monkeypatch.setattr(server, "init_hooks_system", lambda *_a, **_kw: None)
     monkeypatch.setattr(server, "init_hook_reconciler", lambda **_kw: None)
-    monkeypatch.setattr(server, "start_enabled_app_backends", lambda: [])
-    monkeypatch.setattr(server.cautious_boot, "pause_before", no_pause)
+    row = {"name": "demo", "enabled": True, "manifest": {}}
+    monkeypatch.setattr(server, "vet_enabled_apps", lambda: [row])
+    monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _name: row)
+    monkeypatch.setattr(server, "start_enabled_app_backends", lambda _apps, **_kw: [])
     monkeypatch.setattr(dev_mode, "init_dev_mode_watcher", no_watcher)
     app = web.Application()
-    await server._start_app_backends(app, MagicMock())
+    state = MagicMock(crewmate_prune_settled=asyncio.Event(), _background_tasks=set())
+    state.crewmate_prune_settled.set()
+    await server._settle_apps(app, state)
     for hook in list(app.on_startup):
         await hook(app)
+    server._kick_app_start(state)
+    assert await server.boot_start.bring_up("demo", backend=False)
     assert order == ["wiring", "app hooks"]
     builds.assert_not_awaited()
 

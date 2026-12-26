@@ -40,7 +40,7 @@ The electron-builder configuration lives in
   uses a 660×420 logical-size branded drag-to-Applications background, packaged
   as a multi-resolution TIFF with 660×420 (1×) and 1320×840 (2×) representations
   for Retina displays. The background is a flat light purple carrying the opening
-  animation's white ghost cast and wordmark, with a single chevron between the
+  animation's white ghost cast and the Kiro Crew wordmark, with a single chevron between the
   96px app and `/Applications` targets. It holds no gradient: the brand guideline
   restricts them, so the accent is one tone. Nothing is painted behind the icon
   captions either — Finder draws them in dark text even under Dark Mode, so they
@@ -54,11 +54,15 @@ The electron-builder configuration lives in
   over the bottom divider line.
   It performs no timer-driven bitmap work or `Sleep` on the NSIS UI thread;
   Windows CI installs the real artifact, records its duration, and enforces a
-  5-minute ceiling. Auto-updates skip the assisted wizard's decision pages but
-  keep its native extraction progress visible, then close automatically,
-  starting Kiro Crew again only when the update was launched with
-  `--force-run` (a Restart now the user asked for). A legacy silent `/S --updated` invocation is converted to the
-  same visible update path so the transition works from already-fielded clients.
+  200-second ceiling. An update unpacks into a folder of its own inside the install
+  and then swaps the two versions by renaming (`build/installer-switch.nsh`); the
+  previous version's uninstaller is not run. One that the app had unpacked while it
+  ran (`runtime/update/win-prepare.js`, `--prepare`) shows no window. Any other skips
+  the wizard's decision pages, shows the native extraction progress and closes by
+  itself, also when an older app starts it with `/S --updated`. Kiro Crew is started
+  again only with `--force-run` (a Restart now the user asked for). One that a person
+  opens while the update unpacks is left alone, and the update goes in at the next
+  quit. An install with the `EXTERNALLY-MANAGED` marker beside the app is never touched.
 - linux targets: `AppImage`, `deb`, `rpm` (category `Development`). One backend
   tree is packaged three times, with `scripts/stamp-distribution.sh` re-run
   between electron-builder invocations so each artifact's beacon `dist` names
@@ -804,6 +808,20 @@ same way). Key details:
   The build fails if a traced module lacks a valid cache, if the standard
   library or `kiro_crew` is not covered, or if an interpreter started without
   that variable would still write.
+- **Boot image.** Every platform then gets one more file,
+  `kiro_crew/__pycache__/gateway-boot.cpython-312.image`, with the modules a gateway
+  start loads ([slack-gateway: Boot image](../system-specs/modules/slack-gateway.md#boot-image)).
+  `packaging/build_boot_image.py` runs the tree's own gateway once, offline, on an
+  empty temporary home, without the build's credentials and with nothing written outside
+  that home, so it comes after every prune and stamp and before signing,
+  and a tree whose gateway does not come up fails the build. An installed app cannot
+  write this file itself. Each image adds about 28 MiB to a zip, and
+  the universal macOS zip carries two of them under a size ceiling (`MAC_ZIP_MAX_MIB`).
+  The app runs the image's code and never
+  compares it with the tree's files, so a packager who changes a module of the finished
+  tree, or installs another package into it, runs the script again. `--check` builds
+  nothing and fails, with their names, when module files changed after the image was made:
+  `<tree's python> -s -P packaging/build_boot_image.py --check`.
 
 ## How the app finds and launches the backend
 
@@ -992,6 +1010,16 @@ command-line check. Then the app starts its own gateway. **Use it** re-proves th
 plain local gateway. Any holder that
 is not proven keeps the `foreign-holder` refusal and is never stopped.
 
+A first health check that every loopback address refuses means that no gateway
+can be reached there, so the shell does not run lsof or netstat: it reads only
+this data folder's `gateway.lock` and starts a gateway. Any other failed check
+(a timeout, a server error, one address that did not refuse), and a refusal
+while a live process holds that lock, takes the full listener lookup below. A
+refusal does not prove that the port is free: a program on another address of
+this machine refuses it too, and so does one on Windows whose backlog is full.
+If the gateway then exits with a code, the shell looks the holder up once and
+the failure dialog names that program.
+
 When nothing answers the first health check but the port is still held, the
 shell checks whether the sole listener is a local Kiro Crew gateway for this
 app's data folder: `gateway.lock` must name its pid, and that pid must have
@@ -1020,6 +1048,64 @@ With no gateway to reuse, the shell locates the backend binary via
 [`find-bin.js`](../../website/electron/find-bin.js), spawns it as `kirocrew
 gateway --no-open`, polls `/api/live`, and loads the dashboard once it is
 healthy.
+
+The shell adds no fixed delay to that start:
+
+- The splash (`loading.html`) loads from the moment the window exists, beside the
+  port checks and the spawn. A status line sent before it has loaded is held and
+  shown when it has. An update that must be applied before the gateway starts
+  still runs before both.
+- A gateway this app spawned is polled every 25 ms, any other one every 500 ms.
+  One probe waits at most 2 seconds, and the splash line changes at most once a
+  second.
+- The splash fades as soon as it is told to (80 ms, 10 ms under
+  `prefers-reduced-motion`) whatever it is showing, and nothing waits for it.
+- That fade starts when the app has a token. The token's exchange for a session
+  runs beside it, and the dashboard loads as soon as the session exists: the load
+  keeps the splash on screen until the new document commits, which is when the
+  fade is over. The splash covers every step before the token (the launch hook, the
+  mint, an SSH fetch), because past the fade the window is empty until the
+  dashboard loads.
+- Right before that exchange, the launch closes every connection the app has
+  opened so far (`dropEarlyConnections` in `connect-flow.js`). The gateway pins a
+  session to the address it signs in from, and `localhost` is two addresses. A
+  reconnect leaves connections alone, because other windows have requests out.
+- A gateway answers `/api/live` before it publishes the credential the mint
+  reads. So `mintLocalTokenAtBoot` (`token-sources.js`) looks for it every 25 ms
+  while the gateway this app spawned is starting, for at most one second. Time in
+  which that gateway is too busy to answer does not count. A refused credential
+  is not sent again until the files change, and one last attempt follows the
+  wait. Each attempt makes every check of the ordinary mint.
+- On macOS, the page of an everyday launch starts beside the gateway instead of
+  after it (`runtime/gateway/early-page.js`). Once this app has spawned the gateway,
+  the main view loads the dashboard from what earlier launches left: its service
+  worker keeps the document and the HTTP cache the hashed scripts. What the page asks
+  the gateway waits in the shell and goes out right after the sign-in, which is the
+  same as on every other launch: the session list, the open chat and the fonts at once,
+  the rest when they are drawn. Until then the view is hidden, so it takes little
+  time from the gateway, and `loading.html` shows in a view of its own above it. That
+  view goes when the page has drawn its sessions (`electronAPI.pageDrawn`), or one
+  second after the sign-in. A desktop call from such a page waits for the sign-in
+  before the shell proves who holds the port, and is refused when the page was given up
+  or replaced meanwhile. A `kirocrew://` link waits for it too (`whenGatewayServes`).
+- That page runs before anything has proved which gateway answers, so it is only ever
+  the page of this app's own gateway. `earlyPageFor` in the store names the version pair
+  of the caches (`upgrade-cache.js`), the address, and a digest of the page's text and
+  content security policy. It is written five seconds after a dashboard document has
+  loaded, when the worker keeps what the gateway serves and the kernel names the
+  gateway this app started as the holder of the port. One launch uses it up, and a new
+  document of that address in any window removes it, since the worker may keep that one:
+  a Remote Crew reached through the same port, or a gateway of another version. So a
+  first launch of a version or on another port, a launch that attaches to a running
+  gateway and the launch after it, and a source checkout load the page after the sign-in.
+- A launch ends the attempt, shows the ordinary splash and loads the page after the
+  sign-in when the page is not kept after all, the gateway takes more than six seconds,
+  there is no token, the sign-in fails, the launch clears the caches, or the page the
+  gateway answers the sign-in with is not the noted one.
+- What it is worth: the first session row 0.4 s sooner. The same build with and without
+  it, on a Linux machine where the condition in `main.js` was taken out for this: 1.17 s
+  against 1.58 s from the click with 20 chats, 1.24 s against 1.62 s with 2,500 (medians
+  of 5 everyday starts). It stays macOS only, where its odd launches were tried.
 
 The gateway's stdout and stderr go to `gateway-launch.log`. Off Windows the shell
 passes the open log as the child's stdio. On Windows it cannot: Node adds
@@ -1263,9 +1349,9 @@ that gap.
 
 Before spawning a **bundled** backend the shell checks that the bundle's Python
 stdlib is fully on disk
-([`bundle-integrity.js`](../../website/electron/bundle-integrity.js)). The
-Windows NSIS installer extracts `backend-dist/` incrementally and launches the
-app as it finishes (`runAfterFinish`), so a launch inside that window finds
+([`bundle-integrity.js`](../../website/electron/bundle-integrity.js)). A tree can
+be incomplete while something else than our installer copies it, or after our
+installer was ended in the middle of its switch: a launch then finds
 `python.exe` present while late-alphabet stdlib packages are not — the
 interpreter then dies on `from urllib.parse import …` reached through
 `pathlib`, which reads as a corrupt install rather than an unfinished one. The
@@ -1441,7 +1527,16 @@ the state). It always offers **Retry**, plus the actions the state allows. While
 the app waits for the gateway, the splash counts toward the deadline ("Waiting for gateway… 12s of
 120s"). A timeout on a gateway this app spawned and whose process is still
 running is titled "gateway is not answering" and points at the launch log;
-its Retry keeps that process and waits again. A gateway that answers `/api/live`
+its Retry keeps that process and waits again. The wait goes on after the dashboard has
+loaded in the main window (`watchStart` in `connect-flow.js`), because a gateway shows its page
+before its start is over, and the page cannot say how that start ends: the shell asks
+`/api/ready` once a second until it answers 200. When the gateway this app spawned exits before
+that, the dialog says so, with the exit and the launch log, as it does before the page: nothing
+starts that gateway again by itself. At the same deadline, or 15 seconds after the page loaded if
+that is later, the dialog says "gateway did not finish starting". Only a gateway whose start is
+over, or one another program started that no longer says it is starting, gets the liveness monitor
+and the restart at once above. A later connect of the window waits for itself. A gateway that
+answers `/api/live`
 and is gone before the dashboard loads does not leave a blank window: when the
 load fails, the splash returns and the wait runs again, which ends at once on
 this dialog when the gateway this app spawned has exited. The actions:
@@ -1798,7 +1893,7 @@ remote-crew form), `home-lock.js` (whether a pid holds this data folder's
 `gateway.lock`, the CLI's pid-pinned stop, its port stop of a gateway nothing
 restarts and its `gateway-pid` lock probe), `holder-decision.js` (what a launch does
 about a gateway already on its port), `successor-handoff.js` (restarting the
-app through a successor that must serve first, whether the failure dialog may
+app through a successor whose gateway must finish its start first, whether the failure dialog may
 offer Start Local Gateway, and the HTTP identity, responder and readiness
 probes), `failure-dialog.js` (the gateway-failure and restart-required dialogs
 and the reveal before them and the token prompt), `shutdown.js` (the
@@ -1818,8 +1913,10 @@ two failed runs still give `null`. The Windows owner probe
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs
 still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
-of 5 s, which reject with how the last one failed, and on macOS and Linux it is
-this snapshot.
+of 5 s, which reject with how the last one failed. On macOS and Linux it first
+asks lsof about the app's own child alone, because that pid settles the mint
+whoever else listens and one process is several times faster to read than all of
+them; if the child is not the listener it is this snapshot.
 
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with
@@ -1924,9 +2021,18 @@ this snapshot.
   `lastCacheVersion`). The launch's connect runs it as its `beforeNavigate` hook,
   so the dashboard loads once. A failed clear leaves the pair unrecorded, so the
   next launch retries. A clear marks a first or upgraded launch, and `/api/live`
-  answers before a new gateway can serve the dashboard. So after a clear, the
-  hook also waits while `/api/ready` reports the gateway is still starting, for
-  up to 15 seconds (`waitWhileGatewayStarts` in `gateway-wait.js`).
+  answers before a new gateway has published the credential the sign-in reads (a
+  staged start holds the answer until then): a
+  dashboard loaded then is signed in as nobody and shows "Sign in again to
+  continue". So after a clear, the hook also waits while `/api/ready` reports the
+  gateway is still starting, for up to 15 seconds (`waitWhileGatewayStarts` in
+  `gateway-wait.js`). In a home with saved chats the wait ends before the start
+  does, at `page_ready: true` in that answer (`classifyFirstLoadReadiness` in
+  `instance-guard.js`; the field is described under
+  [liveness and readiness probes](../system-specs/modules/dashboard-token-auth.md#liveness--readiness-probes-rec-6)):
+  the credential is published by then, and the page lists the chats while they are
+  restored. A new home has no chats, so its first load waits for ready. The launch
+  log names what ended the wait (`first load: gateway page-ready after <n> ms`).
 - A renderer-recovery reload
   ([`renderer-recovery.js`](../../website/electron/renderer-recovery.js)) adds
   `?safe=1` to the dashboard URL, and the token retry keeps it. The SPA strips it
@@ -2532,7 +2638,26 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   shown in the app's window, then exit 79 so the app starts the gateway
   again) both read it. It is not a user
   setting; do not export it by hand, because a gateway that carries it applies
-  nothing at boot and waits for the app.
+  nothing at boot and waits for the app. On Windows it also sets
+  `KIROCREW_DESKTOP_RESTARTS` to its own process id, so that gateway ends with exit code
+  80 when the dashboard restarts it and the app starts it again: an exec there would make
+  a gateway the app neither owns nor stops at quit
+  ([learn-cron-dashboard](../system-specs/modules/learn-cron-dashboard.md)).
+- **A quit waits for the gateway, without a window.** `before-quit` starts the stop of the
+  gateway the app started, and `will-quit` keeps the process until that gateway has it
+  (`quit-hold.js`, `stopOnQuit`). On Windows that is once the gateway is gone, because Node
+  puts a child in a job that ends with its parent, which cut the gateway's shutdown short
+  and left the app backends it had not stopped yet. On macOS and Linux it is once the
+  gateway accepted `/api/shutdown`, since it then ends itself; one that did not answer, as
+  early in its start, is signalled first and waited for. The wait is at most 60 s, longer
+  than a stop needs that also ends what is left of its processes, and there is none for a
+  gateway the app only adopted, after an update already stopped it, or when the operating
+  system ends the session. The tray icon goes when the wait starts. Opening the app during it starts it again once the old process
+  has ended. On Windows that is the program the person opened (`execPath` from the second
+  launch's own command line), which an update can have put in another folder than the one
+  that is ending. It is one start, however often the app is opened, and none beside
+  the one a restart asked for: each `app.relaunch()` starts one more copy, and the copy that
+  gets the single-instance lock first, which can be the old version, would stay.
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the
   `update:relaunch` IPC, local dashboard only) quits and relaunches with no
   `updateCommand` of its own; an armed update is applied by the quit it

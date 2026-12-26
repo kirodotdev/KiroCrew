@@ -97,11 +97,11 @@ export const RAW_API_FETCH_INVENTORY = {
   'src/components/WebAppArtifactCard.tsx': 2,
   'src/components/settingRef/useConfigSchema.ts': 1,
   'src/components/useMarkdownPanelFileState.ts': 2,
-  'src/hooks/useRefreshScheduler.ts': 2,
+  'src/hooks/useRefreshScheduler.ts': 1,
   'src/hooks/useRunInTerminalBridge.ts': 1,
   'src/lib/linkMeta.ts': 1,
   'src/pages/ArtifactDeployPage.tsx': 1,
-  'src/shell/boot/terminalRestore.ts': 2,
+  'src/shell/boot/terminalRestore.ts': 1,
 }
 
 export default [

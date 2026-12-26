@@ -34,6 +34,8 @@ const MAX_START_RETRIES = 2;
 // starts and About says the update did not install. A cache hit takes seconds.
 const RETRY_DEADLINE_MS = 3 * 60 * 1000;
 const DOWNLOAD_POLL_MS = 500;
+// win32: by then an installer has ended, one that waits for its unpacking included.
+const INSTALLER_LIMIT_MS = 10 * 60 * 1000;
 
 function readRecord(store) {
   let rec = null;
@@ -49,7 +51,7 @@ function readRecord(store) {
  * nothing and drops any earlier record: the overnight scheduler owns its own
  * retry, and an old record must not open the install window at night.
  */
-function noteInstall(store, { from, to, file = null, unattended = false }) {
+function noteInstall(store, { from, to, file = null, unattended = false }, now = Date.now()) {
   if (unattended === true) {
     store.set(RECORD_KEY, null);
     return;
@@ -57,7 +59,7 @@ function noteInstall(store, { from, to, file = null, unattended = false }) {
   if (typeof from !== "string" || !from || typeof to !== "string" || !to || from === to) return;
   const prev = readRecord(store);
   const tries = prev && prev.from === from && prev.to === to && Number.isInteger(prev.tries) ? prev.tries : 0;
-  store.set(RECORD_KEY, { from, to, file: typeof file === "string" ? file : null, tries });
+  store.set(RECORD_KEY, { from, to, file: typeof file === "string" ? file : null, tries, at: now });
   store.set(FAILED_KEY, null);
 }
 
@@ -168,10 +170,36 @@ async function retryAtStart({
   }
 }
 
-/** The version a start-time retry gave up on, while the app still runs the version it left. */
-function failedTarget(store, currentVersion) {
+/**
+ * At start: forget the last install, unless it failed.
+ *
+ * One that came in leaves no record, so a person who puts the older version back is
+ * not told that it failed. On Windows a person can also open the app while the
+ * installer still unpacks. It does not end that app, and leaves the update for the
+ * next quit (build/installer-switch.nsh, KiroLeave), so nothing has failed. When it
+ * could not install, it starts the app itself, with --updated, and every start on this
+ * version tells so from then on.
+ */
+function forgetSettled(store, currentVersion, { osPlatform = process.platform, argv = process.argv, now = Date.now() } = {}) {
+  const rec = readRecord(store);
+  if (!rec) return;
+  const failed = argv.includes("--updated");
+  const waits = osPlatform === "win32" && !failed && now - (rec.at || 0) < INSTALLER_LIMIT_MS;
+  if (rec.from !== currentVersion || waits) store.set(RECORD_KEY, null);
+  else if (failed) store.set(RECORD_KEY, { ...rec, at: 0 });
+}
+
+/**
+ * The version that did not install, while the app still runs the version it left.
+ *
+ * On Windows nothing is tried again at start, so the record itself answers: the
+ * installer has ended by then, it puts the old version back when it cannot replace
+ * it, and what stopped it (a file held open, no disk space) is most likely still
+ * there. Its own account is %LOCALAPPDATA%\kirocrew-desktop-updater\install.log.
+ */
+function failedTarget(store, currentVersion, osPlatform = process.platform) {
   let rec = null;
-  try { rec = store.get(FAILED_KEY, null); } catch { rec = null; }
+  try { rec = store.get(osPlatform === "win32" ? RECORD_KEY : FAILED_KEY, null); } catch { rec = null; }
   if (!rec || typeof rec !== "object" || rec.from !== currentVersion || typeof rec.to !== "string") return "";
   return rec.to;
 }
@@ -185,4 +213,5 @@ module.exports = {
   planAtStart,
   retryAtStart,
   failedTarget,
+  forgetSettled,
 };

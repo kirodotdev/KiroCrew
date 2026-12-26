@@ -395,16 +395,22 @@ def target_supports_flag(checkout: Path, flag: str) -> bool:
     ``Restart=on-failure`` + ``RestartSec=5`` turns that into a 5s restart loop.
     Worktrees at different commits are the ordinary case.
 
-    Read from the checkout's own ``cli.py`` (installed editable, so the source IS
-    what will execute) rather than spawning ``gateway --help`` on every boot.
+    Read from the checkout's own source (installed editable, so the source IS what
+    will execute) rather than spawning ``gateway --help`` on every boot. The gateway's
+    arguments are in ``cli_gateway_arguments.py``; a checkout from before that file has
+    them in ``cli.py``.
 
     Unreadable source answers False: the flag is DROPPED, not forced, because a
     refusal would itself be the restart loop, while dropping it leaves the seeded
     ``tunnel.enabled=False`` guarantee in place. The caller says so out loud.
     """
-    try:
-        src = (checkout / "src" / "kiro_crew" / "cli.py").read_text(encoding="utf-8")
-    except OSError:
+    for leaf in ("cli_gateway_arguments.py", "cli.py"):
+        try:
+            src = (checkout / "src" / "kiro_crew" / leaf).read_text(encoding="utf-8")
+            break
+        except OSError:
+            continue
+    else:
         return False
     # Comment lines are skipped so a checkout that only MENTIONS the flag fails the
     # probe. The declaration is a bare quoted literal on its own line inside
@@ -784,7 +790,7 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
         # ``RestartSec=5``, a non-zero exit outside ``TERMINAL_BOOT_EXIT_CODES``
         # (the only codes ``RestartPreventExitStatus`` exempts) is a 5s restart loop.
         print(
-            "kirocrew-pod: --no-tunnel not found in this checkout's cli.py, so the "
+            "kirocrew-pod: --no-tunnel not found in this checkout's source, so the "
             "flag was not passed -- this pod keeps the tunnel behaviour it had "
             "before the flag existed. Update the checkout to get the guarantee. "
             f"Checkout: {checkout}. If that checkout DOES declare the flag, the "

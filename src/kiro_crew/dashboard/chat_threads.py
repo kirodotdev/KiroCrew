@@ -42,6 +42,7 @@ from kiro_crew.agent_sdk.drivers.acp import (
 from kiro_crew.agent_sdk.host_auth import signed_out_message
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.chat_utils import (
     blocked_links_for_workspace,
     drop_records_without_placeholders,
@@ -599,6 +600,10 @@ async def api_chat_threads_summary(request: web.Request) -> web.Response:
     if not await threads_enabled():
         return _feature_off()
     state: DashboardState = request.app["state"]
+    if (
+        loading := await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
+    ) is not None:
+        return loading
     slot, refused = _resolve_slot(
         request, state, request.query.get("slot", ""), "chat.threads_summary"
     )
@@ -620,6 +625,10 @@ async def api_chat_thread_detail(request: web.Request) -> web.Response:
     mid = request.match_info["mid"]
     if not _valid_mid(mid):
         return web.json_response({"error": "invalid mid", "code": "invalid_mid"}, status=400)
+    if (
+        loading := await tab_waits.hold_for_chat(request, request.query.get("slot", ""))
+    ) is not None:
+        return loading
     slot, refused = _resolve_slot(
         request, state, request.query.get("slot", ""), "chat.thread_detail"
     )
@@ -709,6 +718,8 @@ async def api_chat_thread_reply(request: web.Request) -> web.Response:
             },
             status=413,
         )
+    if (loading := await tab_waits.hold_for_chat(request, slot_key)) is not None:
+        return loading
     slot, refused = _resolve_slot(request, state, slot_key, "chat.thread_reply")
     if refused is not None:
         return refused

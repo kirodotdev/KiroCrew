@@ -305,6 +305,9 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     recentTintCount, dragInFlight, activeDraggedKey, activeDraggedPinnedIndex, activeDraggedDrawnIndex, manualSort,
     guideOnRowControl, showUnreadDot, expandLinkedItems, manualReorderOff,
   } = view.shell
+  // A chat is read over HTTP, so a row opens while the page's first socket is still
+  // pending. What writes to the gateway stays refused until that socket is open.
+  const opens = connected || gatewayConnecting
   const guideTarget = isActive ? guideOnRowControl : undefined
   const {
     onNativeDragStart, onNativeDragEnd, onPinnedKeyboardReorder, onManualKeyboardReorder,
@@ -1348,7 +1351,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         <ContextMenuStableTrigger content={rowContextMenuContent} disabled={isDragging}>
         <div ref={dndRow ? setNodeRef : undefined} {...(dndRow ? listeners : {})}
           data-draggable={(!isRenaming && !foreignRow).toString()}
-          className={`session-row focus-ring-accent-inset group relative flex items-start ${ROW_BOX_CLS} text-sm transition-all select-none ${isActive ? !connected ? `session-active ${ROW_ACTIVE_CLS} cursor-not-allowed` : `session-active ${ROW_ACTIVE_CLS} cursor-pointer` : !connected ? 'text-muted opacity-50 cursor-not-allowed' : `${ROW_IDLE_CLS} cursor-pointer`} ${goalLoopStalled ? 'session-loop-stalled' : ''} ${rowColor ? 'session-colored' : ''} ${rowColor && colorMode === 'gradient' ? 'session-gradient' : ''} ${isCrewParent ? 'session-crew-parent' : ''} ${isDragging ? 'opacity-40' : ''} ${revealFlash ? `session-reveal-flash${revealFlash === 'fade' ? ' session-reveal-flash-fade' : ''}` : ''}${compactSessionCards ? ' @container/sessionrow' : ''}`}
+          className={`session-row focus-ring-accent-inset group relative flex items-start ${ROW_BOX_CLS} text-sm transition-all select-none ${isActive ? !opens ? `session-active ${ROW_ACTIVE_CLS} cursor-not-allowed` : `session-active ${ROW_ACTIVE_CLS} cursor-pointer` : !opens ? 'text-muted opacity-50 cursor-not-allowed' : `${ROW_IDLE_CLS} cursor-pointer`} ${goalLoopStalled ? 'session-loop-stalled' : ''} ${rowColor ? 'session-colored' : ''} ${rowColor && colorMode === 'gradient' ? 'session-gradient' : ''} ${isCrewParent ? 'session-crew-parent' : ''} ${isDragging ? 'opacity-40' : ''} ${revealFlash ? `session-reveal-flash${revealFlash === 'fade' ? ' session-reveal-flash-fade' : ''}` : ''}${compactSessionCards ? ' @container/sessionrow' : ''}`}
           data-crew-root={crewRoot ? 'true' : undefined}
           data-crew-parent={isCrewParent ? 'true' : undefined}
           style={boostStyle as React.CSSProperties}
@@ -1357,7 +1360,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             // opens elsewhere. Note the polarity: native HTML5 drag is enabled
             // precisely when dnd-kit is NOT, so gating `dndRow` alone would have
             // SWITCHED THIS ON rather than off.
-            (!dndRow && !isRenaming && !foreignRow) && (connected || isActive)
+            (!dndRow && !isRenaming && !foreignRow) && (opens || isActive)
           }
           title={
             // A peer-owned row OPENS THE SESSION, here, in the local pane: the
@@ -1377,14 +1380,14 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 ? i18nT('pages.chatSidebar.opens_on_members_page')
                 : reclickPanel && !isMobile ? reclickPanelTitle() : undefined
           }
-          {...offlineProps(connected, i18nT('utils.offline.switch_sessions'), undefined, gatewayConnecting)}
+          {...offlineProps(opens, i18nT('utils.offline.switch_sessions'))}
           role="button"
           tabIndex={0}
           data-session-row={rowIdentity}
           data-session-scope={navScope}
           data-session-container={holdContainer}
           aria-current={isActive ? 'true' : undefined}
-          aria-disabled={!connected}
+          aria-disabled={!opens}
           aria-keyshortcuts={keyboardMovable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
           onKeyDown={e => {
             if (keyboardMovable && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey
@@ -1432,7 +1435,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             }
             if ((e.target as HTMLElement) !== e.currentTarget) return // don't hijack inner buttons
             e.preventDefault()
-            if (!connected) return
+            if (!opens) return
             if (peerId) { onOpenPeerSession?.(peerId, s.key); return }
             if (onOpenElsewhere) { onOpenElsewhere(); return }
             dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true }))
@@ -1455,17 +1458,17 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           // to each one in turn defeats the gesture. Bound separately from
           // onClick because a middle press produces no click event.
           onAuxClick={onOpenSlotInNewTab ? (e => {
-            if (e.button !== 1 || !connected) return
+            if (e.button !== 1 || !opens) return
             e.preventDefault()
             if (foreignRow) return
             onOpenSlotInNewTab(s.key, { background: true })
           }) : undefined}
           onClick={e => {
-            if (reclickTogglesPanel(e, reclickPanel && !isMobile && connected && !foreignRow && !isRenaming)) { onSelectSlot?.(s.key); return } // the open chat: side panel (see chrome)
+            if (reclickTogglesPanel(e, reclickPanel && !isMobile && opens && !foreignRow && !isRenaming)) { onSelectSlot?.(s.key); return } // the open chat: side panel (see chrome)
             // Settings turned that click off: a plain click on the open chat stays put
             // rather than re-fetching its transcript. Modifier-clicks, the row's own
             // controls and a failed open's retry (`reclickHeld` is false) go on below.
-            if (reclickHeld && !isMobile && connected && !foreignRow && !isRenaming && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
+            if (reclickHeld && !isMobile && opens && !foreignRow && !isRenaming && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
               && !(e.target as HTMLElement).closest?.('[data-fork], [data-close]')) { onSelectSlot?.(s.key); return }
             // A browser emits two click events before dblclick. Let the first
             // select an inactive session, but do not fetch it a second time
@@ -1484,7 +1487,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             // messages empty) showing "What can I do for you?". Closing/deleting
             // /forking still works — those are local ops (or short-circuit) that
             // don't depend on gateway state.
-            if (!connected) return
+            if (!opens) return
             // A peer-owned row has no local slot, so `switchSlot` would resolve
             // nothing and clear the transcript. It opens as a window onto the
             // peer's own slot instead (CrewChatWindow). (The federated

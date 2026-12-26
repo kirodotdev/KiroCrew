@@ -131,6 +131,23 @@ def records_dir(kind: str) -> Path:
     :class:`RecordsNotMoved` when the move did not seal and the old layout still holds
     a record of this kind, so no reader takes a not-yet-moved record for an absent one.
     """
+    _require_moved(kind)
+    return records_root() / kind
+
+
+def named_records_dir(kind: str) -> Path:
+    """:func:`records_dir` by the data home's own spelling, with no link resolved.
+
+    It names the same directory and refuses the same kinds. For a caller that opens or
+    resolves the path itself: resolving the data home first would follow the same links
+    twice, and each resolution opens the folder three times on Windows.
+    """
+    _require_moved(kind)
+    return data_home() / MEMBER_RECORDS_LEAF / kind
+
+
+def _require_moved(kind: str) -> None:
+    """Refuse an unknown *kind*, and one whose records are still in the old layout."""
     if kind not in RECORD_KINDS:
         raise ValueError(f"unknown member record kind {kind!r}")
     if (
@@ -143,7 +160,6 @@ def records_dir(kind: str) -> Path:
             f"member {kind} records are still in the old layout and could not be moved; "
             "the move is retried on the next use"
         )
-    return records_root() / kind
 
 
 def _legacy_records_remain(kind: str) -> bool:

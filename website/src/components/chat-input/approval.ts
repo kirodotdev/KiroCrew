@@ -611,7 +611,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       if (refused?.status === 409 && typeof refused.body === 'string') {
         let code = ''
         try { code = JSON.parse(refused.body || '{}')?.code ?? '' } catch { /* not JSON */ }
-        if (code === 'chats_loading') {
+        if (code === 'session_loading') {
           setApprovalNoticeKind('status')
           setApprovalNotice(pickRefusalNotice({ code }))
           return

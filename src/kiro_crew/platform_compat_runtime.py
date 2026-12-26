@@ -2,8 +2,8 @@
 
 The UTF-8 environment and console, the re-exec and exit seams, the process alarm
 and the boot and awake clocks, the open-file limit, ``strftime``, interpreter
-discovery and the launcher hops, the desktop bundle's interpreter, the isolated argv
-a Python child is spawned with, and Windows on Arm.
+discovery and the launcher hops, the isolated argv a Python child is spawned with, and
+Windows on Arm.
 
 One of the owners ``kiro_crew.platform_compat`` is split into: every name here stays
 readable and patchable as ``kiro_crew.platform_compat.<name>``.
@@ -24,10 +24,10 @@ import site
 import subprocess
 import sys
 import time
-from pathlib import Path
 from typing import Callable, Optional, Sequence
 
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.platform_compat_bundle import is_bundled_interpreter
 from kiro_crew.platform_compat_native import _SUBPROCESS_NO_WINDOW, IS_POSIX, IS_WINDOWS
 from kiro_crew.platform_compat_proctable import _proc_children, darwin_child_pids
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -293,6 +293,24 @@ def _restore_workspace_fallback(exported: str | None) -> None:
         os.environ["KIROCREW_WORKSPACE_IS_FALLBACK"] = "1"
 
 
+#: The desktop app's process id, which it sets on the gateway it starts on Windows.
+DESKTOP_RESTARTS_ENV = "KIROCREW_DESKTOP_RESTARTS"
+#: How such a gateway ends when it restarts. Mirrored in website/electron/gateway-supervisor.js.
+DESKTOP_RESTART_EXIT_CODE = 80
+
+
+def _leave_restart_to_desktop() -> None:
+    """On Windows, end this gateway for the desktop app that started it to start it again.
+
+    ``execv`` starts a new process there and ends this one. The app would then have no
+    gateway of its own: a quit would leave the new one running, on the app's port. Only
+    the app's own child does this. The variable reaches every process that child starts,
+    and another gateway among them has nobody to start it again.
+    """
+    if IS_WINDOWS and os.environ.get(DESKTOP_RESTARTS_ENV) == str(os.getppid()):
+        hard_exit(DESKTOP_RESTART_EXIT_CODE)
+
+
 def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     """Re-enter a validated stable launcher, preserving its dispatch pathname.
 
@@ -300,7 +318,9 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     Windows execv joins its arguments without quoting, so quote each token for
     the native CRT parser. POSIX receives the original argument vector directly.
     The pending loop-stall alarm is cancelled immediately before the exec (see
-    :func:`_disarm_process_alarm_before_exec`).
+    :func:`_disarm_process_alarm_before_exec`). The desktop app's own gateway on
+    Windows goes through the launcher too: the app would start the version it runs
+    from, and only the launcher knows which one is current.
     """
     _ensure_utf8_process_environment()
     os.environ.update(_KEPT_FOR_REEXEC)
@@ -337,8 +357,10 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     executable path passed separately to ``execv`` still selects the exact
     interpreter; only its display name needs to be space-free.  The pending
     loop-stall alarm is cancelled immediately before the exec (see
-    :func:`_disarm_process_alarm_before_exec`).
+    :func:`_disarm_process_alarm_before_exec`). The desktop app's own gateway on
+    Windows ends here instead (:func:`_leave_restart_to_desktop`).
     """
+    _leave_restart_to_desktop()
     # Publish UTF-8 before exec so in-app gateway restarts (Tailnet, update,
     # explicit restart) cannot create a successor that inherits a
     # Windows ANSI stream or a hostile POSIX PYTHONIOENCODING and crashes on the
@@ -458,7 +480,7 @@ async def exit_after_failed_restart_exec(target: str | None) -> None:
     the order :mod:`kiro_crew.slack.events` uses, so a SEL write failure's own log
     line still reaches a live listener. Neither is spelled out again here:
     :func:`kiro_crew.sel.flush_audit_queue_before_hard_exit` and
-    :func:`kiro_crew.cli.drain_log_queue_before_hard_exit` are the shared async
+    :func:`kiro_crew.cli_logging.drain_log_queue_before_hard_exit` are the shared async
     hard-exit drains for those two queues -- same pool, each its own outer
     deadline, and neither raises -- so every hard-exit path keeps one spelling and
     one ceiling for each.
@@ -470,7 +492,7 @@ async def exit_after_failed_restart_exec(target: str | None) -> None:
         target or sys.executable,
         exc_info=True,
     )
-    from kiro_crew.cli import drain_log_queue_before_hard_exit
+    from kiro_crew.cli_logging import drain_log_queue_before_hard_exit
     from kiro_crew.sel import flush_audit_queue_before_hard_exit
 
     try:
@@ -530,35 +552,6 @@ def is_windows_on_arm() -> bool:
     return IS_WINDOWS and platform.machine().casefold() in _WINDOWS_ARM_MACHINES
 
 
-# ── Desktop-app bundled interpreter detection ──
-#: Directory name the desktop build stages the bundled python-build-standalone
-#: runtime under (``Resources/backend-dist/…`` inside the app bundle). The
-#: authoritative spellings live in the packaging layer — electron-builder's
-#: ``extraResources`` mapping in ``website/electron/package.json`` and the
-#: staging steps in ``packaging/build-desktop.sh`` — and this constant MUST
-#: match them: ``test/test_platform_compat_pinned_tools.py`` pins the two together so
-#: a packaging rename breaks a test instead of a runtime guarantee.
-BUNDLED_BACKEND_DIST_DIRNAME: str = "backend-dist"
-
-
-def is_bundled_interpreter() -> bool:
-    """Return True when this process runs on the desktop app's bundled interpreter.
-
-    Contract: the desktop build ships a python-build-standalone runtime inside
-    the application bundle, always under a ``backend-dist`` path component
-    (see :data:`BUNDLED_BACKEND_DIST_DIRNAME`). On macOS that bundle is
-    code-signed, so anything that would write into the interpreter's tree —
-    most notably ``pip install`` into its site-packages — invalidates the
-    signature and breaks subsequent launches/updates, and the write is
-    discarded on every app update anyway. Callers use this predicate to refuse
-    such writes loudly.
-
-    This is the ONE place the packaging layout's directory name is interpreted
-    at runtime; never re-inline the sentinel at a call site.
-    """
-    return BUNDLED_BACKEND_DIST_DIRNAME in Path(sys.executable).resolve().parts
-
-
 _PYTHON_OPTIONS_WITH_VALUES: frozenset[str] = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 
 
@@ -592,7 +585,8 @@ def isolated_python_argv(
         ):
             return [resolved, *args]
         i += 2 if arg in _PYTHON_OPTIONS_WITH_VALUES else 1
-    if not force_isolation and not is_bundled_interpreter() and site.ENABLE_USER_SITE is True:
+    # The folder lookup last: only a parent that allows the user site needs it.
+    if not force_isolation and site.ENABLE_USER_SITE is True and not is_bundled_interpreter():
         return [resolved, *args]
     return [resolved, "-s", *args]
 

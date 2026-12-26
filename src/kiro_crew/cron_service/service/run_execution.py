@@ -1,4 +1,7 @@
-"""Run one cron job: its jitter wait, its deadline, the callback, and the merge of its result.
+"""Run one cron job: its waits, its deadline, the callback, and the merge of its result.
+
+A run of an app's job first waits for that app (:func:`_once_its_app_is_up`), then sleeps
+its jitter, then runs against its deadline.
 
 The deadline is the job's wake budget plus the pool-queue, gate and vet
 allowances; a run that outlives it is cancelled and recorded as timed out. It
@@ -12,7 +15,7 @@ it on each call (``seams``).
 
 Instance fields written: ``_history``, ``_interrupt_alerts``, ``_timeout_alerts``.
 
-Instance fields read: ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
+Instance fields read: ``_app_starter``, ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
 ``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
 """
 
@@ -35,6 +38,7 @@ from kiro_crew.cron_service.execution import (
     run_parks_one_shot,
 )
 from kiro_crew.cron_service.model import CronJob
+from kiro_crew.cron_service.service.wake_timer import _reread_store
 from kiro_crew.cron_service.store import CronStoreBusy
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.metrics.events import CRON_FIRES
@@ -120,6 +124,72 @@ def _withdrawal(live: CronJob | None, *, load_failed: bool) -> str:
     return ""
 
 
+async def _once_its_app_is_up(self: CronService, job: CronJob, claim: _RunClaim) -> CronJob | None:
+    """*job* as it is stored once the app that owns it is up, or None when it must not run.
+
+    The run holds its claim meanwhile and has begun nothing: no deadline, no row. A stop or
+    an exit in the wait leaves an ``every`` or a one-shot job due at the next start. A cron
+    minute and a manual run are due in this process only, so such a run leaves the marker of
+    a jitter wait, and the next start files it as cut (``_file_cut_run``).
+
+    The app's start matches its jobs to its current manifest, and the job can be paused or
+    removed meanwhile, here or by another process, so it is judged as it is stored then. One
+    whose schedule changed is for the timer to judge again.
+    """
+    app = (job.created_by or "").removeprefix("app:")
+    if self._app_starter is None or app == (job.created_by or ""):
+        return job
+    app_is_up = self._app_starter(app)
+    if app_is_up is None:
+        return job
+    schedule = copy.copy(job.schedule)
+    marker: asyncio.Future[None] | None = None
+    if claim.trigger == "manual" or schedule.kind == "cron":
+        marker = asyncio.ensure_future(
+            asyncio.to_thread(
+                cron_inflight.write_marker,
+                self._dir,
+                job.id,
+                job.name,
+                claim.claimed_at,
+                run=claim.marker_run,
+                phase=cron_inflight.JITTER_PHASE,
+            )
+        )
+    up = judged = False
+    claim.waits_for_app = True
+    try:
+        up = await app_is_up
+        if up:
+            await asyncio.to_thread(_reread_store, self)
+        judged = up
+    finally:
+        if marker is not None:
+            await asyncio.shield(marker)
+            if judged or claim.taken:  # else a stop of the gateway cut the run here
+                await _clear_run_marker(self._dir, job.id, claim.marker_run)
+        claim.waits_for_app = False
+    if not self._runs.holds(job.id, claim):
+        return None  # cancel() took it, and writes its row
+    live = self.get_job(job.id)
+    dropped = ""
+    if not up:
+        dropped = "the gateway is stopping"
+    elif live is None:
+        dropped = "" if self._load_failed else "the job was removed"
+    elif claim.trigger != "manual" and not live.enabled:
+        dropped = "the job was paused"
+    elif claim.trigger != "manual" and live.schedule != schedule:
+        dropped = "the job was given another schedule"
+    if not dropped:
+        return live if live is not None else job
+    logger.info("Cron: job '%s' waited for its app and does not run: %s", job.name, dropped)
+    self._runs.release(job.id, claim)
+    if up and self._running:
+        self._arm_timer()
+    return None
+
+
 async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -> None:
     """Execute a single job and merge results back to disk.
 
@@ -134,6 +204,10 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # cancel() took the claim and wrote the terminal row before this
         # first step. Run nothing, or the finally would write a second row.
         return
+    ready = await self._once_its_app_is_up(job, claim)
+    if ready is None:
+        return
+    job = ready
     # This run's generation, drawn while it verifiably holds the claim;
     # the finally stamps it on the record it merges (see CronJob).
     claim.generation = self._runs.next_generation(job)

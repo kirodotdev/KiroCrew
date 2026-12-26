@@ -1,7 +1,8 @@
 """``kiro_crew.cli`` keeps the patch seams and the surface the one module had.
 
 ``kiro_crew.cli`` is a mirror facade (:mod:`kiro_crew._facade_mirror`) over the owners in
-its ``_OWNERS``: ``cli_logging``, ``cli_jail``, ``cli_gateway_boot`` and ``cli_knowledge``.
+its ``_OWNERS``: ``cli_logging``, ``cli_jail``, ``cli_gateway_boot``, ``cli_prologue``,
+``gateway_entry`` and ``cli_knowledge``.
 ``main`` reads the moved helpers as plain module globals, and callers, tests and documents
 reach every name as ``kiro_crew.cli.<name>``. The command line's arguments come from the
 ``cli_parser_*`` registrar modules, which are not owners: they build parsers and read no
@@ -10,7 +11,8 @@ name a test patches through the facade.
 ``test/test_facade_mirror_guards.py`` holds every mirrored facade to the shared rules.
 These tests pin what is particular to this one: every name the test trees patch through it
 reaches every module holding it; the owner list, with no exclusion and no forwarded table;
-no module outside the family imports an owner; the names an owner serves from outside the
+no module outside the family imports an owner, but for the ones a gateway runs without
+this module, which read each name when they need it; the names an owner serves from outside the
 family stay visible to type checkers, and every public name the module held before the
 split still type-checks through it; the owners log as ``kiro_crew.cli``; a facade write of
 the log-queue slot lands in the module that rebinds it; and the registrars read no patched
@@ -56,7 +58,23 @@ OWNERS = (
     "kiro_crew.cli_logging",
     "kiro_crew.cli_jail",
     "kiro_crew.cli_gateway_boot",
+    "kiro_crew.cli_prologue",
+    "kiro_crew.gateway_entry",
     "kiro_crew.cli_knowledge",
+)
+#: Modules outside the family that import an owner, each inside the function that uses the
+#: name. A gateway runs without ``kiro_crew.cli``, so its entry points, its Node check and
+#: its exits read the owner itself; a read at the call sees what a patch put there.
+CALL_TIME_READERS = frozenset(
+    {
+        "_bootstrap.py",
+        "cli_server.py",
+        "cli_server_update.py",
+        "platform_compat_runtime.py",
+        "slack/events_slash.py",
+        "slack/gateway_runtime/exit_path.py",
+        "staged_start.py",
+    }
 )
 REGISTRARS: tuple[ModuleType, ...] = (cli_parser_gateway, cli_parser_agent, cli_parser_admin)
 
@@ -251,14 +269,16 @@ def _project_imports(tree: ast.Module) -> set[str]:
     return found
 
 
-def test_no_owner_or_registrar_imports_the_facade_or_an_owner() -> None:
-    """The facade imports the owners; they, and the registrars, import neither it nor
-    each other, so the owners' order in ``_OWNERS`` is no import order at all."""
+def test_no_owner_or_registrar_imports_the_facade_or_a_later_owner() -> None:
+    """The facade imports the owners; they, and the registrars, never import it. Only
+    ``gateway_entry`` imports other owners, and all of them come before it in ``_OWNERS``."""
     split_out = [*(sys.modules[name] for name in OWNERS), *REGISTRARS]
     reached = {
         module.__name__: sorted(_project_imports(_tree(module)) & {FACADE, *OWNERS})
         for module in split_out
     }
+    entry = reached.pop("kiro_crew.gateway_entry")
+    assert entry and set(entry) <= set(OWNERS[: OWNERS.index("kiro_crew.gateway_entry")])
     assert {name: found for name, found in reached.items() if found} == {}
 
 
@@ -277,7 +297,21 @@ def test_only_the_family_imports_an_owner() -> None:
     )
     # The facade importing its owners proves the scan reads real imports.
     assert "cli.py" in importers
-    assert importers - family == set()
+    assert importers - family == CALL_TIME_READERS
+
+
+@pytest.mark.parametrize("reader", sorted(CALL_TIME_READERS))
+def test_an_outside_reader_imports_an_owner_only_where_it_uses_it(reader: str) -> None:
+    """At module level the import would keep the object of that moment, and a later patch
+    would miss it."""
+    tree = ast.parse((source_corpus.src_root() / reader).read_text(encoding="utf-8"))
+    imports = [
+        node
+        for node in _facade_mirror._module_level_statements(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
+    assert imports
+    assert not _project_imports(ast.Module(imports, [])) & set(OWNERS)
 
 
 # Static visibility

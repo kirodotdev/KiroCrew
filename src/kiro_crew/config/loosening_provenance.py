@@ -184,9 +184,12 @@ def prime_host_verdict() -> bool:
 
     Blocking (one short-lived probe child), so call it off the event loop: the gateway
     runs it in a worker thread at start, before any session or sandbox.
-    A later call returns the cached answer.
+    A later call returns the cached answer. Off Linux it is ``False`` with no child:
+    :func:`enforcement_active` answers that before it reads the cached answer.
     """
     global _host_verdict
+    if sys.platform != "linux":
+        return False
     with _host_verdict_lock:
         if _host_verdict is None:
             _host_verdict = _probe_host()

@@ -255,21 +255,25 @@ def migrate_agent_specs() -> int:
     agent loads. Idempotent and cheap (a handful of small JSON files); safe to
     run on every gateway start. Returns the number of spec files cleaned.
     """
+    from kiro_crew import spec_rebuild_memo  # noqa: PLC0415 - rebuild path
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
     agents_dir = kiro_agents_dir_path()
     if not agents_dir.is_dir():
         return 0
     cleaned = 0
-    # JSON only, deliberately: this is a rewrite pass, and a markdown spec is
-    # never rewritten by Kiro Crew. A bookkeeping key in a markdown
-    # frontmatter is the author's to remove.
-    for spec_path in sorted(agents_dir.glob("*.json")):
+    bookkeeping = ("model_managed", "cc_model")
+
+    def screened_spec(spec_path: Path) -> dict | None:
         # This read is followed by a rewrite, so the hardened reader's
         # sensitive-target refusal is not sufficient on its own: refuse every
         # symlink, escape and sensitive path before reading to prevent copy-out.
         if not _spec_path_is_safe(spec_path, agents_dir):
-            continue
+            return None
+        # Taken before the read, so a write landing during it is not kept under it.
+        read_as = spec_rebuild_memo.file_identity(spec_path)
         # The hardened reader (size cap, AppleDouble/sensitive-symlink and
-        # non-object refusal). This site also WRITES below, and a spec the reader
+        # non-object refusal). This pass also WRITES below, and a spec the reader
         # refuses is skipped, never rewritten.
         data = _read_agent_spec(
             spec_path,
@@ -277,8 +281,27 @@ def migrate_agent_specs() -> int:
             source="unknown",
         )
         if data is None:
-            continue
-        if "model_managed" not in data and "cc_model" not in data:
+            return None
+        # For migrate_relocated_skill_uris, which asks every spec next.
+        spec_rebuild_memo.note_skill_uris(spec_path, read_as, data)
+        return data if any(key in data for key in bookkeeping) else None
+
+    # JSON only, deliberately: this is a rewrite pass, and a markdown spec is
+    # never rewritten by Kiro Crew. A bookkeeping key in a markdown
+    # frontmatter is the author's to remove.
+    specs = sorted(agents_dir.glob("*.json"))
+    # The walk only reads. A spec to rewrite, none on an ordinary start, is screened and
+    # read again outside it, right before its write.
+    with one_walk():
+        to_clean = [
+            spec_path
+            for spec_path in specs
+            if not spec_rebuild_memo.holds_none_of(spec_path, bookkeeping)
+            and screened_spec(spec_path) is not None
+        ]
+    for spec_path in to_clean:
+        data = screened_spec(spec_path)
+        if data is None:
             continue
         name = data.get("name") or spec_path.stem
         agent_state.lift_and_strip_bookkeeping(data, name)
@@ -332,9 +355,12 @@ def migrate_relocated_skill_uris() -> int:
     already maps the new path. A move counts only once the new ``SKILL.md`` is
     installed and the old one is gone, so a mapping is never pointed at a file
     that does not exist, and a skill still loadable at its old path keeps its
-    mapping. Idempotent and safe to run on every rebuild. Returns the number of
-    spec files rewritten.
+    mapping. Idempotent and safe to run on every rebuild. Inside a rebuild, a spec
+    :func:`migrate_agent_specs` just read is skipped without a second read when none of
+    the skills it maps has moved and the file is still that one; every spec this pass
+    rewrites is read here, under the lock. Returns the number of spec files rewritten.
     """
+    from kiro_crew import spec_rebuild_memo  # noqa: PLC0415 - rebuild path
     from kiro_crew.skills import _RELOCATED_SKILLS, skills_dir  # noqa: PLC0415
 
     agents_dir = kiro_agents_dir_path()
@@ -358,6 +384,9 @@ def migrate_relocated_skill_uris() -> int:
             # JSON only, for the same reason as migrate_agent_specs: a markdown spec is
             # never rewritten by Kiro Crew.
             for spec_path in sorted(agents_dir.glob("*.json")):
+                known = spec_rebuild_memo.known_skill_uris(spec_path)
+                if known is not None and not any(_relocated_skill_uri(u, moves) for u in known):
+                    continue
                 if not _spec_path_is_safe(spec_path, agents_dir):
                     continue
                 data = _read_agent_spec(

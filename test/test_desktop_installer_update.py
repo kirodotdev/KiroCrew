@@ -324,6 +324,29 @@ class TestVerification:
         assert target.read_bytes() == b"MZinstaller"
         assert list(desktop.staging_dir().iterdir()) == [target]
 
+    def test_staging_drops_what_earlier_updates_left(self, headless):
+        release = self._release()
+        staging = desktop.staging_dir()
+        run_copy = staging / f"{desktop.RUN_COPY_PREFIX}0123"
+        run_copy.mkdir(parents=True)
+        (run_copy / "0.0.1-KiroCrew-Setup.exe").write_bytes(b"MZ")
+        (staging / "0.0.1-KiroCrew-Setup.exe").write_bytes(b"MZ")
+        other = staging / "not-ours"
+        other.mkdir()
+
+        async def download(_release, dest: Path) -> None:
+            dest.write_bytes(b"MZinstaller")
+
+        target = asyncio.run(
+            desktop.stage(
+                release,
+                PUBLISHERS,
+                download=download,
+                signature_reader=lambda _p: dict(GOOD_SIGNATURE),
+            )
+        )
+        assert sorted(staging.iterdir()) == sorted([target, other])
+
     def test_the_install_directory_needs_the_apps_executable(self, tmp_path):
         with pytest.raises(desktop.DesktopUpdateError) as err:
             desktop.app_executable(tmp_path)
@@ -446,6 +469,12 @@ class TestHelper:
         assert f"$LogPath = '{doubled}\\desktop-update.log'" in script
         assert f"'{doubled}\\python.exe'" in script
         assert f"O{quote}B" not in script.replace(quote * 2, "")
+
+    def test_too_little_disk_space_is_said_in_words(self):
+        """The installer leaves the old version in place and exits 5 for it."""
+        script = desktop.helper_script(_plan())
+        space = script.index("$proc.ExitCode -eq 5) { throw 'the disk has too little free space")
+        assert space < script.index("$proc.ExitCode -ne 0) { throw")
 
     def test_it_waits_then_reverifies_a_locked_copy_then_installs_then_checks(self):
         script = desktop.helper_script(_plan())

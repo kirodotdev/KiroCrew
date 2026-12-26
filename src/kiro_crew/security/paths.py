@@ -673,7 +673,7 @@ def as_written_refusal(
     if handed is not None and (roots := _held_roots()):
         # A store whose folder resolves is left to the realpath check, for a path in or above it.
         held = profile_folder_refusal(
-            handed, canonical=pre_resolved, contains=contains, contains_under=roots
+            handed, canonical=pre_resolved, contains=contains, contains_under=tuple(roots.values())
         )
         if held is not None:
             return held
@@ -687,18 +687,6 @@ def as_written_refusal(
     return profile_folder_refusal(
         path_str, base_dir=base_dir, resolve=not marked, contains=contains
     )
-
-
-def _held_roots() -> tuple[str, ...]:
-    """The roots only profile-folder rows name that are off the logical home's drive.
-
-    :func:`paths_targets._resolve_root_anchors` never resolves such a root, so its rows are held
-    in their written spelling alone, fully qualified (``paths_resolver._qualified_env_root``).
-    Lexical: it reads the environment and asks no volume anything.
-    """
-    home = str(Path.home())
-    roots = (_qualified_env_root(e) for e in _PROFILE_FOLDER_ONLY_ENVS)
-    return tuple(r for r in roots if r is not None and _held_off_drive(r, home))
 
 
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
@@ -1387,7 +1375,6 @@ from .paths_lists import (  # noqa: E402
     _MCP_REGISTRY_ROWS,
     _POLICY_FILE_ENVS,
     _PROFILE_FOLDER_LEAVES,
-    _PROFILE_FOLDER_ONLY_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     MCP_REGISTRY_REMEDY,
@@ -1399,13 +1386,11 @@ from .paths_resolver import (  # noqa: E402
     _fold_same_file_alias,
     _fold_unc_namespace,
     _fold_windows_alias,
-    _held_off_drive,
     _is_device_namespace,
     _on_drive_of,
     _path_resolve_clock,
     _path_resolve_degraded,
     _path_resolve_lock,
-    _qualified_env_root,
     gate_expands_spelling,
 )
 from .paths_targets import (  # noqa: E402
@@ -1416,6 +1401,7 @@ from .paths_targets import (  # noqa: E402
     _candidate_forms,
     _decision_roots,
     _has_target_ancestor,
+    _held_roots,
     _home_dir_targets,
     _machine_token_targets,
     _resolve_expanded_inline,
@@ -1463,6 +1449,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _KIRO_SETTINGS_MCP_JSON,
         _LEAF_SEPARATOR,
         _NATIVE_ALLOW_STORE_LEAVES,
+        _PROFILE_FOLDER_ONLY_ENVS,
     )
     from kiro_crew.security.paths_resolver import (  # noqa: F401
         _ADMIN_SHARE_RE,
@@ -1508,6 +1495,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _extend_cooldown,
         _fold_loopback_admin_share,
         _fold_windows_namespace,
+        _held_off_drive,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
@@ -1522,6 +1510,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _path_resolve_load_probes,
         _path_resolve_thread_waits,
         _pool_down_to_last_child,
+        _qualified_env_root,
         _realpath_inline,
         _realpath_or_none,
         _realpaths_of_files_in_folders,
@@ -1546,6 +1535,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.paths_targets import (  # noqa: F401
         _ADAPTER_ROOT_ENVS,
         _ADAPTER_SPELLING_ENVS,
+        _ANCHOR_ENVS,
         _APP_CREDENTIAL_MASK_ROWS,
         _APP_READONLY_ROWS,
         _APP_ROWS_ABANDON_SECS,

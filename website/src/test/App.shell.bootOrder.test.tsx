@@ -103,7 +103,7 @@ describe('shell boot order', () => {
       'api.crons',
       'api.sessionsUsage',
       'api.system',
-      'api.chatSlots',
+      // No session list: the socket sends it (`store/shortList.ts`).
       'api.status',
       'ws',
     ])

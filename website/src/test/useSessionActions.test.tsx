@@ -44,6 +44,7 @@ vi.mock('../pages/chat/ChatSettings', () => cfgMock)
 import { store } from '../store'
 import { ApiError, statusErrText } from '../api/apiError'
 import { sseSlots, sseSlotPatch, markSlotUnread, markSlotUnreadFrom, updateSlotPin } from '../store/dashboardSlice'
+import { setAgentSwitchNotice } from '../store/chatSlice'
 import { useSessionActions, pinMutationKeysInFlight } from '../hooks/useSessionActions'
 import { recordError, __resetErrorJournalForTests } from '../utils/errorReport'
 import { stubAppConfirm, confirmText } from './appConfirmStub'
@@ -277,6 +278,9 @@ describe('useSessionActions', () => {
     act(() => a.current.togglePin(SLOT))
     expect(slotOf()?.pinned).toBe(true)                        // optimistic update
     await waitFor(() => expect(slotOf()?.pinned).toBe(false))  // rolled back on failure
+    // Said, or the pin the person saw would pass for a saved one.
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true, title: enManual.pages.chatSidebar.pinned_order_save_failed }))
+    act(() => { store.dispatch(setAgentSwitchNotice(null)) })
   })
 
   it('togglePin persists when setSlotPin succeeds', async () => {

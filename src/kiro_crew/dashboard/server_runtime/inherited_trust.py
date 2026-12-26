@@ -157,8 +157,12 @@ def _drop_policy_denied_trust(state: "DashboardState", denied: frozenset[str]) -
     slot flags already read back ``False`` (the mask); this clears what they hold, so
     a later policy that allows the mode again does not bring the grant back, and
     resets the stored ``"auto"`` a trusted slot wrote, unless a session-wide YOLO
-    grant (which writes the same value) is live.
+    grant (which writes the same value) is live. A chat the startup restore has not
+    brought back holds its grant in the kept-chats record, and loses it there.
     """
+    from kiro_crew.dashboard import chat_trust_restart
+
+    chat_trust_restart.drop_denied(state, denied)
     # ``has_grant`` rather than ``is_active``: this runs inside the install, while
     # the YOLO verdict is still masked, and a live grant keeps the ``"auto"`` it wrote,
     # but only on a slot it reaches (``yolo_reaches``: a CLI launch's is dashboard-only).

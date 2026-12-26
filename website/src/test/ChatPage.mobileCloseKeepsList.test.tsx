@@ -21,7 +21,7 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { sseSlots, sseSlotsPartial, sseConnected, setSidebarOrder, addSlotOptimistic } from '../store/dashboardSlice'
-import { createSlot, deleteSlot, setActiveSlot, switchSlot } from '../store/chatSlice'
+import { createSlot, deleteSlot, resumeFromHistory, setActiveSlot, switchSlot } from '../store/chatSlice'
 import { api } from '../api/client'
 
 /** Completion callbacks handed to framer's `animate`, fired manually: the
@@ -164,7 +164,12 @@ describe('ChatPage — closing a session on mobile keeps the session list on scr
   })
   // `mockReset` as well as clearing: a once-value a test queued but did not
   // consume must not answer the next test's create.
-  afterEach(() => { vi.mocked(api.createChatSlot).mockReset().mockResolvedValue({} as never); vi.clearAllMocks(); cleanup() })
+  afterEach(() => {
+    vi.mocked(api.createChatSlot).mockReset().mockResolvedValue({} as never)
+    vi.mocked(api.resumeChatSlot).mockReset().mockResolvedValue({} as never)
+    vi.clearAllMocks()
+    cleanup()
+  })
 
   it('closing the ACTIVE session leaves the drawer open, with the neighbour selected behind it', async () => {
     const store = renderChat()
@@ -332,6 +337,22 @@ describe('ChatPage — closing a session on mobile keeps the session list on scr
     await act(async () => { finishUser({ key: 'slot-new', title: 'New Session', messages: 0, running: false }); await userCreate })
     expect(store.getState().chat.activeSlot).toBe('slot-new')
     expect(listShown()).toBe(false)
+  })
+
+  it('picking a closed session dismisses the drawer at the tap, not once it is back', async () => {
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(resolve => { answer = resolve }) as never)
+    const store = renderChat()
+    openDrawer()
+    expect(listShown()).toBe(true)
+
+    // What an Older Sessions row does. Its title and skeleton are in the pane from here.
+    let resumed: Promise<unknown> = Promise.resolve()
+    act(() => { resumed = store.dispatch(resumeFromHistory({ key: 'dashboard_slot-older', title: 'Older' })) })
+    expect(screen.getByTestId('session-opening')).toBeTruthy()
+    expect(listShown()).toBe(false)
+
+    await act(async () => { answer({ ok: false }); await resumed })
   })
 
   it('picking a session after a close still dismisses the drawer', async () => {

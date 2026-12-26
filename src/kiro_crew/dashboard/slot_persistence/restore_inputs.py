@@ -14,8 +14,10 @@ New restore-time reads and screens belong here.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
+import threading
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_apps_render
@@ -26,12 +28,17 @@ from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.session_agent_selection import session_agent_selection_name
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from kiro_crew.dashboard.state import _ChatSlot
     from kiro_crew.history import ConversationLog
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_persistence")
+
+#: How long the fold of the session tree may take. It reads the log of every session, so
+#: one that gives no answer would hold the start with it.
+FOLD_LIMIT_S = 60.0
 
 #: The open-tab registry's file name, and the previous generation kept beside it.
 #:
@@ -249,6 +256,91 @@ def _load_restore_cfg() -> "KiroCrewConfig | None":
         return None
 
 
+class RestoreReads:
+    """The files every chat of one startup restore reads alike, read once for all of them.
+
+    One instance serves both passes, the open tabs and the recent sessions. Each method
+    is BLOCKING on its first use, so the async drivers call them in a worker thread. The
+    drivers read one chat at a time, so no two threads are in here at once.
+    """
+
+    def __init__(self) -> None:
+        self._cfg: "KiroCrewConfig | None" = None
+        self._cfg_read = False
+        self._model_map: dict[str, str] | None = None
+        self._folding = False
+        #: The first fold has ended, so the next ones cost nothing.
+        self._folded = False
+        self._fold_given_up = False
+
+    def config(self) -> "KiroCrewConfig | None":
+        """The config the slots are built with, or ``None`` when it does not load."""
+        from kiro_crew.dashboard import (
+            chat_persistence as cp,  # circular import: facade imports owners
+        )
+
+        if not self._cfg_read:
+            self._cfg = cp._load_restore_cfg()
+            self._cfg_read = True
+        return self._cfg
+
+    def model_map(self, meta: "Mapping[str, object]") -> dict[str, str]:
+        """The agent-to-model map metadata line *meta* needs; empty when it needs none.
+
+        Only a line with no ``model`` key is resolved by its agent's name, and building
+        the map reads every agent spec, so the first such line builds it.
+        """
+        if "model" in meta:
+            return {}
+        if self._model_map is None:
+            from kiro_crew.dashboard import (
+                chat_persistence as cp,  # circular import: facade imports owners
+            )
+
+            self._model_map = cp._build_kiro_model_map()
+        return self._model_map
+
+    def session_tree(self, meta: dict) -> None:
+        """Have the session tree folded for a line that names a creator.
+
+        For :data:`FOLD_LIMIT_S` at most. A fold that does not end leaves the claim
+        unconfirmed, as one that fails does, and no other chat waits for it again.
+        """
+        from kiro_crew.dashboard import (
+            chat_persistence as cp,  # circular import: facade imports owners
+        )
+
+        if self._fold_given_up or not meta.get("created_by"):
+            return
+        if self._folded:
+            cp._seed_session_tree(meta)
+            return
+        self._folding = True
+        try:
+            fold = threading.Thread(
+                target=contextvars.copy_context().run,
+                args=(cp._seed_session_tree, meta),
+                name="mc-restore-fold",
+                daemon=True,
+            )
+            fold.start()
+            fold.join(FOLD_LIMIT_S)
+            self._folded = not fold.is_alive()
+            if not self._folded:
+                self._fold_given_up = True
+                logger.warning(
+                    "The session logs gave no answer within %.0fs; the workers among the "
+                    "saved chats come back without their creator",
+                    FOLD_LIMIT_S,
+                )
+        finally:
+            self._folding = False
+
+    def folding(self) -> bool:
+        """Whether :meth:`session_tree` runs now. Any thread."""
+        return self._folding
+
+
 def _read_open_slots_keys() -> list[object]:
     """Read and parse ``open_slots.json``, returning its raw ``keys`` list.
 
@@ -315,7 +407,9 @@ def _sanitize_open_slot_key(raw: object) -> str | None:
     return cp._normalize_slot_key(raw)
 
 
-def _restored_agent_name(session_key: str, meta: dict) -> str:
+def _restored_agent_name(
+    session_key: str, meta: dict, *, line_of: "tuple[ConversationLog, str] | None" = None
+) -> str:
     """Restore the captured choice without changing member identity.
 
     History can retain a provisional agent after an interrupted switch. The
@@ -323,9 +417,13 @@ def _restored_agent_name(session_key: str, meta: dict) -> str:
     namespace, revision and captured member/store assignment before use.
     An unreadable record leaves the transcript display intact, and the runner's
     strict read refuses execution rather than treating that display as authority.
+
+    *line_of* is the log and the history key *meta* was just read from. When that is the
+    session's own transcript, the record is taken from *meta* and the file is not opened again.
     """
+    own_line = line_of is not None and _holds_record(*line_of, session_key)
     try:
-        selected = session_agent_selection_name(session_key)
+        selected = session_agent_selection_name(session_key, line=meta if own_line else None)
     except UnknownMemoryStore:
         logger.warning("Could not read restored agent selection for %s", session_key, exc_info=True)
         selected = None
@@ -343,6 +441,14 @@ def _restored_agent_name(session_key: str, meta: dict) -> str:
             selected,
         )
     return selected or (agent if isinstance(agent, str) else "")
+
+
+def _holds_record(log: ConversationLog, history_key: str, session_key: str) -> bool:
+    """Whether transcript *history_key* of *log* is the file *session_key*'s record is in."""
+    from kiro_crew.history_files import _sessions_dir, transcript_stems
+
+    same_file = transcript_stems(history_key)[0] == transcript_stems(session_key)[0]
+    return same_file and log._dir == _sessions_dir()
 
 
 def _seed_session_tree(meta: dict) -> None:

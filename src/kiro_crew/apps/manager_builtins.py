@@ -1055,23 +1055,26 @@ def detect_orphaned_builtins(*, force_refresh: bool = False) -> set[str]:
     # A pinned former built-in is never an orphan, even once its package is gone:
     # its record is pending adoption, and teardown would delete what moves.
     pinned = _adoption_pin_names()
-    for entry in root.iterdir():
-        if _is_sidecar_entry(entry.name) or not entry.is_dir():
-            continue
-        try:
-            meta = _read_installed(entry.name)
-        except InstalledRecordShapeError as exc:
-            # Never an orphan: an orphan is torn down, and a damaged record says
-            # nothing about whether this app is one.
-            logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
-            continue
-        if (
-            meta
-            and meta.origin == "builtin"
-            and entry.name not in builtin_names
-            and entry.name not in pinned
-        ):
-            orphaned.add(entry.name)
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for entry in root.iterdir():
+            if _is_sidecar_entry(entry.name) or not entry.is_dir():
+                continue
+            try:
+                meta = _read_installed(entry.name, check_consent=False)
+            except InstalledRecordShapeError as exc:
+                # Never an orphan: an orphan is torn down, and a damaged record says
+                # nothing about whether this app is one.
+                logger.warning("Skipping app %s in the orphan scan: %s", entry.name, exc)
+                continue
+            if (
+                meta
+                and meta.origin == "builtin"
+                and entry.name not in builtin_names
+                and entry.name not in pinned
+            ):
+                orphaned.add(entry.name)
     _orphaned_builtins_cache = orphaned
     return orphaned
 

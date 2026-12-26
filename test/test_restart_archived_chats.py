@@ -1,17 +1,16 @@
-"""A restart with many archived chats: one read per first line, and heavy walks wait.
+"""A restart with many archived chats: one read per first line.
 
 The startup restore needs every transcript's metadata line three times (the tab-id
 index, the listing, the choice of recent chats). These tests pin that each line is read
-from disk once, that a chat closed between two of those walks still stays closed, and
-that the search warm-up and the owner-only sweep start after the chats are back yet
-always run. Every wait is bounded.
+from disk once, and that a chat closed between two of those walks still stays closed.
+Every wait is bounded. That the search warm-up and the owner-only sweep wait for the chats
+is pinned by ``test_owner_only_files.py`` and the quiet queue's own tests.
 """
 
 from __future__ import annotations
 
 import asyncio
 import builtins
-import inspect
 import json
 import os
 from collections import Counter
@@ -22,11 +21,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew import history_first_lines, history_index_worker
+from kiro_crew import history_first_lines
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard import chat_persistence as cp
-from kiro_crew.dashboard import saved_chats_gate
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
@@ -55,7 +54,8 @@ def _archived(i: int) -> str:
 def state(tmp_path, _floor_monkeypatch) -> DashboardState:
     _floor_monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     _floor_monkeypatch.setattr(cp, "live_loop_slot_keys", lambda: set())
-    _floor_monkeypatch.setattr(srv.cautious_boot, "pause_before", AsyncMock(return_value=None))
+    # One try: a restore that fails is over at once.
+    _floor_monkeypatch.setattr(owed_tabs, "RETRY_PAUSES_S", ())  # flake-ok: no pause, not a bound
     _floor_monkeypatch.setattr(srv.chat, "restore_open_slots_async", AsyncMock(return_value=0))
     _floor_monkeypatch.setattr(
         channel_slots,
@@ -173,13 +173,14 @@ class TestFirstLines:
         assert cache._maxsize == SMALL_CACHE
         assert len(cache) <= SMALL_CACHE
 
+    @pytest.mark.parametrize("which", ["100", "101"], ids=["filed", "pinned"])
     @pytest.mark.asyncio
     async def test_a_line_unreadable_at_first_look_still_comes_back(
-        self, state, monkeypatch
+        self, state, monkeypatch, which
     ) -> None:
         log = state.conversation_log
         real = log.get_metadata_status
-        busy = ["dashboard_chat-100-100"]
+        busy = [f"dashboard_chat-{which}-{which}"]
 
         def status(key):
             if key in busy:
@@ -332,122 +333,3 @@ async def test_a_chat_whose_reopen_fails_during_the_walk_comes_back(state, monke
     await _restore(state)
     assert set(state._slots) == {"chat-100-100", "chat-101-101"}
     assert not isinstance(state._slots["chat-100-100"], MagicMock)
-
-
-@pytest.fixture
-def walks(monkeypatch) -> list[str]:
-    """The two history walks, recorded instead of run."""
-    ran: list[str] = []
-
-    class _Supervisor:
-        gave_up = True
-
-        def __init__(self, _sessions_dir: object) -> None:
-            pass
-
-        def start(self) -> None:
-            ran.append("indexer")
-
-        def request_stop(self) -> None:
-            pass
-
-        def reap(self) -> None:
-            pass
-
-    monkeypatch.setattr(history_index_worker, "SessionIndexWorkerSupervisor", _Supervisor)
-    monkeypatch.setattr(srv, "tighten_data_home", lambda *_a, **_k: ran.append("sweep"))
-    monkeypatch.setattr(ConversationLog, "warm_listing_index", lambda *_a: ran.append("listing"))
-    monkeypatch.setattr(ConversationLog, "warm_search", lambda *_a: ran.append("search"))
-    return ran
-
-
-def _kick(state: DashboardState, after: asyncio.Event | None) -> asyncio.Future:
-    srv._kick_session_search_index(state, after=after)
-    srv._kick_owner_only_sweep(state, after=after)
-    tasks = list(state._background_tasks)
-    # Not the restore's to cancel: these are the tasks under test.
-    state._background_tasks.clear()
-    return asyncio.gather(*tasks)
-
-
-_ALL = ["indexer", "listing", "search", "sweep"]
-
-
-class TestTheWalksWait:
-    @pytest.mark.asyncio
-    async def test_they_start_once_the_chats_are_back(self, state, walks, monkeypatch) -> None:
-        during: list[list[str]] = []
-        entered = asyncio.Event()
-        release = asyncio.Event()
-
-        async def _open(_st, **_kwargs: object) -> int:
-            entered.set()
-            await release.wait()
-            during.append([w for w in walks if w != "indexer"])
-            return 0
-
-        monkeypatch.setattr(srv.chat, "restore_open_slots_async", _open)
-        done = _kick(state, state.startup_tabs_rebuilt)
-        restore = asyncio.ensure_future(_restore(state))
-        await await_until(entered)
-        release.set()
-        await await_until(restore)
-        await await_until(done)
-        assert during == [[]]
-        assert sorted(walks) == _ALL
-
-    @pytest.mark.asyncio
-    async def test_they_run_when_the_restore_fails(self, state, walks, monkeypatch) -> None:
-        monkeypatch.setattr(
-            srv.chat, "restore_open_slots_async", AsyncMock(side_effect=RuntimeError("boom"))
-        )
-        done = _kick(state, state.startup_tabs_rebuilt)
-        with pytest.raises(RuntimeError, match="boom"):
-            await _restore(state)
-        await await_until(done)
-        assert sorted(walks) == _ALL
-
-    @pytest.mark.asyncio
-    async def test_they_run_when_the_restore_is_stopped(self, state, walks, monkeypatch) -> None:
-        entered = asyncio.Event()
-
-        async def _open(_st, **_kwargs: object) -> int:
-            entered.set()
-            await asyncio.Event().wait()
-            return 0
-
-        monkeypatch.setattr(srv.chat, "restore_open_slots_async", _open)
-        done = _kick(state, state.startup_tabs_rebuilt)
-        restore = asyncio.ensure_future(srv._restore_dashboard_sessions(state, _cfg()))
-        await await_until(entered)
-        restore.cancel()
-        await asyncio.gather(restore, return_exceptions=True)
-        assert restore.cancelled()
-        await await_until(done)
-        assert sorted(walks) == _ALL
-
-    @pytest.mark.asyncio
-    async def test_they_run_beside_a_restore_that_hangs(
-        self, state, walks, monkeypatch, caplog
-    ) -> None:
-        monkeypatch.setattr(saved_chats_gate, "RESTORE_WAIT_SECS", 0.0)
-        await await_until(_kick(state, state.startup_tabs_rebuilt))
-        assert not state.startup_tabs_rebuilt.is_set()
-        assert sorted(walks) == _ALL
-        waited = [r.args[1] for r in caplog.records if "still being restored" in str(r.msg)]
-        assert sorted(waited) == ["the owner-only file sweep", "the search warm-up"]
-
-    @pytest.mark.asyncio
-    async def test_an_entrypoint_with_no_restore_waits_for_nothing(self, state, walks) -> None:
-        await await_until(_kick(state, None))
-        assert sorted(walks) == _ALL
-
-    def test_only_the_dashboard_entrypoint_waits(self) -> None:
-        kicks = ("_kick_session_search_index(state", "_kick_owner_only_sweep(state")
-        dashboard = inspect.getsource(srv.start_dashboard)
-        headless = inspect.getsource(srv.start_api_server)
-        assert [f"{k}, after=state.startup_tabs_rebuilt)" in dashboard for k in kicks] == [
-            True,
-            True,
-        ]
-        assert [f"{k})" in headless for k in kicks] == [True, True]

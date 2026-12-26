@@ -200,8 +200,8 @@ cfg = KiroCrewConfig.load()
 ctx = boot_platform(cfg)      # platform/bootstrap.py (idempotent)
 ```
 
-`boot_platform` is the single idempotent entry point — `cli.main` and
-`run_gateway` both call it; only the first call resolves the profile and
+`boot_platform` is the single idempotent entry point — `cli.main`, `gateway_entry.start` and
+`run_gateway` all call it; only the first call resolves the profile and
 installs the context. `bootstrap_context`:
 1. `build_default_context(cfg, profile=resolve_profile(...))` composes all `Default*` adapters and selects the applicable Level-1 governance ceiling through `load_security_policy`.
 2. If profile != standalone: `discover_companion_context` (fail-closed), then validate `contract_version` and the ADD-only security floor.
@@ -839,9 +839,9 @@ Core consumption sites read the context rather than a module global. Standalone
 behavior is unchanged because each Default adapter delegates to that same global.
 Wired sites:
 
-- `cli.py:main` / `slack/gateway_runtime/process_entry.py:run_gateway` — `boot_platform(cfg)` once at
+- `cli.py:main` / `gateway_entry.py:start` / `slack/gateway_runtime/process_entry.py:run_gateway` — `boot_platform(cfg)` once at
   startup (gateway raises fail-closed; cli is defensive — standalone never raises). A
-  `PlatformCompositionError` in `cli.main` still stops every command except `doctor` and the
+  `PlatformCompositionError` in the first two still stops every command except `doctor` and the
   sign-in verbs, but as one `❌ <error>` line plus a `kirocrew doctor` hint and exit 1, not a
   traceback (an LTS build's policy refusal exits through `refuse_policy_boot` first).
 - `slack/gateway_runtime/service_boot.py` gateway boot — `AgentRuntime.run_first_run_setup()` through
@@ -1173,7 +1173,7 @@ Wired sites:
   a row for it mints its own.
 - Preflight checks (`IdentityProvider.preflight_checks()`) —
   `kiro_crew.preflight.run_preflight_checks()` runs seam-supplied pre-launch
-  checks at exactly two sites: the `gateway` dispatch in `cli.py` (before
+  checks at exactly two sites: `gateway_entry.start` (before
   faulthandler/lock/`asyncio.run`) and `_token` in `cli_server_requests.py` (before TTL
   parsing). The method returns **already-resolved callables** — checks are
   never `module:function` strings resolved from config (an agent-writable
@@ -1408,7 +1408,9 @@ Wired sites:
   (the async sibling — same re-raise-`PlatformCompositionError` / degrade-other
   contract, centralized so the fail-closed policy cannot diverge). `stop_services`
   takes the same `app` handle as `start_services` (symmetric) so a companion need
-  not stash services in process-global state.
+  not stash services in process-global state. `start_services` is awaited before the
+  whole application answers, with the lifecycle lock of every enabled app held until that app has
+  started: it must not wait for such a lock, or for an app, and leaves that to a task.
 - `dashboard/server_runtime/security_middleware.py` `_mixed_internal_api_paths()` — unions
   `dashboard.mixed_internal_api_paths()` into the module-level
   `_MIXED_INTERNAL_API_PATHS` at BOTH `token_auth_middleware` construction sites

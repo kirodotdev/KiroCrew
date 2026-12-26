@@ -992,8 +992,8 @@ def policy_document() -> dict[str, Any]:
             #
             # The named resources (START_SESSION_TARGETS) are the lanes' entire
             # legitimate StartSession authorisation context: the port-forward document
-            # (the only document start_session ever names -- cloud/ssm.py's
-            # _PORT_FORWARD_DOC) and the target of each session lane: EC2, Fargate and
+            # (the only document start_session ever names -- dashboard/urls.py's
+            # SSM_PORT_FORWARD_DOC) and the target of each session lane: EC2, Fargate and
             # a hybrid-activated node. The hybrid node is named here although this
             # policy grants no session on one, because the Lightsail lane's own policy
             # does, and IAM applies this Deny to a principal carrying both. Naming a

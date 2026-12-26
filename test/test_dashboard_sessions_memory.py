@@ -104,6 +104,26 @@ async def test_payload_carries_tasks_totals_and_history() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_static_system_read_is_made_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first read of the process starts two ``sysctl`` children on macOS."""
+    from kiro_crew.atomic_write import on_event_loop
+    from kiro_crew.dashboard import session_memory as sm
+
+    on_loop: list[bool] = []
+
+    def _read() -> dict[str, object]:
+        on_loop.append(on_event_loop())
+        return {"mem_total_gb": 48.0}
+
+    monkeypatch.setattr(sm, "_get_static_system_info", _read)
+    status, body = await _call(_make_request([_row("dashboard:a", 7)]))
+
+    assert status == 200
+    assert body["totals"]["host_mb"] == pytest.approx(49152.0)
+    assert on_loop == [False]
+
+
+@pytest.mark.asyncio
 async def test_works_before_the_subagent_manager_exists() -> None:
     """The dashboard serves requests during startup, when state.subagents is None;
     a task-manager view must degrade to sessions-only rather than 500."""

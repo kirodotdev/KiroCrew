@@ -527,12 +527,40 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, event: 'LLMEvent', _parent_session_key: 'str' = '') -> 'bool'",
         ),
     ),
-    "service_boot": (
+    "after_ready": (
+        ("_start_after_ready", "method", "(self) -> 'asyncio.Task[None]'"),
+        ("_start_announcement", "method", "(self) -> 'asyncio.Task[None]'"),
+        ("_announce_open_page", "method", "(self, port: 'int') -> 'None'"),
+        (
+            "_run_after_ready",
+            "async method",
+            "(self, step: 'Callable[[], Awaitable[None]]') -> 'None'",
+        ),
+        ("_announce_dashboard", "async method", "(self) -> 'None'"),
         (
             "_auto_open_dashboard",
             "async method",
             "(self, dashboard_url: 'str', *, print_link: 'bool') -> 'None'",
         ),
+    ),
+    "saved_chats_barrier": (
+        ("_wait_for_saved_chats", "async method", "(self) -> 'bool'"),
+        ("_release_orphan_notices_with_the_tabs", "method", "(self) -> 'None'"),
+        ("_start_behind_saved_chats", "method", "(self) -> 'None'"),
+    ),
+    "spec_boot": (
+        ("_begin_agent_specs", "async method", "(self) -> 'None'"),
+        (
+            "_install_agent_specs",
+            "async method",
+            "(self, rebuilt: 'asyncio.Future[Path]') -> 'None'",
+        ),
+        ("_follow_agent_specs", "method", "(self) -> 'None'"),
+        ("_settle_agent_specs", "async method", "(self) -> 'None'"),
+        ("_agent_specs_installed", "async method", "(self) -> 'None'"),
+        ("_agent_specs_ready", "async method", "(self) -> 'None'"),
+    ),
+    "service_boot": (
         ("_init_services", "async method", "(self) -> 'None'"),
         (
             "_notify_consolidation_abandoned",
@@ -546,6 +574,16 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_init_api_server", "async method", "(self) -> 'None'"),
         ("run", "async method", "(self) -> 'None'"),
         ("_PROFILE_PROJECTION_POLL_S", "value", "'float'"),
+    ),
+    "start_stop": (
+        ("run_until_stopped", "async method", "(self) -> 'None'"),
+        (
+            "_hold_starting_server",
+            "method",
+            "(self, runner: 'web.AppRunner', state: 'DashboardState', port: 'int') -> 'None'",
+        ),
+        ("_take_starting_server", "method", "(self) -> 'None'"),
+        ("_CUT_AGAIN_SECS", "value", "'float'"),
     ),
     "heartbeat_turns": (
         ("_init_heartbeat", "async method", "(self) -> 'None'"),
@@ -604,23 +642,16 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(live_work_dirs: 'list[str]') -> 'int'",
         ),
         (
-            "_run_signing_key_preflight_bounded",
-            "async function",
-            "(timeout: 'float | None' = None) -> 'None'",
-        ),
-        ("signing_key_preflight", "function", "() -> 'None'"),
-        (
             "run_gateway",
             "async function",
-            "(cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, no_tunnel: 'bool' = False, no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = False, approval_mode: 'str | None' = None, test_mode: 'bool' = False) -> 'None'",
+            "(cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, no_tunnel: 'bool' = False, no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = False, approval_mode: 'str | None' = None, test_mode: 'bool' = False, after_ready: 'Sequence[Callable[[], Awaitable[None]]]' = (), listener: 'FirstStage | None' = None) -> 'None'",
         ),
-        ("BOOT_RESTART_HINT", "value", "'str'"),
-        ("_SIGNING_KEY_PREFLIGHT_TIMEOUT_SECS", "value", "'float'"),
     ),
     # The cron decomposition: _init_cron and the four failure-alert helpers keep their
     # BASE shapes; the other twelve are the phases cut out of _init_cron's closure.
     "cron_fire": (
         ("_init_cron", "async method", "(self, *, arm: 'bool' = True) -> 'None'"),
+        ("_reconcile_app_crons", "async method", "(self) -> 'None'"),
         ("_cron_capture", "async method", "(self, job: 'CronJob') -> '_CronCapture'"),
         ("_record_bound_script_failure", "async method", "(self, job: 'CronJob') -> 'None'"),
         (
@@ -746,7 +777,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "__init__",
             "method",
-            "(self, cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = False, approval_mode: 'str | None' = None, test_mode: 'bool' = False, credentials: 'Mapping[str, str] | None' = None) -> 'None'",
+            "(self, cfg: 'KiroCrewConfig', *, no_dashboard: 'bool' = False, headless: 'bool' = False, no_crons: 'bool' = False, no_open: 'bool' = False, port_override: 'str | None' = None, json_ready: 'bool' = False, approval_mode: 'str | None' = None, test_mode: 'bool' = False, credentials: 'Mapping[str, str] | None' = None, listener: 'FirstStage | None' = None) -> 'None'",
         ),
     ),
     "subagent_wiring": (

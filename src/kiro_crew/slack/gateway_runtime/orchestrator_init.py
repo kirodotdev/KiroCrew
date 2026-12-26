@@ -6,7 +6,8 @@ field its not-yet-started value. ``GatewayOrchestrator`` declares those fields
 for the type checker; this module assigns them.
 
 Orchestrator fields read: none.
-Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
+Orchestrator fields written: ``_adaptive_controller``, ``_after_ready_steps``,
+``_agent_specs_settled``, ``_agent_specs_task``, ``_allowed_users``, ``_announcement``,
 ``_app_token``, ``_app_update_task``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
 ``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``, ``_channel_host_task``,
 ``_bot_messaging_task``,
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
     import asyncio
     import threading
 
+    from kiro_crew.dashboard.first_stage import FirstStage
     from kiro_crew.slack.gateway import (
         CRED_OWNER_ID,
         CRED_SLACK_APP_TOKEN,
@@ -73,6 +75,7 @@ def __init__(
     approval_mode: str | None = None,
     test_mode: bool = False,
     credentials: Mapping[str, str] | None = None,
+    listener: FirstStage | None = None,
 ) -> None:
     if headless and no_dashboard:
         raise ValueError(
@@ -169,6 +172,8 @@ def __init__(
     self.conv_log = None
     self.consolidator = None
     self.cron_svc = None
+    self._agent_specs_task = None
+    self._agent_specs_settled = None
     self._cron_reconciled = False
     self._cron_armed = False
     self.heartbeat_svc = None
@@ -218,7 +223,17 @@ def __init__(
     self.channel_history = None
     self.dashboard_state = None
     self._background_tasks = set()  # prevent GC of fire-and-forget tasks
+    # Steps no part of the start waits for, started once the dashboard answers
+    # (_start_after_ready).
+    self._after_ready_steps = []
+    # What a staged start opened and still answers from (``dashboard/first_stage.py``).
+    self._listener = listener
+    # The task that prints the dashboard's address and opens the browser, once started.
+    self._announcement = None
     self._skills_sync_task = None
+    # Set when the dashboard or API server's start is over, failed or not: the builtin
+    # skill sync waits for it.
+    self._server_start_over = asyncio.Event()
     # Approval-state persistence is scheduled while the MCP broker starts,
     # but its task waits for the dashboard/API readiness boundary.
     self._mcp_launch_approval_ready = asyncio.Event()
@@ -245,6 +260,10 @@ def __init__(
     # write-after-clear race without any event-loop dependency.
     self._marker_clear_pending = threading.Event()
     self._dashboard_runner = None
+    # A stop during the start (``start_stop.py``): whether ``run`` can be cut now, and
+    # the server that accepts connections before the start that built it has returned it.
+    self._start_can_be_cut = False
+    self._starting_server = None
     # LTS build: the service whose boot probe saw the kiro login, handed
     # to the dashboard so its gate starts open on that verdict. None in oss.
     self._boot_kiro_service = None

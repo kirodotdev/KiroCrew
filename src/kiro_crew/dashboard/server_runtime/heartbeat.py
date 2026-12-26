@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         LowBatteryNotifier,
         TreeHold,
         attribute_dump,
+        boot_start,
         claim_dump_notification,
         data_home,
         describe,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
         register_pre_exec_stop,
         resolve_loop_stall_exit_after,
         rotate_dumps,
+        shutdown_event,
         sweep_stale_dumps,
         watchdog_reasons,
     )
@@ -360,7 +362,9 @@ def _spawn_watchdog_reasons(state: DashboardState) -> None:
     task.add_done_callback(state._background_tasks.discard)
 
 
-def _dispatch_healthy_boot_marker(state: DashboardState) -> None:
+def _dispatch_healthy_boot_marker(
+    state: DashboardState, *, after: asyncio.Task[None] | None = None
+) -> None:
     """Write the healthy-boot marker without holding readiness behind it.
 
     Dispatched rather than awaited. The data home can be on network storage,
@@ -372,7 +376,18 @@ def _dispatch_healthy_boot_marker(state: DashboardState) -> None:
 
     Tracked in ``state._background_tasks`` so the task is not collected
     mid-write and shutdown can see it.
+
+    The apps' backends are part of the battery the marker says got away, so it is
+    written once they have started, and once *after*, the dashboard's boot MCP probe, is
+    over: it starts a child per configured server. ``asyncio.wait`` never raises.
     """
-    task = asyncio.create_task(asyncio.to_thread(record_healthy_boot), name="healthy-boot-marker")
+
+    async def _record() -> None:
+        if after is not None:
+            await asyncio.wait({after})
+        if await boot_start.wait_until_all_started() and not shutdown_event.is_set():
+            await asyncio.to_thread(record_healthy_boot)
+
+    task = asyncio.create_task(_record(), name="healthy-boot-marker")
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)

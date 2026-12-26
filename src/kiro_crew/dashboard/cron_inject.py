@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.chat_attachments import same_text_modulo_images
-from kiro_crew.dashboard import restored_rows
+from kiro_crew.dashboard import owed_tabs, restored_rows
 from kiro_crew.dashboard.chat_persistence import (
     _restore_dismissed_source_links,
     _validate_turn_timeout_secs,
@@ -727,6 +727,11 @@ def _bind_cron_slot(
     # adopted: linking it would hand that holder the job's transcript. Nothing is
     # bound or surfaced instead.
     if app_holds_gateway_key(state, name, "cron.bind_slot"):
+        return None
+    if owed_tabs.refuses_create(state, name):
+        # The job's saved tab did not come back in time, and a new one here would be
+        # saved over it. The result still reaches the bell and the run's history.
+        logger.warning("Cron '%s': its saved tab is still loading; result not shown there", job.id)
         return None
     # Whether this call MINTS the tab decides whether it is filed into the job's
     # chat folder (see the end): a tab found in the table -- filed, unfiled or
@@ -1603,6 +1608,8 @@ async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
     # Resolved before the turn starts, so the turn's own session_create meets a
     # tab in the workspace the turn runs in, an already linked tab included.
     workspace = await asyncio.to_thread(cron_tab_workspace, job)
+    # The tab this job had before a restart is the restore's to build.
+    await owed_tabs.until_not_owed(state, f"cron-{job.id}", owed_tabs.WORK_WAIT_SECONDS)
     slot = state.get_slot(f"cron-{job.id}")
     if _held_by_another(slot):
         # Never adopted (see _bind_cron_slot). Returned before any transcript

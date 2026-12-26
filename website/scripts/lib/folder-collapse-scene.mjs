@@ -8,6 +8,7 @@
  * (`capture-collapse-rising-rows.mjs`) are about.
  */
 import { handleBootRoute, json, makeFixedApi } from './boot-api.mjs'
+import { sendSlotList, shortList } from './short-list.mjs'
 
 const iso = minutesAgo => new Date(Date.now() - minutesAgo * 60_000).toISOString()
 
@@ -29,7 +30,7 @@ export async function routeFolderCollapseScene(page, { theme = 'dark' } = {}) {
   const bootApi = makeFixedApi('/tmp/demo').set('/api/status', {
     sessions: slots.length, crons: 0, lessons: 0, uptime: 120, version: 'dev',
   })
-  await page.routeWebSocket(/\/api\/ws/, () => {})
+  await page.routeWebSocket(/\/api\/ws/, ws => sendSlotList(ws, slots, folders))
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const req = route.request()
     const path = new URL(req.url()).pathname
@@ -43,6 +44,7 @@ export async function routeFolderCollapseScene(page, { theme = 'dark' } = {}) {
     }
     if (path === '/api/chat/folders') return json(route, folders)
     if (path === '/api/chat/slots') return json(route, slots)
+    if (path === '/api/chat/short-list') return json(route, shortList(slots, folders))
     if (path === '/api/chat/tags' || path === '/api/chat/tag-columns') return json(route, [])
     if (path.startsWith('/api/apps')) return json(route, { apps: [], installed: [] })
     return handleBootRoute(route, path, { project: '/tmp/demo', theme, fixedApi: bootApi })

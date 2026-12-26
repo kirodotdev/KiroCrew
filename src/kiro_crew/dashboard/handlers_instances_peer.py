@@ -937,6 +937,12 @@ async def read_peer_slots(
         async with mgr.proxy_request(
             instance_id, "GET", "api/chat/slots", params={"crew": CREW_VIEW_ALL}
         ) as upstream:
+            if upstream.status == 409:
+                # The list's only 409 (``tab_waits.sessions_loading``): the crew has just
+                # started, and answers once its saved chats are back.
+                raise PeerSlotsUnavailable(
+                    "proxy_peer_restarting", "the crew is restarting", 503, "peer still loading"
+                )
             if not 200 <= upstream.status < 300:
                 raise PeerSlotsUnavailable(
                     "peer_slots_refused",

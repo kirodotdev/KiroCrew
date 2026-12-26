@@ -1,5 +1,5 @@
-"""The Windows path budget: a payload file the previous version's uninstaller
-cannot move out of the way abandons the update, so the budget fails the build."""
+"""The Windows path budget: a payload file the installer cannot unpack beside an
+installed version stops the update, so the budget fails the build."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ finally:
 BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 INSTALLER_SCRIPT = ROOT / ".github" / "scripts" / "test-windows-installer.ps1"
 BUILD_DESKTOP = ROOT / "packaging" / "build-desktop.sh"
+INSTALLER_SWITCH = ROOT / "website" / "electron" / "build" / "installer-switch.nsh"
 PREFIX = "resources\\backend-dist\\kirocrew-backend"
 
 
@@ -46,16 +47,21 @@ def _relative_of_length(length: int) -> str:
 
 
 def test_budget_arithmetic() -> None:
-    # 259 usable characters, minus C:\Users\<32-character profile>\AppData\Local\Temp
-    # (60), minus \nsaXXXX.tmp\old-install\ (25: NSIS's three-letter temp prefix,
-    # up to four hex digits and .tmp).
-    assert MODULE.TEMP_ALLOWANCE == 60
-    assert MODULE.MOVE_DIRECTORY == 25
+    # 259 usable characters, minus C:\Users\<32-character profile>\AppData\Local\
+    # Programs\KiroCrew Nightly (81), minus \.0\ (4).
+    assert MODULE.INSTALL_ROOT_ALLOWANCE == 81
+    assert MODULE.UNPACK_DIRECTORY == 4
     assert MODULE.RELATIVE_PATH_BUDGET == 174
-    # A directory: 247 (CreateDirectoryW's 248 less the NUL, KIRO_MAX_MOVE_DIR),
-    # less the same 60 and 25.
+    # A directory: 247 (CreateDirectoryW's 248 less the NUL), less the same 81 and 4.
     assert MODULE.MAX_USABLE_DIRECTORY == 247
     assert MODULE.DIRECTORY_BUDGET == 162
+
+
+def test_the_installer_unpacks_only_where_the_budget_fits() -> None:
+    switch = INSTALLER_SWITCH.read_text(encoding="utf-8")
+    longest = re.search(r"^!define KIRO_MAX_ROOT (\d+)$", switch, re.M)
+    assert longest is not None
+    assert int(longest.group(1)) == MODULE.INSTALL_ROOT_ALLOWANCE
 
 
 def _directory_of_length(length: int) -> str:
@@ -89,7 +95,7 @@ def test_prune_caches_drops_a_cache_in_a_directory_over_the_directory_budget(
     tmp_path: Path,
 ) -> None:
     # The cache's own path is within the file budget; its directory is not, so
-    # the uninstaller cannot create it and the installer deletes the cache.
+    # the installer could not create it.
     cache_dir = _directory_of_length(MODULE.DIRECTORY_BUDGET + 1 - len("\\__pycache__"))
     cache = _file_at(tmp_path, cache_dir + "\\__pycache__\\m.pyc")
     source = _file_at(tmp_path, cache_dir + "\\m.py")
@@ -123,7 +129,7 @@ def test_a_path_over_the_budget_fails_and_is_named(
 
 def test_the_prefix_counts_toward_the_budget(tmp_path: Path) -> None:
     # Measured from the install root the same file is under budget; measured as
-    # the bundled backend it is over, because the prefix is part of the move.
+    # the bundled backend it is over, because the prefix is part of the path.
     relative = _relative_of_length(MODULE.RELATIVE_PATH_BUDGET + 1)
     _file_at(tmp_path, relative)
     assert MODULE.main(["--root", str(tmp_path)]) == 0
@@ -131,8 +137,7 @@ def test_the_prefix_counts_toward_the_budget(tmp_path: Path) -> None:
 
 
 def test_the_unpruned_test_bytecode_file_is_over_budget(tmp_path: Path) -> None:
-    # The deepest file an unpruned payload carries, which the previous version's
-    # uninstaller cannot move on the Windows runner: 201 characters below the
+    # The deepest file an unpruned payload carries: 201 characters below the
     # install root.
     deep = (
         "Lib\\site-packages\\kiro_crew\\apps\\builtins\\aws_control\\crew\\packaging\\tests\\"

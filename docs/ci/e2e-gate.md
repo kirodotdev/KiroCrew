@@ -598,7 +598,7 @@ Two legs cover it, and neither costs a PR any minutes: both live in
 | Leg | Job | Script | What only a real install shows |
 | --- | --- | --- | --- |
 | Linux | `build-desktop.yml` -> `Smoke-install Linux packages (deb + rpm)` | `scripts/smoke-linux-packages.sh` | dependency names resolve in Ubuntu 24.04 and Amazon Linux 2023, the `.desktop` entry's `StartupWMClass` equals Electron's app_id, the maintainer scripts place and remove `/usr/bin/<exe>`, and the beacon stamp names THIS format |
-| Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the staged KAS engine root is in the installed tree and the installed `kirocrew kas status` reports it `(built into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed gateway answers `/api/health`, and that a silent uninstall removes the registration, the install-info key and the tree |
+| Windows | `build-windows.yml` -> `Smoke-install Windows installer (x64)` | `scripts/smoke-windows-install.ps1` | the uninstall registration and the `InstallLocation` in its paired install-info key (`<hive>\Software\<GUID>`, where electron-builder writes it), the install-root ownership boundary, where the Start Menu shortcut POINTS, that the bundled CLI runs, that the staged KAS engine root is in the installed tree and the installed `kirocrew kas status` reports it `(built into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed gateway answers `/api/ready`, and that a silent uninstall removes the registration, the install-info key and the tree |
 
 The Windows leg is gated on the build job's `artifact_uploaded` output rather
 than on `needs` alone: publish runs build Windows under `continue-on-error`
@@ -628,11 +628,9 @@ so the file on disk still says `KiroCrew` while the artifact says otherwise.
 
 There is no `PATH` edit to assert. The `nsis` block in
 `website/electron/package.json` declares no PATH handling and
-`website/electron/build/installer.nsh` touches only shortcuts, the
-electron-updater cache and installed files too deep for the previous
-uninstaller to move (`KiroClearUnmovableFiles`), so a desktop install puts no
-`kirocrew` on `PATH`. The
-bundled CLI is exercised at its packaged path
+`website/electron/build/installer.nsh` touches only the install folder,
+shortcuts, its registry keys and the electron-updater cache, so a desktop install
+puts no `kirocrew` on `PATH`. The bundled CLI is exercised at its packaged path
 (`resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd`) as its own new
 process instead, which is the path
 [windows-install.md](../guides/windows-install.md) describes and the one the
@@ -649,10 +647,16 @@ installs it silently, and runs
 The script starts the just-installed bundled interpreter against an isolated data
 home and requires `/api/ready` within 50 seconds, so an artifact that installs
 but cannot boot fails at review time.
-It also plants an over-budget bytecode cache and an over-budget ordinary file in
-the installed tree and re-runs the installer over each: the cache must be deleted
-and the update go through, and the other file must stop the installer with exit
-code 2 before any file is moved.
+It then re-runs the installer over the install in the ways an update meets it
+([installer-switch.nsh](../../website/electron/build/installer-switch.nsh)): over a
+file too deep for a plain path, with no registration left, over a file another
+program holds open, over an install with the `EXTERNALLY-MANAGED` marker and over a
+folder that a person uses for something else by now (each must end with exit code 2
+and an unchanged tree), after a run that was killed while it unpacked, prepared with
+`--prepare` while the app is opened again after a quit, which must keep running, and
+then switched in under 20 seconds, over the running app with a shell in the install,
+and beside a running sibling install, which must keep running. No run may leave one of
+its `.0` to `.9` folders behind.
 
 Its backend payload is a real python-build-standalone runtime carrying the wheel
 `build-wheel` produced (the job `needs` it, so the bundled bytes are the ones
@@ -778,6 +782,11 @@ first line. Every module sharing `_booted` gets that for free
 `test_memory_ui_evidence.py`'s local `_await_ready` does. A store that never
 becomes ready fails in the wait, carrying the gateway's own body and
 diagnostics, rather than at whichever line happened to write first.
+
+**Nor is it "every chat is back".** Ready comes with the chats on screen. A test that
+restarts a gateway and then needs all of its saved chats waits until `/api/ready` no longer
+carries `restoring`; one that opens a chat by its key needs no wait of its own, because that
+request waits for the chat.
 
 **A restart re-enters the window.** `handle.restart()` boots a second gateway on
 the same `KIROCREW_HOME`, so a client built from the new handle is back before

@@ -438,7 +438,7 @@ describe('ChatInput approval flow', () => {
 
   it('keeps the card open and says why when chats are still loading', async () => {
     vi.mocked(api.approveChatSlot).mockRejectedValueOnce(
-      new ApiError(409, 'refused', JSON.stringify({ code: 'chats_loading' })),
+      new ApiError(409, 'refused', JSON.stringify({ code: 'session_loading' })),
     )
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })

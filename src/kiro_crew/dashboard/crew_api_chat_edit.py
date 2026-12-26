@@ -46,6 +46,7 @@ from typing import Any, Final, NamedTuple
 
 from aiohttp import web
 
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import CHAT_PATH
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -382,10 +383,13 @@ async def _edit(request: web.Request) -> web.StreamResponse:
     try:
         if state is None:
             raise RuntimeError("no dashboard state")
-        found = await _find(state, request.match_info["chat_id"])
+        chat = request.match_info["chat_id"]
+        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
     except Exception as exc:
         logger.warning("Crew API chat edit read failed: %s", type(exc).__name__)
         return _unavailable(request)
+    if loading is not None:
+        return loading
     if found is None:
         await audit(request, OPERATION, "found=no")
         return _not_found(request)

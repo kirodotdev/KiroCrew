@@ -7,6 +7,7 @@ baseline that holds and replays projections published while it is read.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -17,8 +18,10 @@ from members_eventlog_wiring_helpers import _fresh_eventlog  # noqa: F401
 from members_eventlog_wiring_helpers import CREW, _agent, _fake_config
 
 from kiro_crew import eventlog_hooks, members
+from kiro_crew.dashboard.websocket_hub import MEMBERS_BASELINE_PENDING_WS_KEY
 from kiro_crew.eventlog import types
 from kiro_crew.eventlog.service import get_service
+from kiro_crew.testing.wait import await_until
 
 
 # 4. record_activity -> read_activity round trip + dedupe
@@ -210,6 +213,33 @@ class TestBaselineSuppression:
         assert ws.get("_members_baseline_pending") is None, "the mark outlived the baseline"
 
     @pytest.mark.asyncio
+    async def test_a_projection_held_before_the_baseline_task_runs_is_replayed(
+        self, tmp_path, monkeypatch
+    ):
+        """The connect marks the socket and starts the baseline as a task. What the
+        fan-out holds back before that task's first line must be replayed too."""
+        state = _make_state(tmp_path)
+        ws = self._WS()
+        state.register_ws(ws, owner=True)
+        svc = get_service()
+        monkeypatch.setattr(svc, "last_seqs", lambda: {"alice": 7})
+        monkeypatch.setattr(
+            svc,
+            "redacted_snapshot",
+            lambda slug: {"asOfSeq": 8, "values": {types.PROJ_ROSTER: {"slug": slug}}},
+        )
+
+        ws[MEMBERS_BASELINE_PENDING_WS_KEY] = set()
+        baseline = asyncio.ensure_future(state.send_members_subscribed(ws))
+        assert not state._ws_client_allowed(
+            ws, types.WS_MEMBER_PROJECTION, {"slug": "alice", "key": types.PROJ_ROSTER}
+        )
+        await await_until(baseline)
+
+        assert [f["type"] for f in ws.sent] == ["members_subscribed", types.WS_MEMBER_PROJECTION]
+        assert ws.get(MEMBERS_BASELINE_PENDING_WS_KEY) is None
+
+    @pytest.mark.asyncio
     async def test_the_mark_is_released_when_the_baseline_read_fails(self, tmp_path, monkeypatch):
         """A socket left marked is suppressed for life, i.e. a blank Members page."""
         state = _make_state(tmp_path)
@@ -270,9 +300,8 @@ def test_the_connect_baseline_call_site_exists_in_the_ws_handler():
 
     ws = _Path(__file__).resolve().parents[1] / "src/kiro_crew/dashboard/ws.py"
     source = ws.read_text(encoding="utf-8")
-    assert (
-        "await state.send_members_subscribed(ws)" in source
-    ), "the connect path must send the members_subscribed baseline"
+    call = "asyncio.create_task(state.send_members_subscribed(ws))"
+    assert call in source, "the connect path must send the members_subscribed baseline"
     hub = _Path(__file__).resolve().parents[1] / "src/kiro_crew/dashboard/websocket_hub.py"
     assert "def send_members_subscribed" in hub.read_text(encoding="utf-8")
 
@@ -283,13 +312,17 @@ def test_the_connect_baseline_call_site_exists_in_the_ws_handler():
     # makes it the first frame and fails that contract on four shards plus E2E.
     # The snapshot send starts as a task, so the frames held for the socket queue
     # right behind it, and the connect awaits that task before the baseline.
-    baseline_at = source.index("await state.send_members_subscribed(ws)")
+    baseline_at = source.index(call)
     snapshot_at = source.index("ws.send_str(snapshot_payload)")
     snapshot_awaited_at = source.index("await snapshot_send", snapshot_at)
     assert snapshot_awaited_at < baseline_at, (
         "the members_subscribed baseline precedes the slots connect snapshot, which "
         "test_chat_send_echo_scope requires to be the first frame on the socket"
     )
+    # The task reads its first line only when the loop next runs it, and a projection can
+    # be published before that: the socket holds its frames from before the task exists.
+    marked_at = source.index("ws[_ws_hub.MEMBERS_BASELINE_PENDING_WS_KEY] = set()")
+    assert snapshot_awaited_at < marked_at < baseline_at
 
 
 class TestMemberCreatedSlotsReachTheMembersLog:

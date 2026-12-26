@@ -317,6 +317,25 @@ class TestStartupProbeCannotPromoteAReplacement:
                 bmod._processes.clear()
 
 
+@pytest.mark.parametrize("status, answered", [(404, True), (302, True), (None, False)])
+def test_the_startup_poll_notes_a_backend_that_answers_without_being_healthy(
+    monkeypatch, status, answered
+):
+    """A health path behind the app's own sign-in, or none at all, still says that it is up."""
+    import kiro_crew.apps.backend as bmod
+
+    monkeypatch.setattr(bmod, "_HEALTH_CHECK_INTERVAL", 0)
+    monkeypatch.setattr(bmod, "_app_enabled_state", lambda name: True)
+    monkeypatch.setattr(bmod, "_gate_mcp_registration", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        bmod, "_health_probe", lambda *_a: bmod.HealthProbeOutcome(status, "not healthy")
+    )
+    ap = AppProcess(app_name="a", port=9170)
+    monkeypatch.setitem(bmod._processes, "a", ap)
+    assert bmod._health_check_loop(ap, "/health") is None
+    assert ap.answered is answered
+
+
 class TestStartupPollBelongsToOneGeneration:
     """The whole startup poll is bound to the record it started on (design review).
 
@@ -746,6 +765,25 @@ class TestAFailedHealthCheckNamesWhatItObserved:
         assert "connection refused" in failure
         assert "HTTP" not in failure and "unauthenticated route" not in failure
         assert promoted is None and ap.healthy is False
+
+    def test_a_backend_that_already_answers_is_promoted_without_waiting(
+        self, exhausts_at_once, monkeypatch
+    ):
+        # The spawn returned because its child holds the listener. Its MCP servers are
+        # registered by this promotion, so an interval here is one more chat without them.
+        bmod, gate = exhausts_at_once
+
+        def _slept(_secs):
+            raise AssertionError("waited before the first probe")
+
+        monkeypatch.setattr(bmod, "time", SimpleNamespace(sleep=_slept))
+        port = self._serve_status(200, "OK")
+        ap = AppProcess(app_name="h", port=port, healthy=False)
+        with bmod._lock:
+            bmod._processes["h"] = ap
+
+        assert bmod._health_check_loop(ap, "/health") is ap
+        assert gate == [True]
 
     def test_a_healthy_backend_still_promotes_on_its_status(self, exhausts_at_once, caplog):
         # The verdict is unchanged: below 400 is healthy, read off the same outcome.

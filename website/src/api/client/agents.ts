@@ -12,6 +12,7 @@ import { activeLocale } from '../../i18n/format'
 import { agentPath, needsProxySafePath } from '../agentPath'
 import { toApiError } from '../apiError'
 import { isOwnerOnlyRefusal } from '../crewApiError'
+import { askedOnce, whileSessionLoads } from '../sessionLoading'
 import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
 import type { ClientTransport } from './transport'
 
@@ -644,7 +645,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // born ONLY through this route (the generic slot-create endpoint refuses
     // mode="member"), so this is also the only place a member slot key comes from.
     memberThread: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/thread').then(j) as Promise<{ slot_key: string; slug: string; member: string }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/thread').then(j)) as Promise<{ slot_key: string; slug: string; member: string }>,
     // A crewmate's once-only first greeting. The server decides: it starts one
     // turn only on the empty pinned thread of Mate or of a crewmate whose
     // create asked for it (`first_greeting`), at most once
@@ -653,7 +654,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // text to follow, so on a "follow the browser" install it is the only
     // language the server can write the welcome in.
     memberGreet: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/greet', undefined, undefined, { 'X-UI-Lang': activeLocale() }).then(j) as Promise<{ outcome: string }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/greet', undefined, undefined, { 'X-UI-Lang': activeLocale() }).then(j)) as Promise<{ outcome: string }>,
     // Fresh start on a crewmate's pinned thread: stop any turn, then drop the
     // conversation so the next turn starts clean. Same slot key; the
     // transcript stays. `reset_at` is the server's time of the reset; `outcome`
@@ -663,7 +664,7 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // for that fault, so the page's own in-session fold (set from `reset_at`
     // regardless) is what the user sees; only a reload loses it.
     memberFreshStart: (slug: string) =>
-      post('/api/members/' + encodeURIComponent(slug) + '/fresh-start').then(j) as Promise<{ slot: string; reset_at: string; outcome: 'cleared' | 'queued'; reset_persisted: boolean }>,
+      whileSessionLoads(() => post('/api/members/' + encodeURIComponent(slug) + '/fresh-start').then(j)) as Promise<{ slot: string; reset_at: string; outcome: 'cleared' | 'queued'; reset_persisted: boolean }>,
     // Export one crewmate as a .crewmate file (owner-only). The preview and the
     // file come from one server-side plan, so the view lists what the file holds.
     memberExportPreview: (slug: string, member: string, choices?: CrewmateExportChoices) =>
@@ -894,10 +895,11 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       // sent via the body-form route PUT /api/agents so a path-normalising
       // proxy cannot decode the path segment to an HTTP delimiter and return 502.
       // Same predicate as the server's `agent_record_write`.
-      if (needsProxySafePath(name)) {
-        return put('/api/agents', { ...body, name }).then(j)
-      }
-      return put('/api/agents/' + encodeURIComponent(name), body).then(j)
+      const send = () => needsProxySafePath(name)
+        ? put('/api/agents', { ...body, name })
+        : put('/api/agents/' + encodeURIComponent(name), body)
+      const { approval_mode: mode } = body as { approval_mode?: unknown }
+      return (mode === undefined ? send() : askedOnce(send)).then(j)
     },
     deleteKirocrewAgent: (name: string) => del(agentPath(name)).then(j),
     /** Stage a crew's picture on the server (a `.pending` file only — the

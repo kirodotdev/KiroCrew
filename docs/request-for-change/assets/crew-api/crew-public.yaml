@@ -3129,9 +3129,11 @@ paths:
         whatever default memory mode the owner set. It reads and writes memory. (2) The body is empty or {}. Any field is 400 invalid_request, so a request picks
         neither the chat''s key nor its working directory. A body over 64 KiB is 413 payload_too_large, a number we
         chose. A body whose Content-Type is not JSON is 415 unsupported_media_type; a request with no body
-        needs no Content-Type. (3) While the gateway opens the saved chats after a start, a create is 503
-        instance_unavailable and makes nothing. When the gateway cannot save the list of open chats and read it back,
-        a create is 503 too, and works again once it can; no restart is needed. While the gateway tidies the Bot
+        needs no Content-Type. (3) A create works while the gateway opens the saved chats after a start, and so does
+        its id. GET /v1/crew/chats, and an id no open chat has yet, wait for the saved chats, and are 503
+        instance_unavailable with Retry-After when those take more than 8 seconds.
+        When the gateway cannot save the list of open chats and read it back,
+        a create is 503 instance_unavailable, and works again once it can; no restart is needed. While the gateway tidies the Bot
         roster after a start, a create waits, and after 60 seconds it is 503 prune_in_progress and makes nothing. A client that disconnects does not
         stop the create. (4) With an Idempotency-Key, a retry gets
         the chat the first request made only within 24 hours of that request''s arrival and while the gateway has not

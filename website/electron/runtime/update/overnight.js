@@ -33,7 +33,7 @@
  * (decision 2026-12-13: the night waits for nothing and skips nothing it can do);
  * a .deb or .rpm install, which asks for a password, is never started
  * unattended and installs on the person's quit (the Windows installer runs
- * overnight, showing its own progress window: see installsUnattended); the
+ * overnight, at times with its own progress window: see installsUnattended); the
  * switch is read only from a gateway on this computer, so a remote crew's switch
  * never drives this app, and only the gateway this app runs is restarted for.
  *
@@ -434,9 +434,9 @@ function createOvernightUpdate({
 
 /**
  * Whether this install's update can run with nobody at the machine. A .deb or .rpm
- * asks for a password, so it never does. The Windows NSIS installer asks nothing
- * but shows its own progress window (feed-lane.js keeps isSilent=false, and
- * installer.nsh turns an update's /S back into that visible mode): an accepted
+ * asks for a password, so it never does. The Windows NSIS installer asks nothing.
+ * It shows its own progress window for an update that was not unpacked beside the
+ * app beforehand (win-prepare.js), an all-users install among them: an accepted
  * known limit of the overnight update on Windows.
  */
 function installsUnattended(platform, linuxInstallKind) {

@@ -92,6 +92,10 @@ function createIpcRegistrar({
   // The install window (runtime/update/install-splash.js). Optional: absent, a
   // quit-time install shows no window of its own.
   installSplash = null,
+  // While a page is ahead of the gateway this launch starts: resolves true once that
+  // gateway serves, false when the page was given up. The owner proof below reads "nobody"
+  // before that, and a refused page does not ask again. Nothing at any other time.
+  whenGatewayServes = () => undefined,
 } = {}) {
   if (!electron) throw new Error("createIpcRegistrar: electron is required");
   if (!store) throw new Error("createIpcRegistrar: store is required");
@@ -285,7 +289,7 @@ function createIpcRegistrar({
   // Shared local-dashboard gate — used by both registerShell() and
   // registerUpdater() so the contract test finds a single spelling.
   // See the comment block inside registerShell() for the full rationale.
-  const assertLocalDashboard = async (event, channel) => {
+  const assertLocalSender = (event, channel) => {
     let origin = "";
     try {
       origin = new URL(event.senderFrame.url).origin;
@@ -304,6 +308,18 @@ function createIpcRegistrar({
         `${channel} rejected for a sender window without a local gateway`,
       );
       throw new Error(`${channel} is restricted to the local dashboard`);
+    }
+  };
+  const assertLocalDashboard = async (event, channel) => {
+    assertLocalSender(event, channel);
+    const serves = whenGatewayServes();
+    if (serves) {
+      if (await serves !== true) {
+        logGateRejection(event.sender, `${channel} rejected for a page the launch has given up`);
+        throw new Error(`${channel} is restricted to the local dashboard`);
+      }
+      // The window can show another page by now.
+      assertLocalSender(event, channel);
     }
     const portOwner = await gateway.probePrimaryPortOwner();
     if (portOwner !== "kirocrew" && portOwner !== "service") {
@@ -552,6 +568,7 @@ function createIpcRegistrar({
         },
         log: makeUpdaterLogger(log),
       });
+      installRetry.forgetSettled(store, app.getVersion());
     } catch (error) {
       log(
         "auto-update init failed — continuing WITHOUT auto-update: "

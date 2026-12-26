@@ -427,8 +427,8 @@ class OrphanStallMonitor(ManagerComponent):
         notice would find no tab and fall back to the owner DM. The wait is
         bounded by ``_ORPHAN_NOTICE_HOLD_SECS``. Released or timed out, the
         notices then go out by the rules below, the digest DM included. A sweep
-        cancelled while it waits writes no tombstone, so the next start
-        announces those runs.
+        cancelled while it waits writes no tombstone and leaves the record of the
+        runs a restart cut, so the next start announces or resumes those runs.
         """
         from kiro_crew.subagent_manager.monitoring import _ORPHAN_NOTICE_HOLD_SECS
 
@@ -436,16 +436,15 @@ class OrphanStallMonitor(ManagerComponent):
             await self._manager._end_leaked_processes()
         except Exception:
             logger.warning("Ending leaked subagent processes failed", exc_info=True)
-        # The runs the last planned restart (or a stop before an update) cut, taken
-        # once whether or not any is still an orphan. Imported here: an ``_impl``
-        # runs on the subagent module's globals.
+        # Imported here: an ``_impl`` runs on the subagent module's globals.
         from kiro_crew import subagent_restart_resume
 
-        resume_ids = await subagent_restart_resume.take_for_boot()
         try:
 
             orphans = list_orphans()
             if not orphans:
+                # Nothing to resume. The record is still spent: a start tries once.
+                await subagent_restart_resume.take_for_boot()
                 return
             logger.info("Reconciling %d orphaned subagent(s)", len(orphans))
             # Each is held until judged, so a sweep that fails part-way frees none it
@@ -532,6 +531,10 @@ class OrphanStallMonitor(ManagerComponent):
                         "sending them to the tabs back so far and the owner DM",
                         _ORPHAN_NOTICE_HOLD_SECS,
                     )
+            # The runs the last planned restart (or a stop before an update) cut. Taken
+            # once, and only now that their parents' tabs can be found: a stop during the
+            # wait above has resumed none of them.
+            resume_ids = await subagent_restart_resume.take_for_boot()
 
             # DM-fallback messages are DIGESTED: collected across the whole
             # scan and delivered as ONE message at the end — a restart with N

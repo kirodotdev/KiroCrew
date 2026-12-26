@@ -435,7 +435,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # it as a steer, and only an unreserved slot has its queued text
                 # started now, the composer's own two questions.
                 ("handlers/crew_workers.py", "_deliver_as_person"),
-                ("chat_api/slot_detail.py", "api_chat_slot_detail"),
+                ("chat_api/slot_detail.py", "_slot_detail"),
                 ("chat_api/chat_send.py", "_api_chat_send"),
                 ("responsive_chat.py", "accept"),
                 ("chat_regenerate.py", "_destructive_history_busy"),

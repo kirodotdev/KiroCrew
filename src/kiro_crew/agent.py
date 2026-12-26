@@ -92,6 +92,7 @@ from kiro_crew.agent_parts.kirocrew_launcher import (
     _migrations_dir,
     _refresh_windows_forwarder,
     _resolve_kirocrew_bin,
+    _resolve_mcp_invocation,
     _stale_mcp_purge_marker,
     _through_stable_link,
     ensure_kirocrew_on_path,
@@ -192,6 +193,7 @@ from kiro_crew.agent_parts.spec_lookup import (
     _spec_path_is_safe,
     _spec_path_shape_refusal,
     agent_spec_path,
+    claimed_agent_names,
     is_installed_agents_dir,
     markdown_spec_for_agent,
     session_agent_spec_path,
@@ -377,6 +379,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
     )
     from kiro_crew.agent_materialization.first_crewmate import (  # noqa: F401
         create_first_crewmate_once,
+        first_crewmate_pending,
         first_crewmate_was_created,
     )
     from kiro_crew.agent_materialization.fork_refresh import (  # noqa: F401
@@ -669,10 +672,9 @@ def _kiro_mcp_json() -> Path:
     return kiro_home() / "settings" / "mcp.json"
 
 
-# Well-known Claude Code global MCP config. The core does not read this at
-# rebuild/discovery/apply time (OSS is Kiro-only); a companion contributes it as
-# a scope via the extra_mcp_scopes() CPP seam. Retained as the canonical path
-# constant for that companion and for tests.
+# Well-known Claude Code global MCP config, the canonical path for the companion that
+# contributes it as a scope (the extra_mcp_scopes() CPP seam) and for tests. The core
+# never reads it at rebuild, discovery or apply time.
 _CC_MCP_JSON = Path.home() / ".claude.json"
 
 # Bundled fallback — inside the kiro_crew.config package
@@ -1278,6 +1280,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.agent_materialization.first_crewmate": (
         "create_first_crewmate_once",
+        "first_crewmate_pending",
         "first_crewmate_was_created",
     ),
 }
@@ -1806,8 +1809,6 @@ _MODULE_NAMES = frozenset(
 # the forwarding is live for every caller but never runs during either.
 sys.modules[__name__].__class__ = _ReExportModule
 
-# ``from kiro_crew.agent import *`` consults this list and never reaches
-# ``__getattr__``, so without it a star import would carry only the names this
-# module binds itself. It is DERIVED from the two authorities -- what this module
-# binds and the re-export table -- so it is not a third list to keep in step.
+# A star import reads this list and never ``__getattr__``. DERIVED from what this module
+# binds and the re-export table, so it is not a third list to keep in step.
 __all__ = sorted(name for name in set(globals()) | set(_EXPORTS) if not name.startswith("_"))

@@ -5,7 +5,9 @@ Properties 15, 16: Module isolation and unload.
 """
 from __future__ import annotations
 
+import asyncio
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ from kiro_crew.apps.module_loader import (
     _module_namespace,
     cache_shutdown_callable,
     clear_shutdown_callable,
+    import_off_loop,
     is_app_module_loaded,
     load_app_module,
     resolve_loaded_callable,
@@ -858,3 +861,42 @@ def test_clear_all_shutdown_callables_drops_the_whole_cache():
 
     ml.clear_all_shutdown_callables()
     assert ml._shutdown_callables == {}, "teardown sweep must drop every cached callable"
+
+
+@pytest.mark.parametrize("body, runs", [("", 1), ("LOOP = asyncio.get_running_loop()", 2)])
+def test_a_hook_module_is_imported_off_the_loop_unless_it_needs_the_loop(
+    tmp_path: Path, body: str, runs: int
+) -> None:
+    """An import can take seconds, and people use the dashboard meanwhile. A body that asks
+    for the running loop finds it."""
+    _create_app_module(tmp_path, "backend.hooks:start", f"""
+import asyncio, threading
+import module_loader_probe
+module_loader_probe.threads.append(threading.current_thread())
+{body}
+def start(ctx):
+    return None
+""")
+    probe = type(sys)("module_loader_probe")
+    probe.threads = []
+    sys.modules["module_loader_probe"] = probe
+    try:
+        load = import_off_loop(load_app_module, "slow-import", tmp_path, "backend.hooks:start")
+        assert callable(asyncio.run(load))
+        on_loop = [thread is threading.current_thread() for thread in probe.threads]
+        assert on_loop == [False, True][:runs]
+    finally:
+        del sys.modules["module_loader_probe"]
+        unload_app_modules("slow-import")
+
+
+def test_a_refused_or_missing_hook_module_is_asked_for_once(tmp_path: Path) -> None:
+    asked = []
+
+    def _load(*args):
+        asked.append(args)
+        return load_app_module(*args)
+
+    with pytest.raises(ImportError, match="not found"):
+        asyncio.run(import_off_loop(_load, "gone", tmp_path, "backend.hooks:start"))
+    assert len(asked) == 1

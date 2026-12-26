@@ -557,10 +557,13 @@ def _tracks_rebuild_outcome(fn: Any) -> Any:
     @functools.wraps(fn)
     def tracked(*args: Any, **kwargs: Any) -> Any:
         global _projected_ceiling_generation, _rebuild_incomplete
+        from kiro_crew.spec_rebuild_memo import one_rebuild  # noqa: PLC0415
+
         try:
             # One scope per rebuild: a stuck agent-spec lock is waited out once,
-            # not once per install site (see one_spec_lock_wait).
-            with one_spec_lock_wait():
+            # not once per install site (see one_spec_lock_wait), and a question
+            # every spec repeats is answered once (see spec_rebuild_memo).
+            with one_spec_lock_wait(), one_rebuild():
                 return fn(*args, **kwargs)
         except BaseException:
             # The rebuild may have written grants derived under an older answer before it
@@ -635,6 +638,10 @@ def rebuild_agent_config(
             ran). Also ``True`` when the existing main spec could not be read
             and the cycle was skipped. Same fresh-list rule as *_wrote_out*.
     """
+    # First, and for a rebuild that writes nothing too: what follows it starts sessions.
+    from kiro_crew.apps.manager import settle_app_grants  # circular import
+
+    settle_app_grants()
     declined = _decline_shared_agent_home()
     if declined is not None:
         if _wrote_out is not None:

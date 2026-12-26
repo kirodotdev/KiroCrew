@@ -11,6 +11,7 @@ shared fixtures and app builders live in ``computer_use_api_helpers.py``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from computer_use_api_helpers import (  # noqa: F401 -- fixtures are requested b
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use.types import STATE_KEY_ENABLED, PolicyStateError
 from kiro_crew.dashboard.handlers import computer_use as cu_api
+from kiro_crew.testing.wait import await_until, until_parked
 
 
 def _app_token_middleware(app_name: str):
@@ -414,6 +416,34 @@ class TestEnableRestartsSessions:
             resp = await client.put("/api/computer-use/config", json={"enabled": True})
         assert resp.status == 200
         assert held == [("an-app", True, False)]
+
+    @pytest.mark.asyncio
+    async def test_the_flip_does_not_wait_for_an_app_that_still_starts(
+        self, state_file, monkeypatch
+    ):
+        """Its lock is held until it is up, a minute when it installs its dependencies. It is
+        rewritten then."""
+        from app_boot_helpers import Start
+
+        from kiro_crew.apps import boot_start, bridges
+
+        self._spy(monkeypatch)
+        rewritten: list[str] = []
+        monkeypatch.setattr(
+            bridges, "list_apps", lambda: [{"name": n, "enabled": True} for n in ("slow", "up")]
+        )
+        monkeypatch.setattr(bridges, "refresh_app_agents_if_enabled", rewritten.append)
+        start = Start().begin("slow")
+        boot_start.ask("slow")
+        await until_parked(start.spawn_may_end)
+        async with _client() as client:
+            late = client.app["state"]._background_tasks = set()
+            press = client.put("/api/computer-use/config", json={"enabled": True})
+            assert (await await_until(asyncio.ensure_future(press))).status == 200
+            assert rewritten == ["up"]
+            start.let_go()
+            await await_until(asyncio.gather(*late), what="the late rewrite")
+        assert rewritten == ["up", "slow"]
 
     @pytest.mark.asyncio
     async def test_no_test_here_can_reach_the_REAL_spec_rebuild(self, state_file, monkeypatch):

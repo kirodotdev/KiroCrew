@@ -4,6 +4,7 @@
  */
 
 import type { ClientTransport } from './transport'
+import { asFrontRead } from '../readGate'
 import type { ApprovalTarget } from '../../types'
 import { mintResponseId } from '../../components/chat-input/sharedDecision'
 import type { QuestionCardBrief, QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
@@ -61,7 +62,7 @@ const scopeOf = ({ scope }: ApprovalTarget, action: DecideAction) => (scope && a
 
 export function createApprovalsEndpoints({ post, j, jfetch: fetch }: ClientTransport) {
   const requests = {
-    approvals: (): Promise<{ id: string; instance?: string; source?: string; tool?: string; tool_input?: string; tool_purpose?: string; tool_call_id?: string; aws_first_use?: string; soft_confirm?: string; soft_confirm_why?: string; deny_override_rule?: string; deny_override_reason?: string; deny_override_family?: string; deny_override_detail?: string; deny_override_command?: string; deny_override_irreversible?: string; deny_override_session_only?: string; deny_override_once_only?: string; session_allow?: string; slot?: string; ts?: number; run_task_id?: string; task_index?: number }[]> => fetch('/api/approvals').then(j),
+    approvals: (): Promise<{ id: string; instance?: string; source?: string; tool?: string; tool_input?: string; tool_purpose?: string; tool_call_id?: string; aws_first_use?: string; soft_confirm?: string; soft_confirm_why?: string; deny_override_rule?: string; deny_override_reason?: string; deny_override_family?: string; deny_override_detail?: string; deny_override_command?: string; deny_override_irreversible?: string; deny_override_session_only?: string; deny_override_once_only?: string; session_allow?: string; slot?: string; ts?: number; run_task_id?: string; task_index?: number }[]> => asFrontRead(() => fetch('/api/approvals')).then(j),
     /** Decide the one request *target* names (see types/approvalTarget). This
      *  is the dashboard client's only decide: there is no bare-id one, because
      *  an approval id recurs and names no request by itself

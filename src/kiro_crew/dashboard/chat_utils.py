@@ -683,6 +683,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _DISPLAY_REDACTION_STRINGS_PER_ROW,
         _LEGACY_PLACEHOLDER,
         _NO_BASE,
+        _UNOWED_WINDOW_ROLES,
         BLOCKED_LINKS_KEY,
         REDACTION_RECORD_FIELDS,
         RETIRED_RECORD_KEYS,
@@ -871,6 +872,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _maybe_inject_persona,
         _owe_listing_refresh,
         _pay_listing_refresh,
+        _publish_new_slot,
         _published_keys_of,
         _published_tab_names,
         _resettle_restricted_key,
@@ -988,6 +990,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         source_channels_of,
     )
     from kiro_crew.dashboard.state import (  # noqa: F401
+        _TRANSIENT_ROLES,
         BUSY_RECOVERY_PREFIX,
         COMPACTION_RECOVERY_PREFIX,
         CONN_RECOVERY_PREFIX,
@@ -1066,7 +1069,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         SPACELESS_SENTENCE_ENDS,
     )
     from kiro_crew.session_surface import (  # noqa: F401
+        add_dashboard_surfaced,
         cron_tab_name,
+        dashboard_surfaced_keys,
         dashboard_tab_name,
         has_dashboard_surface,
         set_dashboard_surfaced,

@@ -551,9 +551,13 @@ class SubagentManager:
         # and reported once. See ``_force_reap``.
         self._reaps_in_flight: dict[str, asyncio.Future] = {}  # type: ignore[type-arg]
         # Cache global approval_mode at init to avoid disk I/O on every
-        # parentless spawn (cron, webhooks).
+        # parentless spawn (cron, webhooks). One load answers every setting read here:
+        # each builds the whole config, every Bot's record included. A setting that
+        # cannot be read takes its own default.
+        configured: Any = None
         try:
-            self._global_approval_mode = KiroCrewConfig.load().agent.approval_mode
+            configured = KiroCrewConfig.load().agent
+            self._global_approval_mode = configured.approval_mode
         except Exception:
             logger.warning(
                 "Failed to load KiroCrewConfig for approval_mode; defaulting to interactive",
@@ -564,7 +568,7 @@ class SubagentManager:
         # the reaper prunes it — the parent's grace window to read the full
         # transcript (spawn_status / read / grep) after the completion event.
         try:
-            self._result_ttl_secs = int(KiroCrewConfig.load().agent.subagent_result_ttl_secs)
+            self._result_ttl_secs = int(configured.subagent_result_ttl_secs)
         except Exception:
             self._result_ttl_secs = 3600
         # Spawn stagger interval — serializes cold starts so a high cap fills as
@@ -573,9 +577,7 @@ class SubagentManager:
         # ``spawn_min_memory_gb`` and the host budget, and the adaptive
         # controller cuts the cap on real pressure.
         try:
-            self._spawn_stagger_secs = max(
-                0.0, float(KiroCrewConfig.load().agent.subagent_spawn_stagger_secs)
-            )
+            self._spawn_stagger_secs = max(0.0, float(configured.subagent_spawn_stagger_secs))
         except Exception:
             self._spawn_stagger_secs = 0.25
         # In-startup bound (dynamic-subagent-sizing.md, Configuration). The stagger
@@ -589,9 +591,7 @@ class SubagentManager:
         # host reading, and uses the floor until that exists.
         # ``_session_start_concurrency`` stays None unless a test pins a width.
         try:
-            self._session_start_configured: object = (
-                KiroCrewConfig.load().agent.session_start_concurrency
-            )
+            self._session_start_configured: object = configured.session_start_concurrency
         except Exception:
             self._session_start_configured = 2
         self._session_start_concurrency: int | None = None
@@ -635,7 +635,7 @@ class SubagentManager:
         #: no bound. Live: :meth:`apply_limits` adopts a rewrite.
         try:
             self._subagent_queue_max_wait_secs = max(
-                0, int(KiroCrewConfig.load().agent.subagent_queue_max_wait_secs)
+                0, int(configured.subagent_queue_max_wait_secs)
             )
         except Exception:
             self._subagent_queue_max_wait_secs = DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS

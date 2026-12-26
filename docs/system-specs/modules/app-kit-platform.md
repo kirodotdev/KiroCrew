@@ -1446,9 +1446,21 @@ rebuild ran its server in the main agent while none of its tools were callable, 
 a skill that told the main agent to use them could not keep its promise until a
 restart.
 
+**One read, one change, one write.** Every app writer changes the agent config through
+`bridges_mcp_config._change_mcp_json`: the reconcile guard, then the file's lock, a strict
+read, the change, and a write only when the change asks for one and a byte differs
+(`unchanged_file.already_written`). The start's pass over every app runs in
+`one_agent_config_write`: the first change reads the file, every reader on that thread sees
+the changes made so far, and the file is written at most once, at the end of the pass, also
+when the pass raised. A file another process wrote meanwhile is read again and every change
+is made to that one, so neither writer's work is lost. A change that raises leaves the
+config as it was, for that app alone. A write that fails is logged at ERROR and the file
+keeps what it held. Pinned by `test_app_settle_pass.py`.
+
 **Migration is finished at boot, not at disable.** The boot reconcile in
-`start_enabled_app_backends` scrubs the app's entries out of the legacy shared file
-for every ENABLED app on every gateway start: through
+`vet_enabled_apps` scrubs the app's entries out of the legacy shared file
+for every ENABLED app on every gateway start, taking that file's lock only for an app it
+still names: through
 `reconcile_enabled_app_resources` for an admitted app, and in the revoke of a denied
 one. Scrubbing only on deregister meant an already-enabled app kept leaking until the
 user happened to disable it.
@@ -1462,7 +1474,10 @@ so `_register_mcp_servers` returns `[]` and `_deregister_mcp_servers` returns `0
 An unreadable provenance read raises `OSError`, so registration and scrub paths
 report the reconcile as unlanded and retry. A default-home instance, an instance
 whose provenance is in the specs, a private redirected target and the dedicated
-`isolated_agents_dir` write as before (`test_app_bridges_home_guard.py`).
+`isolated_agents_dir` write as before (`test_app_bridges_home_guard.py`). The start's
+pass over every app makes one write at its end (`one_agent_config_write`), so it asks
+the guard before it answers for an app's change, once for changes that add and once for
+changes that only remove, and `_write_mcp_json_unlocked` asks again under the lock.
 
 On the first shared-directory write from a relocated home, the writer includes the
 existing `kirocrew-core` managed entry. Its `KIROCREW_HOME` pin makes the
@@ -1689,7 +1704,7 @@ calls `_reset_all_sessions`, which drains every active session **and** the warm
 pool, so the next cold start reads the reverted row rather than the revert lying
 dormant. And the only writer that puts the live port back is
 `reconcile_enabled_app_resources`, whose single call site is the gateway boot path
-(`apps/backend_runtime/startup.py::start_enabled_app_backends`) — the mid-turn rung `_recover_app_agent_binding` is gated
+(`apps/backend_runtime/startup.py::vet_enabled_apps`); the mid-turn rung `_recover_app_agent_binding` is gated
 on an UNRESOLVED agent binding, which a reverted port does not produce. So the
 self-heal is a restart, and nothing shorter. Both axes above plus this open cell
 are enumerated in one table by
@@ -1888,7 +1903,8 @@ source `app_agent_materialization`) naming the app, the agent and those servers 
 only, at most 20 of each list and a count of the rest
 (`agent_mcp_policy_entry.record_policy_applied`). `_register_agents` writes it only once
 the agent's spec is written (`_apply_agent_mcp_policy`'s `applied`), so a declined or
-failed write records no change.
+failed write records no change, and neither does a start that derives the spec and the
+template record the files already hold: it writes and audits nothing.
 
 A policy that cannot be read never reads as "grant nothing, deny nothing". An absent
 file declares nothing, as before. A file that is there but is not a JSON object (not
@@ -2139,7 +2155,9 @@ written **flavour-explicitly** rather than via the running host's `os.path`
 its app (the flat path is the namespaced directory itself), when the name is
 reserved (`_RESERVED_SKILL_DIRS`, i.e. `auto`), and when a real directory of that
 name already exists; an existing flat link is repointed, so when two apps ship a
-same-named skill it resolves to the one registered last. A `skill://` mapping of
+same-named skill it resolves to the one registered last. A link that already names its
+skill is left in place (`_links_to`), and a registration that made no link writes no audit
+row. A `skill://` mapping of
 an app skill therefore names the namespaced path, one skill or `<app>/*/SKILL.md`
 for all of them, as `src/kiro_crew/docs/agent-spec-fields.md` (Resources)
 documents. The catalog lists each skill once, under whichever link its walk reached
@@ -2201,7 +2219,7 @@ clears the catalog of every open `SkillsLoader` of that skills root, as the load
 create or delete would. So an app's skills enter and leave `GET /api/skills` and the
 agents' catalog with its enable, disable and uninstall, not a catalog TTL later, and
 the stored snapshot a restarted gateway would serve goes with them. An unchanged body
-(the boot reconcile re-linking what is already linked) writes nothing and keeps the
+(the boot reconcile finding every link in place) writes nothing and keeps the
 snapshot, so a boot pays no cold walk for it. Another process (a CLI enable) has no
 loader of the gateway's to clear and converges on the catalog TTL. The file is a published view of the layout above plus the install records,
 versioned so that layout can change without breaking the scripts that read it. The user-facing list of provenance markers is
@@ -2255,31 +2273,67 @@ agents/skills in a later version unregistered for a user who already
 enabled it — silently, because a missing resource only logs a warning.
 The boot reconcile re-registers every enabled, admitted gateway-managed app at
 boot, making on-disk state a function of the current manifests instead of of
-install history. Idempotent: agent configs are refreshed field-wise (§3), and
-skills/crons/MCP registration overwrite in place.
+install history. Idempotent: agent configs are refreshed field-wise (§3), and a spec, a
+cron file, the agent config or a skill link is written only where it does not already hold
+what registration derives, so a start that changes nothing writes nothing.
 
 Boot registers each enabled app ONCE, and only after it is vetted. The one boot
-pass is the executable-resource reconcile in `start_enabled_app_backends`: per
-enabled app it vets governance, admission (non-builtin) and execution, revokes a
-denied app's agents, skills and MCP servers and scrubs its legacy shared MCP
-entries, and calls the per-app
+pass is the executable-resource reconcile in `vet_enabled_apps`: per
+enabled app it asks `verdict.app_refusal` once (governance, admission unless it is a built-in
+that ships here, execution), revokes a denied app's agents, skills and MCP servers and scrubs its legacy
+shared MCP entries, and calls the per-app
 `reconcile_enabled_app_resources(name)` (prune what a manifest upgrade dropped,
-`register_app`, scrub the legacy shared MCP entries) and `reconcile_app_skills`
-for an admitted one. A denied app is never registered. `start_dashboard` runs no
+`register_app(vetted=True)`, scrub the legacy shared MCP entries) and `reconcile_app_skills`
+for an admitted one. `vetted=True` says the caller has just had that answer, so
+registration does not ask for it again; every other caller of `register_app` has it asked
+there. A denied app is never registered. `start_dashboard` runs no
 earlier unvetted registration pass. Pinned by
 `test_dashboard_server_boot_app_registration.py`.
 
-After the pass and the backend start wave (which registers an adopted backend's live
-URL), `kirocrew-worker.json` is re-derived when either changed what it mirrors from
-`kirocrew.json` (`startup._rederive_stale_worker_spec`, with the spawn gate's
-freshness check, so a boot that changed nothing writes nothing). The boot
+**One verdict.** `apps/verdict.py::app_refusal` is the one place that asks whether an app
+may run: governance's `apps` scope, then admission (skipped for a built-in whose copy ships
+here, `execution.exempt_from_admission`), then, for a
+caller about to use the app's code or resources, the execution decision (§33 and
+[security](security.md)). The first refusal is the answer, and a question that raises
+refuses. The boot pass, the re-vet before a boot spawn (`startup._boot_spawn_refused`), the
+restart re-vet (`restart._activation_denied`, governance fail-closed), which is also what a
+load of the app's hooks and the fire of its jobs ask (`restart.boot_refusal`), and the adopted seams
+(`adopted_seams._activation_refusal`, the same) ask it and word their own log line and
+audit row. Pinned by `test_app_verdict.py`.
+
+Two indexes cover every app at once: the materialized-agent snapshot, whose rebuild
+scans the whole agents directory, and the skills root's `.app-skill-links.json`. A
+registration outside a pass rebuilds them itself; the boot pass runs inside
+`apps/registration_batch.py::registration_batch`, which rebuilds each once at its end,
+so the pass does not grow with apps times agents. The batch belongs to the thread
+running the pass. An app whose registration raised no error has its declared skills
+linked, so `reconcile_app_skills(relink=False)` then only drops the stale links. Pinned by `test_app_boot_passes.py`.
+
+**The pass costs what the apps differ in, not what they have.** It runs inside
+`spec_rebuild_memo.one_rebuild`, which keeps an app's parsed record and manifest
+(`app_file_reads`), the agents folder's listing and the shared MCP file's server names for
+the pass, each only while the file or folder it came from keeps its identity
+(`build_reuse.reuse_file`: device, inode, size, times and mode, looked at on every ask; a
+link is never kept). Nothing of that outlives the pass and no stamp of a clean pass is
+stored: the next start looks at every app again. The agents and skills of an app are read
+under one screen of its root, and the prune of dropped agents runs only for an app with a
+file its registration did not name. An app whose record, manifest or disable changed while
+the pass ran is asked again at its end (`startup._take_down_apps_turned_off_since`), and
+one that `kirocrew app disable` turned off meanwhile has its agents, skills and MCP servers
+taken down. The files the pass leaves are the ones the same steps leave when each app reads
+and writes for itself, over random homes: `test_app_settle_pass.py`.
+
+After the pass, and again after the backend spawn of each app's start (which registers an
+adopted backend's live URL), `kirocrew-worker.json` is re-derived when that step changed what
+it mirrors from `kirocrew.json` (`startup._rederive_stale_worker_spec`, with the spawn
+gate's freshness check, so a boot that changed nothing writes nothing). The boot
 rebuild derived it first, so an app's stdio server that now launches from another
 interpreter would otherwise keep the old line on the worker spec, and on the MCP
 broker's worker overlay built from it after the bind, until a worker spawned.
 Pinned by `test_apps_backend_coverage_boot.py`.
 
 Writer: `apps/bridges_register.py::reconcile_enabled_app_resources`, called from
-`apps/backend_runtime/startup.py::start_enabled_app_backends`.
+`apps/backend_runtime/startup.py::vet_enabled_apps`.
 
 **An install record that cannot be read is not a disable.** An app whose
 `installed.json` is valid JSON but not an object is skipped by `list_apps` with a
@@ -2316,8 +2370,9 @@ tri-state `app_enabled_state` are in
 ### 7.1 A hung startup lifecycle hook is bounded at the dispatch boundary
 
 `LifecycleDispatcher` invokes startup hooks **serially** in lexicographic app-name
-order, so one hook that never returns would stall the whole loop and keep the
-gateway from ever reaching readiness. An awaited startup coroutine is therefore
+order, so one hook that never returns would stall the whole loop and keep every
+later app, and the cron timer, from ever coming up. An awaited startup coroutine is
+therefore
 bounded by a per-hook deadline (`lifecycle._HOOK_TIMEOUT_SEC`, 30s). The task
 is registered in the dispatcher-owned map keyed by app immediately when it is
 created, before the dispatcher first awaits it, so parent cancellation cannot
@@ -2418,7 +2473,19 @@ ports, and the startup stale-reap only recovers them at the **next** boot.
 A backend is spawned with `start_new_session=True`, so it **leads its own process
 group** and that group outlives it. A SIGKILLed gateway can therefore leave the
 recorded leader dead while a worker or build child keeps the app's port bound, and
-the leader pid is the only thing the pidfile names. The stale-reap handles both
+the leader pid is the only thing the pidfile names. The row is there before the
+backend runs: the spawn writes `(pid, start_time, port, spawn_instance)` as soon as the
+child has a pid, and the child runs nothing of the app until then. On Windows it is
+created suspended and `_own_spawned_tree` resumes it after the write; on POSIX the spawn
+shim holds it on a pipe (`backend_runtime/launch.py::_LaunchGate`,
+`popen_limited(start_fd=...)`) and ends without running the command when the gateway's end
+closes first. So a gateway that dies at any moment of a launch leaves a backend its next
+start finds, or none. The row's port is then one nothing listens on yet, which the reap
+does not read. A launch that comes to nothing takes its row back
+(`pidfile._withdraw_app_pid`) and puts the app's earlier row back in its place, so only a
+backend that came up replaces the handle on an orphan; when a member of the dead
+launcher's tree is known to have outlived the drain, the new row stays instead. The
+stale-reap handles both
 shapes: a leader still alive is torn down through its group
 (`kill_process_tree_pinned` resolves it via `getpgid`), while a leader already
 **dead** is not simply dropped — its pgid is recoverable from the session-leader
@@ -2461,8 +2528,11 @@ other way costs a port held forever by a process nothing names. The two declines
 detected before any census (no instance token, a host that cannot read the vouch) still
 drop the row, since neither changes between starts.
 
-That retention is real but **bounded by the spawn path**: `start_enabled_app_backends`
-reaps and then spawns every enabled app, and `_record_app_pid` re-records the row
+Each orphan's grace is counted from its own SIGTERM, so any number that ignore it cost
+one grace window together.
+
+That retention is real but **bounded by the spawn path**: a start reaps and then spawns
+every enabled app, and `_record_app_pid` re-records the row
 under the same app name, so a retained handle survives to a later start only while
 the app stays down — disabled, failing to spawn, or not restarted. A start that
 reaped only groups logs its own summary line, because the count the reap RETURNS is
@@ -2499,8 +2569,8 @@ gateway's exit path asks again before its hard exit:
 `hooks_integration.stop_spawned_backends_at_exit` runs the same sweep, which finds
 nothing to stop when the cleanup hook already ran. Without it, a timed-out
 shutdown left every spawned backend and its sandbox wrapper running under PID 1,
-still holding its port. A stop drops the backend's tracking and pidfile records
-before it signals, then waits up to 5 seconds before its SIGKILL escalation, so a
+still holding its port. Both sweeps first wait for a spawn whose child is not on record
+yet (§7.5). A stop drops the backend's tracking and pidfile records before it signals, then waits up to 5 seconds before its SIGKILL escalation, so a
 stop the hard exit cuts short leaves a backend nothing records. Every stop either
 sweep hands to a worker is kept in `hooks_integration._unfinished_stops` until it
 returns, and the exit pass waits, under the sweep's 6-second budget, for two
@@ -2515,7 +2585,7 @@ not.** A backend launcher is free to fork its real server and return -- the
 reported shape is a Python launcher that starts a Node process and exits 0 -- and
 the tree it leaves is the gateway's to end at three exits: the startup-survival
 failure branch (the launcher died inside the bind window, before any `AppProcess`
-or pidfile row existed), the retired-spawn branch, and `stop_app_backend`
+existed), the retired-spawn branch, and `stop_app_backend`
 (disable, uninstall, repair/update, ceiling revocation, gateway shutdown) -- for a
 root that is still alive AND for a tracked root that exited after startup while
 the server it forked kept serving, which the live-root group signal cannot reach;
@@ -2555,14 +2625,13 @@ it in a Job that sets no ceiling (`assign_windows_tree_job`; `BREAKAWAY_OK` only
 never `KILL_ON_JOB_CLOSE`) and resumes it; the drain ends that Job once it
 completes, as for an ACP session. Without an identity, a pin or a Job the backend
 runs as before, on the drain alone; a root that cannot be resumed is killed and
-the spawn fails. The pin holds one of the 64 Windows cleanup roots
-(`_WINDOWS_CLEANUP_ROOT_LIMIT`) that ACP session starts also draw on, from the
-spawn until a pinned drain of that identity retires it (a stop, the health
-supervisor's restart, a start that replaces the exited record, a failed spawn);
-a path that dropped the record without
-that drain would keep the slot until the gateway restarts. At capacity the pin
-is refused and the backend runs on the drain alone. Regression:
-`test/test_app_backend_spawn_tree_job.py`. The live stops fall back to the
+the spawn fails. A backend that runs takes none of the 64 Windows cleanup roots
+(`_WINDOWS_CLEANUP_ROOT_LIMIT`) that ACP session starts draw on, however many apps
+are up; one whose drain has begun takes one until it is retired. The pin itself
+lasts from the spawn until a pinned drain of that identity retires it (a stop, the
+health supervisor's restart, a start that replaces the exited record, a failed
+spawn). Regressions: `test/test_app_backend_spawn_tree_job.py`,
+`test/test_windows_cleanup_capacity.py`. The live stops fall back to the
 numeric `taskkill` when the pinned path declines (no recorded identity, identity
 unpinnable, cleanup capacity refused, drain raised), so a stop is never weaker
 than it was; the failure branch does not, because the root that fallback would
@@ -2570,7 +2639,26 @@ walk from is the exited one -- a refusal there is logged and the tree is left to
 maintenance, exactly as the stale-reap treats one. Adopted records (`proc is
 None`) have no spawned root and are never tree-drained. Out of scope, settled by
 the design that landed the drain: a descendant that `setsid`s out of the POSIX
-group, and a kill-on-close Job Object.
+group.
+
+**On Windows the kernel ends every spawned backend with the gateway, however the
+gateway ends.** Windows ends no child with its parent, so a gateway that is killed,
+crashes, or exits with stops still unfinished would leave each backend running and its
+port held until the next start's stale-reap. So the spawn (`ports._attributed_spawn`)
+puts every backend, while it is still suspended, in one Job the whole gateway shares
+(`windows_lifetime_job.end_with_this_process`): `KILL_ON_JOB_CLOSE`, and the gateway
+holds the only handle and never closes it. The backend's own tree Job nests inside it
+and still ends one app at a stop; the shared one ends nothing while the gateway runs.
+It holds whether or not the backend got a tree Job of its own. It sets `BREAKAWAY_OK`,
+so a program a backend starts with `CREATE_BREAKAWAY_FROM_JOB` and without the backend's
+console (`CREATE_NO_WINDOW`, `CREATE_NEW_CONSOLE` or `DETACHED_PROCESS`) is not ended with
+the gateway (a stop's drain still reaches it while its parent runs). One that keeps that
+console ends with it, because the console's host is in the Job. An
+adopted backend is in no Job of the gateway's. A backend Windows refuses to tie runs as
+before, with a warning. An in-place restart ends the backends too, and its successor
+starts its own. One gap: a gateway killed while Windows is still creating a backend's
+process leaves that one process suspended. It ran nothing and holds no port. Regression:
+`test/test_windows_lifetime_job.py`.
 
 **A stop's SIGKILL is audited as what the kill call did.** When a live root
 outlasts the 5-second SIGTERM wait, `stop_app_backend` calls
@@ -2685,8 +2773,8 @@ backend asks (`backend_runtime.restart.boot_refusal`), so an app that the comman
 enabled, or a swap brought back, gets no routes, jobs or startup hook while the policy
 excludes it. The refusal counts as a failed load, so the same backoff asks again and a policy
 that admits the app later loads it. A running app is never unloaded by this question.
-The gateway's own start asks the same before it registers an enabled app's jobs and loads its
-routes and hooks (`hooks_integration.on_gateway_startup`), and writes an `app_hooks_boot` row
+The start of an app (`hooks_integration.on_gateway_startup`, when its turn comes) asks the same
+before it registers the app's jobs and loads its routes and hooks, and writes an `app_hooks_boot` row
 for a refusal. A governance evaluator that fails refuses too, and the reconciler asks again. It
 removes nothing: the app's jobs stay in the store and are refused when they fire
 (`mcp_cron_vet._vet_app_owner_enabled`, [governance](governance.md)). An app that declares no
@@ -2727,6 +2815,203 @@ Writers: `apps/hook_load_backoff.py` (the schedule and the dedupe key),
 `apps/lifecycle.py::LifecycleDispatcher._invoke` (the startup log),
 `apps/hooks_integration.py` and `apps/routes_enable.py::handle_enable_app` (the
 resets). Pinned by `test/test_hook_load_backoff.py`.
+
+### 7.5 Apps are vetted before anything can reach them and started when they are used
+
+What an app may do is decided before the whole application answers, and an app starts
+after that, when somebody needs it or else in the background. So the time an app takes to
+come up is not in front of the dashboard, and nothing that decides what it may do is
+behind it.
+
+**Before the whole application answers** (`server_runtime/app_platform.py::_settle_apps`, awaited):
+`vet_enabled_apps` scrubs disabled apps' MCP entries, vets each enabled app, revokes a
+denied one's agents, skills and MCP servers, registers the rest, re-derives the worker
+spec, and returns only once the stale-reap is done too. It is one pass whose cost is what
+the apps differ in (§7). It also reserves every declared fixed port, so an app that starts
+first because somebody opened it is handed none of them. No request, session, MCP probe
+or cron can therefore meet a resource this start withdraws. The reap runs beside the
+rest on its own thread, because its time is the grace a SIGTERM is owed. It is not left
+for later: an orphan holds its app's secret, and one whose app a tightened
+policy denies is still enabled on disk, so it could exchange that secret for a token on
+the new gateway. A staged start accepts before this pass
+([slack-gateway](slack-gateway.md#the-staged-start)) and answers from a few owners that read
+no app: while such an orphan may live it signs nobody in, and everything else that reaches
+an app or its resources waits for the takeover, which comes after this pass. A vet that raises stops the start; a `PlatformCompositionError` does so
+after every app was denied and revoked.
+
+Two one-time trust records are settled here too, because a session can write the folders
+they are read from. The copy of the UI scripts an older build installed is taken once
+(`protected_app_ui.capture_existing`): one file check when it is done; the one start after
+such an upgrade reads each app's scripts, 8 MiB a file at most (1.8 s for 150 apps with a
+script of that size, on Linux), and a copy that cannot be taken is logged. That start waits
+`START_LOCK_WAIT_SECS` (5 s) at most, over all apps, for locks another process holds: an app
+still locked then is being installed, updated, registered or removed, which settles its copy. The dev-mode grant record is created and pruned (`init_dev_mode_watcher`, in
+`_hooks_startup`): the Linux sandbox seals only a file that exists, so an error there stops
+the start.
+
+**After that** (`_kick_app_start`, called once the start's own passes are over,
+`server_runtime/start_around_tabs.py`, and after `tab_restore.JOBS_HOLD_S` (5 s) at the
+latest, so that no app takes CPU from the chats on screen before that). `apps/boot_start.py`
+owns every app's start and everything that waits for one.
+
+**One state per app: owed, starting, over.** `boot_start.arm` marks every enabled app as
+owed before that. A start runs under the app's lifecycle lock, which every
+enable, disable, update, uninstall, trust change, the auto-updater and the hook reconciler
+take too. It reads the app as it is now (one that `kirocrew app disable`
+turned off, or an update changed, meanwhile is skipped, or started as it is), vets it again
+(`start_enabled_app_backends`), spawns its backend, then loads its crons, `hooks.routes` and
+`on_startup` (`on_gateway_startup`) and resolves its interrupted job runs. The spawns have a
+thread pool of their own, so an app that installs its dependencies for minutes takes no worker
+from a person's enable or from the stop of a backend. One app's failure
+is logged and costs no other app; it records no loaded hooks, so the hook reconciler tries it
+again. So that no app starts twice:
+
+- `on_app_enable` and `on_app_disable` end what the start owes the app
+  (`boot_start.note_handled`): an enable loads it itself, and a disabled app is not started. An
+  update restarts the backend, and the start then finds it running.
+- `on_app_disable` and the gateway stop run no `on_shutdown` for an app that had run nothing
+  in this process (`boot_start.never_began`).
+- The hook reconciler leaves an app alone while its start is owed.
+
+The lock of an app nobody has asked for is free, so it can be turned off or updated at once.
+
+**An app that is turned off while it starts is given up, not waited for.** A disable, an
+uninstall, a revoked grant and blanket trust turned off run inside `boot_start.given_up`,
+entered before they take the lock. Meanwhile no hook of the app is loaded and no backend
+launched. The lock is free at once, or, when the app's own spawn has begun, once that has
+ended its child: only the install of its dependencies makes that long. Its `setup.onDisable`
+is run, for what an earlier process left, and its `on_shutdown` is not. An app whose hooks are
+loading ends its start first. Whoever waits for the app waits on until the teardown ends its
+start. A change that is refused leaves the app on, so the app then gets its start again: an
+uninstall that answers that nothing has been changed, a revoke that finds no grant.
+Blanket trust goes off on disk before anything waits for a spawn under way. So of an app that
+is still spawning only `setup.onDisable` runs before that write, while the app may still run
+code (`_stop_apps_running_on_blanket_trust`), and it is torn down after it. The Computer Use
+switch, which rewrites every app's agents under its lock, leaves the apps still to start to a
+task of their own.
+
+**The start runs an app's code on the gateway's loop, while people use the dashboard.** Its
+hook modules are imported on a worker thread (`module_loader.import_off_loop`); a body that
+fails there is run once more on the loop, for code that asks for the running loop. An
+`on_startup` runs on the loop, as on an enable, and one that blocks it holds up everyone, so
+the stall watchdog's exit comes `APP_START_GRACE_SECS` (240 s) later while an app's hooks are
+loaded (`LoopStallWatchdog.while_an_app_starts`): ended for it, the gateway would end at every
+start. The start holds the app's lifecycle lock around `on_startup` and lends the app's own
+code a lock in its place (`boot_start.own_lock`), so that `ctx.lifecycle.admit` and
+`ctx.refresh_agents` answer there at once. The start ends once nothing holds that lock.
+
+**Who starts an app.**
+
+- **A person or an agent that uses it, at once** (`bring_up`): a request to its routes, its
+  backend, its `_jobs`, its web origin or a frame of it, a call of one of its agent tools, any
+  call with its token, an event for it (`dispatch_app_event`), a memory provider call, and a
+  press on Run for one of its cron jobs. At most `ASKED_AT_ONCE` (8) start this way at a time.
+- **A caller that is refused starts nothing.** Each of these places asks what can refuse its
+  caller first, then starts the app and waits, and then asks once more, because an
+  enablement, a grant or an approval can change during the wait.
+- **The first chat's apps** start as soon as apps may: the app that serves Crew's memory, and
+  those with an HTTP MCP server on their own backend. The latter have a line of their own
+  (`start_serving`, `SERVING_AT_ONCE` (8) at a time), so an app a person opens does not wait
+  behind them.
+- **A run of its cron job** puts its app at the head of the background line
+  (`bring_up_for_job`, below).
+- **Every other app starts in the background** (`start_the_rest`), once every saved chat is
+  back and the first page has loaded (`quiet_queue.when_idle`), beside the quiet queue and not
+  in it. `AT_ONCE` (2) start at a time: apps with a fixed port first, which something outside
+  the gateway may dial, then apps with hooks or crons, then the rest. Each gives way while a
+  session starts, a turn runs or an app somebody waits for starts, for `GIVE_WAY_SECS` (10 s)
+  at most; an app with no backend and no hook gives way to nobody. A start that takes over
+  `SLOW_START_SECS` (10 s) no longer holds up the next one, while fewer than eight run, and
+  an app somebody waits for is given way to no longer than that either. So
+  every app is started in the end, however busy the gateway is.
+
+**What waits for an app.** An app's start ends with its hooks loaded, and its backend can
+need longer than its spawn to answer, so a caller waits for one of two things (`backend=`):
+the start, or the start and the backend's first health verdict.
+
+- **A request waits for that one app**, up to `START_WAIT_SECS` (15 s), then answers
+  `503` with `Retry-After` and `{"error", "code": "app_starting", "retryable": true,
+  "app"}`. The UI proxy and a manual run of an app's cron job wait for the backend's
+  verdict; what the gateway answers itself (the route registry and `_jobs`) waits for the
+  start alone. An app frame's fetch waits for whichever of the two answers it; so does an
+  app tool call, which waits for the start first, to know which one that is. An app web
+  origin waits for the backend and answers as it does for any app it cannot serve. A
+  backend with no verdict `_VERDICT_WAIT_SECS` (30 s, the startup poll) after its app's
+  start is no longer *starting*: a request then gets the proxy's plain `502`. The proxy also
+  waits before it resolves a port: a fixed port is dialled from the manifest alone, and the
+  proxy signs what it sends. A backend on a fixed port is reached there without being
+  healthy, so for one the wait ends as soon as its health path answers with any status
+  (`AppProcess.answered`). The secret exchange (`POST /api/apps/{name}/token`) never
+  waits and starts nothing: a backend may need its token to come up. Neither do reads the app
+  does not answer (its record, manifest, config, UI files).
+- **App events wait** for the start in `dispatch_app_event`, however long it takes: nobody
+  sends one again. **A closed tab waits for nothing.** An app that has not started drives no
+  tab and has registered no close hook, so the close counts as told, and the app is told as
+  it registers one (`teardown.notify_slot_closed`). That is kept in memory: a gateway that
+  ends first tells nobody. **A memory provider call waits** for the backend inside its own deadline, then
+  reads the provider as unavailable.
+- **A run of an app's cron job waits for that app and its backend**, with no bound and holding
+  its claim ([learn-cron-dashboard](learn-cron-dashboard.md), "A run of an app's job waits for
+  the app"). The scheduler itself waits for no app. The persisted jobs of a denied app were
+  disarmed in the same pass (`reconcile_app_crons_for_execution`, which asks about each app
+  that owns a stored job, and about every app when the job store cannot be read). The re-sync
+  creates no Schedule folder ([learn-cron-dashboard](learn-cron-dashboard.md), "App cron
+  folders").
+- **An HTTP MCP server on an app's backend is absent until that backend is healthy, and a
+  session start waits for it.** The vet pass drops the entry because no live port exists,
+  and the health gate (§17) writes it with the live one, so no session dials a dead port.
+  Most harnesses read that config once, so `AcpProvider.start` (every session: a chat, a
+  channel, the background session, a warm one) and the gateway's boot MCP probe first wait
+  in `apps/starting_servers.py`, until each such app's first health verdict is written, it
+  was not spawned, or `START_WAIT_SECS` have passed since apps may start. With no
+  such app nothing waits. Sessions start on more than one event loop, so the hold is
+  answered from memory and touches nothing that belongs to a loop. A backend that comes up
+  later reaches sessions as one enabled at run time does.
+- **A lifecycle change waits** for a start in progress, on the lock.
+- **The healthy-boot marker and the Crew API grants' reconcile wait for every app**
+  (`wait_until_all_started`, which asks for none). The second holds every app's lifecycle lock
+  at once: earlier, the slowest start would hold up every other one. Until it ran such a grant
+  is refused on read.
+
+**A stop.** `boot_start.request_stop` is an `on_shutdown` handler, which
+aiohttp runs before it waits for the requests in flight. It lets no further spawn or hook
+begin, answers every request that waits for an app with the 503, leaves a hook
+in progress `_STOP_WAIT_SECS` before it cancels it, and so frees every lifecycle lock:
+neither such a request nor a change waiting for a lock spends the graceful shutdown.
+`boot_start.stop`, the first step of the `_hooks_shutdown` cleanup hook, waits for that to
+be over. An app the stop cut off, or that nobody had asked for, stays *starting*, so nothing
+still in flight is signed and sent to a port its backend never took. A run of its cron job is
+not run: it stays due, or is filed as cut when no later start would find it due.
+
+A lock a stop freed says nothing about the app, so every other path that starts an app's
+code or backend asks `boot_start.stopping()`: the hook reconciler under the lock it takes,
+and every spawn right before its launch.
+
+An in-place restart (`_restart_gateway`) runs no `on_shutdown` handler and no cleanup hook,
+and gives no stop signal. `_settle_apps` registers `boot_start.stop_before_exec` with the
+pre-exec seam (slack-gateway.md) before any restart request is answered. It makes both steps of the stop and
+returns once no spawn is launching, `LAUNCH_SETTLE_SECS` at most: the
+next image keeps the pid and finds an earlier backend by its row alone. A session start or
+an MCP probe held for an app's server stays held, because a process it launched then would
+outlive this image. As the restart runs no app's `on_shutdown`, a process an app started
+itself outlives it.
+
+A spawn in flight cannot be interrupted, only told. It asks before it launches its child
+and at every survival poll whether it was withdrawn (`tracking._spawn_withdrawn`: the
+gateway is stopping, or a stop or a later start took its slot), and then launches nothing,
+or ends the child it has. A stop that takes the slot leaves the child's pidfile row for the
+spawn to drop once it has ended the child. From the launch until the child is in the process table or gone the spawn
+counts as launching (`_begin_launch`, `_end_launch`), and both backend sweeps wait for the
+last launch, `LAUNCH_SETTLE_SECS` at most, before they read which backends there are. This
+covers every spawn (an enable, a restart, the backstop), not only an app's first start.
+
+Pinned by `test_app_boot_start.py`, `test_app_boot_line.py`, `test_app_boot_turned_off.py`,
+`test_app_boot_backend_wait.py`,
+`test_app_boot_stop.py`, `test_app_boot_session_hold.py`, `test_cron_app_wait.py`,
+`test_app_backend_launch_stop.py` and, for the order of the two parts,
+`test_app_boot_accept_order.py`.
+
+The API-only server (`--slack-only`) starts no apps and arms none of this.
 
 ## 8. An app's EventBus only exists with a real broadcast function
 
@@ -3805,17 +4090,19 @@ check decides from one manifest read and one record read, and also refuses a
 record it cannot read. `list_apps` and `get_app` hand `_read_installed` a
 reader of the app's manifest (`_manifest_reader`), so the consent check and
 their own use share one read of a manifest that parses, made after the record
-is read; nothing is kept between calls. Two readers that never read the flag
+is read; nothing is kept between calls. A reader that never reads the flag may
 pass `check_consent=False`, which skips the check and its manifest read, so the
-flag they get is only the value decoded from the file: `builtin_owns_installed`
-(it reads `source` and `origin`, so a built-in's `app.json`, missing or one whose
-stat fails, never changes its ownership answer) and the frame-sources scan's
-first read of each record (it skips a disabled app, which costs no manifest
-read). The scan reads an enabled app's record again as `list_apps` does, with a
-reader of the manifest. A third, the app-loop disabled check
-(`_slot_app_disabled`), reads only `enabled` and passes it too, and so does the
-skills catalog's disabled-app read (`_disabled_app_names`), which also reads the
-record's `name`. The owner's disable still applies. No reachable answer of `staged_app_grants` depends on
+flag it gets is only the value decoded from the file. These do:
+`builtin_owns_installed` (it reads `source` and `origin`, so a built-in's
+`app.json`, missing or one whose stat fails, never changes its ownership answer);
+the frame-sources scan's first read of each record (it skips a disabled app,
+which costs no manifest read, and reads an enabled app's record again as
+`list_apps` does, with a reader of the manifest); the app-loop disabled check
+(`_slot_app_disabled`), which reads only `enabled`; the skills catalog's
+disabled-app read (`_disabled_app_names`), which also reads the record's `name`;
+the task runner's kept state (`taskrunner_switch._kept_state`), which reads
+`origin` and `enabled`; and `installed_app_names`, which reads only `name`. The
+owner's disable still applies. No reachable answer of `staged_app_grants` depends on
 the flag either: the protected store alone decides what is approved
 (`_effective_approved_grants` drops the record). It hands both its record reads
 a reader that only stats `app.json` where the consent check would parse it, so
@@ -3927,8 +4214,11 @@ the one-time import first, so the import's lock is the only lock needed.
   `host_grants` row holds for the owner (§ 34): it changes with the
   gateway, not through an update, and the `app.json` copy in its agent-writable folder
   grants nothing.
-- **Import and backfill.** The first read in the gateway carries every app's
-  set over once (`_import_app_tree_grants`): an `apps/<name>/approved-grants.json`
+- **Import and backfill.** The first read carries every app's
+  set over once (`_import_app_tree_grants`). Every agent-spec rebuild begins with that
+  read, for every app (`manager_lookup.settle_app_grants`), a rebuild that then writes no
+  spec included: a gateway starts no session before one is done (slack-gateway.md, "Agent
+  specs at start"), and a session can write the folders the sets come from. An `apps/<name>/approved-grants.json`
   from an older build is copied, but never an `unattended` entry (no build wrote that
   family to an app tree, so a file there that names it is not the owner's), a record
   that never stored a set
@@ -4176,6 +4466,11 @@ is owner-gated by default:
 | app that owns the slot, but the slot is linked to another session or writes another transcript | 404 `slot_not_found`, plus an SEL `app_isolation` denial naming the route |
 | any other app, including on a slot with no app scope | 404 `slot_not_found`, plus an SEL `app_isolation` denial naming the route (`slot_route <METHOD> <template>`) |
 | any app, on a slot name that is not live | 404 `slot_not_found`, with no SEL row, so polling a closed tab cannot flood the log |
+| an app, on its own saved chat that a gateway restart has not brought back yet | held until the chat is back, then the rows above; 409 `session_loading` when that takes too long, and the app asks again. Whose chat it is comes from the chat's own metadata line, read before the wait, so any other name gets the 404 above at once ([session](session.md), "Requests naming a tab the startup restore still owes") |
+
+`GET /api/chat/slots` is held in the same way until every chat is back, and answers 409
+`session_loading` when that takes too long. `?partial=1` skips the wait for a person's page
+alone; an app or an agent that sends it waits all the same.
 
 Successful app checkpoints on live slots (including `SESSION_GRANT`) emit SEL
 `app_isolation` rows with outcome `allowed`, the same `slot_route <METHOD> <template>`
@@ -5320,9 +5615,12 @@ ships a builtin already enabled. Two switches, held by two owners, must both be 
 | `"defaultInstall": true` | the app's row in that registry's `app-registry.json` | the registry's reviewers |
 
 `"defaultEnabled": false` on the app row installs it disabled. Only a literal
-`true` turns either switch on. After the dashboard listener serves,
-`apps/default_installs.py::reconcile_default_installs` runs as a tracked
-background task. For each opted-in registry it fetches the index fresh, then
+`true` turns either switch on. `start_dashboard` makes one tracked background task of
+`apps/default_installs.py::reconcile_default_installs` before it says ready, and the pass
+waits with the other jobs of the start (`tab_restore.until_jobs_may_start`), at most 5 s,
+before it does anything. The task is there at ready because an edition that installs apps of
+its own then looks for a running task of this coroutine and waits for it: both fetch one
+registry into one cache. For each opted-in registry it fetches the index fresh, then
 installs each marked app whose name is not yet in
 `agent.apps_default_installs_applied`: `install_from_registry`, then activation
 the way `kirocrew app enable` does it. The pass calls `enable_app` (the guarded
@@ -5801,7 +6099,9 @@ So the per-backend daemon thread that waits for the backend to come up does not
 exit when it does — it keeps watching, at the much coarser
 `_HEALTH_WATCH_INTERVAL`, for as long as the record stays tracked. The two phases
 are `_health_check_loop` (bounded startup poll) and `_watch_backend_health`
-(unbounded watch), joined by `_supervise_backend_health`.
+(unbounded watch), joined by `_supervise_backend_health`. The poll makes its first probe
+at once, because a spawn normally returns only when its own child holds the listener,
+then one per `_HEALTH_CHECK_INTERVAL` for 30 seconds.
 
 - **Liveness is cheapest-first, and only a dead process is decisive.** A backend
   we spawned is judged first by `Popen.poll()`, which answers from an
@@ -6249,9 +6549,9 @@ copies them from the source it installs, and rolls the copy back with the tree; 
 owner's `POST /api/apps/register` copies them from the app's folder. The route
 serves scripts from that copy (`apps/protected_app_ui.py`). Other UI files are read
 from the tree. A dev-mode root under the operator's grant is served live. Apps
-installed by an older build get their copy once, right after the listener binds
-(after the interrupted-update sweep); a tree changed before that pass is copied as
-it stands, since there is no earlier copy to compare. Nothing is taken from an app
+installed by an older build get their copy once, before the whole application answers
+(§7.5), so before a session of that start can write a tree; a tree changed before that pass is
+copied as it stands, since there is no earlier copy to compare. Nothing is taken from an app
 tree after that pass: an app whose copy failed has its scripts answer 404 until it
 is updated, reinstalled or registered again. An app the gateway never installed has
 no copy and its scripts answer 404, and a self-managed app ships a UI change by
@@ -6367,7 +6667,8 @@ inherits the policy may frame it. `apps/frame_sources.py` scans on enable, disab
 uninstall, and on every hook-reconciler tick, whose first scan runs as soon as the
 reconciler task starts, after boot (a CLI change or a trust edit in `config.json`
 lands there), and re-validates each manifest as it scans. Until that first scan the
-CSP admits no app origin. The CSP middleware reads
+CSP admits no app origin; a scan that admits one leaves a mark (`run/app-frame-sources`), so
+the page of a staged start waits for the next scan instead of losing it. The CSP middleware reads
 only the published string, never a manifest. A disabled, untrusted or uninstalled app
 adds nothing, and an origin two apps declare stays while either one qualifies.
 Revoking trust in `config.json` drops the origin on the next reconciler tick (up to
@@ -7482,7 +7783,7 @@ a managed forward port that is not opted in through
 
 Writers: `apps/app_web_origin.py`, `apps/pane_ports.py`, `dashboard/token_auth.py`
 (the record call and the `embed_forward_port` carry), `dashboard/refresh_tokens.py`,
-`dashboard/handlers/auth_refresh.py`, `dashboard/handlers/core_local_token.py`,
+`dashboard/handlers/auth_refresh.py`, `dashboard/local_secret_routes.py`,
 `cli_server_requests.py`, `cli_parser_gateway.py`, `instances/token_mint.py`,
 `instances/ssh_tunnel_manager_transport.py`, `instances/ssh_tunnel_manager_tokens.py`,
 `apps/manifest_sections.py`, `apps/manifest.py`,
@@ -7942,19 +8243,20 @@ change lands in its owner.
 | Module under `src/kiro_crew/apps/` | Owns |
 |---|---|
 | `backend.py` | The facade: the only import path and patch surface, plus the spawn transaction (`start_app_backend`, `_start_app_backend`, `_clear_failed_spawn_state`, and `_start_app_backend_body` with the entry-point classification, child environment, sandbox wrap, and spawn and adoption records it builds) and `_pid_alive` |
-| `backend_runtime/tracking.py` | The process table: `AppProcess`, `_processes` under `_lock`, the STARTING placeholder's owner (`_spawn_publication_owner`), `_restart_attempts`, the lifecycle generation (`_advance_lifecycle_locked`), `_health_reconcile_lock`, the cross-process spawn flock, the wait on an in-flight spawn, the table reads the proxy and routes use, and `running_spawned_backend_pids`, the read the runtime reconciler's membership uses |
+| `backend_runtime/tracking.py` | The process table: `AppProcess`, `_processes` under `_lock`, the STARTING placeholder's owner (`_spawn_publication_owner`), the spawn's stop signal and the launches with no record yet (`_spawn_withdrawn`, `_begin_launch`, `wait_for_launches`; §7.5), `_restart_attempts`, the lifecycle generation (`_advance_lifecycle_locked`), `_health_reconcile_lock`, the cross-process spawn flock, the wait on an in-flight spawn, the table reads the proxy and routes use, and `running_spawned_backend_pids`, the read the runtime reconciler's membership uses |
 | `backend_runtime/probe.py` | The loopback health probe: the `healthCheck` path gate, `HealthProbeOutcome`, and the failure detail and hint the logs print |
 | `backend_runtime/pidfile.py` | `app_backends.pids.json`: the start-identity probe, the read and the atomic write, the record, the identity-conditional forget, and the strict Windows retirement writer |
-| `backend_runtime/ports.py` | Port reservation (`_find_free_port`, `_reserve_free_port`, `_claim_port`) and listener attribution (the survival check, the bounded ancestry walk, the adoption owner capture), plus the recorded and unstopped port reads uninstall uses |
+| `backend_runtime/launch.py` | `_LaunchGate`: a launched child runs nothing of the app before its pidfile row is written |
+| `backend_runtime/ports.py` | Port reservation (`_find_free_port`, `_reserve_free_port`, `_claim_port`), the reason a person is given when no port is left (`port_shortage`) and listener attribution (the survival check, the bounded ancestry walk, the adoption owner capture), plus the recorded and unstopped port reads uninstall uses |
 | `backend_runtime/provisioning.py` | The dependency transaction: the no-follow requirements read, the stamp and ABI digests, `_PinnedDir`, staging, pip, the markers, the swap, the failure audit, and the activation gate `_deps_tree_stamp_current` |
 | `backend_runtime/termination.py` | Stopping a backend and draining a spawned tree: `stop_app_backend`, `_signal_backend_tree`, `_drain_exited_root_tree`, `_terminate_retired_spawn` |
 | `backend_runtime/stale_reap.py` | The startup reap of a prior generation's leaders and orphaned groups |
 | `backend_runtime/registration.py` | Health-gated MCP registration: `_set_backend_health`, `_gate_mcp_registration`, promote, demote and retry, tri-state enablement, and the disabled-app undo |
-| `backend_runtime/restart.py` | Restarting an exited backend: the activation re-vet, the backoff, the lifecycle-generation handoff (`_settle_superseding_start`), the thread-waitable shutdown signal, and the level-triggered backstop sweep (`revive_lost_app_backends`) |
+| `backend_runtime/restart.py` | Restarting an exited backend: the activation re-vet (`verdict.app_refusal`), the backoff, the lifecycle-generation handoff (`_settle_superseding_start`), the thread-waitable shutdown signal, and the level-triggered backstop sweep (`revive_lost_app_backends`) |
 | `backend_runtime/supervision.py` | The per-record supervisor thread: the startup poll, the standing watch, the ceiling revocation, and the adopted-owner rebind |
-| `backend_runtime/startup.py` | Boot: the reap, the resource reconcile, the vetting, and the concurrent spawn wave with its fixed-port preclaim |
+| `backend_runtime/startup.py` | Boot, in two passes (§7.5): `vet_enabled_apps` (the reap, the vetting and the resource reconcile as one pass over every app, §7, and the fixed-port preclaim, before the whole application answers) and `start_enabled_app_backends` (the re-vet and the spawn of the apps it is given, after it; an app's start gives it that app) |
 
-Imports only point down this order: `tracking`, `probe`, `pidfile`, `ports`,
+Imports only point down this order: `tracking`, `probe`, `pidfile`, `launch`, `ports`,
 `provisioning`, `termination`, `stale_reap`, `registration`, `restart`, `supervision`,
 `startup`, then `backend.py`. There is no cycle, and no owner imports the facade. The
 facade imports every owner at its own import, so an owner's `from ... import`
@@ -7994,7 +8296,7 @@ reads it by path. Seven owner call sites reach those residents at call time thro
 `_starting_reservation` for the STARTING record it holds across the drain),
 `restart.revive_lost_app_backends` (`_start_app_backend`, and
 `exec_backend_platform_refusal` for a backend this host can never run), and
-`startup._start_backends_concurrently` (`start_app_backend`). The provisioning
+`startup._start_backends` (`start_app_backend`). The provisioning
 transaction's link-screen sites (`test/link_screen_sites.py`), its internal-Python
 spawn row (`test_internal_python_isolation.py`) and its `NON_EGRESS_REDACTION_MODULES`
 row name `apps/backend_runtime/provisioning.py`, whose pip stderr scrub is the
@@ -8237,6 +8539,10 @@ slot another create path made first (ChatEmbed's own POST) carries neither.
   0.5s, drops leases whose slot `state.get_slot(key)` no longer returns
   (deleted or replaced), withdrawing their trust, so a lease the app lost
   cannot lock it out until a restart.
+- **A saved chat is continued, never replaced.** Right after a gateway restart
+  the chat under the key may still be coming back. The acquire waits for it (up
+  to 15 s, session.md "Requests naming a tab the startup restore still owes") and
+  raises `ValueError` when it does not come: nothing was made, acquire again.
 - **Timeout.** An acquire that cannot proceed waits up to `timeout` seconds
   (`DEFAULT_ACQUIRE_TIMEOUT_SECS = 30`) and then raises `WorkerSlotTimeout`,
   whose message names the app, the held count, the limit, a busy key, the wait,
@@ -8679,7 +8985,7 @@ which module owns which part, so a change lands in its owner.
 | `manager_builtins.py` | `register_builtin_apps` and the definitions it reads, the default-on backfill, `resolve_mcp_backend_url`, orphan detection with its cache, and the migrated-builtin cleanup |
 | `manager_external.py` | `register_external_app`, the record of a self-managed app |
 | `manager_uninstall.py` | `uninstall_app` and the `agent.apps_trusted` grant it drops and restores (`trust_grant_removal_blocked`, `_drop_trust_grant`, `_restore_trust_grant`) |
-| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick, which uses only `name`, `enabled` and `manifest`, is the only production caller that passes it), `get_app`, the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
+| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick and the start's vet pass, which use only the record's fields and `manifest`, pass it; with `manifests=False` it answers `name` and `enabled` from the records alone, for the cron reconcile), `installed_app_names` (the names that listing carries, one record read each, for the agent-spec rebuild), `get_app`, the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
 | `manager_adopt.py` | `adopt_builtin_record`, `recover_interrupted_adoption`, and the sweep of what a killed update left (`sweep_interrupted_updates`, `sweep_completed_swap_leftovers`) |
 
 Imports only point down, in the facade's `_OWNERS` order: records, tree, install,
@@ -8716,7 +9022,7 @@ records which module owns which part, so a change lands in its owner.
 |---|---|
 | `bridges.py` | The facade: the only import path and patch surface. It defines nothing and installs `kiro_crew._facade_mirror` over the owners below |
 | `bridges_sources.py` | Which manifest and root an app's executable resources register from (`_registration_source`, `_app_resource_root`), the shared execution decision (`_registration_denied`), namespaced resource and link names, and the kiro-cli agents directory (`KIRO_AGENTS_DIR`, `_kiro_agents_dir`) and Kiro Crew skills directory (`app_skills_dir`) the bridges write into |
-| `bridges_mcp_config.py` | Kiro Crew's own agent config (`kirocrew.json`): its path (`_mcp_json_path`), the cross-process lock (`_mcp_lock`), the unlocked reads and writes made under it, and the writer serialization against backend health transitions (`_health_reconcile_guard`) |
+| `bridges_mcp_config.py` | Kiro Crew's own agent config (`kirocrew.json`): its path (`_mcp_json_path`), the cross-process lock (`_mcp_lock`), the unlocked reads and writes made under it, the writer serialization against backend health transitions (`_health_reconcile_guard`), the one read-change-write every app writer goes through (`_change_mcp_json`), and the block that makes it one write for a pass over every app (`one_agent_config_write`) |
 | `bridges_agents.py` | Materializing an app's agents: the app MCP policy (`_apply_agent_mcp_policy`, `_apply_agent_prompt`), host-managed MCP references, user edits carried across a refresh, shipped agent templates, `_register_agents` (which, for a caller that passes a list as `register_app` does, adds one line per declared agent it left out because of the entry itself, a path it refuses, a missing file or a file that is not a usable agent spec, naming the entry and the reason, so the enable and update routes answer them as `warnings`; `refresh_app_agents` and `reregister_app_mcp_servers` pass none), `_deregister_agents` and `purge_uninstalled_agent_residue` |
 | `bridges_skills.py` | `_register_skills` (which, for a caller that passes a list as `register_app` does, adds one line per declared skill it did not link for a reason a retry does not fix, naming the entry and the reason, so the enable and update routes answer them as `warnings`), `_deregister_skills` and the startup `reconcile_app_skills`, which passes none |
 | `bridges_crons.py` | The app cron manifest (`load_app_cron_defs`), the manifest digest and the resync of a changed job, `register_app_crons_with_service` (which hands each entry it refused or failed to write back to its caller as one line naming the entry and the reason, so the enable and update routes answer them as `warnings` and a CLI enable prints them), deregistration, and the execution-driven disarm and reconcile passes |
@@ -8871,7 +9177,7 @@ governance `apps` scope, evaluated fail-closed (`manager_activation._app_activat
 and the admission policy for a boot, whose kill-switch wins in every mode
 (`admission.app_admission_denied`, no built-in carve-out, since the record is not a wheel
 copy). A decision that cannot be read refuses, and a refusal writes an `app_seams_load`
-denial row (`adopted_seams._activation_refusal`). It imports the hook under a namespace of its own
+denial row (`adopted_seams._activation_refusal`, over `verdict.app_refusal`). It imports the hook under a namespace of its own
 (`adopted_seams.namespace_root`), apart from the one the gateway loads the app's hooks
 under, so `module_loader.unload_app_modules` never removes what these providers import
 at call time, and calls it with `OwnIdRegistry`, which serves the registry's `SEAM_*`
@@ -10636,7 +10942,8 @@ through its `_host`).
 
 - `is_enabled()` is `apps.manager.is_app_enabled(ctx.name)`: blocking, read-only,
   no record reads `False`.
-- `admit(check=None, *, timeout)` takes `apps.manager.app_lifecycle_lock(ctx.name)`,
+- `admit(check=None, *, timeout)` takes `apps.manager.app_lifecycle_lock(ctx.name)`, or
+  what the app's own start lends in its place (`boot_start.own_lock`, §7.5),
   reads the switch and, when on, runs `check` through `asyncio.to_thread`, all inside
   one `asyncio.wait_for` deadline. The deadline is clamped to
   `MAX_ADMIT_TIMEOUT_SEC` (30s, the lifecycle hook deadline of §7.1); a
@@ -11452,8 +11759,9 @@ carrying the refusal's own remedy text, without a stack trace. The checkout is c
 has them (the root's chain below the data home pinned, every entry opened without
 following a link); the archive is downloaded to a `mkstemp` name.
 
-**APPLY** (`_apply_builtin_adoptions`, awaited in `start_dashboard` after
-`_precompute_telemetry` and before `_register_mcp_routes`, so before
+**APPLY** (`_apply_builtin_adoptions`, awaited in `start_dashboard` after the wait
+for the start's agent specs, which write the same files, and before
+`_register_mcp_routes`, so before
 `register_all`, `register_builtin_apps`, the warm caches, the resource reconcile,
 hooks, backends and crons) is network-free and consumes only a `staged` ledger: a
 `blocked` one returns at once, so a refusal that never clears costs a boot nothing.
@@ -15467,8 +15775,9 @@ core holds. Decision:
   could not hold) and, on Windows, a `posix_only` one. `profile` is an AWS profile and
   must be in the deploy profile registry (`deploy.profiles.resolve_profile`). No subnet, custom instance type, AMI, stop, start, connect or
   sign-in route is reachable.
-* *Lifetime sweep.* `dashboard/cloud_app_hosts_sweep.py`, started with the dashboard,
-  first pass after 120 s and then every 300 s, removes each app job past `expires_at`, and
+* *Lifetime sweep.* `dashboard/cloud_app_hosts_sweep.py`, started with the jobs of the
+  dashboard's start that wait for the page (`start_around_tabs._start_beside_tabs`), and by
+  the API-only server itself, first pass after 120 s and then every 300 s, removes each app job past `expires_at`, and
   each one asked to go that the lane has not confirmed once its backoff passed
   (`hosts_sdk.expire_hosts`), without reading the grant, so a disabled or uninstalled app's
   host still goes. A host whose gateway is stopped stands until the gateway starts again.
@@ -15904,7 +16213,9 @@ names would not fit 255 bytes. The prefix alone proves nothing (app
 tool gate, so `POLICY ∩ PROFILE` resolves with the app's profile. `open` refuses a
 slot already under the key that is not the app's (another app's, or an unscoped chat a
 person opened) and leaves it untouched. With no live slot, `open` and `restore` first
-read the saved transcript's metadata off the event loop (`_saved_meta`): `restore`
+read the saved transcript's metadata off the event loop (`_saved_meta`), and wait for an
+own chat that is still coming back after a gateway restart
+(`owed_tabs.ChatStillLoading`, a `ValueError`, when it takes too long): `restore`
 rehydrates only a transcript whose `app` is `ctx.name`, so another owner's chat never
 reaches the dashboard, and `open` refuses a key whose saved transcript records any other
 owner, a person's included. A new slot is then created by
@@ -16050,7 +16361,9 @@ path dispatches on the closed slot's own `_app` (`notify_slot_closed`,
 name, by key, and never of a person's chat or another app's slot. Each hook is wrapped
 so a plain function serves as well as a coroutine function (`chat_slot_controls._awaiting`):
 an unawaitable hook would otherwise raise in the registry's `await`, and a raising close
-hook fails the close (`app_close_hook_failed`), so the tab stays. The
+hook fails the close (`app_close_hook_failed`), so the tab stays. A tab closed before the
+app had started after a gateway start closes at once, and the pair hears of it as it is
+registered (§7.5). The
 registries stay process memory: a restart empties them, an uninstall drops them
 (`forget_app_hooks`), and an app registers again from its own startup.
 

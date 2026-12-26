@@ -30,9 +30,10 @@ def load_numpy_single_threaded() -> None:
     """Import numpy so that its OpenBLAS pool has one thread in THIS process.
 
     Called by the gateway command before anything else imports numpy, and
-    while the process has one thread and no child: a child started during the
-    import would inherit the variable. A later ``import numpy`` anywhere in the
-    process finds the library loaded and its pool already sized.
+    while nothing starts a child, which would inherit the variable: the process
+    has one thread by then, or (a staged start) the ones it has start none. A
+    later ``import numpy`` anywhere in the process finds the library loaded and
+    its pool already sized.
 
     An operator's own value for any name in ``_POOL_SIZE_VARS`` wins: nothing is
     set, and numpy reads that value when it loads. Without numpy this does

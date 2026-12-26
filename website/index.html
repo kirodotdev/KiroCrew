@@ -75,6 +75,35 @@
     } catch (e) {}
   </script>
   <script>
+    // Ask for every session as a short row now, while the entry module is still
+    // loading; the app draws them once its shell has painted (src/store/shortList.ts).
+    // Only where a session list is the page, and never in a frame: the bare address
+    // and the chat page's own.
+    try {
+      (function () {
+        var base = '%BASE_URL%'
+        var path = location.pathname
+        if (window.self !== window.top) return
+        if (path !== base && path !== base + 'chat' && path.indexOf(base + 'chat/') !== 0) return
+        window.__mcShortList = fetch(base + 'api/chat/short-list')
+        window.__mcShortList.catch(function () {})
+        // Beside it, the newest page of the chat this load opens, as the store asks for
+        // it (src/api/earlyChat.ts): the chat the address names, or on a bare chat
+        // address the one this browser showed last. None for a load that opens no chat
+        // by itself: a new chat, and the reload after a crash (src/lib/safeReload.ts).
+        var asked = new URLSearchParams(location.search)
+        if (asked.get('new') === '1' || asked.get('safe') === '1') return
+        var bare = path === base || path === base + 'chat' || path === base + 'chat/'
+        var chat = asked.get('sid') || asked.get('slot') || (bare && localStorage.getItem('mc-active-slot-chat'))
+        if (!chat) return
+        var query = 'limit=100&cursor=1&page_bytes=1&prompt_above=1'
+        var answer = fetch(base + 'api/chat/slots/' + encodeURIComponent(chat) + '?' + query)
+        answer.catch(function () {})
+        window.__mcFirstChat = { key: chat, query: query, answer: answer }
+      })()
+    } catch (e) {}
+  </script>
+  <script>
     // The entry module (the module tag Vite appends to the document head on
     // build; the /src/main.tsx tag in the body in dev) is an ES module with a
     // few hundred statically imported chunks, and Chromium evaluates the graph

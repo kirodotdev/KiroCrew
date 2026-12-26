@@ -132,6 +132,10 @@ def _record_app_pid(
 ) -> str | None:
     """Persist a spawned backend's identity for the startup stale-reap. Never raises.
 
+    Called right after the launch, while the child still waits to run
+    (:mod:`~kiro_crew.apps.backend_runtime.launch`), so *port* is the one the child was
+    given, which nothing listens on yet. Returns the child's start identity.
+
     *spawn_instance* is the per-spawn ``KIROCREW_SPAWN_INSTANCE`` stamped on the
     backend's environment and inherited by its whole tree. It is what lets the
     reap vouch the group's MEMBERS once the leader itself is gone; a row written
@@ -190,6 +194,37 @@ def _forget_app_pid_if(app_name: str, pid: int, start_time: str | None) -> None:
                 _write_pidfile(data)
     except Exception as exc:  # noqa: BLE001
         logger.debug("Could not conditionally forget app pid for %s: %s", app_name, exc)
+
+
+def _withdraw_app_pid(
+    app_name: str, pid: int, start_time: str | None, replaced: dict[str, Any] | None
+) -> None:
+    """Take back the row of a launch that failed, and put *replaced* back in its place.
+
+    *replaced* is the app's row from before the launch. It can be the only handle on an
+    orphan an earlier start could not end, which only a backend that came up may replace.
+    A row that names another process is left alone.
+    """
+    try:
+        with _pidfile_lock:
+            data = _read_pidfile_for_update()
+            if data is None:
+                return
+            entry = data.get(app_name)
+            if entry is not None and not (
+                isinstance(entry, dict)
+                and entry.get("pid") == pid
+                and entry.get("start_time") == start_time
+            ):
+                return
+            if entry is None and replaced is None:
+                return
+            data.pop(app_name, None)
+            if replaced is not None:
+                data[app_name] = replaced
+            _write_pidfile(data)
+    except Exception as exc:  # noqa: BLE001 — persistence must never break a spawn
+        logger.debug("Could not withdraw app pid for %s: %s", app_name, exc)
 
 
 def retire_windows_app_tracking(pid: int, creation: int) -> None:

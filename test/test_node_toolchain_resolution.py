@@ -9,6 +9,7 @@ reported "no trusted executable for 'npm'".
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -457,6 +458,25 @@ def nvm_home(isolated_home, tmp_path, monkeypatch):
     and which ``node_all_bin_dirs`` would append to the exact tuples below."""
     monkeypatch.setattr(env_mod, "_HOMEBREW_NODE_KEG_ROOT", str(tmp_path / "no-homebrew"))
     return isolated_home
+
+
+def test_a_node_the_gateway_start_installs_is_found_by_both_consumers(nvm_home, monkeypatch):
+    """A lookup made before the install ends is cached for the process, so the install
+    drops both answers: the specs and the app backends would never see the new Node."""
+    from kiro_crew import cli, cli_server
+
+    assert env_mod.find_node_tool("node", "") is None
+    assert env_mod.node_all_bin_dirs() == ()
+    installed = nvm_home / ".nvm" / "versions" / "node" / "v24.19.0" / "bin"
+    monkeypatch.setattr(cli, "_node_ok", lambda **_: False)
+    monkeypatch.setattr(cli, "_ensure_node", lambda **_: bool(_fake_node_bin(installed)))
+
+    asyncio.run(cli_server._ensure_supported_node())
+
+    found = env_mod.find_node_tool("node", "")
+    assert found is not None
+    assert Path(found).parent == installed
+    assert str(installed) in env_mod.node_all_bin_dirs()
 
 
 def test_xdg_default_nvm_root_is_found_by_both_consumers(nvm_home, monkeypatch):

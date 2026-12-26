@@ -73,6 +73,7 @@ const UPDATE_ERROR_KEYS = {
   stageInvalidated: 'pages.settings.aboutPanel.update_error_stage_invalidated',
   integrity: 'pages.settings.aboutPanel.update_error_integrity',
   misconfigured: 'pages.settings.aboutPanel.update_error_misconfigured',
+  diskSpace: 'pages.settings.aboutPanel.update_error_disk_space',
   unknown: 'pages.settings.aboutPanel.update_error_unknown',
   installUnknown: 'pages.settings.aboutPanel.update_error_install_unknown',
   gatewayStillRunning: 'pages.settings.aboutPanel.update_error_gateway_still_running',
@@ -108,6 +109,7 @@ function updateErrorText(st: UpdateState | null | undefined): string {
     case 'stage-invalidated': return i18nT(UPDATE_ERROR_KEYS.stageInvalidated)
     case 'integrity': return i18nT(UPDATE_ERROR_KEYS.integrity)
     case 'misconfigured': return i18nT(UPDATE_ERROR_KEYS.misconfigured)
+    case 'disk-space': return i18nT(UPDATE_ERROR_KEYS.diskSpace)
     // The command itself renders beside this text (gatewayStopCommand), so the
     // sentence points at it; without a command the install generic applies.
     case 'gateway-still-running':

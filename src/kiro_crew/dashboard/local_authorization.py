@@ -110,7 +110,6 @@ from kiro_crew.dashboard.local_authorization_errors import (
 from kiro_crew.dashboard.local_authorization_errors import ScopesNotRequested as ScopesNotRequested
 from kiro_crew.dashboard.local_authorization_errors import UnknownRequest as UnknownRequest
 from kiro_crew.dashboard.token_auth_tokens import _b64url_decode, _b64url_encode, _ct_eq
-from kiro_crew.members import MEMBER_NAME_MAX_CHARS, is_dispatchable_member_name
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.sel import sel
 
@@ -748,6 +747,8 @@ def bot_identities(config: Any) -> dict[str, str | None]:
     config order, with the member id its record holds. ``""`` is a Bot that has none
     and ``None`` a record whose member id is not text; neither is ever in a grant's
     range."""
+    from kiro_crew.members import is_dispatchable_member_name  # deferred: loads the Bots' stores
+
     ids: dict[str, str | None] = {}
     for name, agent in config.agents.items():
         if is_dispatchable_member_name(name):
@@ -758,6 +759,11 @@ def bot_identities(config: Any) -> dict[str, str | None]:
 
 def validate_bots(bots: list[str]) -> None:
     """Validate exact model ids by the Bot name rule, without reading any roster."""
+    from kiro_crew.members import (  # deferred: loads the Bots' stores
+        MEMBER_NAME_MAX_CHARS,
+        is_dispatchable_member_name,
+    )
+
     if (
         len(bots) > MAX_REQUESTED_BOTS
         or len(set(bots)) != len(bots)

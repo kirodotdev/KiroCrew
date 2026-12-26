@@ -73,6 +73,7 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_event_sse as event_sse
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.crew_api_auth import (
     OWNER_ONLY_PUBLIC_ROUTES,
     app_credential_refusal_for,
@@ -575,10 +576,14 @@ async def _events(request: web.Request) -> web.StreamResponse:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     if chat is not None:
         try:
-            found = await chat_stream(request, chat)
+            found, loading = await tab_waits.crew_api_find(
+                request, lambda: chat_stream(request, chat)
+            )
         except OSError as exc:
             logger.warning("Crew API chat stream was not opened: %s", type(exc).__name__)
             return unavailable(request)
+        if loading is not None:
+            return loading
         if found is None:
             await audit(request, OPERATION, "chat=unknown found=no")
             return missing(request)

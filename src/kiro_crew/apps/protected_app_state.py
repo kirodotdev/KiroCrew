@@ -61,6 +61,7 @@ import json
 import logging
 import math
 import os
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -92,11 +93,35 @@ def _record_path(kind: str, app_name: str, suffix: str) -> Path:
     """``member-records/<kind>/<app><suffix>``, containment-checked. Raises ``ValueError``."""
     if not isinstance(app_name, str) or not APP_NAME_RE.fullmatch(app_name):
         raise ValueError(f"unsafe app name: {app_name!r}")
-    root = member_records.records_dir(kind).resolve()
-    target = (root / f"{app_name}{suffix}").resolve()
+    from kiro_crew.gate_walk import walk_answer  # noqa: PLC0415 - kept out of the imports
+
+    named = member_records.named_records_dir(kind)
+    root = walk_answer(("member-records", str(named)), [str(named)], named.resolve)
+    target = _resolved_child(root, f"{app_name}{suffix}")
     if target.parent != root:
         raise ValueError(f"app name {app_name!r} escapes {root}")
     return target
+
+
+def _resolved_child(root: Path, name: str) -> Path:
+    """``(root / name).resolve()`` for a *root* that is resolved and one plain *name*.
+
+    Only a link at the name can lead elsewhere, so one look at the name answers for a
+    record that is missing, a regular file or a directory. Everything else, a look that
+    failed included, is resolved. A gateway start asks this for every app several times,
+    and a resolution opens the path three times on Windows.
+    """
+    child = root / name
+    try:
+        found = os.lstat(child)
+    except FileNotFoundError:
+        return child
+    except OSError:
+        return child.resolve()
+    plain = stat.S_ISREG(found.st_mode) or stat.S_ISDIR(found.st_mode)
+    if plain and not getattr(found, "st_reparse_tag", 0):
+        return child
+    return child.resolve()
 
 
 def grants_path(app_name: str) -> Path:
@@ -106,7 +131,7 @@ def grants_path(app_name: str) -> Path:
 
 def grants_imported() -> bool:
     """Whether the one-time carry-over from the app trees has finished."""
-    return (member_records.records_dir(APP_GRANTS_KIND) / GRANTS_IMPORT_MARKER).is_file()
+    return (member_records.named_records_dir(APP_GRANTS_KIND) / GRANTS_IMPORT_MARKER).is_file()
 
 
 def mark_grants_imported() -> None:
@@ -213,6 +238,17 @@ def owner_disabled(app_name: str) -> bool:
     A name this store cannot hold has no record. A record that cannot be checked for
     any other reason reads as standing, so a fault never turns an app back on.
     """
+    if not isinstance(app_name, str) or not APP_NAME_RE.fullmatch(app_name):
+        return False
+    # One look by the store's own spelling answers for a record that is not there, every
+    # enabled app's case. It leads to the same entry as the resolved folder does.
+    direct = member_records.named_records_dir(APP_DISABLED_KIND) / app_name
+    try:
+        os.lstat(direct)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
     try:
         path = _disabled_path(app_name)
     except ValueError:

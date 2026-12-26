@@ -1285,17 +1285,16 @@ def test_a_launch_runs_the_apps_due_removal_check_before_it_counts(
 
 
 def test_both_gateway_entrypoints_start_the_lifetime_sweep():
-    """The dashboard and the API-only server each start the sweep once they own a loop."""
+    """The dashboard starts the sweep with the jobs of its start, the API-only server itself."""
     import ast
     import inspect
 
-    from kiro_crew.dashboard import server
-    from kiro_crew.dashboard.server_runtime import api_entrypoint
+    from kiro_crew.dashboard.server_runtime import api_entrypoint, start_around_tabs
 
     starters = set()
-    source = inspect.getsource(server) + "\n" + inspect.getsource(api_entrypoint)
+    source = inspect.getsource(start_around_tabs) + "\n" + inspect.getsource(api_entrypoint)
     for fn in ast.walk(ast.parse(source)):
-        if not isinstance(fn, ast.AsyncFunctionDef):
+        if not isinstance(fn, (ast.AsyncFunctionDef, ast.FunctionDef)):
             continue
         for call in ast.walk(fn):
             func = getattr(call, "func", None)
@@ -1306,7 +1305,7 @@ def test_both_gateway_entrypoints_start_the_lifetime_sweep():
                 and getattr(func.value, "id", None) == "cloud_app_hosts_sweep"
             ):
                 starters.add(fn.name)
-    assert starters == {"start_dashboard", "start_api_server"}
+    assert starters == {"_start_beside_tabs", "start_api_server"}
 
 
 def test_a_removal_that_finds_the_launch_finished_removes_the_host(

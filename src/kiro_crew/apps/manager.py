@@ -137,6 +137,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_display_name,
         _app_registered_agent,
         _declared_agents,
+        _installed_records,
         _owner_json,
         _record_absent,
         _screened_spec_path,
@@ -145,12 +146,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         app_command_agent_refusal,
         app_enabled_state,
         get_app,
+        installed_app_names,
         is_app_enabled,
         list_apps,
         missing_agent_reason,
         owning_app_for_agent,
         set_app_provenance,
         set_app_source,
+        settle_app_grants,
     )
     from kiro_crew.apps.manager_records import (  # noqa: F401
         _ALWAYS_STORED_FAMILIES,

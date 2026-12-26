@@ -1,8 +1,10 @@
 """Kiro Crew's own agent config (``kirocrew.json``), where app MCP servers are written.
 
 Its path, the file lock every reader and writer takes (``_mcp_lock``), the unlocked
-reads and writes made under that lock, and the guard that serializes a writer against
-backend health transitions (``_health_reconcile_guard``).
+reads and writes made under that lock, the guard that serializes a writer against
+backend health transitions (``_health_reconcile_guard``), the one read-change-write every
+app writer goes through (``_change_mcp_json``), and the block that makes it one write for
+a pass over every app (``one_agent_config_write``).
 
 Part of the ``kiro_crew.apps.bridges`` family: callers and tests reach every name here
 as ``kiro_crew.apps.bridges.<name>``, and a patch there reaches this module too
@@ -13,9 +15,10 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.bridges_sources import _kiro_agents_dir
@@ -154,7 +157,10 @@ def _read_mcp_json_unlocked(*, strict: bool = False) -> dict[str, Any]:
 def _write_mcp_json_unlocked(data: dict[str, Any], *, removal: bool = False) -> bool:
     """Write mcp.json without acquiring a lock (caller must hold lock).
 
-    Returns whether the write landed. ``kirocrew.json`` is the shared agent spec,
+    Returns ``False`` when the shared-home guard declined the write. A file that holds
+    these bytes already stays: a new inode for the same content would make every reader
+    keyed on the file read it again, and would undo the owner-only mode the agent rebuild
+    gave it. ``kirocrew.json`` is the shared agent spec,
     and the app register, deregister and prune paths all reach it here on every
     boot reconcile, on any data home. Every path asks
     ``agent._declined_foreign_spec_removal``: a shared directory owned by another
@@ -171,6 +177,7 @@ def _write_mcp_json_unlocked(data: dict[str, Any], *, removal: bool = False) -> 
     # Deferred: the agent facade imports config.loader and the bridges family is
     # imported during the backend's boot path (same shape as bridges_agents).
     from kiro_crew import agent as _agent
+    from kiro_crew.unchanged_file import already_written
 
     if _agent._declined_foreign_spec_removal(path, write=not removal):
         return False
@@ -190,9 +197,145 @@ def _write_mcp_json_unlocked(data: dict[str, Any], *, removal: bool = False) -> 
                 )
             data.setdefault("mcpServers", {})["kirocrew-core"] = provenance
     payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, payload)
+    if not already_written(path, payload):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, payload)
     return True
+
+
+#: One app writer's change to the agent config: it edits the dict it is given and answers
+#: whether that is to be written. It may be applied again, to a newer file, so it depends
+#: on nothing an earlier application did.
+_McpChange = Callable[[dict[str, Any]], bool]
+
+
+class _AgentConfigInHand:
+    """The agent config as one pass has it: the file it read, with every change so far."""
+
+    def __init__(self) -> None:
+        self._data: dict[str, Any] | None = None
+        self._read_as: tuple[int, ...] | None = None
+        self._changes: list[tuple[_McpChange, bool]] = []
+        self._write = False
+        #: Whether the shared-home guard declines this pass, asked once per kind of change
+        #: (whether it only removes).
+        self._declined: dict[bool, bool] = {}
+
+    def data(self) -> dict[str, Any]:
+        """The config with the changes made so far; a present file that is unreadable raises."""
+        if self._data is None:
+            from kiro_crew.build_reuse import file_identity
+
+            # Before the read, so a write landing during it shows at the commit.
+            self._read_as = file_identity(_mcp_json_path())
+            self._data = _read_mcp_json_unlocked(strict=True)
+        return self._data
+
+    def apply(self, change: _McpChange, *, removal: bool) -> bool:
+        """Make *change*; one that raises leaves the config as it was.
+
+        ``False`` when it is to be written and the shared-home guard declines this
+        instance: the config stays as it was then too.
+        """
+        data, write = _changed(self.data(), change)
+        if write and self._is_foreign(removal=removal):
+            return False
+        self._data = data
+        self._changes.append((change, removal))
+        self._write = self._write or write
+        return True
+
+    def _is_foreign(self, *, removal: bool) -> bool:
+        """Whether another data home owns the file, for the answers given before the commit.
+
+        :func:`_write_mcp_json_unlocked` asks again under the lock it writes under.
+        """
+        if removal not in self._declined:
+            from kiro_crew import agent as _agent
+
+            self._declined[removal] = _agent._declined_foreign_spec_removal(
+                _mcp_json_path(), write=not removal
+            )
+        return self._declined[removal]
+
+    def commit(self) -> None:
+        """Write the changed config once. The caller holds the guard and the file's lock.
+
+        A file another process wrote since it was read is read again, and every change is
+        made to that one, as each would have been made on its own.
+        """
+        from kiro_crew.build_reuse import file_identity
+
+        if self._data is None:
+            return
+        if file_identity(_mcp_json_path()) != self._read_as:
+            data = _read_mcp_json_unlocked(strict=True)
+            self._write = False
+            for change, _removal in self._changes:
+                data, write = _changed(data, change)
+                self._write = self._write or write
+            self._data = data
+        if self._write:
+            _write_mcp_json_unlocked(
+                self._data, removal=all(removal for _change, removal in self._changes)
+            )
+
+
+def _changed(data: dict[str, Any], change: _McpChange) -> tuple[dict[str, Any], bool]:
+    """*data* with *change* made to a copy of it, and whether the change is to be written.
+
+    The copy goes as deep as a change edits: the top level and the map of servers.
+    """
+    edited = dict(data)
+    servers = edited.get("mcpServers")
+    if isinstance(servers, dict):
+        edited["mcpServers"] = dict(servers)
+    write = change(edited)
+    return edited, write
+
+
+_in_hand = threading.local()
+
+
+@contextmanager
+def one_agent_config_write() -> Iterator[None]:
+    """Make every change this thread makes to the agent config in the block in one write.
+
+    For the start's pass over every app: each app's registration or withdrawal reads the
+    whole file, which holds every app's servers, so on its own each would read and rewrite
+    it once per app. In the block the first change reads it, each reader on this thread
+    sees the changes made so far, and the file is written once, at the end, when a byte of
+    it differs. The write happens also when the pass raised, as its changes would have
+    been written by then. A failed write raises: nothing the pass did to the file landed.
+    """
+    if getattr(_in_hand, "config", None) is not None:
+        yield
+        return
+    config = _in_hand.config = _AgentConfigInHand()
+    try:
+        yield
+    finally:
+        _in_hand.config = None
+        with _health_reconcile_guard(), _mcp_lock():
+            config.commit()
+
+
+def _change_mcp_json(change: _McpChange, *, removal: bool = False) -> bool:
+    """Read the agent config, make *change* and write it back when *change* asks for it.
+
+    ``False`` when the write was declined because another data home owns the file: nothing
+    landed. *removal* says that *change* only takes entries out.
+
+    One critical section: the reconcile guard OUTSIDE ``_mcp_lock``, the order fixed
+    everywhere, so a health transition and a lifecycle registration never deadlock against
+    each other. A present file that cannot be read raises and nothing is written.
+    """
+    config = getattr(_in_hand, "config", None)
+    if config is not None:
+        return config.apply(change, removal=removal)
+    with _health_reconcile_guard(), _mcp_lock():
+        data = _read_mcp_json_unlocked(strict=True)
+        return not change(data) or _write_mcp_json_unlocked(data, removal=removal)
 
 
 def _sync_app_tool_refs(data: dict[str, Any], app_name: str) -> None:
@@ -222,7 +365,10 @@ def _sync_app_tool_refs(data: dict[str, Any], app_name: str) -> None:
 
 
 def _read_mcp_json() -> dict[str, Any]:
-    """Read mcp.json with a shared lock."""
+    """Read mcp.json with a shared lock, or as the pass this thread is in has it."""
+    config = getattr(_in_hand, "config", None)
+    if config is not None:
+        return config.data()
     with _mcp_lock(exclusive=False):
         return _read_mcp_json_unlocked()
 

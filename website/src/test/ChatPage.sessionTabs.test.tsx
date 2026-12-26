@@ -110,13 +110,13 @@ const SLOTS = [
   { key: 'chat-3', title: 'Third', messages: 1, running: false, mode: '', created: '', last_ts: '' },
 ]
 
-type PageProps = { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean; lastOwnTabOpen?: { slot: string; requestId: string } }
+type PageProps = { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean; firstSocketPending?: boolean; lastOwnTabOpen?: { slot: string; requestId: string } }
 
 function buildStore(props: PageProps = {}) {
   apiMocks.chatSlots = vi.fn().mockResolvedValue(SLOTS)
   return createTestStore({
     dashboard: {
-      status: { platform: 'linux' }, connected: props.connected ?? true,
+      status: { platform: 'linux' }, connected: props.connected ?? true, firstSocketPending: props.firstSocketPending ?? false,
       slots: SLOTS,
       approvalMode: 'normal', channelTrusted: false, refreshTrigger: 0,
       unreadSlots: [], updateProgress: null,
@@ -215,6 +215,16 @@ describe('ChatPage – session tab strip', () => {
     act(() => open?.('chat-3'))
     act(() => { screen.getByLabelText(/^Close tab First/).click() })
     expect(switchSlotMock).not.toHaveBeenCalled()
+  })
+
+  it('makes every tab-driven switch while the first socket is still opening', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2', 'chat-3']))
+    await renderChatPage({ connected: false, firstSocketPending: true })
+    switchSlotMock.mockClear()
+    act(() => { screen.getByTestId('session-tab-chat-2').click() })
+    expect(switchSlotMock).toHaveBeenLastCalledWith({ key: 'chat-2', announceOnMissing: true, gesture: true })
+    act(() => sidebarProps.at(-1)?.onOpenSlotInNewTab?.('chat-3'))
+    expect(switchSlotMock).toHaveBeenLastCalledWith({ key: 'chat-3', announceOnMissing: true, gesture: true })
   })
 
   it('a FOREGROUND open (the menu item) activates the session', async () => {

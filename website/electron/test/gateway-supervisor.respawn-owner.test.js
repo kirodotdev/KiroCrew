@@ -166,6 +166,7 @@ function windowsHarness(port) {
     processRef: {
       platform: "win32",
       arch: "x64",
+      pid: 4321,
       env: { KIROCREW_HOME: "/virtual/kirocrew-home" },
       resourcesPath: "/virtual/resources",
       kill() { throw new Error("process kill must not run in this harness"); },
@@ -391,6 +392,28 @@ test("a gateway started after the sign-in screen carries the overnight notice th
   assert.strictEqual(built.spawnCalls.length - before, 1, `the gateway was started again:\n${built.logs.join("\n")}`);
   assert.strictEqual(built.spawnCalls[before][2].env.KIROCREW_OVERNIGHT_NOT_INSTALLED, "2.0.0");
   assert.strictEqual(built.store.data.overnightUpdateNotice, "", "a later spawn carries nothing");
+});
+
+// On Windows the dashboard's own restart ends the gateway with 80
+// (platform_compat.DESKTOP_RESTART_EXIT_CODE), and the app starts it again: the new
+// one is the app's child too, so a quit stops it.
+test("a gateway that restarts on Windows is started again, with the page left alone", async () => {
+  const built = windowsHarness(await freePort());
+  await bootOwnGateway(built);
+  const before = built.spawnCalls.length;
+  assert.strictEqual(
+    built.spawnCalls[0][2].env.KIROCREW_DESKTOP_RESTARTS, "4321", "the gateway knows whose child it is",
+  );
+
+  built.http.hold(); // a probe of the port would be parked here
+  built.spawnCalls[0].child.emit("exit", 80, null);
+  await settle(built.timers);
+
+  assert.strictEqual(built.spawnCalls.length - before, 1, `it was started again:\n${built.logs.join("\n")}`);
+  assert.strictEqual(built.http.held.length, 0, "the port was this app's own: nobody is looked for on it");
+  assert.strictEqual(built.supervisor.stopsGatewayOnQuit(), true, "a quit stops the new one");
+  assert.ok(!built.errors.some((l) => l.includes("gateway child exited")), built.errors.join("\n"));
+  built.mainWindow.destroyed = true;
 });
 
 test("any other gateway exit is not started again on its own", async () => {

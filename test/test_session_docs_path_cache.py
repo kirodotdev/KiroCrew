@@ -212,3 +212,30 @@ def test_display_scan_sees_an_outside_write_after_the_reconcile(store):
     paths = {e["path"] for e in out}
     assert "/tmp/docs/renamed.md" in paths
     assert "/tmp/docs/report_7.md" not in paths
+
+
+def test_one_chats_documents_read_that_chats_file_only(store, monkeypatch):
+    """A chat being opened asks for its own documents, before any listing was built."""
+    _write(store._path("dashboard_chat-1-9"), _rows(9, "/tmp/docs/slot.md"))
+    everything = {e["session_key"]: e for e in h._scan_session_docs(store, {})}
+    fresh = ConversationLog(base_dir=store._dir)
+    monkeypatch.setattr(fresh, "list_sessions_indexed", lambda: pytest.fail("listed every session"))
+    opened = _count_file_reads(monkeypatch)
+
+    # The slot's name and its transcript's name both reach it.
+    for name in ("chat-1-9", "dashboard_chat-1-9"):
+        assert h._scan_session_docs(fresh, {}, name) == [everything["dashboard_chat-1-9"]]
+    assert h._scan_session_docs(fresh, {}, "sess7") == [everything["sess7"]]
+    assert {Path(path).stem for path in opened} == {"dashboard_chat-1-9", "sess7"}
+    # Neither a missing chat nor a spelling the listing would not match reaches a file.
+    for name in ("sess", "nope", "dashboard:chat-1-9", "../sess7", "x" * 5000):
+        assert h._scan_session_docs(fresh, {}, name) == []
+
+
+def test_the_scan_that_authorizes_a_save_still_reads_every_chat(store, tmp_path):
+    docs = [tmp_path / f"report_{i}.md" for i in (3, 200)]
+    for i, doc in zip((3, 200), docs):
+        doc.write_text("text", encoding="utf-8")
+        _write(store._path(f"sess{i}"), _rows(i, str(doc)))
+    want = {(st.st_dev, st.st_ino) for st in map(os.stat, docs)}
+    assert want <= h._recorded_doc_identities(store)

@@ -306,6 +306,17 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "approval_timeout_for": ("function", False, False, "(self, slot: \"'_ChatSlot'\") -> 'float'"),
     "arm_slot_list_rebuild_deadline": ("function", False, False, "(self) -> 'None'"),
+    # Split out of ``__init__``: a staged start gives the state its services later.
+    "attach_services": (
+        "function",
+        False,
+        False,
+        "(self, *, sessions: 'SessionManager', crons: 'CronService', lessons: "
+        "'LessonStore', subagents: 'SubagentManager | None' = None, context_builder: "
+        "'ContextBuilder | None' = None, consolidator: 'HistoryConsolidator | None' = "
+        "None, task_runner: 'TaskRunner | None' = None, slack_client: 'Any' = None) -> "
+        "'None'",
+    ),
     "background_turn_stats": ("function", False, False, "(self) -> 'dict[str, int]'"),
     "begin_slot_construction": ("function", False, False, "(self, key: 'str') -> 'None'"),
     "begin_slot_list_rebuild": ("function", False, False, "(self) -> 'None'"),
@@ -563,6 +574,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, slot_key: 'str', questions: 'list[dict]', *, native: 'bool' = " "False) -> 'int'",
     ),
+    "drop_slots_push": ("function", False, False, "(self) -> \"'Iterator[None]'\""),
     "publish_restored_slots": ("function", False, False, "(self) -> 'bool'"),
     "push_artifact_update": (
         "function",
@@ -903,14 +915,15 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
 _STATE_HINTS_UNRESOLVED_AT_BASE = frozenset(
     {"__init__", "get_channel_transport", "register_channel_transport"}
 )
-#: Members whose hints name ``_ChatSlot``, which their collaborator imports only under
-#: ``TYPE_CHECKING``: a hint resolves in the collaborator's globals, not the class's module.
+#: Members whose hints name ``_ChatSlot`` or a service, which their collaborator imports only
+#: under ``TYPE_CHECKING``: a hint resolves in the collaborator's globals, not the class's module.
 _STATE_HINTS_UNRESOLVED_BY_THE_SPLIT = frozenset(
     {
         "_drop_orphaned_mcp_report",
         "_slot_chip_urls",
         "_slot_links",
         "approval_timeout_for",
+        "attach_services",
         "flush_slot_now",
         "notify_dashboard_card",
         "run_background_turn",

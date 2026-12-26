@@ -5220,11 +5220,11 @@ key (`auto`, `native` or `upstream`) into the owner-only `computer_use.json`, an
 
 An older release could leave the downloaded driver's tree under
 `<data-home>/computer-use/`. `computer_use/driver_removal_migration.py` removes it.
-Every gateway start kicks one pass on a worker thread after the listener binds
-(`dashboard/server_runtime/maintenance.py`, `_kick_driver_removal`, called from
-`dashboard/server.py` and `dashboard/server_runtime/api_entrypoint.py`); `run`
-never raises an `OSError`, and the kick logs any other failure as a warning, so a
-leftover file never fails the gateway. There is no marker: a pass with nothing to
+Every gateway start kicks one pass on a worker thread, a dashboard's once its saved
+chats are back (`dashboard/server_runtime/maintenance.py`, `_kick_driver_removal`, called
+from `dashboard/server_runtime/start_around_tabs.py` and
+`dashboard/server_runtime/api_entrypoint.py`); `run` never raises an `OSError`, and the
+kick logs any other failure as a warning, so a leftover file never fails the gateway. There is no marker: a pass with nothing to
 remove costs a few `lstat` calls.
 
 - **A closed list.** Only what the installer wrote is removed, by exact name directly

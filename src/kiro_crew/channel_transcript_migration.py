@@ -584,16 +584,17 @@ def migrate_channel_transcripts(
         return 0
     migrated = 0
     for path in sorted(log._dir.glob("*.jsonl")):
-        # Symlinked transcripts are handoff aliases pointing at a real session
-        # (matching ``list_sessions``); merging through one would duplicate the
-        # target's own messages and removing it would break the alias.
-        if path.is_symlink():
-            continue
         channel_stem = _orphan_target_stem(path.stem)
         cron_copy = not channel_stem
         if cron_copy:
             channel_stem = _cron_copy_target_stem(path.stem)
+        # The name first: it costs nothing, and nearly every transcript ends here.
         if not channel_stem:
+            continue
+        # Symlinked transcripts are handoff aliases pointing at a real session
+        # (matching ``list_sessions``); merging through one would duplicate the
+        # target's own messages and removing it would break the alias.
+        if path.is_symlink():
             continue
         if not log._path(channel_stem).exists():
             # No channel transcript to merge into: this file is the only copy of

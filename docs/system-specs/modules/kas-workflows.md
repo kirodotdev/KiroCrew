@@ -946,7 +946,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   only their held steps can be approved.
 - At startup the dashboard starts `start_kas_boot_recovery` once per process.
   `recover_runs_on_boot` reads the gate, waits `OWNER_ABANDON_SECS` plus
-  `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, and calls `recover_on_boot` with
+  `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, waits until every saved chat is back
+  (`owed_tabs.wait_for_all`: before that a chat with no slot is not a closed one; a start
+  whose restore ended early recovers nothing), and calls `recover_on_boot` with
   an open chat as *chat_exists* and the open chats' project folders as *folders*. A
   chat busy with a turn gets no extra one: that turn reattaches its runs. Nor does a
   chat Pause all holds: its runs wait for its first turn after Resume all.

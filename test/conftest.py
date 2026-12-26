@@ -245,6 +245,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     posix_test_shell,
     rss_runtimes_read_under_ceiling,
     short_sock_dir,
+    umask_022,
 )
 
 # The thread-CPU ReDoS check and its budgets, read as ``from conftest import ...``.
@@ -385,8 +386,10 @@ from conftest_resets_app_token_denials import (  # noqa: E402,F401 -- bound for 
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
+    _forget_app_start,
     _forget_crew_api_stops_in_memory,
     _forget_hook_load_backoff,
+    _forget_hook_reconciler_stop,
     _forget_host_exec_grant_cards,
     _forget_parsed_app_declarations,
 )
@@ -537,6 +540,7 @@ from conftest_resets_kiro_cli import (  # noqa: E402,F401 -- bound for pytest an
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
+    _imports_as_python_ships_them,
     _no_background_launcher_check,
     _undecided_opt2_launch,
 )
@@ -1671,7 +1675,8 @@ def release_engine_installs(_floor_monkeypatch):
     install does, and a test can request this fixture by name to assert on the
     ``(interpreter, trusted_env)`` pairs. A test of the step itself patches
     ``release_apply._install_engine`` again, or holds the real function it imported
-    at collection time.
+    at collection time. The step after it, which imports the whole gateway in a child
+    (``_prepare_first_start``), does nothing here either.
     """
     from kiro_crew.platform import release_apply
 
@@ -1681,6 +1686,7 @@ def release_engine_installs(_floor_monkeypatch):
         calls.append((pathlib.Path(python), bool(ctx.trusted_env)))
 
     _floor_monkeypatch.setattr(release_apply, "_install_engine", _record)
+    _floor_monkeypatch.setattr(release_apply, "_prepare_first_start", lambda _python, _ctx: None)
     yield calls
 
 

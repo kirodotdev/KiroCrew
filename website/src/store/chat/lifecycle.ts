@@ -376,6 +376,21 @@ export function resumeStillOpening(chat: Pick<ChatState, 'pendingResumes'>, now:
   return Object.values(chat.pendingResumes ?? {}).some(p => now - p.startedAt < PENDING_OPEN_LEASE_MS)
 }
 
+/** The closed session the last click is bringing back, while its answer would still
+ *  take the view: null once the user opened another one, or when none is on its way.
+ *  An entry past the lease is a hung request, which the reader has to rule out. */
+export function selectOpeningSession(state: Pick<RootState, 'chat'>): { title: string; startedAt: number } | null {
+  const { lastResumeRequestId, pendingResumes } = state.chat
+  const resume = lastResumeRequestId ? pendingResumes?.[lastResumeRequestId] : undefined
+  return resume && forkMayOpen(state, resume.origin) ? resume : null
+}
+
+/** Whether the page shows that session's title now, over the chat being left. */
+export function closedSessionOpens(state: Pick<RootState, 'chat'>, now: number): boolean {
+  const opening = selectOpeningSession(state)
+  return !!opening && now - opening.startedAt < PENDING_OPEN_LEASE_MS
+}
+
 /** The newest resume of `key` still on its way, if any. */
 function newestResumeOf(chat: Pick<ChatState, 'pendingResumes'>, key: string): { requestId: string; startedAt: number } | null {
   let newest: { requestId: string; startedAt: number } | null = null
@@ -775,7 +790,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       }
       state.requestSeq = (state.requestSeq ?? 0) + 1
       state.requestBurst = (state.requestBurst ?? 0) + 1
-      pendingResumes[action.meta.requestId] = { key: action.meta.arg.key, startedAt, ...(action.meta.arg.opensTab ? { opensTab: true } : {}), origin: captureForkOrigin({ chat: state }) }
+      pendingResumes[action.meta.requestId] = { key: action.meta.arg.key, title: action.meta.arg.title, startedAt, ...(action.meta.arg.opensTab ? { opensTab: true } : {}), origin: captureForkOrigin({ chat: state }) }
       state.pendingResumes = pendingResumes
       state.unresumableResume = null
       // Recorded as the resume starts, as a switch records it: a chat page that

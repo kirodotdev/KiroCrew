@@ -173,10 +173,10 @@ def test_the_boot_wave_spawns_every_app_together(monkeypatch) -> None:
         }
         for n in ("app-a", "app-b", "app-c")
     ]
-    monkeypatch.setattr(bmod, "list_apps", lambda: apps)
+    monkeypatch.setattr(bmod, "list_apps", lambda **_kw: apps)
     started: list[list[str]] = []
     monkeypatch.setattr(
-        bmod, "_start_backends_concurrently", lambda names: started.append(names) or names
+        bmod, "_start_backends", lambda names, **_kw: started.append(names) or names
     )
-    bmod.start_enabled_app_backends()
+    bmod.start_enabled_app_backends(bmod.vet_enabled_apps())
     assert started == [["app-a", "app-b", "app-c"]]

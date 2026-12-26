@@ -1,0 +1,5 @@
++12
+redaction_switch.publish_in_force reads the owner's credential-redaction setting and
+publishes it under the store lock. The gateway's boot, its refresh loop and a staged start
+each did, or would do, those two steps on their own; now they ask one function. No rule,
+default or audience changes.

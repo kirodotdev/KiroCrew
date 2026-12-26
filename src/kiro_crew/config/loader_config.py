@@ -1444,14 +1444,15 @@ class KiroCrewConfig:
         picked = pick_spec_row(rows, agent)
         return (picked.get("model") or "") if isinstance(picked, dict) else ""
 
-    def load_credentials(self, *, propagate: bool = True) -> dict[str, str]:
+    def load_credentials(self, *, propagate: bool = True, resolve: bool = True) -> dict[str, str]:
         """Load credentials from ~/.kiro/crew/.env and environment variables.
 
         .env format: KEY=VALUE (one per line, # comments, no quotes required).
         Environment variables override .env values. A credential whose value is
         a ``secret://NAME`` reference comes back as the vault secret it names
         (:func:`resolve_env_credentials`); one that cannot be resolved is left
-        out, so it reads as unset.
+        out, so it reads as unset. With *resolve* off no vault is opened, and a
+        reference comes back as it is written.
         """
         creds: dict[str, str] = {}
         ep = env_path()
@@ -1616,9 +1617,8 @@ class KiroCrewConfig:
         # written, so a ``secret://`` reference reaches os.environ as the
         # reference and the vault secret stays in this process.
         # An unexported credential's own reader opens .env; nobody receives it here.
-        return resolve_env_credentials(
-            {k: v for k, v in creds.items() if not is_unexported_credential(k)}, home=ep.parent
-        )
+        received = {k: v for k, v in creds.items() if not is_unexported_credential(k)}
+        return resolve_env_credentials(received, home=ep.parent) if resolve else received
 
     def create_provider_factory(self) -> Callable:
         """Return a factory that creates LLMProvider instances from config.

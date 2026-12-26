@@ -31,7 +31,7 @@ ${childOutput}`,
     bundled: true,
   });
 
-const ROOT = "/mock/backend-dist/kirocrew-backend";
+const ROOT = path.resolve("/mock/backend-dist/kirocrew-backend");
 const WIN_PY = path.join(ROOT, "python.exe");
 
 // A fully-extracted package: the dir AND the __init__.py that makes it

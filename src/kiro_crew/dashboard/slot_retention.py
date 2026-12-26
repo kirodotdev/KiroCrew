@@ -33,6 +33,8 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
+from kiro_crew.dashboard import owed_tabs
+from kiro_crew.dashboard.owed_tabs import RESTORE_SLOT_BUDGET  # noqa: F401 -- served from here
 from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, _normalize_slot_key
@@ -41,10 +43,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 
 logger = logging.getLogger(__name__)
-
-#: How many slots the open-tab restore fills before it stops building ordinary
-#: tabs. Below ``MAX_LIVE_SLOTS`` so a fresh boot leaves room for new chats.
-RESTORE_SLOT_BUDGET = 400
 
 #: The live-slot count at which the idle sweep starts archiving (90% of the cap).
 #: Above :data:`RESTORE_SLOT_BUDGET`, so the first pass after a full restore has
@@ -248,13 +246,9 @@ def crew_bound_on_disk(slot_key: str) -> bool:
 
     The work-ledger wake gate reads a worker whose slot is gone as closed
     (``ledger_wake.worker_closed``), so a worker tab left unbuilt or archived
-    would report a live worker as ended. The store is read by the work-ledger
-    handler module, its one dashboard seam
-    (:func:`~kiro_crew.dashboard.handlers.work_ledger.worker_holds_open_item`).
+    would report a live worker as ended.
     """
-    from kiro_crew.dashboard.handlers.work_ledger import (  # circular: handlers -> state
-        worker_holds_open_item,
-    )
+    from kiro_crew.work_ledger import worker_holds_open_item  # deferred: the ledger
 
     return worker_holds_open_item(slot_key)
 
@@ -339,16 +333,8 @@ def note_foreground(state: "DashboardState", conn: int, slot_key: object) -> Non
     if isinstance(slot_key, str) and slot_key and len(slot_key) <= _MAX_FOREGROUND_KEY:
         slots[conn] = slot_key
         state.last_focused_slot = slot_key
-        # A tab the restore still owes moves to the front of what is left of it.
-        if (
-            getattr(state, "restoring_open_slots", False)
-            and slot_key in state.restoring_open_slot_keys
-            and slot_key not in state._slots
-        ):
-            # The latest focus is the tab the person is on, so it goes first.
-            if slot_key in state.restore_front_keys:
-                state.restore_front_keys.remove(slot_key)
-            state.restore_front_keys.insert(0, slot_key)
+        # A tab the restore still owes is built next, whether or not it has started.
+        owed_tabs.ask(state, slot_key)
     else:
         slots.pop(conn, None)
     # Emptied by a blur or a closed socket, the last answer stays: it is what the

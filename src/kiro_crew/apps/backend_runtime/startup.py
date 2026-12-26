@@ -1,19 +1,27 @@
-"""Gateway startup: reap, reconcile, vet, then spawn every enabled app's backend.
+"""Gateway startup: decide what each enabled app may do, and spawn a backend for one.
 
-``start_enabled_app_backends`` reaps a prior generation's orphans, scrubs the MCP
-entries of disabled apps, revokes the executable resources of apps no activation
-boundary admits any more, vets the rest fail-closed, and spawns the admitted set
-concurrently with their fixed ports reserved first. ``start_dashboard`` reserves
-the dashboard port and exports ``KIROCREW_BOUND_PORT`` before calling it, so a
-backend's ``KIROCREW_GATEWAY_ORIGIN`` is set in the same wave.
+``vet_enabled_apps`` and ``start_enabled_app_backends`` sit on either side of the moment
+the whole application answers.
+
+``vet_enabled_apps`` runs before it and finishes every decision something else could act
+on: it reaps a prior generation's orphans, scrubs the MCP entries of disabled apps,
+vets each enabled app fail-closed, revokes the executable resources of one no activation
+boundary admits any more, registers the resources of the rest, and re-derives the worker
+spec those changed. It reserves the fixed ports too.
+
+``start_enabled_app_backends`` runs after it, when an app's start comes
+(``apps.boot_start``, one app at a time): it vets each app it is given again right before
+its spawn. ``start_dashboard`` exports ``KIROCREW_BOUND_PORT`` before either, so a
+backend's ``KIROCREW_GATEWAY_ORIGIN`` is always set.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
 import logging
+from collections.abc import Callable
+from typing import Any
 
-from kiro_crew.apps.admission import app_admission_denied
 from kiro_crew.apps.backend_runtime import _FACADE, _facade
 from kiro_crew.apps.backend_runtime.ports import (
     _MAX_PORT,
@@ -23,50 +31,160 @@ from kiro_crew.apps.backend_runtime.ports import (
 )
 from kiro_crew.apps.backend_runtime.registration import _app_enabled_state, _set_backend_health
 from kiro_crew.apps.backend_runtime.stale_reap import _reap_stale_app_backends
-from kiro_crew.apps.execution import (
-    app_execution_denied,
-    exempt_from_admission,
-    shipped_builtin_app_root,
-)
-from kiro_crew.apps.manager import _app_activation_denied, get_app_manifest, list_apps
+from kiro_crew.apps.backend_runtime.tracking import _spawn_stopping
+from kiro_crew.apps.manager import get_app_manifest, list_apps
+from kiro_crew.apps.verdict import app_refusal
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(_FACADE)
 
 
-# Ceiling on parallel boot spawns. Each one forks a sandboxed interpreter, so an
-# unbounded fan-out on a host with many installed apps would trade boot latency
-# for a CPU/memory spike at the worst possible moment.
-_BOOT_SPAWN_MAX_WORKERS = 8
+def vet_enabled_apps() -> list[dict[str, Any]]:
+    """Settle what every installed app may do, and return the enabled ones. Blocking.
 
+    Runs once per gateway start, before the whole application answers (a staged start
+    accepts earlier, and answers nothing that reaches an app), so no request, session,
+    MCP probe or cron can meet a resource this start withdraws: it returns only once
+    every orphaned backend is gone, a disabled app's MCP entries are scrubbed, a denied
+    app's agents, skills and MCP servers are revoked, an admitted app's are registered,
+    and the worker spec mirrors the result. It spawns no app, but reserves the fixed
+    ports: an app that starts first because somebody opened it takes none of them.
 
-def start_enabled_app_backends() -> list[str]:
-    """Start backends for all enabled apps that declare one.
+    One pass over all the apps, so its cost is what each app differs in, not what each
+    app has: a file is written only where it does not already hold what registration
+    derives, the agent config is read once and written at most once
+    (``one_agent_config_write``), and a record, a manifest or a folder listing is read
+    again only when it changed (``spec_rebuild_memo.one_rebuild``). Nothing of that
+    outlives the pass.
 
-    Called during gateway startup to restore app backends.
-    Returns list of app names that were started.
-
-    One wave for every admitted app, each handed the gateway's loopback origin
-    (``KIROCREW_GATEWAY_ORIGIN``, built from ``KIROCREW_BOUND_PORT``):
-    ``start_dashboard`` reserves the port and exports that value before this
-    runs. A callback a backend makes while the
-    gateway is still booting queues in the reserved socket's backlog until the
-    listener starts accepting.
+    The reap runs beside the rest on its own thread: it touches no app resource, and
+    nearly all of its time is the grace a SIGTERM is owed, which a start after a clean
+    stop does not owe at all.
     """
-    # Reap app backends left running by a prior (e.g. SIGKILLed) gateway
-    # generation before starting the new one. See the RFC,
-    # "Apps as supervised sandboxed children".
-    _reap_stale_app_backends()
+    # circular import: platform.context reaches the app manager.
+    from kiro_crew.apps.app_file_reads import installed_apps_state
+    from kiro_crew.apps.registration_batch import registration_batch
+    from kiro_crew.spec_rebuild_memo import one_rebuild
 
-    apps = list_apps()
+    composition_error: Exception | None = None
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="app-reap"
+    ) as reaper:
+        # App backends left running by a prior (e.g. SIGKILLed) gateway generation.
+        # See the RFC, "Apps as supervised sandboxed children".
+        reaped = reaper.submit(_reap_stale_app_backends)
+        # One rebuild of the agent snapshot and of the skill link index for the whole
+        # pass: each covers every app, so one per app would grow with apps x agents.
+        with registration_batch(), one_rebuild():
+            before = installed_apps_state()
+            apps = list_apps(grant_rows=False)
+            composition_error = _settle_app_resources(apps)
+            _take_down_apps_turned_off_since(before, apps)
+        on = sum(1 for app_info in apps if app_info.get("enabled"))
+        logger.info("Settled %d installed app(s), %d turned on", len(apps), on)
+        _rederive_stale_worker_spec()
+        # An orphan still holds its app's secret, so none may outlive this pass.
+        reaped.result()
+    if composition_error is not None:
+        # A host that cannot compose its platform has no policy to vet against. Its
+        # apps were denied above; the start itself must not go on either.
+        raise composition_error
+    enabled = [app_info for app_info in apps if app_info.get("enabled")]
+    _preclaim_fixed_ports(
+        [
+            app_info.get("name", "")
+            for app_info in enabled
+            if ((app_info.get("manifest") or {}).get("backend") or {}).get("port", "auto") != "auto"
+        ]
+    )
+    return enabled
 
-    # Boot reconcile (regression fix): scrub global
-    # mcp.json entries for any installed-but-NOT-enabled app that declares MCP servers.
-    # A disabled app's backend is not running, so its HTTP MCP url points at a dead port;
-    # left in ~/.kiro/settings/mcp.json it breaks EVERY kiro session (connect failure →
-    # "transient 5xx" → 3 retries → hard error). Enable's deregister can be missed (crash
-    # mid-enable, a resources-mismatch branch), so reconcile at boot before starting any
-    # backend. Enabled apps are (re)registered with their live port via the health-gate.
+
+def _take_down(name: str) -> list[tuple[str, Exception]]:
+    """Remove the agents, skills and MCP servers registered for *name*.
+
+    One kind that cannot be removed skips neither of the others. Answers what could not
+    be removed, and why.
+    """
+    # circular import: bridges imports from backend, so defer to call time.
+    from kiro_crew.apps.bridges import (
+        _deregister_agents,
+        _deregister_mcp_servers,
+        _deregister_skills,
+    )
+
+    failed: list[tuple[str, Exception]] = []
+    for resource_kind, deregister in (
+        ("agents", _deregister_agents),
+        ("skills", _deregister_skills),
+        ("MCP servers", _deregister_mcp_servers),
+    ):
+        try:
+            deregister(name)
+        except Exception as exc:  # noqa: BLE001 - boot must never crash on reconcile
+            failed.append((resource_kind, exc))
+    return failed
+
+
+def _settle_app_resources(apps: list[dict[str, Any]]) -> Exception | None:
+    """Scrub, revoke and register for every app, with one write of the agent config.
+
+    Returns ``_reconcile_enabled_apps``'s error.
+    """
+    # circular import: bridges imports from backend, so defer to call time.
+    try:
+        from kiro_crew.apps.bridges import one_agent_config_write
+    except Exception as exc:  # noqa: BLE001 - boot must never crash on reconcile
+        logger.warning("Boot resource reconcile unavailable: %s", exc)
+        return None
+
+    composition_error: Exception | None = None
+    try:
+        with one_agent_config_write():
+            _scrub_disabled_app_servers(apps)
+            composition_error = _reconcile_enabled_apps(apps)
+    except Exception as exc:  # noqa: BLE001 - boot must never crash on reconcile
+        logger.error(
+            "Boot resource reconcile: the MCP servers of the apps could not be written to "
+            "the agent config; it keeps what it held: %s",
+            exc,
+        )
+    return composition_error
+
+
+def _take_down_apps_turned_off_since(
+    before: dict[str, tuple[object, ...]], apps: list[dict[str, Any]]
+) -> None:
+    """Take down what this pass registered for an app turned off while it ran.
+
+    ``kirocrew app disable`` runs in another process, and one that landed after *apps* was
+    listed took down files this pass may have put back. Only an app whose files are not
+    the ones *before* names is asked, and one that cannot be read is left as it is, as is
+    an app that registers its own resources.
+    """
+    from kiro_crew.apps.app_file_reads import installed_apps_state
+
+    now = installed_apps_state()
+    for app_info in apps:
+        name = app_info.get("name", "")
+        if not app_info.get("enabled") or app_info.get("resources") == "app":
+            continue
+        if now.get(name) == before.get(name) or _app_enabled_state(name) is not False:
+            continue
+        logger.info("Boot: app %s was turned off meanwhile; taking its resources down", name)
+        for resource_kind, exc in _take_down(name):
+            logger.error("Boot: could not take down the %s of app %s: %s", resource_kind, name, exc)
+
+
+def _scrub_disabled_app_servers(apps: list[dict[str, Any]]) -> None:
+    """Remove the MCP entries of every installed app that is not enabled.
+
+    A disabled app's backend is not running, so its HTTP MCP url points at a dead port;
+    left in the agent config it breaks EVERY kiro session (connect failure → "transient
+    5xx" → 3 retries → hard error). Enable's deregister can be missed (crash mid-enable,
+    a resources-mismatch branch), so boot reconciles it. Enabled apps are (re)registered
+    with their live port via the health gate.
+    """
     for app_info in apps:
         if app_info.get("enabled"):
             continue
@@ -88,75 +206,59 @@ def start_enabled_app_backends() -> list[str]:
         except Exception as exc:  # noqa: BLE001 — boot must never crash on reconcile
             logger.warning("Boot MCP reconcile failed for disabled app %s: %s", name, exc)
 
-    # Executable-resource reconcile: restore agents, skills, cron definitions,
-    # and MCP config only for apps admitted by every activation boundary. A
-    # policy tightened after install must revoke stale derivative resources,
-    # not merely decline to start the backend.
+
+def _reconcile_enabled_apps(apps: list[dict[str, Any]]) -> Exception | None:
+    """Register an admitted app's executable resources, revoke a denied one's.
+
+    Agents, skills, cron definitions and MCP config are restored only for apps admitted
+    by every activation boundary. A policy tightened after install must revoke stale
+    derivative resources, not merely decline to start the backend.
+
+    Returns the ``PlatformCompositionError`` a vet raised, for the caller to raise once
+    every app is settled, else None.
+    """
+    from kiro_crew.apps.bridges import (
+        _scrub_legacy_shared_mcp,
+        reconcile_app_skills,
+        reconcile_enabled_app_resources,
+    )
+    from kiro_crew.apps.execution import audit_admitted_apps
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    composition_error: Exception | None = None
+    admitted: dict[str, int] = {}
     for app_info in apps:
         if not app_info.get("enabled"):
             continue
         name = app_info.get("name", "")
-        try:
-            from kiro_crew.apps.bridges import (
-                _deregister_agents,
-                _deregister_mcp_servers,
-                _deregister_skills,
-                _scrub_legacy_shared_mcp,
-                reconcile_app_skills,
-                reconcile_enabled_app_resources,
-            )
-        except Exception as exc:  # noqa: BLE001 — boot must never crash on reconcile
-            logger.warning("Boot resource reconcile unavailable: %s", exc)
-            break
-
         # Governance/admission/execution vetting is deny-by-default. Builtins
         # remain exempt from signature/allowlist admission, but their execution
         # exemption still requires immutable shipped name + path provenance.
-        try:
-            gov_denied = _app_activation_denied(name)
-            adm_denied = None
-            if not gov_denied and not exempt_from_admission(name, app_info.get("origin", "")):
-                adm_denied = app_admission_denied(
-                    name, manifest=get_app_manifest(name), action="boot"
-                )
-            execution_denied = None
-            if not gov_denied and not adm_denied:
-                execution_denied = app_execution_denied(
+        refusal = app_refusal(
+            name,
+            action="boot",
+            origin=app_info.get("origin", ""),
+            execution_action="resource_boot_reconcile",
+            admitted=admitted,
+        )
+        if refusal is not None:
+            if isinstance(refusal.error, PlatformCompositionError):
+                composition_error = refusal.error
+            failed = _take_down(name)
+            for resource_kind, exc in failed:
+                logger.error(
+                    "Boot resource reconcile: FAILED to revoke resources (%s) for "
+                    "denied app %s: %s",
+                    resource_kind,
                     name,
-                    action="resource_boot_reconcile",
-                    app_root=shipped_builtin_app_root(name),
-                    caller="gateway",
+                    exc,
                 )
-        except Exception as exc:  # noqa: BLE001 — vetting error == denial
-            gov_denied = f"governance/admission/execution vetting raised: {exc}"
-            adm_denied = None
-            execution_denied = None
-
-        denied = gov_denied or adm_denied or execution_denied
-        if denied:
-            revoke_failed = False
-            for resource_kind, deregister in (
-                ("agents", _deregister_agents),
-                ("skills", _deregister_skills),
-                ("MCP servers", _deregister_mcp_servers),
-            ):
-                try:
-                    deregister(name)
-                except Exception as exc:  # noqa: BLE001
-                    revoke_failed = True
-                    logger.error(
-                        "Boot resource reconcile: FAILED to revoke resources (%s) for "
-                        "denied app %s: %s",
-                        resource_kind,
-                        name,
-                        exc,
-                    )
-            if not revoke_failed:
+            if not failed:
                 logger.warning(
                     "Boot resource reconcile: revoked executable resources for "
                     "denied app %s: %s",
                     name,
-                    denied,
+                    refusal.reason,
                 )
             # _deregister_mcp_servers leaves the legacy shared mcp.json alone; the
             # boot reconcile is where every enabled app's entries leave it.
@@ -171,92 +273,110 @@ def start_enabled_app_backends() -> list[str]:
                     name,
                     registration.errors,
                 )
-            reconcile_app_skills(name)
+            # A registration without errors linked the declared skills.
+            reconcile_app_skills(name, relink=bool(registration.errors))
         except Exception as exc:  # noqa: BLE001 — boot must never crash on reconcile
             logger.warning("Boot resource reconcile failed for app %s: %s", name, exc)
+    audit_admitted_apps(admitted, action="resource_boot_reconcile")
+    return composition_error
 
-    # Vet first, then spawn the admitted set CONCURRENTLY. Vetting is cheap and
-    # order-dependent bookkeeping; spawning is the slow part (each child is polled
-    # for a grace window), so serializing it would make boot latency scale linearly
-    # with the number of installed apps.
+
+def start_enabled_app_backends(
+    apps: list[dict[str, Any]],
+    *,
+    stopping: Callable[[str], bool] = lambda _name: False,
+) -> list[str]:
+    """Start the backends of *apps*, ``list_apps`` rows of enabled apps. Blocking.
+
+    Runs once the gateway answers (``apps.boot_start``), so a failure here costs the
+    apps it concerns and never the gateway. Returns the names of the apps started.
+
+    Each is handed the gateway's loopback origin (``KIROCREW_GATEWAY_ORIGIN``, built from
+    ``KIROCREW_BOUND_PORT``). Once *stopping* answers True for an app its spawn does not
+    begin, and one in flight ends its own child.
+    """
+    with_backend = [
+        app_info
+        for app_info in apps
+        if app_info.get("manifest", {}).get("backend", {}).get("entryPoint")
+    ]
+    if not with_backend:
+        return []
+
     admitted: list[str] = []
-    for app_info in apps:
-        if not app_info.get("enabled"):
-            continue
+    for app_info in with_backend:
         name = app_info.get("name", "")
-        # Governance: the ``apps`` allowlist is an activation ceiling, so it must
-        # gate startup re-activation too — not just the manual enable transition.
-        # A policy tightened AFTER an app was enabled would otherwise let the app
-        # load on the next restart (its persisted enabled=true bypasses the
-        # enable_app gate). Re-vet here so a now-forbidden app stays down.
-        gov_denied = _app_activation_denied(name)
-        if gov_denied:
-            logger.warning("App %s not started: blocked by governance policy: %s", name, gov_denied)
-            continue
-        manifest = app_info.get("manifest", {})
-        if not manifest.get("backend", {}).get("entryPoint"):
-            continue
-        # Re-vet admission at boot: an app enabled before a policy tightened
-        # (banned / allowlist-removed / now-unsigned) must NOT keep running
-        # across restarts. Builtins (origin == "builtin") are trusted first-party
-        # code shipped unsigned, so they are exempt (same carve-out as enable_app)
-        # — otherwise a require_signature policy would strand every core app.
-        if not exempt_from_admission(name, app_info.get("origin", "")):
-            try:
-                denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
-            except Exception as exc:  # noqa: BLE001 — boot must never crash on re-vet
-                # Fail CLOSED: if the re-vet itself errors (transient I/O, a bug
-                # in the admission logic), treat the app as denied rather than
-                # booting it unchecked. The loop still continues to the next app,
-                # so a single failure never crashes boot — it just declines to
-                # start the app whose admission we could not confirm.
-                logger.error(
-                    "Boot admission re-vet failed for app %s: %s — treating as denied "
-                    "(fail-closed)",
-                    name,
-                    exc,
-                )
-                denied = f"admission re-vet error: {exc}"
-            if denied:
-                logger.warning(
-                    "Boot: skipping enabled app %s — blocked by admission policy: %s",
-                    name,
-                    denied,
-                )
-                try:
-                    sel().log_api_access(
-                        caller="gateway",
-                        operation="app_backend_boot",
-                        outcome="denied",
-                        resources=name,
-                        error=denied,
-                    )
-                except Exception as exc:
-                    logger.debug("SEL audit failed for app %s boot deny: %s", name, exc)
-                continue
-        admitted.append(name)
+        if not _boot_spawn_refused(name, origin=app_info.get("origin", "")):
+            admitted.append(name)
 
-    # ``list_apps`` above is a snapshot, and the reconcile passes between it and
-    # here can take seconds, long enough for `kirocrew app disable` to land. Re-read
-    # enablement right before the spawn, fail-closed: ``True`` only, since an
-    # unreadable state (None) is not a licence to spawn.
+    # *apps* is a snapshot, and seconds can pass between it and here, long enough for
+    # `kirocrew app disable` to land. Re-read enablement right before the spawn,
+    # fail-closed: ``True`` only, since an unreadable state (None) is not a licence to
+    # spawn.
     still_enabled = [n for n in admitted if _app_enabled_state(n) is True]
     for name in admitted:
         if name not in still_enabled:
             logger.info("Boot: %s is no longer enabled — not started", name)
-    started = _start_backends_concurrently(still_enabled)
+    started = _start_backends(still_enabled, stopping=stopping)
     _rederive_stale_worker_spec()
     return started
 
 
+def _boot_spawn_refused(name: str, *, origin: str) -> bool:
+    """Vet one enabled app right before its boot spawn; log and audit a refusal.
+
+    Governance: the ``apps`` allowlist is an activation ceiling, so it must gate startup
+    re-activation too, not just the manual enable transition. A policy tightened AFTER
+    an app was enabled would otherwise let the app load on the next restart (its
+    persisted enabled=true bypasses the enable_app gate).
+
+    Admission: an app enabled before a policy tightened (banned / allowlist-removed /
+    now-unsigned) must NOT keep running across restarts. Built-ins whose copy ships here
+    are trusted first-party code shipped unsigned, so they are exempt (same carve-out as
+    enable_app); a require_signature policy would strand every core app otherwise.
+
+    Fails CLOSED: a vet that itself errors (transient I/O, a bug in the admission logic)
+    refuses this app and leaves the others to be judged on their own.
+    """
+    refusal = app_refusal(name, action="boot", origin=origin)
+    if refusal is None:
+        return False
+    if refusal.asked == "governance":
+        logger.warning("App %s not started: blocked by governance policy: %s", name, refusal.reason)
+        return True
+    if refusal.error is not None:
+        logger.error(
+            "Boot admission re-vet failed for app %s: %s; treating as denied (fail-closed)",
+            name,
+            refusal.error,
+        )
+    logger.warning(
+        "Boot: skipping enabled app %s, blocked by admission policy: %s",
+        name,
+        refusal.reason,
+    )
+    try:
+        sel().log_api_access(
+            caller="gateway",
+            operation="app_backend_boot",
+            outcome="denied",
+            resources=name,
+            error=refusal.reason,
+        )
+    except Exception as exc:
+        logger.debug("SEL audit failed for app %s boot deny: %s", name, exc)
+    return True
+
+
 def _rederive_stale_worker_spec() -> None:
-    """Re-derive ``kirocrew-worker.json`` when the boot app pass changed what it mirrors.
+    """Re-derive ``kirocrew-worker.json`` when a boot app pass changed what it mirrors.
 
     The boot rebuild derived it from ``kirocrew.json`` before the reconcile wrote each
-    app's MCP servers there again and the start wave registered an adopted backend's
-    live URL; a gateway that now runs from another interpreter moves an app's stdio
-    server to it. Left to the first worker spawn, the MCP broker's first rewrite after
-    the bind would build the worker's overlay from the old entries. The check is the
+    app's MCP servers there again; a gateway that now runs from another interpreter moves
+    an app's stdio server to it. The start wave then registers an adopted backend's live
+    URL, so each pass checks after its own writes. Left to the first worker spawn, the
+    MCP broker's first rewrite after the bind would build the worker's overlay from the
+    old entries. The check is the
     spawn gate's (``_derived_spec_matches_default``), so a boot that changed nothing
     writes nothing; a default it cannot read is the spawn gate's to refuse.
     """
@@ -303,78 +423,58 @@ def _preclaim_fixed_ports(names: list[str]) -> None:
             logger.warning("Boot: fixed-port pre-claim for app %s skipped: %s", name, exc)
 
 
-def _start_backends_concurrently(names: list[str]) -> list[str]:
-    """Spawn the given app backends in parallel; return those that started.
+def _start_backends(names: list[str], *, stopping: Callable[[str], bool]) -> list[str]:
+    """Spawn the backend of each of *names* in turn; return those that started.
 
-    Each app's spawn blocks on a survival grace window, so starting them one at a
-    time would cost roughly N x that window. They are independent (ports are
-    reserved atomically — see ``_reserve_free_port``), so they run concurrently,
-    ``_BOOT_SPAWN_MAX_WORKERS`` at a time: boot costs about one window per wave
-    rather than one per app.
+    How many apps start side by side is decided by ``apps.boot_start``, which has each app
+    started by a call of its own. *stopping* is :func:`start_enabled_app_backends`'s.
 
-    Declared FIXED ports are reserved up front, before any spawn is submitted.
-    A fixed port is a requirement, not a preference, so it must not be lost to an
-    auto-port app that merely happened to select it first — pre-claiming removes
-    that race entirely, leaving `PortUnavailableError` to signal only a genuine
-    conflict (two apps declaring the same port, or a foreign holder).
-
-    Failure isolation is per app: one app's spawn raising or returning None must
-    never take down the gateway (Slack + dashboard + every session) or affect the
-    other apps.
+    A spawn that raises or returns ``None`` costs its own app: it must never take down
+    the gateway (Slack, dashboard, every session) or another app.
     """
-
-    if not names:
-        return []
-
-    _preclaim_fixed_ports(names)
-
     started: list[str] = []
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=min(len(names), _BOOT_SPAWN_MAX_WORKERS),
-        thread_name_prefix="app-boot",
-    ) as pool:
-        futures = {pool.submit(_facade().start_app_backend, name): name for name in names}
-        for future in concurrent.futures.as_completed(futures):
-            name = futures[future]
+    for name in names:
+        if stopping(name):
+            continue
+        # The spawn itself asks this, right before it launches its child and while it
+        # watches it.
+        asked = _spawn_stopping.set(lambda name=name: stopping(name))  # type: ignore[misc]
+        try:
+            ap = _facade().start_app_backend(name)
+        except Exception as exc:  # noqa: BLE001 - a start must never crash on one app
+            # Such as ``sandbox.wrap_argv``, which refuses where there is no OS-level
+            # sandbox backend (macOS 26 removed sandbox-exec).
+            logger.error(
+                "Boot: failed to start backend for app %s: %s — skipping (gateway continues)",
+                name,
+                exc,
+            )
             try:
-                ap = future.result()
-            except Exception as exc:  # noqa: BLE001 — boot must never crash on one app
-                # A per-app spawn failure (e.g. sandbox.wrap_argv fail-closing when
-                # no OS-level sandbox backend is available — macOS 26 removed
-                # sandbox-exec) must NOT take down the whole gateway. Log, audit,
-                # and skip this app — same fail-isolated posture as the admission
-                # re-vet and MCP reconcile branches above.
-                logger.error(
-                    "Boot: failed to start backend for app %s: %s — skipping "
-                    "(gateway continues)",
-                    name,
-                    exc,
+                sel().log_api_access(
+                    caller="gateway",
+                    operation="app_backend_boot",
+                    outcome="error",
+                    resources=name,
+                    error=str(exc),
                 )
-                try:
-                    sel().log_api_access(
-                        caller="gateway",
-                        operation="app_backend_boot",
-                        outcome="error",
-                        resources=name,
-                        error=str(exc),
-                    )
-                except Exception as sel_exc:
-                    logger.debug("SEL audit failed for app %s boot error: %s", name, sel_exc)
-                continue
-            if ap:
-                started.append(name)
-                logger.info("Auto-started backend for app %s on port %d", name, ap.port)
-                # MCP re-registration is HEALTH-GATED: the health-check loop started
-                # by start_app_backend calls _gate_mcp_registration once /health
-                # passes, writing the HTTP MCP url with the real allocated port
-                # (which may differ from the manifest's illustrative port).
-                # Registering here — before health — is exactly what could leave a
-                # dead url for an enabled-but-never-healthy app and break every
-                # kiro-cli session. EXCEPTION: an adopted already-healthy instance
-                # runs no health loop, so register it synchronously now.
-                # Routed through the shared transition so this shares one order with
-                # the watch that _start_adopted_health_watch has by now armed on the
-                # same record — the two must not interleave their mcp.json writes.
-                if ap.healthy:
-                    _set_backend_health(ap, healthy=True)
+            except Exception as sel_exc:
+                logger.debug("SEL audit failed for app %s boot error: %s", name, sel_exc)
+            continue
+        finally:
+            _spawn_stopping.reset(asked)
+        if ap is None:
+            continue
+        started.append(name)
+        logger.info("Auto-started backend for app %s on port %d", name, ap.port)
+        # MCP re-registration is HEALTH-GATED: the health-check loop started by
+        # start_app_backend calls _gate_mcp_registration once /health passes, writing the
+        # HTTP MCP url with the real allocated port (which may differ from the manifest's
+        # illustrative port). Registering here, before health, is exactly what could leave
+        # a dead url for an enabled-but-never-healthy app and break every kiro-cli session.
+        # EXCEPTION: an adopted already-healthy instance runs no health loop, so register
+        # it synchronously now. Routed through the shared transition so this shares one
+        # order with the watch that _start_adopted_health_watch has by now armed on the
+        # same record: the two must not interleave their mcp.json writes.
+        if ap.healthy:
+            _set_backend_health(ap, healthy=True)
     return started

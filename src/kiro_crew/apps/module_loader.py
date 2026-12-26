@@ -6,6 +6,7 @@ namespaced keys to prevent collisions between apps.
 """
 from __future__ import annotations
 
+import asyncio
 import importlib.machinery
 import importlib.util
 import logging
@@ -180,7 +181,8 @@ def _app_module_keys(app_name: str) -> list[str]:
     """Every sys.modules key owned by this app — the synthetic root included."""
     root = _app_namespace_root(app_name)
     prefix = f"{root}."
-    return [k for k in sys.modules if k == root or k.startswith(prefix)]
+    # Copied first: an import on another thread may add to it meanwhile.
+    return [k for k in list(sys.modules) if k == root or k.startswith(prefix)]
 
 
 def _normalized_dir(path: str | os.PathLike[str]) -> str:
@@ -511,6 +513,24 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
         resources=f"{app_name}:{module_path} ({'third_party' if third_party else 'builtin'})",
     )
     return func
+
+
+async def import_off_loop(
+    load: Callable[..., Callable[..., Any]], *args: Any
+) -> Callable[..., Any]:
+    """``load(*args)``, which imports a hook module of an app, on a worker thread.
+
+    An import can take seconds, and apps start while people use the dashboard. A module
+    whose body fails there is run once more on the loop: it may ask for the running loop,
+    or for something else only that thread has.
+    """
+    try:
+        return await asyncio.to_thread(load, *args)
+    except Exception as exc:
+        if isinstance(exc, ImportError) and exc.__cause__ is None:
+            raise  # no such file or callable, or the app may not run: the body did not fail
+        logger.debug("Importing a hook module off the loop failed; trying on it", exc_info=True)
+        return load(*args)
 
 
 def resolve_loaded_callable(app_name: str, module_path: str) -> Callable[..., Any] | None:

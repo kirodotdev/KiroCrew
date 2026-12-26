@@ -527,8 +527,9 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     # Cleared for the test AND removed again at teardown. ``monkeypatch.delenv`` on a
     # variable that is absent records no undo, so a value the code under test WRITES
     # -- ``_export_bound_port`` publishing KIROCREW_BOUND_PORT when a server boots,
-    # ``cli.main`` pinning KIROCREW_PROJECT_DIR -- outlived its test and reached the
-    # next one on the worker (observed for both in a full run). Recording the
+    # ``cli.main`` pinning KIROCREW_PROJECT_DIR, a re-exec whose ``os.execv`` is a stub
+    # handing on _KIROCREW_ENV_OWNED_KEYS -- outlived its test and reached the
+    # next one on the worker (observed for each in a full run). Recording the
     # absence first makes teardown delete whatever landed.
     for _name in (
         "KIROCREW_PROJECT_DIR",
@@ -539,6 +540,7 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
         "KIROCREW_DEV_MODE",
         "KIROCREW_STRICT_ON_LOOP_PERSIST",
         "KIROCREW_SCRATCH_ROOT",
+        "_KIROCREW_ENV_OWNED_KEYS",
     ):
         if _name in os.environ:
             monkeypatch.delenv(_name)

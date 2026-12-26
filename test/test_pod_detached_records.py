@@ -536,6 +536,43 @@ class TestStop:
         assert "2 process(es) of pod 'rec' are still running (pid 4242, 4243)" in refused.stderr
         assert detached.record_path(cfg, NAME).exists()
 
+    def test_a_killed_process_that_is_still_ending_is_not_a_survivor(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SIGKILL returns before the process is gone, and later on a busy host."""
+        run_id = _run_id()
+        _write(
+            cfg,
+            NAME,
+            {"name": NAME, "pid": 4242, "start_id": "1", "incarnation": "x", "run_id": run_id},
+        )
+        monkeypatch.setattr(detached, "_leader", lambda record: False)
+        killed: list[tuple[int, str]] = []
+        reads_until_gone = [2]
+
+        def carriers(
+            _run: str, _home: Path | None = None, *, unreadable: bool = False
+        ) -> list[tuple[int, str]]:
+            if unreadable:
+                return []
+            if killed:
+                reads_until_gone[0] -= 1
+            return [(4243, "2")] if reads_until_gone[0] >= 0 else []
+
+        def terminate(pids: list[tuple[int, str]], grace_secs: float) -> None:
+            killed.extend(pids)
+
+        monkeypatch.setattr(detached, "_carriers", carriers)
+        monkeypatch.setattr(
+            detached,
+            "platform_compat",
+            _ModuleProxy(platform_compat, terminate_pids_pinned=terminate),
+        )
+        done = detached.stop(cfg, NAME)
+        assert (done.returncode, done.stderr) == (0, "")
+        assert killed == [(4243, "2")]
+        assert not detached.record_path(cfg, NAME).exists()
+
     def test_a_record_that_cannot_be_removed_says_so(
         self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch
     ) -> None:

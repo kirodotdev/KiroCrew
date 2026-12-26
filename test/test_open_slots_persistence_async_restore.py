@@ -486,7 +486,7 @@ def test_restoring_flag_cleared_even_if_restore_raises(tmp_path, monkeypatch):
 
     state2 = _make_state(tmp_path / "sessions")
     with patch(
-        "kiro_crew.dashboard.chat_persistence._build_kiro_model_map",
+        "kiro_crew.dashboard.chat_persistence._transcripts_may_be_remote_only",
         side_effect=RuntimeError("boom"),
     ):
         with pytest.raises(RuntimeError):

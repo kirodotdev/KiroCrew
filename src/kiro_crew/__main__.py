@@ -1,6 +1,7 @@
 """Entry point for ``python -m kiro_crew``.
 
-``_ensure_ssl_certs()`` MUST run before ``from kiro_crew.cli import main``
+``_ensure_ssl_certs()`` MUST run before ``kiro_crew.cli`` is imported (or
+``kiro_crew.gateway_entry``, for a plain gateway start)
 because importing ``cli`` can still reach ``aiohttp`` transitively (e.g. via
 ``cli_doctor`` → ``dashboard.crash_dump_store`` / ``dashboard.origin``).
 cli.py's heaviest aiohttp edges (``cli_server``, ``dashboard.state``) are
@@ -22,13 +23,25 @@ from __future__ import annotations
 
 import sys
 
-from kiro_crew import platform_compat, version_line
-from kiro_crew._bootstrap import reexec_in_utf8_mode
-from kiro_crew._llama_lib_path import drop_inherited_lib_path
-from kiro_crew._ssl_compat import _ensure_ssl_certs
-from kiro_crew.desktop_stdio import redirect_desktop_stdio
-from kiro_crew.inherited_signal_ignores import release_inherited_ignores
-from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
+if __name__ == "__main__" and sys.argv[1:2] == ["gateway"]:
+    # Ahead of every import below, so the gateway loads them from the boot image too. The
+    # steps before it are the ones that must come before any other import; each is a
+    # no-op when it runs again in its place below.
+    from kiro_crew import _bootstrap
+
+    _bootstrap.release_inherited_ignores()
+    _bootstrap.reexec_in_utf8_mode()
+    _bootstrap.redirect_desktop_stdio()
+    _bootstrap.refuse_if_stdlib_shadowed()
+    _bootstrap.prepare_gateway_imports()
+
+from kiro_crew import platform_compat, version_line  # noqa: E402
+from kiro_crew._bootstrap import reexec_in_utf8_mode  # noqa: E402
+from kiro_crew._llama_lib_path import drop_inherited_lib_path  # noqa: E402
+from kiro_crew._ssl_compat import _ensure_ssl_certs  # noqa: E402
+from kiro_crew.desktop_stdio import redirect_desktop_stdio  # noqa: E402
+from kiro_crew.inherited_signal_ignores import release_inherited_ignores  # noqa: E402
+from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed  # noqa: E402
 
 if __name__ == "__main__":
     # Before anything below can spawn: a SIGTERM ignore this process inherited
@@ -47,13 +60,11 @@ _ensure_ssl_certs()
 drop_inherited_lib_path()
 
 if __name__ == "__main__":
-    # BEFORE the `--version` fast-path, not after: a stdlib shadowed from the
-    # launch directory has already been imported by `kiro_crew.__init__`
-    # (asyncio -> concurrent.futures), so the earliest this process can say so
-    # is here, and a refusal that names `~/concurrent` beats a version string
-    # followed by a TypeError on the next command.
+    # BEFORE the `--version` fast-path, not after: a refusal that names
+    # `~/concurrent` beats a version string followed by a TypeError on the next
+    # command.
     refuse_if_stdlib_shadowed()
-    from kiro_crew._bootstrap import _load_healing, run_cli
+    from kiro_crew._bootstrap import _import_cli, _load_healing, run_cli
 
     # Fast-path for bare `--version` (`python -m kiro_crew --version`, which
     # also covers the desktop launchers): skip importing `kiro_crew.cli`
@@ -80,20 +91,4 @@ if __name__ == "__main__":
 
     run_cli(refuse_unusable_port)
 
-    if sys.argv[1:2] == ["gateway"]:
-        # Same as the console script (`_bootstrap.main`): import the gateway with
-        # cyclic GC off, so the desktop app and every `python -m kiro_crew gateway`
-        # launch skip the gen-2 passes over an import heap that all survives. Boot
-        # freezes that heap and turns GC back on once its socket is bound
-        # (slack/gateway_runtime/service_boot.py, run()).
-        import gc
-
-        gc.disable()
-        # The gateway never reads a docstring and keeps every module it loads.
-        from kiro_crew.docstring_drop import install
-
-        install()
-
-    from kiro_crew.cli import main  # noqa: E402
-
-    run_cli(main)
+    run_cli(_import_cli())

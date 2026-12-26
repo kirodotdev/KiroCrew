@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from node_vm_child import require_node
 
 from kiro_crew.apps import app_frame as lp
 from kiro_crew.dashboard.token_auth_paths import (
@@ -200,12 +201,9 @@ return await done;
 def bootstrap_results() -> dict[str, Any]:
     """Run both drivers in one Node child, with a fresh harness for each."""
     import json
-    import shutil
     import subprocess
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     script = "const results = {};\n"
     for name, driver in (("card", _BOOTSTRAP_DRIVER), ("link", _LINK_DRIVER)):
         # Await each scope before the next harness replaces the window and globals.

@@ -464,6 +464,7 @@ from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
+    SandboxUnavailableError,
     cgroup_scope_argv,
     popen_limited,
     sandboxed_spawn_argv,
@@ -1210,6 +1211,9 @@ _GREP_DOC_MAX_CHARS = 400_000
 #: the overshoot to a fixed row count without paying ``monotonic()`` per row.
 _GREP_ROW_DEADLINE_STRIDE = 512
 
+#: The kinds of sandbox refusal ``_grep_rg`` has logged in this process: a refusal
+#: answers every search the same way, and the rail searches on a keystroke debounce.
+_GREP_REFUSALS_LOGGED: set[str] = set()
 #: How long teardown waits for the reader thread and the killed child. Short:
 #: a search must not hold a transfer-pool worker on something being torn down.
 _GREP_RG_TEARDOWN_SECS = 2.0

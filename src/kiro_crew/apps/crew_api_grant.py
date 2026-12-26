@@ -584,9 +584,15 @@ async def reconcile_after_listen() -> None:
     enable, disable or uninstall made in the first moments after the bind cannot be
     overtaken by a pause or revoke read before it. Nothing waits on it: ``verify``
     already refuses an App that is off, removed or reinstalled. Never raises.
+
+    It begins once every App is up: taken beside the gateway's own start, the locks of the
+    Apps that are would be held here until the slowest one is.
     """
+    from kiro_crew.apps import boot_start  # noqa: PLC0415
     from kiro_crew.apps.manager import app_lifecycle_lock, list_apps  # noqa: PLC0415
 
+    if not await boot_start.wait_until_all_started():
+        return
     try:
         apps = await asyncio.to_thread(list_apps)
         async with AsyncExitStack() as held:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
 
@@ -54,6 +55,17 @@ from kiro_crew.dashboard.state import DashboardState
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
+
+
+async def _forget_saved_copies(state: DashboardState, keys: Iterable[str]) -> None:
+    """Take deleted sessions out of every file the gateway keeps about them for its next start.
+
+    The transcript is gone already; what is left is a copy of the title and last line.
+    """
+    from kiro_crew.dashboard import short_list
+
+    names = {name for key in keys for name in _history_delete_candidate_keys(key)}
+    await asyncio.to_thread(short_list.forget, state, names)
 
 
 async def api_session_delete(request: web.Request) -> web.Response:
@@ -201,6 +213,7 @@ async def _delete_claimed_session(
         except Exception:
             logger.warning("cleanup failed for session %s", key, exc_info=True)
         state.release_deleted_slot_keys(_history_delete_candidate_keys(key))
+        await _forget_saved_copies(state, (key,))
         state.push_slots_update()
         state.push_refresh("history")
     return web.json_response({"ok": ok})
@@ -252,8 +265,10 @@ async def _clear_history_rows(
     delete_windows: contextlib.ExitStack,
 ) -> web.Response:
     """The per-row body of :func:`api_sessions_clear`, inside the rows' windows."""
-    from kiro_crew import session_ledger
+    from kiro_crew import history_listing_store, session_ledger
 
+    if clearable:
+        await asyncio.to_thread(history_listing_store.drop, log._dir)
     count = 0
     failed = 0
     cleanup_claims: list[tuple[str, _HistoryDeleteClaim]] = []
@@ -262,7 +277,7 @@ async def _clear_history_rows(
     ]
     for key in clearable:
         # Re-check per iteration so a tab opened during an earlier await wins.
-        if _open_row_test(state)(key):
+        if _open_row_test(state, unread=True)(key):
             skipped += 1
             continue
 
@@ -363,6 +378,7 @@ async def _clear_history_rows(
             for cleanup_key, _claim in cleanup_claims
             for candidate in _history_delete_candidate_keys(cleanup_key)
         )
+        await _forget_saved_copies(state, [cleanup_key for cleanup_key, _claim in cleanup_claims])
     if count:
         state.push_slots_update()
         state.push_refresh("history")
@@ -509,7 +525,8 @@ def _clearable_history_keys(
     function.
 
     Returns ``(clearable, skipped, unreadable)``. A session is skipped when it is
-    reachable as an open tab or when its metadata says ``pinned``. A session whose
+    reachable as an open tab, when it is an open chat this start could not read (the
+    next start brings it back), or when its metadata says ``pinned``. A session whose
     metadata could not be read is excluded and listed in ``unreadable`` by key,
     rather than folded into a count the caller cannot act on. Present but
     unparseable metadata is unreadable: ``get_metadata_status`` returns
@@ -522,8 +539,9 @@ def _clearable_history_keys(
     process wrote to it and before the index reconciles. It may read files (a
     build, a re-read), so callers offload it off the event loop.
     """
-    # The same "open" the Older-sessions list hides and the search marks.
-    is_open = _open_row_test(state)
+    # The same "open" the Older-sessions list hides and the search marks, and the open
+    # chats this start could not read, which that list shows.
+    is_open = _open_row_test(state, unread=True)
 
     clearable: list[str] = []
     skipped = 0

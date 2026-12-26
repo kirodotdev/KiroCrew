@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import cli, cli_doctor
+from kiro_crew import cli, cli_doctor, gateway_entry
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_schema, memory_stores
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, config_dir
@@ -678,8 +678,10 @@ class TestTheHookIsWiredOnBothSurfaces:
         accepts requests; its repair runs in the post-readiness memory worker."""
         source = inspect.getsource(cli.main)
         guard = source[: source.index("repair_legacy_member_stores()")]
+        assert "gateway_entry.start(args)\n        return\n" in guard  # and never gets here
+        assert "repair_legacy_member_stores" not in inspect.getsource(gateway_entry)
         guard = guard[guard.rindex("if args.command") :]
-        assert '"gateway"' in guard and '"doctor"' in guard and '"mcp-"' in guard
+        assert '"doctor"' in guard and '"mcp-"' in guard
 
     def test_the_gateway_memory_worker_runs_it_before_restores(self) -> None:
         source = inspect.getsource(slack_gateway.GatewayOrchestrator._initialize_memory_worker)

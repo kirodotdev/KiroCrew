@@ -115,16 +115,19 @@ test("connection-window 403 retry resolves its path through dashboardUrlFor", ()
 });
 
 test("only the primary local window owns the gateway liveness monitor", () => {
-  const guardedStarts = GATEWAY_SOURCE.match(
-    /if \(targetBackendUrl === BACKEND_URL && window === mainWindow\(\)\) \{\s*startLivenessMonitor\(window\);\s*\}/g,
-  ) || [];
-  assert.strictEqual(guardedStarts.length, 2, "authenticated and unauthenticated handoffs stay guarded");
-  const allStarts = GATEWAY_SOURCE.match(/startLivenessMonitor\(window\);/g) || [];
-  assert.strictEqual(
-    allStarts.length,
-    guardedStarts.length,
-    "every liveness start must remain inside the primary-local-window guard",
+  assert.match(
+    GATEWAY_SOURCE,
+    /const monitored = \(\) => targetBackendUrl === BACKEND_URL && window === mainWindow\(\);/,
   );
+  const watched = GATEWAY_SOURCE.match(
+    /if \(!monitored\(\)\) \{ resolve\(\); return; \}\s*watchStart\(/g,
+  ) || [];
+  assert.strictEqual(watched.length, 1, "the start is watched behind the guard");
+  const handoffs = GATEWAY_SOURCE.match(/if \(!failed\) return watchLoadedPage\(\);/g) || [];
+  assert.strictEqual(handoffs.length, 2, "for the authenticated and the unauthenticated handoff");
+  const flow = readSource(path.join(ROOT, "runtime/gateway/connect-flow.js"), "utf-8");
+  assert.strictEqual(flow.split("deps.startLivenessMonitor").length - 1, 1, "that watch starts it");
+  assert.doesNotMatch(GATEWAY_SOURCE, /(?<!function )startLivenessMonitor\(/, "nothing else does");
 });
 
 // ── IPC channel contract ──────────────────────────────────────────────────

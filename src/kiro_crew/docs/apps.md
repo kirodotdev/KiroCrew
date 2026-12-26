@@ -54,6 +54,12 @@ opens from Search Everywhere and at `/apps`.
 - **Pin** and **Unpin**, in a Library tile's ⋯ menu, control whether an enabled app
   shows in the sidebar; the tile's caption says which. They do not disable anything.
 
+After Kiro Crew starts, an enabled app starts as soon as you open it or one of its
+scheduled jobs is due. The others follow in the background, a few at a time. With many
+apps that can take a minute or two, and an app you open meanwhile may say that it is still
+starting. If a program outside Kiro Crew calls an app, use one whose maker gave it a fixed
+port: those start first.
+
 No shipped app is on from a fresh install: everything waits for you. Three parts of
 the dashboard used to be apps: the Command Bar that `Cmd+K` / `Ctrl+K` opens,
 [Task Runner](task-runner.md), and Channels. Turn the Command Bar off or back on in

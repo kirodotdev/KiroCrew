@@ -566,8 +566,7 @@ slot_detail | _DurablePrefixMismatch | class
 slot_detail | _durable_prefix_counter | function
 slot_detail | _bounded_slot_page | function
 slot_detail | api_chat_slot_detail | async function
-resume | _normalise_structured_content | function
-resume | _redact_history_rows | function
+slot_detail | _slot_detail | async function
 resume | _materialise_slot_from_history | function
 resume | _hydrate_slot_from_history | function
 resume | api_chat_slot_resume | async function
@@ -577,6 +576,8 @@ resume_live | _resume_session_identity | function
 resume_live | _live_slot_for_resume | async function
 resume_live | _live_slot_resume_payload | async function
 resume_window | _reconcile_slot_window | async function
+resume_window | _normalise_structured_content | function
+resume_window | _redact_history_rows | function
 slot_repair | api_chat_slot_reset_conversation | async function
 slot_lifecycle | _slot_still_ours | function
 slot_lifecycle | _NudgeRetireFailed | class
@@ -1060,7 +1061,10 @@ def test_nothing_but_the_facade_imports_an_owner() -> None:
         importers.extend(
             f"{path.relative_to(_SRC)}:{line}" for line in _owner_importers(text, _package_of(path))
         )
-    assert importers == []
+    # The one second namespace: it runs its own copies of ``slot_detail``'s functions, before
+    # the facade is loaded (``_facade_compose.borrow``), and changes nothing in the owner.
+    first_stage = "kiro_crew/dashboard/first_stage_chat.py:"
+    assert [i for i in importers if not i.replace("\\", "/").startswith(first_stage)] == []
 
 
 def test_an_owner_imports_the_facade_and_its_siblings_only_for_type_checking() -> None:

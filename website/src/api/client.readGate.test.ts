@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from './client'
-import { READ_GATE_WIDTH, __resetReadGateForTests, asFrontRead, gatedRead } from './readGate'
+import { FRONT_READ_GATE_WIDTH, READ_GATE_WIDTH, __resetReadGateForTests, asFrontRead, gatedRead } from './readGate'
 import { readCrewWorkers, resetCrewWorkersPoll } from '../lib/crewWorkersPoll'
 import { fetchSlots } from '../store/dashboardSlice'
 import { switchSlot } from '../store/chatSlice'
@@ -174,18 +174,20 @@ describe('gatedRead', () => {
   it('a front read takes the next free place, ahead of reads that queued before it', async () => {
     const finish: Array<(r: Response) => void> = []
     for (let i = 0; i < READ_GATE_WIDTH; i++) void gatedRead('/api/x', null, () => new Promise<Response>(resolve => { finish.push(resolve) }))
+    void asFrontRead(() => gatedRead('/api/x', null, never))
     const order: string[] = []
     const queue = (name: string) => () => { order.push(name); return never() }
     void gatedRead('/api/x', null, queue('ordinary-1'))
     void gatedRead('/api/x', null, queue('ordinary-2'))
     void asFrontRead(() => gatedRead('/api/x', null, queue('front-1')))
     void asFrontRead(() => gatedRead('/api/x', null, queue('front-2')))
-    // A front read waits for a place like any other: nothing goes out past the width.
+    // The place kept for a front read is taken, so the next one waits like any other.
     expect(order).toEqual([])
 
     for (const answer of finish) answer(new Response(null))
     await settle()
-    expect(order).toEqual(['front-1', 'front-2', 'ordinary-1', 'ordinary-2'])
+    // Three front reads are out, which leaves one place for the ordinary ones.
+    expect(order).toEqual(['front-1', 'front-2', 'ordinary-1'])
   })
 
   it('a read started after asFrontRead has returned waits in the ordinary line', async () => {
@@ -204,8 +206,10 @@ describe('gatedRead', () => {
 
   it('a front read aborted while it waits is never sent, and the next one in line still goes', async () => {
     let finish!: (r: Response) => void
+    let finishFront!: (r: Response) => void
     for (let i = 0; i < READ_GATE_WIDTH - 1; i++) void gatedRead('/api/x', null, never)
     void gatedRead('/api/x', null, () => new Promise<Response>(resolve => { finish = resolve }))
+    void asFrontRead(() => gatedRead('/api/x', null, () => new Promise<Response>(resolve => { finishFront = resolve })))
     const controller = new AbortController()
     const dropped = vi.fn(never)
     const waiting = asFrontRead(() => gatedRead('/api/x', controller.signal, dropped))
@@ -213,6 +217,7 @@ describe('gatedRead', () => {
     void gatedRead('/api/x', null, next)
     controller.abort()
     await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+    finishFront(new Response(null))
     finish(new Response(null))
     await settle()
     expect(dropped).not.toHaveBeenCalled()
@@ -227,14 +232,22 @@ describe('a read a person is waiting on', () => {
     expect(reads()).toBe(READ_GATE_WIDTH)
   }
 
-  it('opening a chat reads its page at the next free place, ahead of the reads queued before it', async () => {
+  it('opening a chat reads its page at once, past four background reads and the ones queued behind them', () => {
     fillAndQueue()
     void createTestStore().dispatch(switchSlot('chat-1-100'))
-    expect(reads()).toBe(READ_GATE_WIDTH)
+    expect(reads()).toBe(FRONT_READ_GATE_WIDTH)
+    expect(calls.at(-1)?.url).toContain('/api/chat/slots/chat-1-100?')
+  })
+
+  it('opening a chat while another front read is out takes the next free place', async () => {
+    fillAndQueue()
+    void asFrontRead(() => api.crewWorkers('front').catch(() => undefined))
+    void createTestStore().dispatch(switchSlot('chat-1-100'))
+    expect(reads()).toBe(FRONT_READ_GATE_WIDTH)
 
     calls[0].answer(json({ workers: [] }))
     await settle()
-    expect(reads()).toBe(READ_GATE_WIDTH + 1)
+    expect(reads()).toBe(FRONT_READ_GATE_WIDTH + 1)
     expect(calls.at(-1)?.url).toContain('/api/chat/slots/chat-1-100?')
   })
 

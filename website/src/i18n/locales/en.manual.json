@@ -9333,6 +9333,7 @@
         "retry": "Retry",
         "update_error_install_unknown": "Something went wrong while installing the update.",
         "update_error_gateway_still_running": "The background gateway {{productName}} started earlier is still using the files this update replaces. To install the update, quit {{productName}}, run the command below in Terminal, then reopen {{productName}}. The command stops only that background gateway; your chats and settings are kept.",
+        "update_error_disk_space": "Free at least 2 GB of disk space, then retry.",
         "update_error_integrity": "The download failed its integrity check and was discarded.",
         "update_error_misconfigured": "This build can't check for updates. Reinstall to fix it.",
         "update_error_no_release": "No update has been published for this channel yet.",

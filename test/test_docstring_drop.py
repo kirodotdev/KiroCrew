@@ -148,7 +148,7 @@ def test_strip_drops_docstrings_and_keeps_every_value(tmp_path) -> None:
     # The text is also returned, so the constant is a value and stays.
     assert ns["doc_is_also_a_value"]() == "Same text."
     assert ns["no_doc"]() == "a value"
-    assert ns["Thing"].__doc__ == "" and ns["Thing"].__qualname__ == "Thing"
+    assert ns["Thing"].__doc__ == docstring_drop.CLASS_TEXT and ns["Thing"].__qualname__ == "Thing"
     assert ns["Thing"].method.__doc__ is None and ns["Thing"]().method() == "Thing"
     # A class docstring that is also a class attribute's value stays.
     assert ns["Twin"].LABEL == "Twin text." and ns["Twin"].__doc__ == "Twin text."

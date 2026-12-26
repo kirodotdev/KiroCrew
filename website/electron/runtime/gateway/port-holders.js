@@ -179,9 +179,17 @@ function createPortHolders({
   // so on Windows one failed or slow netstat run must not decide that: two
   // bounded attempts, rejecting with how the last one failed so the refusal can
   // say so. Force-stop's three of 10 s would hold a boot connect for ~31 s.
-  function mintPortPids(probePort) {
-    if (!IS_WIN) return snapshotGatewayPortPids(probePort);
-    return windowsListenPidsRetrying(probePort, { execFileFn: execFile, attempts: 2, timeoutMs: 5000, sleep });
+  // Off Windows the question is first put about `ownPid` alone: the mint is
+  // satisfied by that pid whoever else listens, and lsof answers for one process
+  // several times faster than for all of them. Any other answer takes the full
+  // snapshot; a probe that could not run is "could not establish", as there.
+  async function mintPortPids(probePort, ownPid) {
+    if (IS_WIN) {
+      return windowsListenPidsRetrying(probePort, { execFileFn: execFile, attempts: 2, timeoutMs: 5000, sleep });
+    }
+    const own = await lsofListenPids(probePort, { pid: ownPid }).catch(() => null);
+    if (own === null || own.includes(ownPid)) return own;
+    return snapshotGatewayPortPids(probePort);
   }
 
   function unverifiedIncumbent(pids) {
@@ -215,11 +223,12 @@ function createPortHolders({
     return "lsof";
   }
 
-  function lsofListenPids(probePort) {
+  // `pid` narrows the question to that one process.
+  function lsofListenPids(probePort, { pid = 0 } = {}) {
     return new Promise((resolve, reject) => {
       execFile(
         resolveLsof(),
-        ["-nP", `-iTCP:${probePort}`, "-sTCP:LISTEN", "-t"],
+        ["-nP", ...(pid ? ["-a", "-p", String(pid)] : []), `-iTCP:${probePort}`, "-sTCP:LISTEN", "-t"],
         { timeout: 5000 },
         (error, stdout) => {
           // lsof exits non-zero with empty output for no match. An EXECUTE

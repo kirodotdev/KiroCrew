@@ -82,6 +82,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from kiro_crew.dashboard import chat_handlers as _ch
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.chat_delivery import BACKGROUND_START_TASKS, START_BACKGROUND_META_KEY
 from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal
 from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -619,6 +620,13 @@ async def api_chat_slots_resume_all(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     crew_mode, only = await _press_body(request)
     modes = CHAT_PAGE_MODES if only is None else CHAT_PAGE_MODES | {DM_SLOT_MODE}
+    loading = (
+        await tab_waits.hold_for_every_chat(state)
+        if only is None
+        else await tab_waits.hold_for_chats(state, only)
+    )
+    if loading is not None:
+        return loading
     status, body = start_resume_all(
         state, _claims(request), crew_mode=crew_mode, only=only, modes=modes
     )

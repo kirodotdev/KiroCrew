@@ -7,8 +7,7 @@ created slot writes.
 Instance fields of ``DashboardState`` this module reads and writes:
 
 Reads only: ``_ephemeral_keys``, ``_restricted_keys``, ``_slack_to_slot``, ``_slots``,
-``_slots_under_construction``, ``owed_slot_keys_known``, ``restoring_open_slot_keys``,
-``restoring_open_slots``, ``sessions``, ``slot_list_rebuilding``,
+``_slots_under_construction``, ``restoring_open_slots``, ``sessions``,
 ``unrestored_slot_keys``.
 
 A function whose first parameter is ``self`` is a ``DashboardState`` method: the
@@ -30,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config.sections_defaults import DEFAULT_MAX_PER_CREATOR
 from kiro_crew.config.sections_limits import MAX_PER_CREATOR_MAX, MAX_PER_CREATOR_MIN
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard.full_chat_waits import needs_full_chat
 from kiro_crew.dashboard.session_pulse_counter import increment_user_session_count_off_loop
 from kiro_crew.dashboard.slot_buffers import MAX_SLOT_KEY_CHARS
@@ -49,13 +49,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
-
-#: How long a send or create naming a missing slot waits for the startup restore to
-#: publish the tabs it owes. Kept well below the dashboard's send abort
-#: (``SEND_ABORT_MS`` in website/src/chat-core/transport/sendTurn.ts), so the answer
-#: reaches the client before it gives up on the request.
-OWED_KEYS_WAIT_SECONDS = 5.0
-
 
 #: The single ceiling on live slots, owned by the module that owns the slot
 #: table (see :meth:`DashboardState.live_slot_count`). Every path that allocates
@@ -507,9 +500,9 @@ def slot_exists(self: DashboardState, name: str) -> bool:
     Two more states are open for the same reason, though no slot object exists for
     either. A key the last open-tab restore could not READ (``unrestored_slot_keys``)
     is a session whose metadata read failed transiently, not one proven gone -- the
-    restart-restore snapshot keeps it for exactly that reason. And while a restore is
-    in flight (``restoring_open_slots``), a tab it has not reached yet has no slot, so
-    absence proves nothing about any name until the restore ends.
+    restart-restore snapshot keeps it for exactly that reason. And until the startup
+    restore has ended (``owed_tabs.over``, never after one that stopped half-way), a tab
+    it has not reached has no slot, so absence proves nothing about any name.
     """
     if _registry_for(self).has_slot(self, name):
         return True
@@ -517,34 +510,24 @@ def slot_exists(self: DashboardState, name: str) -> bool:
         return True
     if name in (getattr(self, "unrestored_slot_keys", None) or ()):
         return True
-    return bool(getattr(self, "restoring_open_slots", False))
+    return bool(getattr(self, "restoring_open_slots", False)) or not owed_tabs.over(self)
 
 
 async def session_still_loading(self: DashboardState, name: str) -> bool:
-    """Whether *name* is a tab the startup restore still owes and has not built.
+    """Whether *name* is a saved tab the startup restore still has not built.
 
     A send or a create for it must be refused, not admitted: with no slot yet, it
     would mint a fresh one under the saved key and lose the saved state (the agent
-    binding). Only keys in the restore's plan (``restoring_open_slot_keys``) are
-    refused. Before the restore has read its snapshot the plan is not known yet, so a
-    name with no live slot waits for it (``owed_slot_keys_known``), at most
-    ``OWED_KEYS_WAIT_SECONDS``, and is refused if the plan is still unknown then. Once
-    the plan is known, a key it does not name is admitted as before. Callers pass only
-    a NAMED key: a new chat with no name never reaches here and never waits.
+    binding). So it is held first, at most ``owed_tabs.SEND_WAIT_SECONDS``, while the
+    restore builds that tab next (:func:`owed_tabs.wait_in_line`), and refused only when
+    the time runs out, the tab could not be read, or the chat was stopped meanwhile. A
+    key no restore owes is admitted at
+    once. Before the open-tab registry has been read any key may be a saved tab, so it
+    waits for that read inside the same bound. Callers pass only a NAMED key: a new chat
+    with no name never reaches here and never waits.
     """
-    under_construction = getattr(self, "_slots_under_construction", None) or ()
-    if name in self._slots and name not in under_construction:
-        return False
-    known = self.owed_slot_keys_known
-    if not known.is_set() and self.slot_list_rebuilding:
-        try:
-            await asyncio.wait_for(known.wait(), timeout=OWED_KEYS_WAIT_SECONDS)
-        except asyncio.TimeoutError:
-            # The plan is still unknown: the name may be a saved tab, so refuse.
-            return True
-    return name in self.restoring_open_slot_keys and (
-        name not in self._slots or name in under_construction
-    )
+    outcome = await owed_tabs.wait_in_line(self, name, owed_tabs.SEND_WAIT_SECONDS, message=True)
+    return outcome == owed_tabs.LOADING
 
 
 def get_linked_slot(self: DashboardState, session_key: str) -> "_ChatSlot | None":
@@ -767,6 +750,53 @@ def _link_slack_persisted(
             self.sessions.set_slack_link(effective_session_key(slot), thread_ts, channel_id)
 
 
+def _hydrate_slack_link(state: DashboardState, slot: _ChatSlot) -> None:
+    """Put the Slack thread *slot*'s session is linked to, if any, back on the slot and in
+    the thread index. Optional: a slot is created and registered without it."""
+    if not state.sessions:
+        return
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    try:
+        _ts, _ch = state.sessions.get_slack_link(effective_session_key(slot))
+        slot._slack_linked = _is_genuine_slack_link(_ts, _ch)
+        if not slot._slack_linked:
+            return
+        namespaced = split_namespaced_channel_id(_ch)
+        slot._slack_channel = namespaced[1] if namespaced else (_ch or "")
+        slot._slack_thread_ts = _ts or ""
+        # Rebuild the thread -> slot index too, not just the fields:
+        # inbound replies resolve through the index, so restoring
+        # the fields alone leaves a mirrored session delivering to
+        # Slack but not back to its tab after a restart.
+        #
+        # Index ONLY a genuine mirror-OUT. A channel-born session's
+        # ``slack_thread_ts`` is a SELF-reference -- the thread the
+        # session lives IN, not one it mirrors TO -- and indexing
+        # that would make every inbound Slack message resolve to a
+        # "linked" slot and run through the dashboard chat runner
+        # instead of the Slack transport, silently changing the
+        # execution engine and approval semantics of all Slack
+        # traffic.
+        #
+        # Both tests are load-bearing and neither is a name
+        # heuristic. A channel slot whose stem RESOLVED is caught by
+        # ``linked_session_key``; one whose stem did NOT resolve
+        # (leaving that field empty) is caught by comparing the link
+        # against the slot's own filename stem, because a channel
+        # slot is named for the very thread it lives in. A dashboard
+        # slot that merely happens to be named ``slack_...`` matches
+        # neither test and is still indexed.
+        from kiro_crew.history import _safe_key
+        from kiro_crew.messaging.link import canonical_key
+
+        if not _ts or slot.linked_session_key or _safe_key(canonical_key(_ts)) == slot.key:
+            return
+        state._slack_to_slot[_ts] = slot.key
+    except Exception:
+        logger.debug("the Slack link of %s was not read", slot.key, exc_info=True)
+
+
 def get_or_create_slot(
     self: DashboardState,
     name: str | None = None,
@@ -839,6 +869,10 @@ def get_or_create_slot(
     # its success path (see the comment there); do not change one side alone.
     if name in getattr(self, "_slots_under_construction", ()):
         raise ValueError(f"slot {name} is still being built; retry once it is ready")
+    # Nor on the key of a saved chat this start has not brought back yet: only the restore
+    # builds that one, and a new chat here would be saved over it.
+    if not creation.minted_new and owed_tabs.refuses_create(self, name):
+        raise owed_tabs.ChatStillLoading()
     requested_name = creation.requested_name
     minted_new = creation.minted_new
     slot = _ChatSlot(
@@ -963,49 +997,7 @@ def get_or_create_slot(
     from kiro_crew.dashboard.transcript_binding import bind_transcript
 
     bind_transcript(self, slot, line_pending=True)
-    try:
-        if self.sessions:
-            from kiro_crew.dashboard.chat_utils import effective_session_key
-
-            _ts, _ch = self.sessions.get_slack_link(effective_session_key(slot))
-            slot._slack_linked = _is_genuine_slack_link(_ts, _ch)
-            if slot._slack_linked:
-                namespaced = split_namespaced_channel_id(_ch)
-                slot._slack_channel = namespaced[1] if namespaced else (_ch or "")
-                slot._slack_thread_ts = _ts or ""
-                # Rebuild the thread -> slot index too, not just the fields:
-                # inbound replies resolve through the index, so restoring
-                # the fields alone leaves a mirrored session delivering to
-                # Slack but not back to its tab after a restart.
-                #
-                # Index ONLY a genuine mirror-OUT. A channel-born session's
-                # ``slack_thread_ts`` is a SELF-reference -- the thread the
-                # session lives IN, not one it mirrors TO -- and indexing
-                # that would make every inbound Slack message resolve to a
-                # "linked" slot and run through the dashboard chat runner
-                # instead of the Slack transport, silently changing the
-                # execution engine and approval semantics of all Slack
-                # traffic.
-                #
-                # Both tests are load-bearing and neither is a name
-                # heuristic. A channel slot whose stem RESOLVED is caught by
-                # ``linked_session_key``; one whose stem did NOT resolve
-                # (leaving that field empty) is caught by comparing the link
-                # against the slot's own filename stem, because a channel
-                # slot is named for the very thread it lives in. A dashboard
-                # slot that merely happens to be named ``slack_...`` matches
-                # neither test and is still indexed.
-                from kiro_crew.history import _safe_key
-                from kiro_crew.messaging.link import canonical_key
-
-                _self_ref = False
-                if _ts:
-                    _self_ref = _safe_key(canonical_key(_ts)) == name
-                if _ts and not slot.linked_session_key and not _self_ref:
-                    self._slack_to_slot[_ts] = name
-    except Exception:
-        # Slack-link hydration is optional; the slot is still created and registered.
-        pass
+    _hydrate_slack_link(self, slot)
     _registry_for(self).put_slot(self, name, slot)
     # Publish the updated key set to SessionManager and the surface
     # registry NOW, not just on the HTTP slot endpoints. Slots born here
@@ -1018,9 +1010,9 @@ def get_or_create_slot(
     # SessionManager, and a sync failure must never break slot creation.
     if self.sessions:
         try:
-            from kiro_crew.dashboard.chat_utils import _sync_dashboard_slots
+            from kiro_crew.dashboard.chat_utils import _publish_new_slot
 
-            _sync_dashboard_slots(self)
+            _publish_new_slot(self, slot)
         except Exception:
             logger.warning(
                 "get_or_create_slot: active-slot sync failed for %s", name, exc_info=True

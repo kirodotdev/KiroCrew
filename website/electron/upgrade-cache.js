@@ -1,5 +1,8 @@
 "use strict";
 
+/** Store key of the version pair the caches belong to. */
+const CACHE_VERSION_KEY = "lastCacheVersion";
+
 // Hashed /assets are cached `immutable`, so a build that only changes a header
 // (a CSP rule) keeps the old file and its old header. Clear the HTTP cache and
 // service-worker storage once per app+gateway version pair. Run once the gateway
@@ -8,12 +11,12 @@ async function clearCacheOnUpgrade({ session, store, appVersion, probe, log }) {
   const health = await probe();
   if (!health) return false;
   const version = appVersion + "+" + (health.version || "unknown");
-  const previous = store.get("lastCacheVersion", "");
+  const previous = store.get(CACHE_VERSION_KEY, "");
   if (previous === version) return false;
   try {
     await session.clearCache();
     await session.clearStorageData({ storages: ["serviceworkers", "cachestorage"] });
-    store.set("lastCacheVersion", version);
+    store.set(CACHE_VERSION_KEY, version);
     log(`upgrade cache: cleared (${previous || "none"} -> ${version})`);
     return true;
   } catch (error) {
@@ -23,4 +26,4 @@ async function clearCacheOnUpgrade({ session, store, appVersion, probe, log }) {
   }
 }
 
-module.exports = { clearCacheOnUpgrade };
+module.exports = { CACHE_VERSION_KEY, clearCacheOnUpgrade };

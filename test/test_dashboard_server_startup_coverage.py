@@ -33,7 +33,7 @@ from aiohttp.test_utils import BaseTestServer, TestClient, TestServer
 
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.dashboard import server as srv
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 # ``start_dashboard`` imports every built-in app package on its first call, and some
 # of them bind ``config_dir`` by name at import time. The tests below patch
@@ -224,6 +224,13 @@ class _FakeSockSite:
         return None
 
 
+def _enable_one_app(monkeypatch, spies: dict[str, Any]) -> None:
+    """One enabled app, whose backend spawn the ``start_enabled_app_backends`` spy meets."""
+    row = {"name": "notes", "enabled": True, "manifest": {}}
+    spies["vet_enabled_apps"].return_value = [row]
+    monkeypatch.setattr("kiro_crew.apps.manager.get_app", lambda _name: row)
+
+
 def _neutralise_outside_process_work(monkeypatch) -> dict[str, Any]:
     """Replace every startup step that reaches outside this process.
 
@@ -234,6 +241,8 @@ def _neutralise_outside_process_work(monkeypatch) -> dict[str, Any]:
     import kiro_crew.kiro_prerequisite as kiro_prereq
 
     spies: dict[str, Any] = {
+        # Reaps processes and rewrites every enabled app's agents and MCP servers.
+        "vet_enabled_apps": MagicMock(return_value=[]),
         # Spawns a real backend process per enabled app.
         "start_enabled_app_backends": MagicMock(return_value=[]),
         # Writes into the apps dir and re-materialises builtin manifests.
@@ -274,7 +283,12 @@ def _neutralise_outside_process_work(monkeypatch) -> dict[str, Any]:
 
 
 async def _start_dashboard(
-    tmp_path: Path, monkeypatch, *, real_listener: bool = False, **kwargs: Any
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    real_listener: bool = False,
+    unix_site: Any = None,
+    **kwargs: Any,
 ) -> Any:
     """Run the real ``start_dashboard`` without binding a listener.
 
@@ -283,7 +297,8 @@ async def _start_dashboard(
     ``tmp_path`` data home. Returns ``(runner, state, spies)``.
 
     *real_listener* keeps the real reservation and ``SockSite``, on a port the kernel
-    picks, for a test whose subject is the address the boot binds.
+    picks, for a test whose subject is the address the boot binds. *unix_site* stands in
+    for ``_start_unix_site``; without it that step answers None at once.
     """
     import kiro_crew.config.loader as _loader
     import kiro_crew.dashboard.state as _st
@@ -310,9 +325,8 @@ async def _start_dashboard(
     monkeypatch.setattr(_adoption_gate, "_warmed", _adoption_gate._warmed)
     for name in ("_BUILTIN_APP_NAMES", "_BUILTIN_APP_MCP_SERVERS", "_BUILTIN_APP_AGENTS"):
         monkeypatch.setattr(_gate, name, getattr(_gate, name))
-    # POSIX-only extra transport; irrelevant to the wiring under test and it
-    # would bind a real socket in the data home.
-    monkeypatch.setattr(srv, "_start_unix_site", AsyncMock(return_value=None))
+    # POSIX-only extra transport; it would bind a real socket in the data home.
+    monkeypatch.setattr(srv, "_start_unix_site", unix_site or AsyncMock(return_value=None))
     # Inert TCP doubles (no-test-side-effects): a real reservation + SockSite
     # would open a host listener from a unit test. The fake socket answers the
     # boot path's getsockname reads; the SockSite double accepts start/stop.
@@ -356,7 +370,15 @@ async def _start_dashboard(
         port=0,
         **kwargs,
     )
+    await _app_start_finished()
     return runner, state, spies
+
+
+async def _app_start_finished() -> None:
+    """Bring up the enabled apps, each of which starts when somebody asks for it."""
+    start = srv.boot_start._current
+    for name in start.names if start is not None else ():
+        assert await srv.boot_start.bring_up(name, FALLBACK_TIMEOUT_SECS, backend=False)
 
 
 class _RunningAppServer(BaseTestServer):
@@ -731,7 +753,8 @@ class TestStartDashboardWiring:
         monkeypatch.setattr(srv.web, "SockSite", _FakeSockSite)
         monkeypatch.setattr(srv, "_start_unix_site", AsyncMock(return_value=None))
         spies = _neutralise_outside_process_work(monkeypatch)
-        spies["start_enabled_app_backends"].side_effect = lambda: (
+        _enable_one_app(monkeypatch, spies)
+        spies["start_enabled_app_backends"].side_effect = lambda *_a, **_kw: (
             seen.append(os.environ.get("KIROCREW_BOUND_PORT")),
             [],
         )[1]
@@ -762,6 +785,7 @@ class TestStartDashboardWiring:
             port=0,
         )
         try:
+            await _app_start_finished()
             assert seen == [str(real_port)], (
                 "the spawn pass must observe the reserved socket's own port "
                 f"({real_port}), not inherited or configured evidence; it saw "
@@ -850,7 +874,8 @@ class TestStartDashboardWiring:
         monkeypatch.setattr(srv.web, "SockSite", _FakeSockSite)
         monkeypatch.setattr(srv, "_start_unix_site", AsyncMock(return_value=None))
         spies = _neutralise_outside_process_work(monkeypatch)
-        spies["start_enabled_app_backends"].side_effect = lambda: (
+        _enable_one_app(monkeypatch, spies)
+        spies["start_enabled_app_backends"].side_effect = lambda *_a, **_kw: (
             seen.append(os.environ.get("KIROCREW_BOUND_HOST")),
             [],
         )[1]
@@ -878,6 +903,7 @@ class TestStartDashboardWiring:
             port=0,
         )
         try:
+            await _app_start_finished()
             assert seen == ["::1"], (
                 "an IPv6-loopback bind must export ::1 as host evidence; the "
                 f"spawn pass saw {seen!r}"
@@ -1102,49 +1128,6 @@ class TestStartDashboardWiring:
             await _cancel_stray_tasks()
 
     @pytest.mark.asyncio
-    async def test_a_partial_spawn_failure_sweeps_recorded_backends(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
-        """A spawn pass that raises after one child is recorded still sweeps it."""
-        import kiro_crew.apps.backend as backend_mod
-
-        reserved_socket = _fake_reserved_socket()
-        swept_names: list[list[str]] = []
-
-        async def _sweep() -> None:
-            swept_names.append(backend_mod.spawned_backend_names())
-
-        sweep = AsyncMock(side_effect=_sweep)
-        monkeypatch.setattr(srv, "_stop_spawned_backends", sweep)
-
-        def _partial_spawn() -> list[str]:
-            monkeypatch.setitem(
-                backend_mod._processes,
-                "partial-app",
-                backend_mod.AppProcess(
-                    app_name="partial-app",
-                    pid=123,
-                    proc=MagicMock(),
-                ),
-            )
-            assert "partial-app" in backend_mod.spawned_backend_names()
-            raise RuntimeError("spawn boom")
-
-        try:
-            with pytest.raises(RuntimeError, match="spawn boom"):
-                await self._start_dashboard_for_failure(
-                    tmp_path,
-                    monkeypatch,
-                    reserved_socket=reserved_socket,
-                    backend_start_side_effect=_partial_spawn,
-                )
-            sweep.assert_awaited_once_with()
-            assert swept_names and "partial-app" in swept_names[0]
-            reserved_socket.close.assert_called_once_with()
-        finally:
-            await _cancel_stray_tasks()
-
-    @pytest.mark.asyncio
     async def test_a_failed_listen_stops_the_spawned_backends(self, tmp_path, monkeypatch) -> None:
         """A boot that cannot start serving sweeps its spawned backends.
 
@@ -1314,29 +1297,6 @@ class TestStartDashboardWiring:
         assert built_on[0] != loop_thread
 
     @pytest.mark.asyncio
-    async def test_every_app_backend_starts_in_one_wave_before_setup(
-        self, tmp_path, monkeypatch
-    ) -> None:
-        """One wave, before ``runner.setup()``, so startup hooks find their backend running.
-
-        Under the reservation it already sees ``KIROCREW_BOUND_PORT`` (pinned by
-        ``test_backends_spawn_with_the_reserved_ports_evidence_exported``), so a bound-port
-        backend such as Dev Fleet needs no second wave after the bind.
-        """
-        seen: dict[str, int] = {}
-        real_setup = web.AppRunner.setup
-
-        async def _setup(self_runner):
-            seen["waves_before_setup"] = srv.start_enabled_app_backends.call_count
-            return await real_setup(self_runner)
-
-        monkeypatch.setattr(web.AppRunner, "setup", _setup)
-        async with _dashboard(tmp_path, monkeypatch) as (_runner, _state, spies):
-            assert seen == {"waves_before_setup": 1}
-            assert spies["start_enabled_app_backends"].call_count == 1
-            assert not hasattr(srv, "start_deferred_app_backends")
-
-    @pytest.mark.asyncio
     async def test_gateway_launch_can_defer_restored_channel_agents(
         self, tmp_path, monkeypatch
     ) -> None:
@@ -1355,16 +1315,18 @@ class TestStartDashboardWiring:
             schedule_memory.assert_called_once_with(state)
 
     @pytest.mark.asyncio
-    async def test_memory_preparation_is_published_before_session_restore_runs(
+    async def test_the_restore_gets_the_start_passes_and_they_publish_the_memory_task(
         self, tmp_path, monkeypatch
     ) -> None:
-        """Memory preparation overlaps the restore instead of following it."""
+        """Memory preparation overlaps the restore of the other chats, behind the Bot pass."""
         prepared = asyncio.get_running_loop().create_future()
         prepared.set_result(None)
         seen: dict[str, Any] = {}
 
-        async def _restore(state, cfg) -> None:
-            seen["task_at_restore"] = state.memory_startup_task
+        async def _restore(state, cfg, *, passes, **_steps) -> None:
+            seen["task_before"] = state.memory_startup_task
+            await passes()
+            seen["task_after_passes"] = state.memory_startup_task
             seen["ready_at_restore"] = state.ready
 
         monkeypatch.setattr(srv, "_restore_dashboard_sessions", _restore)
@@ -1372,7 +1334,11 @@ class TestStartDashboardWiring:
         async with _dashboard(
             tmp_path, monkeypatch, schedule_memory_preparation=schedule_memory
         ) as (_runner, state, _spies):
-            assert seen == {"task_at_restore": prepared, "ready_at_restore": False}
+            assert seen == {
+                "task_before": None,
+                "task_after_passes": prepared,
+                "ready_at_restore": False,
+            }
             assert state.memory_startup_task is prepared
             schedule_memory.assert_called_once_with(state)
 

@@ -20,6 +20,7 @@ import { errMessage } from '../../../utils/thunkError'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { ChatHeaderMenu } from '../ChatHeaderMenu'
 import SessionTitleControl from '../SessionTitleControl'
+import { heldWhile } from './OpeningSession'
 import MilestonesIndicator from '../../../components/milestones/MilestonesIndicator'
 import MilestonesMenuItem from '../../../components/milestones/MilestonesMenuItem'
 import { useExplorePreview } from '../../../hooks/usePreviewFlag'
@@ -54,6 +55,9 @@ interface MobileTopBarProps {
   showActionError: (message: string, title?: string) => void
   setActionError: Dispatch<SetStateAction<{ title?: string; message: string; preserveOnSwitch?: boolean } | null>>
   currentSlot: ChatSlot | undefined
+  /** A closed session is opening under *title*: the menus beside it, which still act on
+   *  the chat being left, are held (`OpeningSession`). */
+  sessionOpening: boolean
   /** Pre-expand sidebar state; a user reveal clears it (see ChatPage). */
   sidebarAutoHidden: MutableRefObject<boolean | null>
   openSidebar: () => void
@@ -99,6 +103,7 @@ export default function MobileTopBar({
   showActionError,
   setActionError,
   currentSlot,
+  sessionOpening,
   sidebarAutoHidden,
   openSidebar,
   effectiveMode,
@@ -136,7 +141,7 @@ export default function MobileTopBar({
       <>
         {embedMode !== 'chat' && topbarSessionsToggle}
         {activeSlot && !(splitMode && splitFeatureEnabled) && (
-          <div className="group/header flex min-w-0 flex-1 items-center gap-0.5" data-testid="mobile-topbar-title">
+          <div className="group/header flex min-w-0 flex-1 items-center gap-0.5" data-testid="mobile-topbar-title" {...heldWhile(sessionOpening)}>
             {/* ONE control for title + menu: the session menu's trigger carries
                 the title text, so the bar's centre holds two controls --
                 the sessions toggle and this -- and the title has one tap
@@ -228,7 +233,7 @@ export default function MobileTopBar({
       <ConcurrencyCutLiveRegion />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" className="relative mc-touch-hit w-8 h-8 rounded-md flex items-center justify-center text-text hover:text-text-strong hover:bg-bg-hover bg-transparent border-none cursor-pointer shrink-0" aria-label={i18nT('pages.chatPage.more_actions')} title={i18nT('pages.chatPage.more_actions')} data-testid="mobile-topbar-more">
+          <button type="button" className="relative mc-touch-hit w-8 h-8 rounded-md flex items-center justify-center text-text hover:text-text-strong hover:bg-bg-hover bg-transparent border-none cursor-pointer shrink-0" aria-label={i18nT('pages.chatPage.more_actions')} title={i18nT('pages.chatPage.more_actions')} data-testid="mobile-topbar-more" {...heldWhile(sessionOpening)}>
             <MoreHorizontal size={18} />
             <ConcurrencyCutDot />
           </button>

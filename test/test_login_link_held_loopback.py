@@ -31,7 +31,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
-from slack_gateway_helpers import _make_orchestrator
+from slack_gateway_helpers import _make_orchestrator, stop_after_boot
 
 from kiro_crew.dashboard import server as dashboard_server
 from kiro_crew.dashboard import urls
@@ -554,15 +554,17 @@ class TestTheLinksFollowTheRecord:
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         _record(6779, "127.0.0.1")
         stdout = io.StringIO()
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with ExitStack() as stack:
             stack.enter_context(patch.object(loop, "add_signal_handler"))
             stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
             stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
             stack.enter_context(
-                patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="localhost")
+                patch(
+                    "kiro_crew.dashboard.start_announcement.resolve_dashboard_host",
+                    return_value="localhost",
+                )
             )
             stack.enter_context(
                 patch("kiro_crew.dashboard.urls.machine_hostname", return_value="localhost")
@@ -589,6 +591,11 @@ class TestTheLinksFollowTheRecord:
             browser = stack.enter_context(patch("webbrowser.open", side_effect=TimeoutError))
             stack.enter_context(
                 patch("kiro_crew.slack.gateway.subprocess_executor", return_value=None)
+            )
+            stack.enter_context(
+                patch(
+                    "kiro_crew.dashboard.start_announcement.subprocess_executor", return_value=None
+                )
             )
             await finished(orch.run(), "the gateway boot")
             await await_until(opened, what="the browser auto-open")

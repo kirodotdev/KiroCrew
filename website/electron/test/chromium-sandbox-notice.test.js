@@ -158,7 +158,7 @@ it("main.js shows the notice before the gateway starts", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
   const createWindow = source.indexOf("const mainWindow = windows.createMainWindow(");
   const notice = source.indexOf("showChromiumSandboxNotice({", createWindow);
-  const gatewayStart = source.indexOf("await gateway.start();", createWindow);
+  const gatewayStart = source.indexOf("await gatewayStart;", createWindow);
 
   assert.ok(createWindow >= 0, "expected the main window creation");
   assert.ok(notice > createWindow, "the notice must be wired after the window exists");

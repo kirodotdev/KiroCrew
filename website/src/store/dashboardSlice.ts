@@ -14,6 +14,7 @@ import { isChatPageSurface } from '../utils/channelOrigin'
 import { slotListHoldTest } from '../utils/slotListHold'
 import { crewModeEnabled } from '../lib/crewMode'
 import { closeWatchReducer, isCloseWatchAction } from './dashboard/closeWatch'
+import { holdsBackList, holdsShortList, isShortListAction, shortListReducer } from './dashboard/shortList'
 import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
 import type { DashboardState } from './dashboard/state'
 
@@ -503,9 +504,10 @@ const retainUnlistedMembers = (state: DashboardState, rows: ChatSlot[]): ChatSlo
  *  carries no label, so it may be such a list and is applied the same way. A page that stays
  *  open over a restart holds sessions the gateway has not restored yet, and dropping them would empty the
  *  sidebar and close the open chat. A chat closed meanwhile leaves through its own
- *  hold or `removed` patch, and the first list after the restore drops whatever is gone. */
-const retainUnrestored = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] => {
-  if (!listRestoring(state) && !state.slotsAwaitSocketList) return rows
+ *  hold or `removed` patch, and the first list after the restore drops whatever is gone.
+ *  *unlabelled*: a GET reply over the rows of a short list, which no complete list has replaced. */
+const retainUnrestored = (state: DashboardState, rows: ChatSlot[], unlabelled = false): ChatSlot[] => {
+  if (!listRestoring(state) && !state.slotsAwaitSocketList && !unlabelled) return rows
   const listed = new Set(rows.map(s => s.key))
   const kept = (state.slots ?? []).filter(s =>
     !listed.has(s.key) && !state.closingSlots?.[s.key] && !state.durablyRemoved?.[s.key])
@@ -995,6 +997,7 @@ const dashboardSlice = createSlice({
       // the sidebar until restoration finishes, and marking it loaded would
       // claim a snapshot arrived when none has.
       if (action.payload.length === 0 && !state.slotsLoaded) return
+      if (holdsBackList(state, action.payload)) return
       const rows = retainUnlistedMembers(state, retainUnrestored(state, action.payload))
       applySlots(state, rows)
       state.slotsGeneration = (state.slotsGeneration ?? 0) + 1
@@ -1697,7 +1700,7 @@ const dashboardSlice = createSlice({
         const replyKeys = new Set(rows.map(s => s.key))
         const listed = new Set(requestMark?.listedKeys)
         const kept = (state.slots ?? []).filter(s => listed.has(s.key) && !replyKeys.has(s.key))
-        const applied = retainUnrestored(state, [...rows, ...kept])
+        const applied = retainUnrestored(state, [...rows, ...kept], holdsShortList(state))
         // `awaitCloseOutcome` pairs every fetch already in flight at the 404, so
         // an unfiltered reply was requested afterwards and serialized after the
         // pop. Membership there is a live restored or recreated key, not a
@@ -1824,6 +1827,7 @@ const dashboardSlice = createSlice({
         },
       )
       .addMatcher(isCloseWatchAction, closeWatchReducer)
+      .addMatcher(isShortListAction, shortListReducer)
   },
 })
 
@@ -1952,10 +1956,11 @@ export const selectSlotListRestoring = (state: { dashboard: DashboardState }): b
 /**
  * True while the session list on screen may still be missing chats: the first list
  * has not landed, or the gateway says it is still restoring sessions. An empty list
- * then reads as loading, never as "No sessions", also while the first socket opens.
+ * then reads as loading, never as "No sessions", also while the first socket opens. A
+ * short list that names every chat leaves nothing to wait for on screen.
  */
 export const selectSlotListLoading = (state: { dashboard: DashboardState }): boolean =>
-  (state.dashboard.connected || (!!state.dashboard.firstSocketPending && !state.dashboard.slots?.length)) && (selectSlotListRestoring(state) || selectSlotListPending(state))
+  state.dashboard.shortList !== 'whole' && (state.dashboard.connected || (!!state.dashboard.firstSocketPending && !state.dashboard.slots?.length)) && (selectSlotListRestoring(state) || selectSlotListPending(state))
 
 /** True while the sidebar says "Loading" under its rows. On a healthy page load the HTTP
  *  list can land just before the socket's first list, so rows that are there show alone. */

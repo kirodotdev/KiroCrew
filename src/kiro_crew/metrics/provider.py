@@ -1928,10 +1928,10 @@ def reset_for_testing() -> None:
     module globals underneath it.
     """
     global _ever_built, _is_gatewayd
+    if not _provider_flush.join_all(_RESET_WAIT_BOUND_SECS):  # first: it may be building
+        raise RuntimeError("reset_for_testing: a background provider flush is still running")
     shutdown()
     _wait_for_in_flight_consent_worker()
-    if not _provider_flush.join_all(_RESET_WAIT_BOUND_SECS):
-        raise RuntimeError("reset_for_testing: a background provider flush is still running")
     with _lock:
         _ever_built = False
     # A process-level provider override and role (a gatewayd entry point run

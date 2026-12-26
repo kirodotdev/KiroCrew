@@ -1938,8 +1938,6 @@ async def _reconcile_pass(state: "DashboardState", window_minutes: int) -> bool:
     """Run one lifetime-reconciler pass and report whether its snapshot was complete."""
     try:
         _surfaced, complete = await _reconcile_with_status(state, window_minutes)
-    except asyncio.CancelledError:
-        raise
     except Exception:
         logger.warning("channel slot reconciler pass failed", exc_info=True)
         return False

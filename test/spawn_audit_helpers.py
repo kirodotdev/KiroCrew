@@ -541,9 +541,10 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # at the end.
         "dashboard_verify.py::_spawn",
         "cli_knowledge.py::_consolidate_cmd",
-        "cli.py::_ensure_node",
-        "cli.py::_node_ok",
+        "cli_gateway_boot.py::_ensure_node",
+        "cli_gateway_boot.py::_node_ok",
         "cli.py::main",
+        "gateway_entry.py::start",
         "cli_chat.py::_run_chat",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``), here used only to drive the now-async
@@ -602,7 +603,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "cli_doctor_parts/mcp_sections.py::_doctor_mcp_tools",
         # ``node -v`` with a fixed argv and a 5 s timeout, read-only, to judge the
         # installed Node against ``MIN_NODE_VERSION``. Split out of ``_doctor``
-        # unchanged; same classification as ``cli.py::_node_ok``.
+        # unchanged; same classification as ``cli_gateway_boot.py::_node_ok``.
         "cli_doctor_parts/host_probes.py::_report_node",
         # The AST heuristic matches ``asyncio.run`` (attr ``run`` on base
         # ``asyncio``) driving one async capability-manager read from the
@@ -894,12 +895,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # compared (read-only) against the dist's website/ tree stamp to log a
         # staleness warning. No agent input reaches command, args, or cwd.
         "dashboard/stale_bundle_guard.py::_backend_website_tree",
-        "env.py::_run",
-        "env.py::activate_mise",
+        "env.py::git_build_info",
+        "env.py::mise_env_changes",
         # Node bootstrap: runs the bundled ``ensure-node.sh`` (a fixed `bash
         # <script>` argv, script path derived from KIROCREW_PROJECT_DIR / the
         # module's own location, never agent input) when no node resolves. Same
-        # class as cli.py::_ensure_node, which invokes the identical script.
+        # class as cli_gateway_boot.py::_ensure_node, which invokes the identical script.
         "env.py::ensure_node",
         # Fixed argv (`npm run build`) in the operator's own checkout. The npm
         # binary and project path arrive from the caller: the Dev Fleet sync
@@ -908,11 +909,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "frontend.py::_npm_build_and_stage_locked",
         "frontend.py::build_frontend_async",
         "frontend.py::build_frontend_sync",
-        # The gateway's opt-2 bytecode fill for the ``-OO`` chat servers: the
-        # install's own interpreter (its console script's shebang) running a fixed
-        # ``-c`` compileall program over the interpreter's stdlib/site-packages and
-        # the installed package directory. No argv, path or env value is agent input.
-        "opt2_pycache.py::_fill",
+        # The gateway's two bytecode builds, the opt-2 cache of the ``-OO`` chat
+        # servers (``opt2_fill.py``) and its own boot image (``boot_image_fill``):
+        # the install's own interpreter running a fixed script of this package over
+        # the interpreter's stdlib/site-packages and the installed package directory.
+        # No argv, path or env value is agent input.
+        "background_compile.py::run",
         # _write_build_source_fingerprint stamps the built bundle's source
         # identity beside static/dist, with two read-only spawns:
         # `<git> -C <root> status --porcelain -- website` and

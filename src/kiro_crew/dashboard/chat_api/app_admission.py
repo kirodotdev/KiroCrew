@@ -458,20 +458,24 @@ async def _loading_refusal(
 ) -> web.Response | None:
     """The answer for a send or create naming a tab the startup restore still owes.
 
-    ``None`` when the request may go on. Authorization comes first: an app that may
-    not claim the tab's transcript gets the uniform ``slot_not_found`` it gets for any
-    session it may not see, never a ``session_loading`` that would confirm the tab.
+    ``None`` when the request may go on: the tab was built while the request was held
+    (:meth:`DashboardState.session_still_loading`), or nothing owes it. Authorization
+    comes first: an app that may not claim the tab's transcript gets the uniform
+    ``slot_not_found`` it gets for any session it may not see, never a wait or a
+    ``session_loading`` that would confirm the tab.
     """
-    # Outside the startup restore window nothing is owed: no check, no audit row.
-    window = not state.owed_slot_keys_known.is_set() and state.slot_list_rebuilding
-    if not (window or key in state.restoring_open_slot_keys):
+    # This module's text runs on the facade's globals.
+    from kiro_crew.dashboard import owed_tabs, tab_waits
+
+    # Once the startup restore has ended nothing is owed but a chat it could not read: no
+    # check, no audit row. Until then a key it does not list can still be a filed or pinned
+    # chat that is coming back.
+    if not owed_tabs.may_come_back(state, key):
         return None
     if key not in state._slots and await _app_claim_refused(
         state, request.get("app", ""), "session_loading", (_history_key_for(key),)
     ):
         return slot_not_found()
     if await state.session_still_loading(key):
-        return web.json_response(
-            {"error": "Session is still loading", "code": "session_loading"}, status=409
-        )
+        return tab_waits.session_loading()
     return None

@@ -117,3 +117,12 @@ test("a relaunch that joins a plain stop still tells the gateway it restarts", a
   assert.ok(requests.length <= 2);
   assert.strictEqual(stopLines(), 1);
 });
+
+test("a stop says when the gateway accepted it, before the gateway is gone", async (t) => {
+  const { shutdown, getChild } = await setup(t);
+  const child = getChild();
+  const seen = [];
+  await shutdown.stopGatewayGracefully({ onAccepted: () => seen.push(child.signalCode) });
+  assert.deepStrictEqual(seen, [null], "once, while the gateway still ran");
+  assert.strictEqual(child.signalCode, "SIGKILL");
+});

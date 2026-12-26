@@ -102,7 +102,13 @@ class TestTheAnswerSaysWhetherTheDefaultIsSaved:
         state = SimpleNamespace(_slots={}, notify=lambda _k, _t, body: notes.append(body))
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "off"}))
         assert resp.status == 200
-        assert _body(resp) == {"ok": True, "mode": "off", "applied": 0, "saved": False}
+        assert _body(resp) == {
+            "ok": True,
+            "mode": "off",
+            "applied": 0,
+            "later": 0,
+            "saved": False,
+        }
         assert notes == [kept_grants.NOT_SAVED]
 
     @pytest.mark.asyncio
@@ -287,7 +293,8 @@ async def test_the_pressed_chats_pick_count_is_read_before_the_overlay_read(
 
     seen: list[int | None] = []
 
-    async def _press(_state, _mode, _pressed, pressed_seen, *_rest):
+    async def _press(_state, _mode, _pressed, pressed_seen, *_rest, arrived):
+        assert arrived.get(session, 0) == pressed_seen
         seen.append(pressed_seen)
         return web.json_response({"ok": True})
 

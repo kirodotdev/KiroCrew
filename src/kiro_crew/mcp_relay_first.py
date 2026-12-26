@@ -3,8 +3,7 @@
 An agent engine starts a session's servers a few at a time and holds the session until
 each has listed its tools. The relay (``mcp_listing_relay``) already lets a server
 answer ``initialize`` and ``tools/list`` with the lists its gateway built, but it runs
-from the server's entry, after ``kiro_crew/__init__`` has imported ``asyncio`` and the
-entry has imported ``platform_compat``. About 120 ms of each server's start goes to
+from the server's entry, after that has imported ``platform_compat``. About 120 ms of each server's start goes to
 imports the two answers never use, and the engine's slots wait on it.
 
 So on Linux the package's ``__init__`` calls :func:`run` first, for a ``python -m

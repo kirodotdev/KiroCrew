@@ -1,156 +1,200 @@
-// The quit waits for the gateway's graceful stop: on Windows the app's exit
-// otherwise kills the gateway mid-shutdown and orphans its children.
-const { test } = require("node:test");
-const assert = require("node:assert");
+"use strict";
+
+// The app's process stays, without a window, until the gateway it started has its stop.
+// On Windows the gateway ends with the app, in the middle of its own shutdown.
+
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
 
-const { createQuitHold } = require("../quit-hold");
+const { HOLD_LIMIT_MS, createQuitHold } = require("../quit-hold");
+const intent = require("../relaunch-intent");
 
-/** A deferred stop, a fake app and a manual timer, so each step is driven by the test. */
-function fixture({ isUnheldQuit = () => false, teardown } = {}) {
-  let finishStop;
-  const stop = new Promise((resolve) => { finishStop = resolve; });
-  const calls = { teardown: 0, quit: 0, cleared: 0 };
+function rig({ osEnding = false, onHold, osPlatform = "linux", present = [] } = {}) {
+  const calls = [];
   const timers = [];
-  const logs = [];
-  const app = { quit: () => { calls.quit += 1; } };
-  const onBeforeQuit = createQuitHold({
+  const app = {
+    exit: (code) => calls.push(["exit", code]),
+    relaunch: (options) => calls.push(["relaunch", options]),
+  };
+  intent.resetForTests();
+  intent.watchRelaunch(app); // as main.js does
+  const hold = createQuitHold({
     app,
-    isUnheldQuit,
-    capMs: 1000,
-    setTimeoutFn: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
-    clearTimeoutFn: () => { calls.cleared += 1; },
-    log: (message) => logs.push(message),
-    teardown: teardown || (() => { calls.teardown += 1; return stop; }),
+    isRelaunching: intent.isRelaunching,
+    osEnding: () => osEnding,
+    onHold: onHold || (() => calls.push(["hold"])),
+    setTimeoutFn: (fn, ms) => { timers.push({ fn, ms }); return 0; },
+    osPlatform,
+    exists: (file) => present.includes(file),
   });
-  const quitEvent = () => {
-    const event = { prevented: false, preventDefault() { this.prevented = true; } };
-    onBeforeQuit(event);
+  const willQuit = () => {
+    const event = { prevented: false, preventDefault() { event.prevented = true; } };
+    hold.onWillQuit(event);
     return event.prevented;
   };
-  return { quitEvent, finishStop, calls, timers, logs };
+  return { app, hold, calls, timers, willQuit };
 }
 
-const nextImmediate = () => new Promise((resolve) => setImmediate(resolve));
+function deferred() {
+  const d = {};
+  d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject; });
+  return d;
+}
 
-/** Let the hold's promise chain run, then the immediate that replays the quit. */
-const settle = async () => {
-  await nextImmediate();
-  await nextImmediate();
-};
+const turns = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); };
 
-test("the first quit is held until the stop settles, then asked for again and let through", async () => {
-  const f = fixture();
-  assert.strictEqual(f.quitEvent(), true, "the quit that starts the stop is held");
-  assert.strictEqual(f.calls.teardown, 1);
-  await settle();
-  assert.strictEqual(f.calls.quit, 0, "nothing quits while the stop is pending");
-  f.finishStop();
-  await settle();
-  assert.strictEqual(f.calls.quit, 1, "the held quit is replayed once the stop settles");
-  assert.strictEqual(f.calls.cleared, 1, "the cap timer is cleared");
-  assert.strictEqual(f.quitEvent(), false, "the replayed quit goes through");
-  assert.strictEqual(f.calls.teardown, 1, "the teardown runs once");
+test("the app ends once the gateway has its stop, and not before", async () => {
+  const { hold, calls, willQuit } = rig();
+  const stop = deferred();
+  hold.until(stop.promise);
+  assert.equal(willQuit(), true, "the quit waits");
+  await turns();
+  assert.deepEqual(calls, [["hold"]]);
+  stop.resolve();
+  await turns();
+  assert.deepEqual(calls, [["hold"], ["exit", 0]]);
 });
 
-test("a stop that is already settled replays the quit after the prevented event, not inside it", async () => {
-  for (const stop of [undefined, Promise.resolve()]) {
-    const f = fixture({ teardown: () => stop });
-    assert.strictEqual(f.quitEvent(), true);
-    for (let i = 0; i < 20; i += 1) await null;
-    assert.strictEqual(f.calls.cleared, 1, "the microtasks have drained: the hold has settled");
-    assert.strictEqual(f.calls.quit, 0, "nothing quits in the event's own microtasks");
-    await nextImmediate();
-    assert.strictEqual(f.calls.quit, 1, "the next immediate replays the quit, once");
+test("a stop that failed lets the app go too", async () => {
+  const { hold, calls, willQuit } = rig();
+  const stop = deferred();
+  hold.until(stop.promise);
+  willQuit();
+  stop.reject(new Error("no"));
+  await turns();
+  assert.deepEqual(calls.at(-1), ["exit", 0]);
+});
+
+test("with no gateway to stop, or one already stopped, the quit is the plain one", async () => {
+  const idle = rig();
+  assert.equal(idle.willQuit(), false);
+  const done = rig();
+  done.hold.until(Promise.resolve());
+  await turns();
+  assert.equal(done.willQuit(), false);
+  assert.deepEqual(done.calls, []);
+});
+
+test("a gateway that never stops does not keep the app for good", async () => {
+  const { hold, calls, timers, willQuit } = rig();
+  hold.until(new Promise(() => {}));
+  willQuit();
+  assert.equal(willQuit(), true, "a second quit waits with the first");
+  assert.deepEqual(timers.map((t) => t.ms), [HOLD_LIMIT_MS]);
+  assert.ok(HOLD_LIMIT_MS > 31_000, "longer than a stop that also ends what is left of its processes");
+  timers[0].fn();
+  assert.deepEqual(calls, [["hold"], ["exit", 0]]);
+});
+
+test("every stop of a repeated quit is waited for", async () => {
+  const { hold, calls, willQuit } = rig();
+  const first = deferred();
+  const second = deferred();
+  hold.until(first.promise);
+  hold.until(second.promise);
+  willQuit();
+  first.resolve();
+  await turns();
+  assert.deepEqual(calls, [["hold"]]);
+  second.resolve();
+  await turns();
+  assert.deepEqual(calls.at(-1), ["exit", 0]);
+});
+
+test("the end of the OS session is never held up", () => {
+  const { hold, calls, willQuit } = rig({ osEnding: true });
+  hold.until(new Promise(() => {}));
+  assert.equal(willQuit(), false);
+  assert.deepEqual(calls, []);
+});
+
+test("opening the app during the wait starts it again afterwards, with its own arguments", async () => {
+  const { hold, calls, willQuit } = rig();
+  const stop = deferred();
+  const second = ["/opt/kirocrew", "kirocrew://x"];
+  assert.equal(hold.reopen(second), false, "a running app shows its window instead");
+  hold.until(stop.promise);
+  assert.equal(hold.reopen(), false, "its windows are still there");
+  willQuit();
+  assert.equal(hold.reopen(second), true);
+  assert.deepEqual(calls, [["hold"], ["relaunch", { args: ["kirocrew://x"] }]]);
+  stop.resolve();
+  await turns();
+  assert.deepEqual(calls.at(-1), ["exit", 0]);
+});
+
+test("macOS names no command line: the app starts as it was started", () => {
+  const { hold, calls, willQuit } = rig({ osPlatform: "darwin" });
+  hold.until(new Promise(() => {}));
+  willQuit();
+  assert.equal(hold.reopen(), true);
+  assert.deepEqual(calls, [["hold"], ["relaunch", {}]]);
+});
+
+// Electron starts one copy per `app.relaunch` call, and the first to run keeps the lock.
+test("the app starts once, however often it is opened during the wait", () => {
+  const { hold, calls, willQuit } = rig({ osPlatform: "win32" });
+  hold.until(new Promise(() => {}));
+  willQuit();
+  for (let i = 0; i < 3; i += 1) assert.equal(hold.reopen(["KiroCrew.exe"]), true);
+  assert.equal(hold.reopen(), true);
+  assert.deepEqual(calls, [["hold"], ["relaunch", { args: [] }]]);
+});
+
+test("opening the app during a restart's wait leaves the start to the restart", () => {
+  const launcher = "/opt/tools/bin/kirocrew-desktop";
+  const { app, hold, calls, willQuit } = rig();
+  app.relaunch({ execPath: launcher, args: [] });
+  hold.until(new Promise(() => {}));
+  willQuit();
+  assert.equal(hold.reopen(["/opt/tools/1.0.0/KiroCrew"]), true);
+  assert.deepEqual(calls, [["relaunch", { execPath: launcher, args: [] }], ["hold"]]);
+});
+
+test("on Windows the program the person opened starts, not the version that is ending", () => {
+  const next = "C:\\tools\\2.0.0\\KiroCrew.exe";
+  const opened = (program) => {
+    const { hold, calls, willQuit } = rig({ osPlatform: "win32", present: [next, "KiroCrew.exe"] });
+    hold.until(new Promise(() => {}));
+    willQuit();
+    assert.equal(hold.reopen([program, "--hidden"]), true);
+    return calls.at(-1);
+  };
+  assert.deepEqual(opened(next), ["relaunch", { execPath: next, args: ["--hidden"] }]);
+  // One this process cannot name for sure leaves the start to its own program.
+  for (const odd of ["C:\\tools\\3.0.0\\KiroCrew.exe", "KiroCrew.exe", undefined]) {
+    assert.deepEqual(opened(odd), ["relaunch", { args: ["--hidden"] }]);
   }
 });
 
-test("a second quit during the stop is held and starts no second stop", async () => {
-  const f = fixture();
-  f.quitEvent();
-  assert.strictEqual(f.quitEvent(), true);
-  assert.strictEqual(f.calls.teardown, 1);
-  f.finishStop();
-  await settle();
-  assert.strictEqual(f.calls.quit, 1, "one replay, however many quits were held");
+test("a screen that cannot be cleared does not end the wait", async () => {
+  const { hold, calls, willQuit } = rig({ onHold: () => { throw new Error("no tray"); } });
+  const stop = deferred();
+  hold.until(stop.promise);
+  willQuit();
+  stop.resolve();
+  await turns();
+  assert.deepEqual(calls, [["exit", 0]]);
 });
 
-test("the installer's quit for an update and the OS ending the session are never held", async () => {
-  let unheld = false;
-  const f = fixture({ isUnheldQuit: () => unheld });
-  f.quitEvent();
-  unheld = true;
-  assert.strictEqual(f.quitEvent(), false, "that quit goes through while the stop runs");
-  const g = fixture({ isUnheldQuit: () => true });
-  assert.strictEqual(g.quitEvent(), false);
-  assert.strictEqual(g.calls.teardown, 1, "its teardown still runs");
-});
-
-test("a stop that never settles is cut off at the cap", async () => {
-  const f = fixture();
-  f.quitEvent();
-  assert.strictEqual(f.timers.length, 1);
-  assert.strictEqual(f.timers[0].ms, 1000);
-  f.timers[0].fn();
-  await settle();
-  assert.strictEqual(f.calls.quit, 1);
-  assert.match(f.logs.join("\n"), /still pending after 1000ms/);
-});
-
-test("the default cap outlasts a stop that needs 31 seconds", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  let quits = 0;
-  let finishStop;
-  const stop = new Promise((resolve) => { finishStop = resolve; });
-  const logs = [];
-  const onBeforeQuit = createQuitHold({
-    app: { quit: () => { quits += 1; } },
-    teardown: () => stop,
-    log: (message) => logs.push(message),
-  });
-  onBeforeQuit({ preventDefault() {} });
-  t.mock.timers.tick(31000);
-  await settle();
-  assert.strictEqual(quits, 0, "nothing quits while the stop is still running");
-  finishStop();
-  await settle();
-  assert.strictEqual(quits, 1, "the quit is asked for once the stop settles");
-  t.mock.timers.tick(120000);
-  await settle();
-  assert.strictEqual(quits, 1);
-  assert.deepStrictEqual(logs, [], "the cap never fires");
-});
-
-test("a teardown that throws or a stop that rejects still ends the quit", async () => {
-  const thrown = fixture({ teardown: () => { throw new Error("boom"); } });
-  assert.strictEqual(thrown.quitEvent(), true);
-  await settle();
-  assert.strictEqual(thrown.calls.quit, 1);
-  assert.match(thrown.logs.join("\n"), /teardown failed — boom/);
-  const rejected = fixture({ teardown: () => Promise.reject(new Error("stop failed")) });
-  rejected.quitEvent();
-  await settle();
-  assert.strictEqual(rejected.calls.quit, 1);
-});
-
-/** main.js's own teardown listener, run with fakes in place of what it stops. */
-function teardownListener() {
+test("a restart asked for while the quit waits reaches the stop that runs, and is waited for", async () => {
   const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8").replace(/\r\n/g, "\n");
-  const start = main.indexOf("let quitTeardownStarted = false;");
+  const start = main.indexOf('app.on("before-quit", () => {');
   const end = main.indexOf("\n});\n", start);
   assert.ok(start !== -1 && end > start);
-  const state = { relaunching: false, sessionEnded: false };
-  const seen = { oneShot: 0, remembered: [], stops: [] };
-  let listener;
+  const { app, hold, calls, willQuit } = rig();
+  const stops = [];
+  let quit;
   vm.runInNewContext(main.slice(start, end + 5), {
-    app: { on: (_event, fn) => { listener = fn; } },
+    app: { on: (_event, fn) => { quit = fn; } },
     isQuitting: false,
     quittingForUpdate: false,
     osSessionEnding: false,
-    isRelaunching: () => state.relaunching,
-    shellBundleWatch: { stop: () => { seen.oneShot += 1; } },
+    isRelaunching: intent.isRelaunching,
+    shellBundleWatch: { stop: () => {} },
     desktopMetricsRecorder: null,
     appWindowHost: null,
     desktopSharing: null,
@@ -158,46 +202,34 @@ function teardownListener() {
     shutdownCrewCompanion: () => {},
     windows: {
       diagnostics: { stopForQuit: () => {} },
-      connectionWindows: { rememberOnQuit: (relaunching) => seen.remembered.push(relaunching) },
+      connectionWindows: { rememberOnQuit: () => {} },
     },
-    sessionEndStop: { claimQuitStop: () => !state.sessionEnded },
-    gateway: { stopOnQuit: (options) => { seen.stops.push({ ...options }); return Promise.resolve(); } },
+    sessionEndStop: { claimQuitStop: () => true },
+    gateway: { stopOnQuit: (options) => { const d = deferred(); stops.push({ ...options, d }); return d.promise; } },
+    quitHold: hold,
   });
-  return { quit: () => listener(), state, seen };
-}
-
-test("a restart asked for during a held quit keeps the windows and tells the running stop", () => {
-  const { quit, state, seen } = teardownListener();
   quit();
-  assert.deepStrictEqual(seen.remembered, [false]);
-  assert.deepStrictEqual(seen.stops, [{ userStop: true, restart: false }]);
-  state.relaunching = true;
+  willQuit();
+  app.relaunch({});
   quit();
-  assert.deepStrictEqual(seen.remembered, [false, true]);
-  assert.deepStrictEqual(seen.stops[1], { restart: true });
-  assert.strictEqual(seen.oneShot, 1, "the rest of the teardown runs once");
+  assert.equal(willQuit(), true, "the second quit waits with the first");
+  assert.deepEqual(stops.map(({ userStop, restart }) => ({ userStop, restart })), [
+    { userStop: true, restart: false }, { userStop: false, restart: true },
+  ]);
+  stops[0].d.resolve();
+  await turns();
+  assert.deepEqual(calls, [["hold"], ["relaunch", {}]]);
+  stops[1].d.resolve();
+  await turns();
+  assert.deepEqual(calls.at(-1), ["exit", 0]);
 });
 
-test("a repeated plain quit repeats nothing, and a session end keeps its own stop", () => {
-  const plain = teardownListener();
-  plain.quit();
-  plain.quit();
-  assert.deepStrictEqual(plain.seen.remembered, [false]);
-  assert.strictEqual(plain.seen.stops.length, 1);
-  const ended = teardownListener();
-  ended.state.sessionEnded = true;
-  ended.quit();
-  ended.state.relaunching = true;
-  ended.quit();
-  assert.deepStrictEqual(ended.seen.stops, []);
-});
-
-test("main.js holds before-quit for the stop that stopOnQuit returns", () => {
-  const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8").replace(/\r\n/g, "\n");
-  const teardown = main.indexOf('app.on("before-quit", () => {\n  if (quitTeardownStarted) {');
-  const stop = main.indexOf("quitStop = gateway.stopOnQuit({", teardown);
-  const hold = main.indexOf('app.on("before-quit", createQuitHold({ app, log: glog, isUnheldQuit: () => quittingForUpdate || osSessionEnding, teardown: () => quitStop }));');
-  assert.ok(teardown !== -1 && stop > teardown && hold > stop, "the teardown runs once and starts the stop before the hold reads it");
-  const supervisor = fs.readFileSync(path.join(__dirname, "..", "gateway-supervisor.js"), "utf8");
-  assert.match(supervisor, /return stopGatewayGracefully\(\{ userStop, restart \}\)/);
+test("main.js waits for the quit's stop and answers a reopen during the wait", () => {
+  const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
+  assert.ok(main.includes("quitHold.until(gateway.stopOnQuit({"));
+  const willQuit = main.slice(main.indexOf('app.on("will-quit"'));
+  assert.ok(willQuit.slice(0, willQuit.indexOf("});")).includes("quitHold.onWillQuit(event);"));
+  assert.ok(main.includes("if (quitHold.reopen(argv)) return;"));
+  assert.match(main, /createQuitHold\(\{\s*app,\s*isRelaunching,/);
+  assert.equal(main.split("createQuitHold(").length, 2, "one hold: a quit is not held a second time by before-quit");
 });

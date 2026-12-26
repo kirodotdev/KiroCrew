@@ -5,7 +5,7 @@ import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
-import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading } from '../store/dashboardSlice'
+import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading, selectSlotListRestoring } from '../store/dashboardSlice'
 import { selectCloseNotice } from '../store/dashboard/closeWatch'
 import { PREVIEW_FOLDER_CONDUCTOR } from '../utils/previewFlags'
 import { useStore } from 'react-redux'
@@ -411,7 +411,7 @@ function ChatSidebarBody({
   }, [dashboardSlots])
   const bulkSlots = useMemo(() => dashboardSlots.filter(s => !s.peer_id), [dashboardSlots])
   const bulkModel = useBulkModelSwitch({ localSlots, slots: bulkSlots })
-  const resumeAll = useResumeAll({ localSlots, connected })
+  const resumeAll = useResumeAll({ localSlots, connected, restoring: useAppSelector(selectSlotListRestoring) })
 
   const pendingPinnedSortSave = useRef<Promise<boolean> | null>(null)
   const {

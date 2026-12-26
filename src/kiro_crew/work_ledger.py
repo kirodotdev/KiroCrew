@@ -1309,6 +1309,7 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     ensure_conductor,
     read_binding,
     read_work_brief,
+    worker_holds_open_item,
 )
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.

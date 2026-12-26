@@ -127,6 +127,9 @@ def seed_one_line_history(directory: Path, n: int) -> None:
 class TranscriptIO:
     """Counts transcript opens (``*.jsonl`` under one directory) and transcript locks.
 
+    The saved transcript heads (``.index/heads.jsonl``, ``history_listing_store``) are
+    no transcript, so their one read is not counted.
+
     Opens are counted at ``builtins.open``, ``io.open`` (what ``Path.open`` calls)
     and ``os.open``, so the count does not depend on which reader a version uses.
     Locks are ``ConversationLog._locked`` entries.
@@ -146,7 +149,11 @@ class TranscriptIO:
             return False
         if isinstance(text, bytes):
             text = text.decode("utf-8", "replace")
-        return text.endswith(".jsonl") and text.startswith(self.directory)
+        return (
+            text.endswith(".jsonl")
+            and text.startswith(self.directory)
+            and not text.startswith(os.path.join(self.directory, ".index", ""))
+        )
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> "TranscriptIO":
         import builtins

@@ -1672,6 +1672,20 @@ hour of the previous ceiling's list; a path shape or bytes that can never be a s
 retried, and a failure that outlasts the attempts holds the spec with the attempt count in the
 warning.
 
+Inside one rebuild each grant is judged once, not once per spec that lists it
+(`spec_rebuild_memo.py`, over `build_reuse.one_rebuild`): a dozen specs
+derive from the same base, and each asks `may_skip_gate_now` about the same refs. The answer
+is kept only while the ceiling, the profiles, the config files and the watcher's config stand
+still. Those inputs are read before the first answer, again before each spec is derived,
+governed and written, and at each read of the kept config (`build_reuse.drop_if_moved`), and a
+move drops every kept answer, so a tightening that lands mid-rebuild reaches every spec
+written after it. `test_spec_rebuild_memo.py` holds every such check to every kind of move.
+Every spec is filtered in full before it is written, and nothing is kept past the rebuild.
+The same block keeps what the rebuild asks about the installed apps (which app owns an MCP
+server name, `mcp_sources._app_owned_mcp_keys`, and each app's parsed record and manifest),
+each only while the files it came from keep their identity (`build_reuse.reuse_file`,
+`once_while_apps_stand`), so an app turned off mid-rebuild is seen at the next ask.
+
 A **governance profile** governs the same lists: the writers ask `may_skip_gate_now`, which
 withholds a grant whenever any configured profile could govern the ref, so a profile saved
 after the spec was written has to re-derive it exactly as a ceiling move does. These writers

@@ -130,3 +130,35 @@ def test_importing_kiro_crew_installs_override_in_fresh_interpreter():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "AMD64"
+
+
+def test_the_os_build_is_the_one_ver_prints(monkeypatch):
+    """An enablement package raises the build and leaves ``kernel32.dll``'s number behind,
+    which ``platform_version`` is: Windows 10 22H2 is build 19045 on a 19041 kernel32."""
+    fields = {
+        "platform_version": (10, 0, 19041),
+        "product_type": 1,
+        "service_pack_major": 0,
+    }
+    winver = type("Winver", (tuple,), fields)((10, 0, 19045, 2, ""))
+    monkeypatch.setattr(sys, "getwindowsversion", lambda: winver, raising=False)
+    row = kiro_crew._wmi_query_disabled(*kiro_crew._WIN32_VER_QUERY)
+    assert (row[0], row[1], row[3], row[4]) == ("10.0.19045", "1", "0", "0")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the stdlib's own Windows fallback")
+def test_the_os_version_is_the_fallbacks_without_its_child(monkeypatch):
+    """``platform._win32_ver`` with the answered row gives what its ``cmd /c ver`` fallback
+    gives, and starts no process."""
+    import subprocess
+
+    def refused(*_a, **_k):
+        raise OSError("refused")
+
+    monkeypatch.setattr(platform, "_wmi_query", refused)
+    fallback = platform._win32_ver("", "", "")
+    spawned: list[object] = []
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: spawned.append(a))
+    monkeypatch.setattr(platform, "_wmi_query", kiro_crew._wmi_query_disabled)
+    assert platform._win32_ver("", "", "") == fallback
+    assert spawned == []

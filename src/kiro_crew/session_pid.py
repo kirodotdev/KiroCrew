@@ -905,7 +905,11 @@ def cleanup_orphaned_sessions(*, narrow_with_leaders: bool = True) -> None:
     sessions_dir = config_dir() / "sessions"
     empty_dirs = 0
     if sessions_dir.exists():
-        for d in sessions_dir.iterdir():
+        # The listing itself tells the transcripts apart, and only the rest are looked at:
+        # a stat of every chat opens every file on Windows.
+        with os.scandir(sessions_dir) as listing:
+            others = [Path(e.path) for e in listing if not e.is_file(follow_symlinks=False)]
+        for d in others:
             if d.is_dir() and not any(d.iterdir()):
                 try:
                     d.rmdir()

@@ -102,7 +102,7 @@ import os
 import re
 import threading
 import uuid
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -409,19 +409,37 @@ class InstanceLog(EventLog):
         their readers. Call it after the change it reports was written. Raises
         ``ValueError`` for a key that names no stream, before anything is written, and
         nothing else: an event that cannot be written leaves its stream broken."""
+        self.announce_all([(kind, data)], conversation, keys, response)
+
+    def announce_all(
+        self,
+        events: Sequence[tuple[str, dict[str, Any]]],
+        conversation: str | None,
+        keys: tuple[str, ...] = (OWNER_STREAM,),
+        response: str | None = None,
+    ) -> None:
+        """:meth:`announce` for the *events*, ``(kind, data)`` each, of one change: they
+        go to each stream in this order, in one write with one sync, and its readers are
+        woken once. A write that fails leaves the stream broken, as one event's does."""
         for key in keys:
             _key(key)
-        event = {
-            "event_id": "evt_" + uuid.uuid4().hex,
-            "type": kind,
-            "conversation": conversation,
-            "response": response,
-            "created_at": int(self.clock()),
-            "data": data,
-        }
+        now = int(self.clock())
+        lines = [
+            {
+                "event_id": "evt_" + uuid.uuid4().hex,
+                "type": kind,
+                "conversation": conversation,
+                "response": response,
+                "created_at": now,
+                "data": data,
+            }
+            for kind, data in events
+        ]
+        if not lines:
+            return
         with RETENTION_LOCK:
             for key in keys:
-                self._put(key, event)
+                self._put(key, *lines)
         for key in keys:
             self._wake(key)
 

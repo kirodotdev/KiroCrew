@@ -6,6 +6,7 @@
 
 import { withDeadline } from '../../lib/withDeadline'
 import { asFrontRead } from '../readGate'
+import { whileSessionLoads } from '../sessionLoading'
 import { isLookPreviewFrame } from '../../utils/lookPreview'
 import { lookPreviewSlotEnvironment } from '../../utils/lookPreviewFixtures'
 import type { ClientTransport } from './transport'
@@ -170,7 +171,7 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
      *  many counted chats keep each model (most first), and the redacted titles of
      *  the first five counted chats (`''` when untitled). */
     chatSlotsFollowDefaultCount: () =>
-      fetch('/api/chat/slots/follow-default').then(j) as Promise<FollowDefaultCount>,
+      whileSessionLoads(() => fetch('/api/chat/slots/follow-default').then(j)) as Promise<FollowDefaultCount>,
     /** Clear the kept model on the chats the count's `digest` names, so each
      *  follows the default again. 409 `chats_changed` (nothing changed) when that
      *  set has moved since the count. */

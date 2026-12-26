@@ -350,6 +350,20 @@ describe('AboutPanel download states', () => {
     expect(cardText).toMatch(/progress/i)
   })
 
+  it('announces no installer window for an update that is already unpacked', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'downloaded', version: '0.1.3', installHandoff: 'automatic-relaunch' })
+    expect((await screen.findByTestId('update-card')).textContent).not.toMatch(/installation window/i)
+  })
+
+  it('says how much disk space an update needs, and keeps Retry', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'error', phase: 'download', code: 'disk-space', version: '9.9.9', message: 'not enough free disk space for the update' })
+    const card = await screen.findByTestId('update-card')
+    expect(within(card).getByTestId('update-download-error').textContent).toMatch(/free at least 2 GB of disk space, then retry/i)
+    expect(within(card).getByRole('button', { name: /^retry$/i })).toBeEnabled()
+  })
+
   // When an update downloads but never applies, the card just re-offers the
   // same update after relaunch, leaving users with no next step. These pin the
   // escape hatch and its reassurance, so neither can be dropped silently.

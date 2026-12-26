@@ -9,6 +9,7 @@ import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
 import { failedWithNoData } from '../../api/queryState'
 import { readQueryAfterRenewal } from '../../api/readAfterRenewal'
+import { asFrontRead } from '../../api/readGate'
 import { noteSendRevision } from '../../api/sendRace'
 import { editRuleViewer, type EditRuleViewer } from '../../api/editRule'
 import type { SendState } from '../../api/sharedCrew'
@@ -17,11 +18,13 @@ import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPr
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
 
-/** The Crew's capabilities; all unavailable until the gateway says otherwise. */
+/** The Crew's capabilities; all unavailable until the gateway says otherwise. This read and
+ *  the mode go ahead of the other reads: a page that remembers no chat opens its first one,
+ *  and so its composer, only when both have answered (pages/chat/sharedCrewLanding). */
 export function useSharedCrewCapabilities({ fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   const query = useQuery({
     queryKey: sharedCrewKeys.capabilities,
-    queryFn: () => api.sharedCrewCapabilities(),
+    queryFn: () => asFrontRead(() => api.sharedCrewCapabilities()),
     staleTime: 60_000,
     retry: false,
     refetchOnMount: fetchOnMount,
@@ -49,7 +52,7 @@ export function useViewerIds(enabled = true): readonly string[] {
 export function useSharedCrewMode(enabled = true, { fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   return useQuery({
     queryKey: sharedCrewKeys.mode,
-    queryFn: () => api.sharedCrewMode(),
+    queryFn: () => asFrontRead(() => api.sharedCrewMode()),
     enabled,
     staleTime: 60_000,
     retry: false,

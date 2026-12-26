@@ -21,6 +21,7 @@ from kiro_crew.apps.module_loader import (
     cache_http_app_grant,
     cache_shutdown_callable,
     cached_http_app_grant,
+    import_off_loop,
     load_app_module,
     loaded_callable,
     resolve_loaded_callable,
@@ -556,6 +557,40 @@ class LifecycleDispatcher:
             turn_host=self._http_app,
         )
 
+    @staticmethod
+    def _startup_is_retained(app_name: str, hook_path: str, ctx: AppContext) -> bool:
+        """Refuse a startup hook of *app_name* while one is retained; whether it was.
+
+        The readiness deadline releases the caller while retaining the live task. A later
+        enable/retry may hold the lifecycle lock correctly and still arrive after that
+        release, so caller-side serialization alone cannot prevent duplicate startup work.
+        Checked and registered without an intervening await: event-loop atomicity makes
+        this the final admission point for boot, dashboard enable, and direct dispatcher
+        callers.
+        """
+        owned = tuple(_DETACHED_HOOK_TASKS.get(app_name, ()))
+        for owned_task in owned:
+            if owned_task.cancelled():
+                _mark_cancelled_startup_residual(app_name)
+        if app_name not in _DETACHED_HOOK_RESIDUALS and all(task.done() for task in owned):
+            return False
+        detail = "retained startup hook is already active"
+        logger.error(
+            "Refusing duplicate lifecycle startup hook %s for app %s: %s",
+            hook_path,
+            app_name,
+            detail,
+        )
+        ctx.health.mark_degraded(f"Lifecycle hook refused during startup: {hook_path}")
+        sel().log_api_access(
+            caller=f"app:{app_name}",
+            operation="lifecycle_hook_invoke",
+            outcome="failed",
+            resources=hook_path,
+            error=detail,
+        )
+        return True
+
     async def _invoke(self, app_name: str, hook_path: str, ctx: AppContext, *, phase: str) -> bool:
         """Import and call a hook via module_loader (same isolation as routes).
 
@@ -576,36 +611,8 @@ class LifecycleDispatcher:
         """
 
         try:
-            # The readiness deadline releases the caller while retaining the live
-            # task. A later enable/retry may hold the lifecycle lock correctly and
-            # still arrive after that release, so caller-side serialization alone
-            # cannot prevent duplicate startup work. Check and register without an
-            # intervening await: event-loop atomicity makes this the final admission
-            # point for boot, dashboard enable, and direct dispatcher callers.
-            if phase == "startup":
-                owned = tuple(_DETACHED_HOOK_TASKS.get(app_name, ()))
-                for owned_task in owned:
-                    if owned_task.cancelled():
-                        _mark_cancelled_startup_residual(app_name)
-                if app_name in _DETACHED_HOOK_RESIDUALS or any(
-                    not owned_task.done() for owned_task in owned
-                ):
-                    detail = "retained startup hook is already active"
-                    logger.error(
-                        "Refusing duplicate lifecycle startup hook %s for app %s: %s",
-                        hook_path,
-                        app_name,
-                        detail,
-                    )
-                    ctx.health.mark_degraded(f"Lifecycle hook refused during {phase}: {hook_path}")
-                    sel().log_api_access(
-                        caller=f"app:{app_name}",
-                        operation="lifecycle_hook_invoke",
-                        outcome="failed",
-                        resources=hook_path,
-                        error=detail,
-                    )
-                    return False
+            if phase == "startup" and self._startup_is_retained(app_name, hook_path, ctx):
+                return False
 
             # Through _resolve_hook, NOT load_app_module directly: for a shipped
             # builtin the latter does a file-path load and registers a SECOND
@@ -629,7 +636,13 @@ class LifecycleDispatcher:
             if phase == "shutdown":
                 func = resolve_loaded_callable(app_name, hook_path)
             if func is None:
-                func = self._resolve_hook(app_name, hook_path)
+                if phase == "startup":
+                    func = await import_off_loop(self._resolve_hook, app_name, hook_path)
+                    # Asked again with no await left before the hook is owned.
+                    if self._startup_is_retained(app_name, hook_path, ctx):
+                        return False
+                else:
+                    func = self._resolve_hook(app_name, hook_path)
             if func is None:
                 raise ImportError(f"hook {hook_path!r} did not resolve for app {app_name!r}")
             result = func(ctx)

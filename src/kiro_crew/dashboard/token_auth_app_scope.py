@@ -474,6 +474,11 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
         return None
     raw_path = request.rel_url.raw_path
     if _path_names_one_app(request) and app_token_path_allowed(app_name, path, raw_path):
+        # A page or a process of the app's own uses it, so it starts now if it has not
+        # since the gateway did. circular import: apps.manager imports token_auth.
+        from kiro_crew.apps import boot_start
+
+        boot_start.ask(app_name)
         return None
     # SEL audit for the permission decision (matches the sibling deny paths in
     # the middleware, which log_api_access in addition to _log_auth).

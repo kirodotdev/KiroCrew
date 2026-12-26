@@ -1155,6 +1155,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers.source_providers import (  # noqa: F401
         is_owner_dashboard_request,
     )
+    from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
+        hold_for_every_chat,
+    )
     from kiro_crew.dashboard.snapshot_commit import (  # noqa: F401
         VocabularyDeleteCancellations,
         slots_with_a_close_in_flight,

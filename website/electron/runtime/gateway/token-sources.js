@@ -10,8 +10,13 @@ const {
   parseTokenFromStdout,
 } = require("../../remote-token");
 const { defaultedPort } = require("../../gateway-auth-hint");
-const { mintLocalToken: mintTokenFromHome, dialTarget } = require("../../local-token");
+const { dialTarget, listenerSecretsFor, mintLocalToken: mintTokenFromHome } = require("../../local-token");
 const { resolveHome } = require("../../home-dir");
+
+// How long a boot connect looks for the credential of its own gateway, and how
+// often. The gateway publishes it right after it starts to serve.
+const CREDENTIAL_WAIT_MS = 1_000;
+const CREDENTIAL_POLL_MS = 25;
 
 /**
  * Where a dashboard token comes from: minted locally against this machine's
@@ -25,9 +30,9 @@ const { resolveHome } = require("../../home-dir");
  * path and then to the token prompt.
  *
  * @param {object} deps
- * @param {(port: number) => Promise<number[]|null>} deps.mintPortPids  the
- *        kernel's listener pids for a port; null or a rejection is "could not
- *        establish".
+ * @param {(port: number, ownPid: number) => Promise<number[]|null>} deps.mintPortPids
+ *        the kernel's listener pids for a port, or `ownPid` alone when that
+ *        process is one of them; null or a rejection is "could not establish".
  * @param {() => object|null} deps.getGatewayProcess  the supervisor's current
  *        child, re-read at every site because it changes across awaits.
  * @param {(pid: number) => Promise<string>} deps.psPpid  the raw
@@ -36,6 +41,9 @@ const { resolveHome } = require("../../home-dir");
  * @param {(pid: number) => Promise<boolean>} deps.holdsHomeGatewayLock
  *        whether this data home's gateway.lock names `pid` and `pid` has it
  *        open, the same two facts the supervisor's stuck-gateway path proves.
+ * @param {() => Promise<boolean>} [deps.gatewayStarting]  whether the gateway at
+ *        `backendUrl` is still starting: it says so (`/api/ready`), or it is too
+ *        busy to answer in time.
  */
 function createTokenSources({
   store,
@@ -52,6 +60,8 @@ function createTokenSources({
   getGatewayProcess,
   psPpid,
   holdsHomeGatewayLock,
+  gatewayStarting = async () => false,
+  setTimeoutFn = setTimeout,
 }) {
   // The Crew Companion asks for a token every few seconds, so a refusal that
   // holds (a remote crew on the port, no gateway of ours) would otherwise
@@ -207,7 +217,7 @@ function createTokenSources({
     const child = getGatewayProcess();
     let holders;
     try {
-      holders = await mintPortPids(mintPort);
+      holders = await mintPortPids(mintPort, child.pid);
     } catch (error) {
       return refuse(`not minting a local token for :${mintPort}: its listener could not be read (${error.message})`);
     }
@@ -229,6 +239,49 @@ function createTokenSources({
       fs,
       http,
     });
+  }
+
+  // Whether `targetBackendUrl` is the gateway this process spawned and still
+  // runs, on a port no remote crew is configured for: the only one the mint
+  // above can answer for.
+  function runsHere(targetBackendUrl) {
+    const child = getGatewayProcess();
+    return targetBackendUrl === BACKEND_URL && !!child && child.exitCode === null
+      && !getRemoteHostConfig(store, PORT)?.host;
+  }
+
+  // The secrets a mint for `targetBackendUrl` would send, as one string to
+  // compare; "" when it would send none.
+  function credentialOnDisk(targetBackendUrl) {
+    const target = dialTarget(targetBackendUrl);
+    const secrets = target && listenerSecretsFor({ target, home: resolveHome(), path, fs });
+    return secrets ? secrets.join("\n") : "";
+  }
+
+  /**
+   * `mintLocalToken` for the connect that follows a gateway's first answer.
+   *
+   * A gateway answers `/api/live` before it publishes the credential. So while
+   * our own child is starting, this looks for one on disk and mints with it. A
+   * refused one is not sent again until the files change: a crashed gateway
+   * leaves its own behind. The looking ends when the gateway is done starting,
+   * which is after it publishes, or after CREDENTIAL_WAIT_MS of pauses: time in
+   * which the gateway is too busy to answer is not counted. One last attempt
+   * follows. Every attempt makes all of the mint's own checks.
+   */
+  async function mintLocalTokenAtBoot(targetBackendUrl = BACKEND_URL) {
+    let refused = "";
+    for (let waited = 0; waited < CREDENTIAL_WAIT_MS && runsHere(targetBackendUrl); waited += CREDENTIAL_POLL_MS) {
+      const credential = credentialOnDisk(targetBackendUrl);
+      if (credential && credential !== refused) {
+        const token = await mintLocalToken(targetBackendUrl);
+        if (token) return token;
+        refused = credential;
+      }
+      if (!(await gatewayStarting())) break;
+      await new Promise((resolve) => setTimeoutFn(resolve, CREDENTIAL_POLL_MS));
+    }
+    return mintLocalToken(targetBackendUrl);
   }
 
   /**
@@ -261,7 +314,7 @@ function createTokenSources({
     if (!child || child.exitCode !== null) return false;
     if (getRemoteHostConfig(store, PORT)?.host) return false;
     if (loopbackNameUncovered(BACKEND_URL)) return false;
-    const holders = await mintPortPids(PORT).catch(() => null);
+    const holders = await mintPortPids(PORT, child.pid).catch(() => null);
     const owned = holders && await ownedListener(holders, child.pid);
     // The record is asked again: a listener can be lost while the pids are read.
     return Boolean(owned) && getGatewayProcess() === child && child.exitCode === null
@@ -312,7 +365,7 @@ function createTokenSources({
     return false;
   }
 
-  return { fetchRemoteToken, mintLocalToken, ownsLocalListener, loopbackNameUncovered };
+  return { fetchRemoteToken, mintLocalToken, mintLocalTokenAtBoot, ownsLocalListener, loopbackNameUncovered };
 }
 
 module.exports = { createTokenSources };

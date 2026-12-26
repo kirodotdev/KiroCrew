@@ -72,7 +72,8 @@ declare global {
   interface ElectronAPI {
     onStatus: (cb: (msg: unknown) => void) => () => void
     onBootReady: (cb: () => void) => () => void
-    bootComplete: () => void
+    /** Tell the shell that the page has drawn its sessions. Optional: absent on an older shell. */
+    pageDrawn?: () => void
     setThemeAccent: (hex: string) => void
     /** Hand the shell the active theme pack's boot-splash art, or null when it
      *  ships none. Optional: absent on a shell older than the feature. */
@@ -558,8 +559,9 @@ declare global {
     policyGoverned?: boolean
     /** The version an overnight restart did not bring in; "" when none. */
     overnightFailed?: string
-    /** macOS: the version the start-time retry gave up on, while the app still
-     *  runs the version it left. "" when none. */
+    /** The version that did not install, while the app still runs the version it
+     *  left: on macOS once the start-time retry gave up, on Windows at the next
+     *  start. "" when none. */
     installRetryFailed?: string
   }
 

@@ -1145,6 +1145,8 @@ async def test_a_cron_closes_its_session_after_a_gateway_restart(
 
         await gw.restart()
         _register_script_job(gw)
+        # The gateway answers before every saved chat is back; this one comes in its turn.
+        await async_wait_until(lambda: key in gw.state._slots)
         assert gw.state._slots[key]._created_by == f"cron:{_JOB_ID}"
 
         with _script_context(gw, tmp_path, monkeypatch) as ctx:

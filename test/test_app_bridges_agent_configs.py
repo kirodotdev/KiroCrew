@@ -900,7 +900,7 @@ class TestRegisterPrunesUpgradedAwayResources:
         good_record = record.read_bytes()
         record.write_text("[]", encoding="utf-8")
 
-        backend_mod.start_enabled_app_backends()
+        backend_mod.start_enabled_app_backends(backend_mod.vet_enabled_apps())
 
         assert reconciled == []
         assert agent.read_bytes() == agent_bytes
@@ -908,7 +908,7 @@ class TestRegisterPrunesUpgradedAwayResources:
         assert record.read_text(encoding="utf-8") == "[]", "the record is left untouched"
 
         record.write_bytes(good_record)
-        backend_mod.start_enabled_app_backends()
+        backend_mod.start_enabled_app_backends(backend_mod.vet_enabled_apps())
 
         assert reconciled == ["test-app"]
         assert agent.is_file()

@@ -188,7 +188,8 @@ _RELAY_RESP_ALLOW_HEADERS = frozenset(
 #: Application response headers the SPA reads (``headers.get('X-...')``), none a
 #: credential: a file read's truncation, redaction, lossy-decode and binary marks
 #: (an editor that misses ``X-Truncated`` saves the read prefix over the whole
-#: file), the auth-state hint, the request id, the caller's session key, and the
+#: file), the auth-state hint, the request id, the caller's session key, whether
+#: the gateway still starts, and the
 #: portability and guide summaries. They are forwarded, and EXPOSED: the opaque
 #: pane reads a relay response cross-origin, where a script sees only the
 #: CORS-safelisted headers unless the response names the rest. A pin test reads
@@ -197,6 +198,7 @@ _APP_RESPONSE_HEADERS = (
     "Content-Disposition",
     "X-Auth-Required",
     "X-Session-Key",
+    "X-Crew-Start",
     "X-Truncated",
     "X-Redacted",
     "X-Lossy-Decode",

@@ -22,6 +22,7 @@ from types import ModuleType
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
+from git_version_helpers import git_version
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -137,14 +138,29 @@ def _renames_repo(tmp_path: Path) -> Path:
     return repo
 
 
+#: An older git ignores the two prefix keys, so no host setting of them reaches a reader.
+needs_prefix_config = pytest.mark.skipif(
+    git_version() < (2, 45), reason="git < 2.45 reads neither diff.srcPrefix nor diff.dstPrefix"
+)
+
 #: A host setting the pinned set must neutralize, and a call whose output it changes.
 _HOST_OUTPUT_SETTINGS = [
     ("status.renames", "false", ("status", "--porcelain=v1", "-z")),
     ("status.renameLimit", "1", ("status", "--porcelain=v1", "-z")),
     ("diff.renameLimit", "1", ("diff", "--name-status", "-z", "HEAD~1", "HEAD")),
     ("diff.context", "0", ("diff", "HEAD~1", "HEAD", "--", "c.txt")),
-    ("diff.srcPrefix", "x/", ("diff", "HEAD~1", "HEAD", "--", "c.txt")),
-    ("diff.dstPrefix", "y/", ("diff", "HEAD~1", "HEAD", "--", "c.txt")),
+    pytest.param(
+        "diff.srcPrefix",
+        "x/",
+        ("diff", "HEAD~1", "HEAD", "--", "c.txt"),
+        marks=needs_prefix_config,
+    ),
+    pytest.param(
+        "diff.dstPrefix",
+        "y/",
+        ("diff", "HEAD~1", "HEAD", "--", "c.txt"),
+        marks=needs_prefix_config,
+    ),
     ("log.follow", "true", ("log", "--format=%s", "--", "a2.txt")),
 ]
 

@@ -28,12 +28,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.config.loader import resolve_effective_agent
 from kiro_crew.constants import OPTIONS_RE_LINE
-from kiro_crew.dashboard.slot_row_memo import ROW_MEMO
+from kiro_crew.dashboard.slot_row_memo import ROW_MEMO, RowSummary, summarize_rows
 from kiro_crew.dashboard.state_parts.source_links import (
     _budgeted_source_links,
     _project_source_links,
@@ -821,6 +822,22 @@ def sidebar_messages(self: _ChatSlot) -> list[dict[str, Any]]:
     if self.window_pending:
         return self._lazy_tail or []
     return self.messages
+
+
+def summary_of(rows: Sequence[Any]) -> RowSummary:
+    """What a session list says about *rows*, the end of a transcript no slot holds yet."""
+    from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
+
+    return summarize_rows(
+        rows,
+        transient_roles=_TRANSIENT_ROLES,
+        redact=_redact,
+        parse_options=_parse_options,
+        strip_options=_strip_options,
+        is_system_notice=is_system_notice,
+        last_message_preview=_last_message_preview,
+        retry_kind=TRANSIENT_RETRY_KIND,
+    )
 
 
 def to_dict(

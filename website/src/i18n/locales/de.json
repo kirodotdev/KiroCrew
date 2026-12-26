@@ -16541,6 +16541,7 @@
         "update_check_image_release_notes": "Versionshinweise",
         "update_error_install_unknown": "Beim Installieren des Updates ist ein Fehler aufgetreten.",
         "update_error_gateway_still_running": "Das Hintergrund-Gateway, das {{productName}} zuvor gestartet hat, verwendet noch die Dateien, die dieses Update ersetzt. Um das Update zu installieren, beende {{productName}}, führe den Befehl unten im Terminal aus und öffne {{productName}} dann erneut. Der Befehl beendet nur dieses Hintergrund-Gateway; deine Chats und Einstellungen bleiben erhalten.",
+        "update_error_disk_space": "Gib mindestens 2 GB Speicherplatz frei und versuche es dann erneut.",
         "update_error_integrity": "Der Download hat die Integritätsprüfung nicht bestanden und wurde verworfen.",
         "update_error_misconfigured": "Dieser Build kann nicht nach Aktualisierungen suchen. Installiere ihn neu, um dies zu beheben.",
         "update_error_no_release": "Für diesen Kanal wurde noch keine Aktualisierung veröffentlicht.",

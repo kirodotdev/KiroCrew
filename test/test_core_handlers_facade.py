@@ -1,9 +1,10 @@
 """The core dashboard handlers' facade keeps the patch seams the one module had.
 
 ``kiro_crew.dashboard.handlers.core`` is a mirror facade (:mod:`kiro_crew._facade_mirror`)
-over the ``kiro_crew.dashboard.handlers.core_<role>`` owners. It keeps the page, asset,
-health and theme routes, the session sub-agent routes, logout, shutdown and the app token,
-and its import header. Callers, tests and documents still reach every name as
+over the ``kiro_crew.dashboard.handlers.core_<role>`` owners and three outside that package,
+``dashboard.liveness``, ``dashboard.page_files`` and ``dashboard.local_secret_routes``. It
+keeps the branding, version and theme settings routes, the session sub-agent routes, logout
+and the app token, and its import header. Callers, tests and documents still reach every name as
 ``kiro_crew.dashboard.handlers.core.<name>``, and the moved code reads its names as plain
 module globals, so a patch through the facade reaches that code only because the mirror
 writes it into every module holding the name.
@@ -12,7 +13,7 @@ writes it into every module holding the name.
 object per name, the manifest, owners never importing their facade, no shared global
 rebound). These tests pin what is particular to this facade: every name the test trees
 patch through it reaches every module holding it; the owners are exactly the ``core_*.py``
-siblings, loaded lowest layer first; the routes it keeps and what they read from an owner;
+siblings and those three, loaded lowest layer first, and those three load no handler; the routes it keeps and what they read from an owner;
 the global its page route rebinds; the family logs under the facade's name; the import
 inventory that stands in for the F401 check ``setup.cfg`` switches off for it; the
 model-pin validator still reads the ACP client's entitlement helpers at call time; and
@@ -71,8 +72,16 @@ _KNOWN_SEAMS = frozenset(
     }
 )
 
+#: The owners outside the handlers package, which a start can answer from before that
+#: package is loaded.
+_OUTSIDE_OWNERS = (
+    "kiro_crew.dashboard.liveness",
+    "kiro_crew.dashboard.page_files",
+    "kiro_crew.dashboard.local_secret_routes",
+)
+
 #: Every owner, lowest layer first: the order the facade imports them and a read resolves in.
-_OWNERS = tuple(
+_OWNERS = _OUTSIDE_OWNERS + tuple(
     f"{OWNER_PREFIX}{role}"
     for role in (
         "security",
@@ -84,40 +93,28 @@ _OWNERS = tuple(
         "config_models",
         "config_schema",
         "config_patch",
-        "local_token",
     )
 )
 
 #: The routes and helpers the facade keeps as its own code.
 _KEPT_FUNCTIONS = frozenset(
     {
-        "_resolve_index_html",
-        "index",
-        "logo",
         "api_branding",
-        "_liveness_payload",
-        "api_health",
         "api_version",
-        "api_live",
-        "api_ready",
-        "_theme_payload",
-        "api_theme_boot",
         "api_theme_config",
-        "pwa_file",
         "_invalid_session_path_id",
         "api_session_agents_list",
         "api_session_agent_result",
         "api_session_agent_stream",
         "api_logout",
-        "api_shutdown",
         "api_app_token",
     }
 )
 
 #: What the routes the facade keeps read from an owner, bound here by import.
 _KEPT_ROUTE_READS = {
-    f"{OWNER_PREFIX}security": {"_sel"},
-    f"{OWNER_PREFIX}local_token": {"_unix_peer_is_self"},
+    "kiro_crew.dashboard.local_secret_routes": {"_sel", "_unix_peer_is_self"},
+    "kiro_crew.dashboard.page_files": {"_theme_payload"},
 }
 
 #: Every name the facade's import statements bound before its owners moved out. They
@@ -292,7 +289,7 @@ def test_the_owners_are_every_core_sibling_in_layer_order() -> None:
     listed before it -- the order the facade loads them and a read resolves in."""
     index = _index()
     assert (index.owners, index.excluded, dict(index.forwards)) == (_OWNERS, (), {})
-    assert sorted(_OWNERS) == sorted(_owner_paths())
+    assert sorted(set(_OWNERS) - set(_OUTSIDE_OWNERS)) == sorted(_owner_paths())
     late: dict[str, list[str]] = {}
     for position, owner in enumerate(_OWNERS):
         imported = {
@@ -304,6 +301,20 @@ def test_the_owners_are_every_core_sibling_in_layer_order() -> None:
         if later or FACADE in imported:
             late[owner] = later + ([FACADE] if FACADE in imported else [])
     assert late == {}
+
+
+def test_the_outside_owners_import_no_handler() -> None:
+    """They answer before the handlers package is loaded, so neither names it in an import."""
+    reached = {
+        owner: sorted(
+            node.module
+            for node in ast.walk(_tree(owner))
+            if isinstance(node, ast.ImportFrom)
+            and (node.module or "").startswith("kiro_crew.dashboard.handlers")
+        )
+        for owner in _OUTSIDE_OWNERS
+    }
+    assert {owner: found for owner, found in reached.items() if found} == {}
 
 
 def test_the_facade_keeps_its_routes_and_binds_what_they_read_from_an_owner() -> None:
@@ -332,30 +343,31 @@ def test_the_facade_keeps_its_routes_and_binds_what_they_read_from_an_owner() ->
     assert kept_reads | {"logger"} <= bound_here
     served = owner_defined - bound_here
     assert served and served <= set(_index().exports)
-    assert all(getattr(core, name) is not None for name in served)
+    assert all(hasattr(core, name) for name in served)
 
 
-def test_the_page_cache_is_the_facade_s_own_global() -> None:
+def test_the_page_cache_is_one_owner_s_own_global() -> None:
     """``_resolve_index_html`` rebinds ``_INDEX_HTML_CACHE`` with ``global``, which writes
-    one namespace, so the name and every function reading it stay in the facade and no
-    owner binds it."""
+    one namespace, so the name and every function reading it live in one owner, and nothing
+    else of the family binds it."""
+    home = "kiro_crew.dashboard.page_files"
     binders = [m.__name__ for m in _family() if "_INDEX_HTML_CACHE" in vars(m)]
-    assert binders == [FACADE]
+    assert binders == [home]
     rebinds = [
         node
-        for node in ast.walk(_tree(FACADE))
+        for node in ast.walk(_tree(home))
         if isinstance(node, ast.Global) and "_INDEX_HTML_CACHE" in node.names
     ]
     assert len(rebinds) == 1
     readers = [
         f"{module.__name__}.{name}"
-        for module in _family()[1:]
+        for module in _family()
         for name, value in vars(module).items()
         if inspect.isfunction(value)
         and value.__module__ == module.__name__
         and "_INDEX_HTML_CACHE" in value.__code__.co_names
     ]
-    assert readers == []
+    assert readers == [f"{home}._resolve_index_html"]
 
 
 def test_every_owner_logs_under_the_facade_logger_name() -> None:

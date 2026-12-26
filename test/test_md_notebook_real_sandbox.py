@@ -33,6 +33,7 @@ from adopted_notes_helpers import adopted_notes_lift
 from kiro_crew import md_notebook_state as mns
 from kiro_crew import sandbox
 from kiro_crew.sandbox import userns_available
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="the namespace launcher is Linux-only"),
@@ -143,6 +144,23 @@ def _run(argv: list[str], home: Path, **kwargs) -> dict:
     return report
 
 
+def _older_sandboxes() -> list[int]:
+    """What the scan of the live process table answers once that table holds still.
+
+    It answers ``None`` while processes come and go during it, which the other workers of
+    a run do all the time; the gateway then asks again at its next start."""
+    answers: list[list[int]] = []
+
+    def _answered() -> bool:
+        older = mns.older_sandboxes_masking_only_the_old_dir()
+        if older is not None:
+            answers.append(older)
+        return older is not None
+
+    wait_until(_answered)
+    return answers[-1]
+
+
 def test_the_backend_writes_every_state_file_inside_the_sandbox(home):
     """The EXDEV repro: the old layout failed every one of these writes."""
     legacy = home.joinpath(*mns.LEGACY_DIR_PARTS)
@@ -151,7 +169,7 @@ def test_the_backend_writes_every_state_file_inside_the_sandbox(home):
     state = home.joinpath(*mns.APP_STATE_PARTS)
 
     # The gateway's gate before the backend spawns: both moves, with no older sandbox alive.
-    assert mns.sealed_default_legacy_state() is True
+    wait_until(mns.sealed_default_legacy_state)
     report = _run(
         [sys.executable, "-c", _BACKEND, str(state)],
         home,
@@ -274,7 +292,7 @@ def test_the_move_waits_for_a_sandbox_that_masks_only_the_old_dir(home, shape):
 
     agent = _start_holder(home)
     try:
-        assert mns.older_sandboxes_masking_only_the_old_dir() == []
+        assert _older_sandboxes() == []
     finally:
         _stop(agent)
 
@@ -284,14 +302,14 @@ def test_the_move_waits_for_a_sandbox_that_masks_only_the_old_dir(home, shape):
         extra_visible_dirs=adopted_notes_lift(home=home),
     )
     try:
-        assert mns.older_sandboxes_masking_only_the_old_dir(), "the older-shaped sandbox"
+        assert _older_sandboxes(), "the older-shaped sandbox"
         assert mns.sealed_default_legacy_state() is False
         assert (staging / "pat").read_text() == "ghp_still_here"
     finally:
         _stop(older)
 
-    assert mns.older_sandboxes_masking_only_the_old_dir() == []
-    assert mns.sealed_default_legacy_state() is True
+    assert _older_sandboxes() == []
+    wait_until(mns.sealed_default_legacy_state)
     assert (home.joinpath(*mns.APP_STATE_PARTS) / "pat").read_text() == "ghp_still_here"
 
 

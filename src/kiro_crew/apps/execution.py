@@ -49,8 +49,13 @@ def _builtin_manifest_sources() -> tuple[Path, ...]:
     The platform seam is imported lazily because ``apps.manager`` imports this
     module while the platform graph is still being composed. A missing or
     unreadable edition source is omitted (fail-closed for that source); it can
-    never widen provenance to a mutable installed-app directory.
+    never widen provenance to a mutable installed-app directory. The sources are
+    asked for on every call. Inside one walk (``gate_walk``), and inside one pass over
+    the installed apps, the same sources are resolved once.
     """
+    from kiro_crew.build_reuse import BUILTIN_SOURCES, reuse  # noqa: PLC0415 - as below
+    from kiro_crew.gate_walk import walk_answer  # noqa: PLC0415 - kept out of the imports
+
     sources: list[Path] = [_BUILTINS_DIR]
     try:
         from kiro_crew.platform import current_context
@@ -58,7 +63,18 @@ def _builtin_manifest_sources() -> tuple[Path, ...]:
         sources.extend(Path(source) for source in current_context().apps_loader.manifest_sources())
     except Exception:  # noqa: BLE001 - unavailable composition must not admit code
         logger.debug("edition builtin manifest sources unavailable", exc_info=True)
+    named = tuple(sources)
 
+    def resolved() -> tuple[Path, ...]:
+        # One pass over every app asks this several times per app (``build_reuse``), and
+        # the folders are the installed Kiro Crew's own.
+        return reuse((BUILTIN_SOURCES, named), lambda: _resolved_sources(named), weight=len)
+
+    return walk_answer(("builtin-sources", named), map(str, named), resolved)
+
+
+def _resolved_sources(sources: tuple[Path, ...]) -> tuple[Path, ...]:
+    """The folders *sources* lead to, each once, without the ones that are not there."""
     roots: list[Path] = []
     seen: set[Path] = set()
     for source in sources:
@@ -243,6 +259,21 @@ def builtin_app_names() -> frozenset[str]:
     from kiro_crew.apps.manager import builtin_owns_installed
 
     return frozenset(name for name in candidates if builtin_owns_installed(name))
+
+
+def is_builtin_app_name(app_name: str) -> bool:
+    """Whether *app_name* is in :func:`builtin_app_names`, for a caller with one name.
+
+    The same two conditions, asked about that name alone: a shipped manifest declares it
+    (the kept scan, :func:`_shipped_builtin_apps`) and its active record is
+    builtin-owned.
+    """
+    if not any(name == app_name for _, name in _shipped_builtin_apps()):
+        return False
+    # Deferred import, for the reason in builtin_app_names.
+    from kiro_crew.apps.manager import builtin_owns_installed
+
+    return builtin_owns_installed(app_name)
 
 
 def builtin_app_mcp_servers() -> frozenset[str]:
@@ -878,6 +909,7 @@ def app_execution_denied(
     app_root: Path | None = None,
     caller: str = "gateway",
     repository: str | None = None,
+    admitted: dict[str, int] | None = None,
 ) -> str | None:
     """Return a denial reason when an app execution surface must not run.
 
@@ -894,9 +926,16 @@ def app_execution_denied(
     The decision itself lives in :func:`_execution_admission`; this is that
     decision plus its audit row. Use THIS at every surface that is about to run
     code, so the admission or the refusal is recorded.
+
+    *admitted* is for one pass over every installed app: an admission is counted in it,
+    by provenance, and :func:`audit_admitted_apps` records them all in one row when the
+    pass is over. A refusal is always a row of its own.
     """
     reason, provenance = _execution_admission(app_name, app_root=app_root, repository=repository)
     if reason is None:
+        if admitted is not None:
+            admitted[provenance] = admitted.get(provenance, 0) + 1
+            return None
         try:
             sel().log_api_access(
                 caller=caller,
@@ -919,6 +958,23 @@ def app_execution_denied(
     except Exception:  # noqa: BLE001 - denial must survive audit unavailability
         logger.debug("app execution denial audit failed", exc_info=True)
     return reason
+
+
+def audit_admitted_apps(admitted: dict[str, int], *, action: str, caller: str = "gateway") -> None:
+    """Record the admissions :func:`app_execution_denied` counted, a row per provenance.
+
+    How many, never which: no row of this decision names an app.
+    """
+    for provenance, apps in admitted.items():
+        try:
+            sel().log_api_access(
+                caller=caller,
+                operation="app_execution_admission",
+                outcome="allowed",
+                resources=f"action={action!r} {provenance} apps={apps}",
+            )
+        except Exception:  # noqa: BLE001 - admission must survive audit unavailability
+            logger.debug("app execution admission audit failed", exc_info=True)
 
 
 def third_party_ceiling_closed(app_name: str) -> str | None:

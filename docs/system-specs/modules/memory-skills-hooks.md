@@ -2310,7 +2310,7 @@ For repeated query-aware context builds, `_SemanticScoringSet` holds exactly the
 
 **Work derived from the resident set lives on the set.** `_SemanticScoringSet.derived` holds, for the set's lifetime, the row token sets (a memo keyed on the text, so the LRU-width bypass above does not apply to it, capped at `_SCORING_TOKEN_MEMO_MAX_BYTES` (64 MiB) of estimated retention; past the cap rows are tokenized per call). With numpy the V1 fact scan reads row terms from `term_index.RowTermIndex` instead (`_scoring_term_index`): built once per set under a per-set lock, it holds each row's key and value terms as `uint32` ids into one vocabulary (~11 MiB for 19,056 texts where the per-text memo needed ~110 MiB and so covered only ~60% of them), and one `numpy.isin` gives each text's matched terms, which is all the scoring reads of them. A key text that changed since the build (an identity edit) is tokenized through the memo; past `MAX_TERM_IDS` the index declines and the memo serves the set and, per query width, references to the rows' own embedding blobs with their float64 norms (no second copy of the embeddings). When another connection's commit makes the set rebuild from the table, `_install_scoring_set` hands the replaced set's term index and its texts to the new set (`term_index_seed`), and the first build copies the term ids of every text the old index held instead of stemming it again; only new or changed texts are stemmed. Terms are a pure function of the text, so the index equals a build from scratch (`test_semantic_scoring_patch.py` pins this). The build copies the old vocabulary, and past the growth bound `RowTermIndex.patched` uses it starts over without the seed. Measured on a synthetic store of 8,787 facts: the rebuild's term index 690 → 44-68 ms, the facts read after the commit about 1,050 → 380-420 ms. A warm V1 fact scan then widens 128 rows at a time to float64 and takes the same 1-D float64 dot and per-row norm the per-row scorer takes, so every cosine is bit-identical to it (`test_memory_recall_resident_paths.py` pins this); a batched mat-vec is deliberately not used because it sums in a different order and moves the last bits of every score. It also copies only the rows it returns, and runs one set intersection per row. The per-call scan stays the fallback and runs the same scoring loop: the two rungs differ only in where row tokens and cosines come from. On either rung the scan looks up eligibility by record id for only the rows it scored, so it never scans `memory_record_meta`. Both derived parts are pure functions of the immutable rows, so replacing the set is the only invalidation. The lesson renderer memoizes each row's `(text, scope)` on `(key, value_json)` (`_lesson_render_fields`, 16,384 entries, bypassed for a wider population), and `memory_record_metadata.ineligible_record_ids` settles a non-`active` status without parsing a timestamp, taking one `now` per pass for the windowed rows.
 
-**The first sessions after a restart find this state built.** None of it depends on the message, so the post-bind knowledge maintenance task (`_kick_knowledge_orphan_reclaim`), once its own pass has finished, waits for memory preparation (`_prebuild_memory_after_preparation`, shielding `state.memory_startup_task`, at most 900 s; skipped when preparation failed, because every store read refuses until it is ready), then runs `_prebuild_memory_in_thread` on a worker thread: for the default memory store's vector store it calls `memory_startup_prebuild.prebuild_startup_reads`, which builds the scoring set, its term index and the lesson ranking tokens (one background lessons render with a fixed query and no vector), in that order, and logs each step's time. It only reads: no row is written, nothing is embedded, the embed lock is never taken. A group the config withholds (`memory.inject_memory`, `memory.inject_lessons`, `memory.persistence_enabled`) is not built, a failed step is logged and left to the first session, and `shutdown_event` ends it between steps. It builds the structures the first session-start build would build and no copy of them, so memory after the first session is the same with or without it; a gateway that has served no session holds them earlier. Measured offline on a 19,056-text store: the first session's semantic read 1,676 → 113 ms and lessons render 404 → 115 ms; the prebuild itself 68 ms (scoring set) + 1,244 ms (term index) + 393 ms (lessons); traced retention 51 + 12 + 25 MiB, and process RSS after two session reads 194 MiB with it against 194 MiB without. `test/test_memory_startup_prebuild.py` pins the read-only, no-embed, same-result and group gates.
+**The first sessions after a restart find this state built.** None of it depends on the message, so the post-bind knowledge maintenance task (`_kick_knowledge_orphan_reclaim`, a job of the quiet queue, [slack-gateway](slack-gateway.md)), once its own pass has finished, starts a task that waits for memory preparation (`_prebuild_memory_after_preparation`, shielding `state.memory_startup_task`, at most 900 s; skipped when preparation failed, because every store read refuses until it is ready), then runs `_prebuild_memory_in_thread` on a worker thread: for the default memory store's vector store it calls `memory_startup_prebuild.prebuild_startup_reads`, which builds the scoring set, its term index and the lesson ranking tokens (one background lessons render with a fixed query and no vector), in that order, and logs each step's time. It only reads: no row is written, nothing is embedded, the embed lock is never taken. A group the config withholds (`memory.inject_memory`, `memory.inject_lessons`, `memory.persistence_enabled`) is not built, a failed step is logged and left to the first session, and `shutdown_event` ends it between steps. It builds the structures the first session-start build would build and no copy of them, so memory after the first session is the same with or without it; a gateway that has served no session holds them earlier. Measured offline on a 19,056-text store: the first session's semantic read 1,676 → 113 ms and lessons render 404 → 115 ms; the prebuild itself 68 ms (scoring set) + 1,244 ms (term index) + 393 ms (lessons); traced retention 51 + 12 + 25 MiB, and process RSS after two session reads 194 MiB with it against 194 MiB without. `test/test_memory_startup_prebuild.py` pins the read-only, no-embed, same-result and group gates.
 
 ### Episodic Memory
 
@@ -5494,8 +5494,9 @@ pre-bind memory reads.
 After the dashboard binds, one tracked worker activates pending V1 and V2 restores before opening any memory database or
 markdown/FTS store. It clears a previous gateway's cached handles, initializes the
 already-wired Global store and rebuilds FTS before releasing memory access.
-The gateway publishes that task to dashboard state and emits `KIROCREW_READY`
-without yielding to it, then awaits it before arming cron, heartbeat, automatic
+The start publishes that task to dashboard state after its Bot pass, whose member ids the
+preparation needs (history.md "What the restore builds, and in which order"), and the
+gateway awaits it before arming cron, heartbeat, automatic
 memory work or channel transports. Persisted Crew work and restored legacy
 channel agents resume after the same wait. Agent-backed dashboard turns shield-wait on
 the same task at their central admission seam before identity, provider or
@@ -5693,10 +5694,12 @@ owner recovery. It never substitutes global memory or
 serves an incomplete restore. A second pending restore is refused so it
 cannot silently replace the owner's earlier choice.
 
-The dashboard socket and `KIROCREW_READY` boundary are published before this
-potentially data-sized preparation pass runs. The gateway first publishes its
-single tracked preparation task onto `DashboardState`, emits READY without an
-intervening await, installs shutdown signal handlers, and supervises that task
+The dashboard socket and `KIROCREW_READY` boundary do not wait for this
+potentially data-sized preparation pass. The start publishes its
+single tracked preparation task onto `DashboardState`, before or after READY; until
+then a preparing gateway refuses or holds every memory consumer the same way. The gateway
+installs shutdown signal handlers, waits until every saved chat is back
+(slack-gateway.md "Ready, and the one barrier behind it"), and supervises that task
 alongside the owner shutdown event before arming cron, heartbeat,
 automatic memory work or channel transports. Persisted Crew work and restored
 legacy channel agents resume after that wait. Dashboard status and recovery
@@ -7830,7 +7833,7 @@ where it is off is not told to pin anything.
   must be the worker slot's creator (`caller_access._created_by_other`, the fence
   `session_create` stamps and a handoff never moves); a worker not held in memory is
   reached when the crew log's creation record names the caller
-  (`session_status._creation_parent`). The creating log must also be the caller's
+  (`caller_access._creation_parent`). The creating log must also be the caller's
   own (`_made_by`): the creator session id `session_create` froze on a worker this
   process minted (`_created_by_sid`), else the creator's `session/spawned` record,
   must be the caller's live session or one its `previous_sid` chain reaches
@@ -8647,6 +8650,13 @@ pins the surface, the seams and the `skill_runtime` placement rules, and
 `test/test_skills_bindings.py` pins the bindings, the owner order and the mirror's reach.
 
 **Source precedence** (project-level wins): `$KIROCREW_PROJECT_DIR/skills/` → `builtin_skills/` (bundled). Copied to `~/.kiro/crew/skills/` by every gateway start, except a skill the user deleted (below). Copies entire skill directories (scripts, assets, etc.).
+
+**A deploy skill's copy is made again only when it differs.** The deploy layer's
+`_register_core_skills` compares each `.kirocrew-managed` copy with the shipped folder
+(entries, modes and bytes, `deploy._is_current_copy`) and leaves an equal one alone; any
+difference, a user's edit included, replaces the copy, as before. A failure is logged
+and the dashboard start goes on without those skills
+(`server_runtime/boot_files._install_deploy_skills`).
 
 **A deleted built-in skill stays deleted.** Both startup installers,
 `_ensure_builtin_skills` and the deploy layer's `_register_core_skills`, copy a
@@ -11277,7 +11287,7 @@ Auto-sync runs at startup and on demand from the dashboard. `mcp_discovery.py` i
 3. `~/.kiro/settings/mcp.json` and `~/.kiro/crew/mcp.json` (scanned at startup and on-demand)
 4. Edition-contributed provider-global scopes from `extra_mcp_scopes()` (the public edition contributes none)
 
-**Startup behavior**: the config merge runs in `_init_services`, through `rebuild_agent_config()`; `_init_mcp_discovery()` (`slack/gateway_runtime/mcp_broker.py`) then only logs `list_servers()` for visibility, and a listing failure is caught and logged at debug. Additionally, `server.py` fires `_bg_mcp_probe()` as a background task at startup to populate the probe cache (`dashboard/handlers/mcp_probe.py`).
+**Startup behavior**: the config merge runs through `rebuild_agent_config()`, on a worker thread `_init_services` starts and both server starts wait for before they serve ([slack-gateway](slack-gateway.md), Agent specs at start); after the gateway is ready, `_init_mcp_discovery()` (`slack/gateway_runtime/mcp_broker.py`, an after-ready step on a worker thread) only logs `list_servers()` for visibility, and a listing failure is caught and logged at debug. Additionally, `server.py` fires `_bg_mcp_probe()` as a background task at startup to populate the probe cache (`dashboard/handlers/mcp_probe.py`).
 
 **sync_to_agent_config()**: delegates entirely to `install_agent()` — the single authoritative merge that reads all source files, resolves commands, normalizes each spec's `env` through `env.emit_env()` (a declared `PATH` is expanded to the full effective one), and atomically writes the agent config. There is deliberately no `kiro-cli mcp add` subprocess: it was an unsynchronized second writer of the same file whose output the rebuild overwrote moments later. It reads the rebuild's own verdict (the out-parameters `rebuild_agent_config_reporting` reads) and raises `AgentSpecNotSynced`, an `OSError`, when the rebuild kept an existing `kirocrew.json` unwritten because the spec or the crew's `config.json` could not be read: the servers then reach no spec a session loads, so no caller may count them as synced. A shared-home decline (`wrote` False with nothing held) raises its subclass `AgentHomeDeclined` instead. `sync_discovered_servers()` still writes the Claude Code sidecar after either; if that write fails too, the saved exception is raised and the sidecar failure is only logged.
 

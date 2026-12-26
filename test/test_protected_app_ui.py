@@ -8,8 +8,10 @@ which no sandboxed process can write.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -376,6 +378,29 @@ def test_a_script_read_waits_for_a_running_start_up_pass(app_home):
         runner.join(10)
         reader.join(10)
     assert result and result[0] is not None
+
+
+def test_the_locks_of_a_pass_share_one_wait(monkeypatch):
+    """Three locked apps cost a start what one costs."""
+    from kiro_crew.apps import protected_app_ui
+
+    now, asked = [100.0], []
+    monkeypatch.setattr(protected_app_ui, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    @contextlib.contextmanager
+    def _held(took, left):  # type: ignore[no-untyped-def]
+        asked.append(left)
+        now[0] += min(took, left)
+        if took > left:
+            raise OSError("held")
+        yield
+
+    waiting = protected_app_ui._LockWait(5.0)
+    for took in (2.0, 60.0, 60.0, 0.0):
+        with contextlib.suppress(OSError), contextlib.ExitStack() as held:
+            waiting.take(held, lambda left, took=took: _held(took, left))
+        now[0] += 30.0  # the copying itself is not waiting
+    assert asked == [5.0, 3.0, 0.0, 0.0]
 
 
 def test_one_unreadable_app_folder_does_not_skip_the_others(app_home):

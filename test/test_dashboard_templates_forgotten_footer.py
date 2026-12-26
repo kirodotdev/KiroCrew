@@ -16,12 +16,11 @@ before the newest closed items the fold still keeps.
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
-from node_vm_child import NodeVmChild
+from node_vm_child import NodeVmChild, require_node
 
 from kiro_crew.dashboard_templates.manifest import TemplateManifest, load_template
 
@@ -113,9 +112,7 @@ _GONE = {"created": 7, "items": 4, "accepted": 3, "rejected": 1, "abandoned": 0,
 
 def _run(page: str, fields: dict[str, Any]) -> dict[str, Any]:
     """Run *page*'s own script over *fields* and return what it drew."""
-    node = shutil.which("node")
-    if node is None:  # pragma: no cover - CI builds the website, so node is present
-        pytest.fail("node is required to run the page's script; these assertions cannot skip")
+    require_node()
     html = (BUILTIN / page / "template.html").read_text(encoding="utf-8")
     script = html.split("<script>")[1].split("</script>")[0]
     program = "\n".join(

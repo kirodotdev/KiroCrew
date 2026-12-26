@@ -3553,6 +3553,14 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap
           bwrap --version
 
+      - name: Install ripgrep for the content search's rg engine
+        # The Linux and Windows shard images have no `rg`, so every rg case of
+        # test_file_grep.py skips there. `rg --version` fails the step by name if the
+        # package ever brings none.
+        run: |
+          sudo apt-get install -y --no-install-recommends ripgrep
+          rg --version
+
       - name: Enable unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -3616,7 +3624,8 @@ jobs:
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
             test/test_sandbox_session_bus_real_sandbox.py \
-            test/test_desktop_peer_real_userns.py
+            test/test_desktop_peer_real_userns.py \
+            test/test_file_grep.py
 
       - name: Require real V1 vector acceleration regressions
         timeout-minutes: 5

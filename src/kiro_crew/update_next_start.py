@@ -8,8 +8,9 @@ data home so it outlives the process that wrote it; nothing here starts a
 process, runs a command or restarts anything.
 
 The record holds the armed version, when it was armed, how many boot-time
-applies were started for it (a crash loop gives up), and the error a failed
-apply left for the dashboard to show.
+applies were started for it (a crash loop gives up), the version an apply that
+worked installed until a start says whether it runs, and the error a failed apply
+left for the dashboard to show.
 """
 
 from __future__ import annotations
@@ -59,6 +60,11 @@ class NextStartState:
     #: The version this process ran when the apply failed, so a start on a
     #: different version can tell the error describes another install.
     error_version: str = ""
+    #: The version a boot-time apply reported installed, kept for the start that
+    #: follows it to compare with what runs then, and the version that applied it.
+    #: Not an arm: no start applies it again.
+    applied_version: str = ""
+    applied_by: str = ""
 
     @property
     def armed(self) -> bool:
@@ -114,6 +120,8 @@ def _parse(data: bytes) -> NextStartState:
     error = raw.get("pending_apply_error")
     behind = raw.get("armed_behind")
     error_version = raw.get("error_version")
+    applied = raw.get("applied_version")
+    applied_by = raw.get("applied_by")
     return NextStartState(
         armed_version=version if isinstance(version, str) else "",
         armed_at=(
@@ -127,6 +135,8 @@ def _parse(data: bytes) -> NextStartState:
             behind if isinstance(behind, int) and not isinstance(behind, bool) and behind > 0 else 0
         ),
         error_version=error_version if isinstance(error_version, str) else "",
+        applied_version=applied if isinstance(applied, str) else "",
+        applied_by=applied_by if isinstance(applied_by, str) else "",
     )
 
 
@@ -140,6 +150,8 @@ def _write(state: NextStartState) -> None:
         "pending_apply_error": state.pending_apply_error,
         "armed_behind": state.armed_behind,
         "error_version": state.error_version,
+        "applied_version": state.applied_version,
+        "applied_by": state.applied_by,
     }
     atomic_write(_state_path(), json.dumps(payload, sort_keys=True), restrict_to_owner=True)
 
@@ -264,8 +276,12 @@ def note_boot_attempt() -> NextStartState:
     return state
 
 
-def finish(*, error: str = "") -> None:
-    """End the arm after a boot-time apply: cleared, with *error* kept when it failed."""
+def finish(*, error: str = "", applied: str = "") -> None:
+    """End the arm after a boot-time apply: cleared, with *error* kept when it failed.
+
+    *applied* is the version an apply that worked should have brought in, kept for the
+    start that follows.
+    """
     from kiro_crew import __version__
 
     with _lock:
@@ -273,6 +289,8 @@ def finish(*, error: str = "") -> None:
             NextStartState(
                 pending_apply_error=error[:_ERROR_MAX_CHARS],
                 error_version=__version__ if error else "",
+                applied_version=applied,
+                applied_by=__version__ if applied else "",
             )
         )
 

@@ -24,7 +24,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.apps import permissions_waiting_note
+from kiro_crew.apps import boot_start, permissions_waiting_note
 from kiro_crew.apps.backend import start_app_backend, stop_app_backend
 from kiro_crew.apps.builtins import BUILTIN_NAMES
 from kiro_crew.apps.dependencies import resolve_dependencies as _resolve_deps
@@ -649,8 +649,9 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     # Per-app lifecycle lock: disable stops the backend and deregisters
     # resources — must not interleave with a concurrent install/update/
     # uninstall/enable of the same app. The stop fence spans the teardown and
-    # the disabled-state write, so no Bot chat mounts the app in between.
-    async with app_lifecycle_lock(name), app_stop_fence(name):
+    # the disabled-state write, so no Bot chat mounts the app in between. A gateway
+    # still starting the app holds that lock, and gives it up for as long as this lasts.
+    async with boot_start.given_up(name), app_lifecycle_lock(name), app_stop_fence(name):
         startup_refusal = await _refuse_while_startup_hook_runs(name, action="disable")
         if startup_refusal is not None:
             return startup_refusal

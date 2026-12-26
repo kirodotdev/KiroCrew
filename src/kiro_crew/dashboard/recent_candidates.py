@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Container
 from typing import TYPE_CHECKING
+
+from kiro_crew import history_patience
+from kiro_crew.dashboard.slot_persistence.restore_inputs import _recent_session_slot_name
 
 if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
@@ -12,6 +17,7 @@ def recent_session_wanted(
     meta: dict, session: dict, *, folders_only: bool, cutoff: float | None
 ) -> bool:
     """Whether the restore builds the chat with metadata *meta* and catalog row *session*.
+    The row stands in for *meta* where the line cannot be read: it carries the same fields.
 
     A chat closed with ✕ never comes back. One in a folder or pinned always does. Any
     other comes back unless *folders_only*, or its last activity is before *cutoff*.
@@ -31,22 +37,46 @@ def recent_candidates(
     *,
     folders_only: bool,
     cutoff: float | None,
+    skip: Container[str] = frozenset(),
 ) -> list[dict]:
-    """The rows of *sessions* the restore still has to look at, in order. BLOCKING.
+    """The rows of *sessions* the restore has to read, in order. BLOCKING.
 
-    Reads one metadata line per row, from the log's cache while the file is unchanged. A
-    row this drops is one ``_prefetch_recent_session`` would drop. A line that cannot be
-    read now keeps its row: that later read may succeed.
+    One worker call for the whole listing: a home keeps thousands of old sessions and
+    restores a few dozen, and the listing has just cached every metadata line. Each row
+    kept is read and judged again by ``_prefetch_recent_session`` when its turn comes, so
+    a chat closed in between is still dropped. One that has a slot is judged too: a reopen
+    that fails takes its slot back, and the restore asks for the slot at the chat's turn.
+    *skip* names the chats somebody has dealt with already.
+
+    A line that cannot be read now keeps its row: the read at the chat's turn may succeed. A
+    file that gives no answer is not waited for again, so its row, made from the line a moment
+    earlier, is judged in its place.
     """
-    kept: list[dict] = []
-    for session in sessions:
-        try:
-            meta, readable = conv_log.get_metadata_status(session.get("key", ""))
-        except Exception:  # noqa: BLE001 -- the per-chat read reports it
-            kept.append(session)
-            continue
-        if not readable or (
-            meta and recent_session_wanted(meta, session, folders_only=folders_only, cutoff=cutoff)
-        ):
-            kept.append(session)
-    return kept
+    asked = [
+        session
+        for session in sessions
+        if (name := _recent_session_slot_name(session.get("key", ""))) is not None
+        and name not in skip
+        # The row carries a close time only while the line says closed.
+        and not session.get("closed_at")
+    ]
+    wanted = functools.partial(recent_session_wanted, folders_only=folders_only, cutoff=cutoff)
+
+    def _judge(at: int) -> bool:
+        session = asked[at]
+        key = session.get("key", "")
+        meta, readable = conv_log.get_metadata_status(key)
+        if not readable:
+            return wanted(session, session) or not history_patience.is_silent(conv_log._path(key))
+        return bool(meta) and wanted(meta, session)
+
+    judged = dict(
+        history_patience.read_each(
+            _judge, range(len(asked)), name=lambda at: str(asked[at].get("key", ""))
+        )
+    )
+    return [
+        session
+        for at, session in enumerate(asked)
+        if (judged[at] if at in judged else wanted(session, session))
+    ]

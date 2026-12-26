@@ -89,13 +89,16 @@ def take() -> frozenset[tuple[str, str]]:
     return frozenset((key, session) for key, session in named if key and session)
 
 
-def give_back(state: Any, clean: frozenset[tuple[str, str]]) -> None:
+def give_back(state: Any, clean: frozenset[tuple[str, str]], *, only: str = "") -> None:
     """Clear the mark the restore put on each chat *clean* names, on the loop.
 
-    Not in a chat that now addresses another session, or that someone wrote in since the
+    With *only*, on that chat alone: the startup restore asks for each chat as it builds it,
+    before anybody can write in it, and once for the rest. Not in a chat that now addresses another session, or that someone wrote in since the
     boot read it (``_wake_mark_restored``).
     """
     for key, session in clean:
+        if only and key != only:
+            continue
         slot = state.get_slot(key)
         if getattr(slot, "_wake_mark_restored", False) is True and _session_of(slot) == session:
             slot._wake_foreign_wrote = slot._wake_mark_restored = False

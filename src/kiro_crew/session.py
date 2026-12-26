@@ -604,6 +604,8 @@ class SessionManager:
     is_retiring = _claims.is_retiring
     run_identity_check = _claims.run_identity_check
     _acquire_after_identity_check = _claims._acquire_after_identity_check
+    hold_starts_for = _claims.hold_starts_for
+    _starts_released = _claims._starts_released
     capability_runtime_view = _claims.capability_runtime_view
     active_providers = _claims.active_providers
     any_active_turn = _claims.any_active_turn
@@ -812,6 +814,7 @@ class SessionManager:
     refresh_defaults = _config_apply.refresh_defaults
     _sync_autocompact_pct = _config_apply._sync_autocompact_pct
     reload_provider_factory = _config_apply.reload_provider_factory
+    install_provider_factory = _config_apply.install_provider_factory
     widen_cold_start_queues = _config_apply.widen_cold_start_queues
     # -- Reset, retirement, stop, drain and close (session_parts.teardown).
     _lifecycle_boundary = _teardown._lifecycle_boundary
@@ -876,6 +879,7 @@ class SessionManager:
     _stuck_turn_check = _sweeps._stuck_turn_check
     _cleanup_loop = _sweeps._cleanup_loop
     set_active_dashboard_slots = _sweeps.set_active_dashboard_slots
+    add_active_dashboard_slot = _sweeps.add_active_dashboard_slot
     _expire_idle = _sweeps._expire_idle
 
     @staticmethod
@@ -934,6 +938,8 @@ class SessionManager:
         # None means no identity store to check against -- CLI entry points and
         # tests -- and acquires run unchecked.
         self.identity_check_before_acquire: "Callable[[], Awaitable[None]] | None" = None
+        # Named by the gateway's start (hold_starts_for); None holds no session start.
+        self._start_hold: "asyncio.Future[Any] | None" = None
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None

@@ -848,7 +848,10 @@ async def _resolve_target_session(
         )
     # Body-scope: keeps ``_held_by_another`` out of this module's names (the cron.py facade).
     from kiro_crew.dashboard.cron_inject import _held_by_another, shows_own_dashboard_session
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
 
+    if (held := await hold_for_chats(request, key)) is not None:
+        return "", held
     slot = state.get_slot(key.removeprefix("dashboard:"))
     # Judged as delivery judges it: a chat an app or a script cron holds never receives the result,
     # and an unbound channel tab's transcript is the channel's, not this key's.

@@ -43,6 +43,7 @@ import { chromium } from 'playwright'
 import { writeFileSync } from 'node:fs'
 import { serveDist } from './lib/serve-dist.mjs'
 import { json, makeFixedApi, handleBootRoute } from './lib/boot-api.mjs'
+import { sendSlotList } from './lib/short-list.mjs'
 
 // mise's node injects LD_LIBRARY_PATH at its own bundled libstdc++, which is
 // older than the system Mesa needs; children inherit it, so scrub it here.
@@ -266,7 +267,7 @@ for (const route of ROUTES) {
   const page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', e => pageErrors.push(String(e).slice(0, 300)))
-  await page.routeWebSocket(/\/api\/ws/, () => {})
+  await page.routeWebSocket(/\/api\/ws/, ws => sendSlotList(ws, slots))
   await page.route('**/api/**', r => {
     const path = new URL(r.request().url()).pathname
     if (path === '/api/chat/slots') return json(r, slots)

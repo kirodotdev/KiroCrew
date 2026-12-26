@@ -81,6 +81,8 @@ interface SessionsSidebarChromeProps {
   openActivePopout: (id: string, title?: string) => void
   splitFeatureEnabled: boolean
   currentSlot: ChatSlot | undefined
+  /** A closed session is opening in the pane, under its own title. */
+  sessionOpening: boolean
   effectiveMode: string | undefined
   title: string
   activeIsSplitAnchor: boolean
@@ -133,7 +135,7 @@ interface SessionsSidebarChromeProps {
 export default function SessionsSidebarChrome({
   embedMode, mode, activeSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, isMobile, keyboardInset, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, topbarSpinner, vv,
   activityOpen, selectFromSidebar, history, historyHasMore, navigateToEmbeddedSlot, openEmbeddedCrewWindow, splitMode, defaultAgent, installedAgents, sidebarAgents, sidebarChoices, setActionError, showActionError,
-  canStageSessionRef, chatPaneEl, stageSessionRef, openSlotInNewTab, ownsSessionTabs, activePoppedOut, focusActivePopout, openActivePopout, splitFeatureEnabled, currentSlot, effectiveMode, title,
+  canStageSessionRef, chatPaneEl, stageSessionRef, openSlotInNewTab, ownsSessionTabs, activePoppedOut, focusActivePopout, openActivePopout, splitFeatureEnabled, currentSlot, sessionOpening, effectiveMode, title,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarDragging, setSidebarWidth, sidebarAutoHidden, sidebarDragging, splitAnchorForActive, effectiveSidebarWidth, toggleAct,
   winW, closeSidebar, containerH, drawerDragging, drawerMounted, drawerPanelRef, drawerScrim, drawerScrimRef, drawerX, expandFrom, expandSidebar, flyout, flyoutEligible, flyoutSurfaceRef,
   flyoutTriggerRef, openSidebar, revealSourceLink, sidebarOnScreen, sidebarOpen, flyoutSwitch, flyoutNew, mobileNewSessionItem, topbarSessionsToggle, onPromote, promoting, onOpenSearch,
@@ -386,7 +388,8 @@ export default function SessionsSidebarChrome({
         setEditingTitleSlot={setEditingTitleSlot}
         showActionError={showActionError}
         setActionError={setActionError}
-        currentSlot={currentSlot}
+        currentSlot={sessionOpening ? undefined : currentSlot}
+        sessionOpening={sessionOpening}
         sidebarAutoHidden={sidebarAutoHidden}
         openSidebar={openSidebar}
         effectiveMode={effectiveMode}

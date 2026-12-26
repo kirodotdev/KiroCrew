@@ -1265,7 +1265,14 @@ class DashboardContributor(Protocol):
         ...
 
     async def start_services(self, app: "web.Application") -> None:
-        """Start edition background services (Default: no-op)."""
+        """Start edition background services (Default: no-op).
+
+        Awaited before the dashboard accepts a request, so its work delays every start.
+        The lifecycle lock of each enabled app (``apps.manager.app_lifecycle_lock``) is
+        held from before this call until that app has started, after the accept: waiting
+        here for such a lock, or for an app, would stop the start for good. Do that in a
+        task this starts.
+        """
         ...
 
     async def stop_services(self, app: "web.Application") -> None:

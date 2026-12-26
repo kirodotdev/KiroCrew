@@ -451,11 +451,9 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
         return list(plan.sensitive_dirs), list(plan.readonly)
 
     def _is_masked(self, path: str, targets: tuple[str, ...] | list[str]) -> bool:
-        normalized = os.path.normpath(path)
-        return any(
-            os.path.commonpath((normalized, os.path.normpath(target))) == os.path.normpath(target)
-            for target in targets
-        )
+        # Compared by their parts: ``commonpath`` raises for two drives on Windows.
+        asked = Path(os.path.normpath(path))
+        return any(asked.is_relative_to(os.path.normpath(target)) for target in targets)
 
     def test_pi_gate_is_excluded_from_the_child_mask_but_remains_on_the_floor(self):
         hidden = self._hidden()

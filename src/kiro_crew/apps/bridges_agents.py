@@ -32,12 +32,9 @@ from kiro_crew.apps.agent_mcp_policy_entry import (
     unreadable_policy,
 )
 from kiro_crew.apps.agent_template_values import HOST_PLACEHOLDERS, host_placeholder_values
-from kiro_crew.apps.bridges_mcp_config import (
-    _health_reconcile_guard,
-    _mcp_lock,
-    _read_mcp_json_unlocked,
-)
+from kiro_crew.apps.bridges_mcp_config import _health_reconcile_guard, _read_mcp_json
 from kiro_crew.apps.bridges_sources import (
+    _agents_dir_names,
     _app_resource_root,
     _kiro_agents_dir,
     _namespace,
@@ -639,8 +636,7 @@ def _mounted_mcp_servers() -> dict[str, Any]:
     """Server name -> entry from Kiro Crew's own agent config, the servers the default
     agent mounts; ``{}`` when it cannot be read."""
     try:
-        with _mcp_lock():
-            data = _read_mcp_json_unlocked()
+        data = _read_mcp_json()
     except Exception as exc:  # noqa: BLE001 — never block agent materialization
         logger.warning("Cannot read the default agent's MCP servers: %s", exc)
         return {}
@@ -1127,6 +1123,8 @@ def _register_agents(
     io_failures: list[str] | None = None,
     prior_configs: Mapping[str, dict[str, Any]] | None = None,
     left_out: list[str] | None = None,
+    *,
+    screened_root: str | Containment | None = None,
 ) -> list[str]:
     """Materialize app agent JSONs into ~/.kiro/agents/ with namespaced names.
 
@@ -1148,6 +1146,9 @@ def _register_agents(
     goes to ``io_failures`` only, and a spec this instance declines to write because
     it does not own the shared agents directory adds no line.
 
+    ``screened_root`` is ``screen_app_path``'s answer for ``app_root``, from a caller that
+    has just asked it.
+
     Written as a COPY, not a symlink, for two reasons:
 
     * the source may be inside the installed Python package (a builtin), which
@@ -1161,6 +1162,7 @@ def _register_agents(
     """
     registered: list[str] = []
     dispatchable: set[str] = set()
+    written = False
 
     def skipped(entry: str, reason: str) -> None:
         if left_out is not None:
@@ -1180,13 +1182,17 @@ def _register_agents(
         agents_dir.mkdir(parents=True, exist_ok=True)
         policy = _agent_mcp_policy(app_name)
         own_servers = _own_mcp_servers(app_name)
-        from kiro_crew.apps.execution import builtin_app_names
+        from kiro_crew.apps.execution import is_builtin_app_name
+        from kiro_crew.apps.registration_batch import rebuild_once
+        from kiro_crew.unchanged_file import already_written
 
-        builtin = app_name in builtin_app_names()
+        builtin = is_builtin_app_name(app_name)
 
-        screened_root = screen_app_path(app_root) if manifest.agents else Containment.UNCHECKED
+        if screened_root is None and manifest.agents:
+            screened_root = screen_app_path(app_root)
         for agent_path_str in manifest.agents:
             agent_path = app_root / agent_path_str
+            assert screened_root is not None  # screened above for an app with an agent
             # Path containment check — reject paths that escape the app root
             contained = contained_in_screened_root(agent_path, screened_root)
             if contained is Containment.UNCHECKED:
@@ -1368,31 +1374,39 @@ def _register_agents(
                 # the agent facade in this module.
                 from kiro_crew import agent as _agent
 
-                with _agent.agents_spec_lock(agents_dir):
-                    if _agent._declined_foreign_spec_write(link_path):
-                        continue
-                    atomic_write(link_path, json.dumps(merged, indent=2) + "\n")
-                    for granted_names, switched_off_names in applied:
-                        record_policy_applied(
-                            app_name,
-                            agent_name,
-                            granted=granted_names,
-                            switched_off=switched_off_names,
-                        )
-                    try:
-                        atomic_write(record_path, json.dumps(record, indent=2) + "\n")
-                    except OSError as exc:
-                        # The spec is in place and the previous record stays, so a
-                        # value this write took from a changed template reads as the
-                        # user's next time and is kept.
-                        logger.warning("Could not write %s: %s", record_path.name, exc)
-                _audit_declared_mcp_tools(app_name, agent_name, manifest, merged)
+                text = json.dumps(merged, indent=2) + "\n"
+                record_text = json.dumps(record, indent=2) + "\n"
+                # Both files as this pass derived them again, the usual gateway start:
+                # nothing to write, so nothing to serialize, to own or to audit.
+                if not (
+                    already_written(link_path, text) and already_written(record_path, record_text)
+                ):
+                    with _agent.agents_spec_lock(agents_dir):
+                        if _agent._declined_foreign_spec_write(link_path):
+                            continue
+                        atomic_write(link_path, text)
+                        written = True
+                        logger.info("Registered agent: %s (from %s)", link_name, agent_path)
+                        for granted_names, switched_off_names in applied:
+                            record_policy_applied(
+                                app_name,
+                                agent_name,
+                                granted=granted_names,
+                                switched_off=switched_off_names,
+                            )
+                        try:
+                            atomic_write(record_path, record_text)
+                        except OSError as exc:
+                            # The spec is in place and the previous record stays, so a
+                            # value this write took from a changed template reads as the
+                            # user's next time and is kept.
+                            logger.warning("Could not write %s: %s", record_path.name, exc)
+                    _audit_declared_mcp_tools(app_name, agent_name, manifest, merged)
                 registered.append(_namespace(app_name, agent_name))
                 # The DECLARED name only — kiro-cli enumerates agents by their
                 # `name` field, so the namespaced filename stem is not a name it
                 # can resolve (see _scan_materialized_agents).
                 dispatchable.add(agent_name)
-                logger.info("Registered agent: %s (from %s)", link_name, agent_path)
             except OSError as exc:
                 logger.warning("Failed to write agent %s: %s", link_name, exc)
                 if io_failures is not None:
@@ -1405,7 +1419,7 @@ def _register_agents(
             # saturated. That window is not cosmetic — a slot created inside it would
             # resolve to the default agent, so the app's first turn after being enabled
             # would be answered by the wrong agent.
-            publish_materialized_agents(dispatchable)
+            publish_materialized_agents(dispatchable, written=written)
         # Reconcile the whole directory UNCONDITIONALLY, even when this call wrote
         # nothing: a re-registration whose manifest does not declare an agent (or
         # that follows a prune) leaves the removed name in the snapshot, and only a
@@ -1413,8 +1427,9 @@ def _register_agents(
         # an invisible mismatch — kiro-cli cannot load it and falls back to its own
         # default. `_register_agents` runs ON the loop for the dashboard enable/update
         # handlers (see the prune note in `register_app`), so the scan goes to an
-        # executor rather than walking every agent file inline.
-        schedule_materialized_agents_refresh()
+        # executor rather than walking every agent file inline. A pass that registers
+        # many apps scans once, at its end.
+        rebuild_once(schedule_materialized_agents_refresh)
 
         return registered
 
@@ -1447,43 +1462,39 @@ def _deregister_agents(app_name: str) -> int:
     prefix = _safe_link_name(app_name + "/")
     removed = 0
     agents_dir = _kiro_agents_dir()
-    if not agents_dir.is_dir():
-        return 0
     # The launch copies the app's palette sessions ran under (apps.agent_launch)
     # describe the specs removed here, so they go with them.
     from kiro_crew.apps.agent_launch import (
         app_agent_launch_copy_predicate,
         remove_app_agent_launches,
     )
+    from kiro_crew.apps.registration_batch import rebuild_once
 
     is_launch_copy = app_agent_launch_copy_predicate(app_name)
 
+    def own_names() -> list[str]:
+        # The template record goes with its spec (_template_record).
+        return [
+            name
+            for name in _agents_dir_names()
+            if name.startswith(prefix) and name.endswith((".json", _TEMPLATE_RECORD_SUFFIX))
+        ]
+
     def has_candidates() -> bool:
-        return any(
-            (
-                entry.name.startswith(prefix)
-                and (entry.name.endswith(".json") or entry.name.endswith(_TEMPLATE_RECORD_SUFFIX))
-            )
-            or is_launch_copy(entry)
-            for entry in agents_dir.iterdir()
+        return bool(own_names()) or any(
+            is_launch_copy(agents_dir / name) for name in _agents_dir_names()
         )
 
     with _owned_agents_dir(agents_dir, has_candidates) as owned:
         if not owned:
             return 0
-        for entry in agents_dir.iterdir():
-            if entry.name.startswith(prefix) and entry.name.endswith(".json"):
-                try:
-                    entry.unlink()
-                    removed += 1
-                except OSError:
-                    pass
-            elif entry.name.startswith(prefix) and entry.name.endswith(_TEMPLATE_RECORD_SUFFIX):
-                # The template record goes with its spec (_template_record).
-                try:
-                    entry.unlink()
-                except OSError:
-                    pass
+        for name in own_names():
+            try:
+                (agents_dir / name).unlink()
+            except OSError:
+                continue
+            if name.endswith(".json"):
+                removed += 1
         removed += remove_app_agent_launches(app_name)
     if removed:
         logger.info("Deregistered %d agent(s) for app %s", removed, app_name)
@@ -1494,7 +1505,7 @@ def _deregister_agents(app_name: str) -> int:
         # goes through the scheduler for the same reason — deregistration runs ON
         # the loop for the dashboard disable/update handlers, so the directory scan
         # belongs on an executor.
-        schedule_materialized_agents_refresh()
+        rebuild_once(schedule_materialized_agents_refresh)
     return removed
 
 

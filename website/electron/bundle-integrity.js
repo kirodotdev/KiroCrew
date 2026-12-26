@@ -4,10 +4,11 @@
 // the launcher can say "the install is still finishing" instead of exec'ing a
 // half-extracted interpreter and surfacing a raw ModuleNotFoundError.
 //
-// Why this is a real state and not paranoia: the Windows NSIS installer (and an
-// auto-update swap) extracts `resources/backend-dist/` incrementally, roughly in
-// directory order, while the app is already launchable — `runAfterFinish` starts
-// the app as the installer finishes. Launch inside that window and `python.exe`
+// Why this is a real state and not paranoia: whatever copies the app's folder (a
+// packager's own tool, a restore, an installer from before build/installer-switch.nsh)
+// writes `resources/backend-dist/` incrementally, roughly in directory order, while
+// the app is already launchable, and an installer ended in the middle of its switch
+// leaves a part of it. Launch in such a state and `python.exe`
 // plus the top-level stdlib FILES are present while late-alphabet PACKAGE dirs
 // are not. `pathlib.py` then imports cleanly and dies on `from urllib.parse
 // import quote_from_bytes`, which reads to a user as a corrupt install and to a

@@ -55,6 +55,9 @@ _STARTUP: set["asyncio.Task[None]"] = set()
 
 
 async def _load_cards(state: Any) -> None:
+    from kiro_crew.dashboard import tab_restore
+
+    await tab_restore.until_jobs_may_start(state)
     # Deferred: boot path, and a circular import (the handler module imports this one).
     from kiro_crew.dashboard.handlers.change_cards import warm_after_start
 

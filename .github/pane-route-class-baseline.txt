@@ -128,6 +128,7 @@ GET /api/cards/agent/kinds
 GET /api/cards/agent/settings
 GET /api/cards/agent/status
 GET /api/chat/headroom
+GET /api/chat/short-list
 GET /api/chat/slots/{slot}/work-item
 GET /api/computer-use/desktop-agent
 GET /api/computer-use/desktop-agent/settings-window

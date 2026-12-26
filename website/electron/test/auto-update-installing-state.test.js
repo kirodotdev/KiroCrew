@@ -301,13 +301,21 @@ test("a quit-time install whose stage never hands off ends as a failed install a
   assert.strictEqual(h.timeline.filter((e) => e === "quitAndInstall").length, 1, "the failed install is not dispatched again");
 });
 
-test("off macOS a plain quit's install neither records nor says the app reopens", async () => {
+test("on Windows a plain quit's install is recorded, opens no window of ours and says the app stays closed", async () => {
   const { h, records, windowsShown } = stagedQuitHarness({ osPlatform: "win32" });
   h.quit();
   await untilQuitAndInstall(h);
-  assert.deepStrictEqual(records, []);
+  // About reads the record on the next start (install-retry.js failedTarget).
+  assert.deepStrictEqual(records, [{ from: "1.0.0", to: "1.1.0", file: "/cache/pending/KiroCrew-1.1.0.zip" }]);
   assert.deepStrictEqual(windowsShown, []);
   const installing = h.payloads.filter((p) => p.state === "installing");
   assert.ok(installing.length > 0);
   for (const p of installing) assert.strictEqual(p.reopens, false, "a Windows install on a plain quit does not relaunch");
+});
+
+test("on Linux a quit-time install records nothing", async () => {
+  const { h, records } = stagedQuitHarness({ osPlatform: "linux" });
+  h.quit();
+  await untilQuitAndInstall(h);
+  assert.deepStrictEqual(records, []);
 });

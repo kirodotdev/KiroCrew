@@ -3,8 +3,10 @@
 
 const universalBackendDist = require('./universal-backend-dist.js').default
 const macExecutableUuid = require('./mac-executable-uuid.js').default
+const payloadFiles = require('./payload-files.js').default
 
 exports.default = async function afterPack(context) {
   await universalBackendDist(context)
   await macExecutableUuid(context)
+  await payloadFiles(context)
 }

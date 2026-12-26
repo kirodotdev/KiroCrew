@@ -1,7 +1,7 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
-import { switchSlot, openActivityToTab } from '../store/chatSlice'
+import { closedSessionOpens, switchSlot, openActivityToTab } from '../store/chatSlice'
 import { localCovered } from '../store/instancesSlice'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
@@ -56,7 +56,7 @@ import { requestDictationMuteToggle } from '../lib/dictationMute'
 import { openGlobalChatSearch } from '../components/globalChatSearch/globalChatSearchStore'
 import { moveToBackgroundAnswered, requestMoveToBackground } from '../lib/moveToBackgroundShortcut'
 
-/** Shortcuts scoped to the session on screen (see the crew-window guard). */
+/** Shortcuts scoped to the session on screen (see the two guards where one is hit). */
 const CREW_WINDOW_SCOPED: ReadonlySet<string> = new Set([
   'close-chat', 'focus-input', 'focus-approval', 'reject-approval',
   'cycle-agent', 'cycle-prev-agent', 'cycle-reasoning', 'cycle-prev-reasoning',
@@ -1034,7 +1034,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // yields to a terminal, as every chord outside the skip-shell set does, and
     // to a crew window, which covers the main chat's Stop.
     if (panelToggle === 'stop-turn' && enabled && !disabled && !e.defaultPrevented
-        && !isTerminalTarget(e.target) && !crewWindowShown() && requestStopTurn(e.repeat)) {
+        && !isTerminalTarget(e.target) && !crewWindowShown()
+        && !closedSessionOpens(appStore.getState(), Date.now()) && requestStopTurn(e.repeat)) {
       e.preventDefault()
       return
     }
@@ -1193,6 +1194,12 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
       if (crewWindowShown() && CREW_WINDOW_SCOPED.has(hit)) {
         e.preventDefault()
         if (hit === 'close-chat') closeShownCrewWindow()
+        return
+      }
+      // The same while a closed session opens in the pane: the page names that one, and
+      // the current session is still the one being left.
+      if (CREW_WINDOW_SCOPED.has(hit) && closedSessionOpens(appStore.getState(), Date.now())) {
+        e.preventDefault()
         return
       }
       const action = Object.prototype.hasOwnProperty.call(actions, hit) ? actions[hit] : undefined

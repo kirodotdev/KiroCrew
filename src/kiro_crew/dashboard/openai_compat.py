@@ -27,6 +27,7 @@ from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
@@ -462,7 +463,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         app = request.get("app", "")
         try:
             slot_id = await chat_names.usable(state, slot_id, app, own=True)
-        except chat_names.StillLoading:
+        except owed_tabs.ChatStillLoading:
             return _still_loading_response()
         if not slot_id:
             return _name_refused(app)
@@ -481,6 +482,17 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             error="app cannot access member slots",
         )
         return _app_not_found_response()
+    # Before anything reads the slot. Authorization first: an app caller can never mint a
+    # slot here (the fresh slot has no app, so it is refused below exactly as for any
+    # unknown key), so only the dashboard's own caller waits for a saved tab the startup
+    # restore still owes, or is told that it is still loading.
+    if (
+        slot_id
+        and normalized_slot_id not in state._slots
+        and not request.get("app", "")
+        and await state.session_still_loading(normalized_slot_id)
+    ):
+        return _still_loading_response()
     existing_member_slot = None
     if slot_id:
         existing = state._slots.get(normalized_slot_id)
@@ -556,13 +568,6 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # Membership must be checked on the canonical (filename-charset) key —
         # get_or_create_slot folds unsafe chars, so a raw slot_id may map to an
         # existing slot even when the raw string is absent from _slots.
-        # Authorization first: an app caller can never mint a slot here (the fresh slot
-        # has no app, so it is refused below exactly as for any unknown key), so only
-        # the dashboard's own caller is told a restored tab is still loading.
-        if not request.get("app", "") and await state.session_still_loading(
-            _normalize_slot_key(slot_id)
-        ):
-            return _still_loading_response()
         freshly_created = _normalize_slot_key(slot_id) not in state._slots
         if freshly_created and slot_id.reuse_only:  # its chat closed meanwhile
             return _name_refused(request.get("app", ""))

@@ -599,14 +599,15 @@ async def test_a_stuck_writer_caps_lists_and_reports_only_the_latest_diff(
     from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 
     written = []
-    write = list_events._write
+    write_all = list_events._write_all
 
-    def record_write(kind, keys, **data):
+    def record_write(lines, keys):
         if OWNER_STREAM in keys:
-            written.append((kind, data))
-        write(kind, keys, **data)
+            written.extend(lines)
+        write_all(lines, keys)
 
-    monkeypatch.setattr(list_events, "_write", record_write)
+    # Every line goes through it, one alone or a list's opened chats together.
+    monkeypatch.setattr(list_events, "_write_all", record_write)
 
     world, book = _started(_row("c1", 1, title="Original"), _row("gone", 2))
     before = {chat: dict(row) for chat, row in book.rows.items()}
