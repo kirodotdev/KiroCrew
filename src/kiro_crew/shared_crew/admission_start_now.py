@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.shared_crew.admission import TERMINAL, AcceptedWork, OperationState, ReasonCode
@@ -60,6 +60,8 @@ START_NOW_ERRORS = {
 
 #: ``(floor_gb, available_gb, cause)``; available is negative when unmeasurable.
 MemoryReader = Callable[[], Awaitable[tuple[float, float, str]]]
+#: Audits and counts a forced start's final outcome; see :func:`start_now`.
+Recorder = Callable[["StartNowOutcome"], None]
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,8 @@ class StartNowOutcome:
     work: AcceptedWork | None = None
     reason: ReasonCode | None = None
     detail: dict[str, Any] = field(default_factory=dict)
+    #: True when ``start_now``'s recorder already audited and counted this outcome.
+    recorded: bool = False
 
     def start_now_usage(self) -> dict[str, int]:
         return {"in_use": self.in_use or 0, "max": self.max}
@@ -127,10 +131,13 @@ async def start_now(
     *,
     memory_reader: MemoryReader | None = None,
     caller: str = CALLER_DASHBOARD,
+    record: Recorder | None = None,
 ) -> StartNowOutcome:
     """Start queued chat turn *work_id* now. Safe to repeat: it leaves the queue once.
 
     A *caller* of ``app`` takes the apps' share of the cap (``START_NOW_APP_EXTRA_MAX``).
+    Once a slot is forced, the service-owned task passes the final outcome to *record*,
+    even when the caller is cancelled, and returns it with ``recorded`` set.
     """
     scheduler = service.scheduler
     live = service._live.get(work_id) if service.enabled and work_id else None
@@ -154,6 +161,17 @@ async def start_now(
     if live is None:
         return StartNowOutcome(False, reason=ReasonCode.NOT_QUEUED)
     forced: ForceResult | None = None
+
+    async def settle() -> StartNowOutcome:
+        if live.work.state not in TERMINAL:
+            with contextlib.suppress(AdmissionEnded, KeyError):  # an end may drop it from ``_live``
+                await service.wait_admitted(work_id)
+        if live.work.state in TERMINAL:
+            return await gone()  # an expiry or cancel that won is no failure
+        if forced is None:
+            return StartNowOutcome(True, in_use=scheduler.forced_in_use(), work=live.work)
+        return StartNowOutcome(True, True, forced.over, forced.in_use, work=live.work)
+
     if not scheduler.is_active(work_id):
         if not scheduler.is_queued(work_id):
             return await gone()
@@ -180,21 +198,21 @@ async def start_now(
                     FORCED_OVER_KEY: list(result.over),
                     FORCED_BY_KEY: caller,
                 }
-                # the service owns the write, so a cancelled caller cannot strand the slot
-                task = asyncio.get_running_loop().create_task(
-                    service._promote(work_id, extra=extra)
-                )
+
+                async def finish() -> StartNowOutcome:
+                    await service._promote(work_id, extra=extra)
+                    outcome = await settle()
+                    if record is None:
+                        return outcome
+                    record(outcome)
+                    return replace(outcome, recorded=True)
+
+                # the service owns the write and its audit, so a cancelled caller skips neither
+                task = asyncio.get_running_loop().create_task(finish())
                 service._promotions.add(task)
                 task.add_done_callback(service._promotions.discard)
-                await asyncio.shield(task)
-    if live.work.state not in TERMINAL:
-        with contextlib.suppress(AdmissionEnded, KeyError):  # an end may drop it from ``_live``
-            await service.wait_admitted(work_id)
-    if live.work.state in TERMINAL:
-        return await gone()  # an expiry or cancel that won is no failure
-    if forced is None:
-        return StartNowOutcome(True, in_use=scheduler.forced_in_use(), work=live.work)
-    return StartNowOutcome(True, True, forced.over, forced.in_use, work=live.work)
+                return await asyncio.shield(task)
+    return await settle()
 
 
 def outcome_body(outcome: StartNowOutcome) -> tuple[dict[str, Any], int]:

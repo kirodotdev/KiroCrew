@@ -371,7 +371,7 @@ class AdmissionService:
         self._cancels: dict[OperationKind, CancelHook] = {}
         self._lock = asyncio.Lock()
         self._ready = False
-        self._promotions: set[asyncio.Task[None]] = set()
+        self._promotions: set[asyncio.Task[Any]] = set()
         self._relaunches: set[asyncio.Future[None]] = set()
 
     # -- configuration --------------------------------------------------------
