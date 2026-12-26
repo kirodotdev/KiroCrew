@@ -23,14 +23,15 @@ def switched_off() -> bool:
     return os.environ.get(OFF_ENV, "").strip().lower() in ("0", "false", "no", "off")
 
 
-def effective_entry(configured: object) -> dict[str, Any] | None:
-    """The inbox entry schedules use: the setting's when it names one, else the local
-    default. None when schedules are switched off."""
+def effective_entry(configured: object) -> Any:
+    """The inbox entry schedules use: the local default when the setting is empty, else
+    the setting as written, which the gateway refuses by name when it is not an inbox
+    (``chat_wakes.entry_error``). None when schedules are switched off."""
     if switched_off():
         return None
-    if isinstance(configured, dict) and configured:
-        return configured
-    return dict(DEFAULT_ENTRY)
+    if configured is None or configured == {}:
+        return dict(DEFAULT_ENTRY)
+    return configured
 
 
 def is_default(entry: object) -> bool:

@@ -1188,6 +1188,8 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
             if isinstance(inboxes, dict)
             else {}
         ),
-        wakes=dict(wakes) if isinstance(wakes, dict) else {},
+        # Any other value is kept as written, so the gateway refuses it by name
+        # (``chat_wakes.entry_error``) instead of taking the local default.
+        wakes=dict(wakes) if isinstance(wakes, dict) else ({} if wakes is None else wakes),
         webhook_inbox=data.get("webhook_inbox") is True,
     )

@@ -137,3 +137,50 @@ async def test_a_policy_that_changes_while_a_schedule_waits_holds_it_then_lets_i
         assert len(taken) == 1
     finally:
         await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_chat_born_in_a_slack_thread_is_judged_on_its_slack_session(
+    home: Path, taken: list[str]
+) -> None:
+    """The profile of the session the chat's turns run on decides, at set and at fire."""
+    _install(_OPEN)
+    wakes = await _started()
+    state = wakes._orch.dashboard_state
+    state.sessions = SimpleNamespace(
+        channel_key_for_stem=lambda stem: "slack:1700000000.000100" if stem == CHAT.history else ""
+    )
+    try:
+        assert chat_wakes.chat_session_key(state, CHAT) == "slack:1700000000.000100"
+        made = await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+        job = wakes.cron.get_job(made["id"])
+        _profile("slack")
+        await asyncio.wait_for(wakes._fire(job), default_timeout())
+        assert taken == [] and job.fire_time_denied is True
+        with pytest.raises(ValueError, match="governance policy"):
+            await wakes.schedule(CHAT, "again", {"at_ts": time.time() + 600}, follows=True)
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_permitted_schedule_is_audited(
+    home: Path, taken: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decisions: list[dict[str, Any]] = []
+    recorder = SimpleNamespace(log_governance_decision=lambda **kw: decisions.append(kw))
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: recorder)
+    _install(_OPEN)
+    wakes = await _started()
+    try:
+        made = await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+        await asyncio.wait_for(wakes._fire(wakes.cron.get_job(made["id"])), default_timeout())
+    finally:
+        await wakes.stop()
+    allowed = [
+        (d["session_key"], d["tool_name"])
+        for d in decisions
+        if d.get("scope") == "capabilities.cron" and d.get("outcome") == "allowed"
+    ]
+    assert ("dashboard:tab-1", "schedule") in allowed
+    assert ("dashboard:tab-1", "schedule_fire") in allowed

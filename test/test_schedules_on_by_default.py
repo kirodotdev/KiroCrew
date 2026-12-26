@@ -237,3 +237,80 @@ async def test_a_read_only_store_switches_schedules_off_with_one_line(
         for path in [store, *store.rglob("*")]:
             if path.is_dir():
                 path.chmod(stat.S_IRWXU)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("no_crons", [False, True])
+async def test_a_gateway_started_with_no_crons_starts_no_schedules(
+    home: Path, monkeypatch: pytest.MonkeyPatch, no_crons: bool
+) -> None:
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    started: list[Any] = []
+
+    async def start(orch: Any, entry: Any, *, lazy: bool = False) -> None:
+        started.append((entry, lazy))
+
+    monkeypatch.setattr(chat_wakes, "start_chat_wakes", start)
+    orch = _make_orchestrator(no_crons=no_crons)
+    orch.sessions = _mock_sessions()
+    await orch._start_channel_transports(descriptors=())
+    await orch._stop_services_and_sessions()
+    assert started == ([] if no_crons else [(dict(ENTRY), True)])
+
+
+# ── A setting that is not an inbox, a full disk, a first schedule during shutdown ──
+
+
+@pytest.mark.parametrize("value", ["https://inbox.example", 7, ["path"]])
+def test_a_wakes_setting_that_is_not_an_object_is_refused_by_name(
+    monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    from kiro_crew.config.sections_channels import build_channel_servers_config
+
+    monkeypatch.delenv(default_store.OFF_ENV, raising=False)
+    kept = build_channel_servers_config({"wakes": value}).wakes
+    assert kept == value
+    entry = default_store.effective_entry(kept)
+    assert entry == value and chat_wakes.entry_error(entry)
+
+
+@pytest.mark.asyncio
+async def test_a_full_disk_at_the_first_schedule_sets_nothing_and_starts_nothing(
+    key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    def full(*_a: Any, **_k: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    orch = _orch()
+    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    wakes = orch._wakes
+    monkeypatch.setattr(wakes, "_open", full)
+    try:
+        with pytest.raises(ValueError, match="Nothing was set"):
+            await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+        assert wakes.cron is None and wakes._find is None
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_first_schedule_during_shutdown_leaves_nothing_running(
+    key: None, home: Path, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orch = _orch()
+    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    wakes = orch._wakes
+    engine_start = wakes._start_engine
+
+    async def start_while_stopping() -> None:
+        await wakes.stop()  # the gateway's exit runs while the engine starts
+        await engine_start()
+
+    monkeypatch.setattr(wakes, "_start_engine", start_while_stopping)
+    with pytest.raises(ValueError, match="stopping"):
+        await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+    assert wakes._find is not None and wakes._find.done()
+    assert not wakes.cron.list_jobs()
