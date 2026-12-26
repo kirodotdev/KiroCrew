@@ -197,7 +197,12 @@ def _skip_undecodable(path: Path, counts: dict[str, int]) -> None:
 
 
 def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
-    """Migrate Global V1 Markdown and JSONL learning into its vector store."""
+    """Migrate Global V1 Markdown and JSONL learning into its vector store.
+
+    Each episode's text repeat check compares the whole text (``exact_text``):
+    a bullet or paragraph that shares only its first 80 characters with a live
+    episode is not a text repeat of it.
+    """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
@@ -306,6 +311,7 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
                 importance=0.6,
                 source="migration",
                 tags=["preference"],
+                exact_text=True,  # the text repeat check compares a replayed row's whole text
             ):
                 counts["episodic"] += 1
             else:
@@ -340,6 +346,7 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
                 importance=0.5,
                 source="migration",
                 tags=["project", tag],
+                exact_text=True,  # the text repeat check compares a replayed row's whole text
             ):
                 counts["episodic"] += 1
             else:
@@ -356,6 +363,7 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
             importance=0.4,
             source="migration",
             tags=["history"],
+            exact_text=True,  # the text repeat check compares a replayed row's whole text
         ):
             counts["episodic"] += 1
         else:
@@ -384,6 +392,10 @@ def import_memory(self: VectorMemoryStore, data: dict) -> dict[str, int]:
     publish transaction drops it if a model swap lands at any point after. A row
     without a usable vector takes the normal write tail and, on a store with no
     embedder, waits for the gateway's sweep.
+
+    An episode's text repeat check compares the whole text (``exact_text``): a
+    row that shares only its first 80 characters with a live episode is not a
+    text repeat of it.
     """
     counts = {"semantic": 0, "episodic": 0, "skipped": 0}
     replacement = max(IMPORT_CONFIDENCE_DEFAULT, min(1.0, float(self._confidence_threshold)))
@@ -440,6 +452,7 @@ def import_memory(self: VectorMemoryStore, data: dict) -> dict[str, int]:
                     if isinstance(entry.get("tags"), str)
                     else entry.get("tags", [])
                 ),
+                exact_text=True,  # the text repeat check compares a replayed row's whole text
             ):
                 counts["episodic"] += 1
             else:
