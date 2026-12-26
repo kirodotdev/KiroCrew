@@ -670,10 +670,10 @@ def forget_home_bound_caches() -> None:
         # and retiring it under that thread hangs the worker's later tests.
         embeddings._shared_embedder = None
         embeddings._download_manager = None
-    token_auth = sys.modules.get("kiro_crew.dashboard.token_auth")
-    if token_auth is not None:
-        token_auth._app_perms_cache.clear()
-        token_auth._app_perms_denied.clear()
+    app_scope = sys.modules.get("kiro_crew.dashboard.token_auth_app_scope")
+    if app_scope is not None:
+        app_scope._app_perms_cache.clear()
+        app_scope._app_perms_denied.clear()
     # The store listing's in-flight manifest fetches belong to the test's loop,
     # which closes with the test, so a later test must start its own.
     catalog = sys.modules.get("kiro_crew.apps.registry_pipeline.catalog")

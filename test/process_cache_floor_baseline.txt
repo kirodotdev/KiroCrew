@@ -378,7 +378,6 @@ dashboard/tailnet.py::_whois_cache
 dashboard/tailnet_live_allowlist.py::_SNAPSHOT
 dashboard/tailnet_proxy_proof.py::_daemon_uid_cache
 dashboard/terminal_commands.py::_probe_gate
-dashboard/token_auth_app_scope.py::_app_perms_cache
 dashboard/token_secret.py::_EPHEMERAL_SECRET
 dashboard/token_secret.py::_SECRET
 dashboard/warm_task_brief.py::_skips_logged
