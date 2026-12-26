@@ -7,6 +7,7 @@ _llama_lib_path.py::_dropped_inherited
 _process_group_supervisor.py::_libc
 _ssl_compat.py::_TRUSTSTORE_CONTEXT_BUILT
 _ssl_compat.py::_TRUSTSTORE_FAILURE
+adaptive/controller.py::_current
 agent_discovery_parts/spec_snapshot.py::_LIST_AGENTS_CACHE
 agent_discovery_parts/spec_snapshot.py::_PARSED_SPECS_CACHE
 agent_discovery_parts/spec_snapshot.py::_PROJECT_NAMES_CACHE
@@ -33,6 +34,7 @@ approval_mode_policy.py::_deny_hooks
 apps/agent_launch.py::_LAUNCH_SOURCES
 apps/agent_turn_sdk.py::_own_agent_by_session
 apps/agent_turn_sdk.py::_turn_approver
+apps/app_agent_tools.py::_cache
 apps/app_frame.py::_POINTS
 apps/backend_runtime/ports.py::_allocated_ports
 apps/backend_runtime/tracking.py::_lifecycle_generation
@@ -187,6 +189,7 @@ crew_image/runtime/container/common/objects.py::_caller_account
 crew_image/runtime/container/microvm/hooks.py::_children
 crew_log/bus.py::_delta_boards
 crew_log/bus.py::_subscribers
+crew_log/eager.py::_pending
 crew_log/eager.py::_queue
 crew_log/eager.py::_worker
 crew_log/emit_runtime.py::_child_liveness
@@ -198,6 +201,7 @@ crew_log/emit_state.py::_subsystem
 crew_log/lease.py::_held
 crew_log/projection_slot_memo.py::_slot_fold_locks
 crew_log/session_tree_projection.py::_projection
+crew_log/slot_prime.py::_executor
 crew_log/slot_prime.py::_state
 crew_log/work_relay_feed.py::_thread
 crew_pause.py::_loaded_from
@@ -259,6 +263,7 @@ dashboard/display_verdicts.py::_persist
 dashboard/display_verdicts.py::_worker
 dashboard/display_verdicts.py::_written
 dashboard/dist_file_response.py::_UNOPENABLE_LAST_LOGGED
+dashboard/file_diff/engine.py::_executor
 dashboard/handlers/__init__.py::_prompt_cache
 dashboard/handlers/_bounded_read.py::_pool
 dashboard/handlers/artifact_download.py::_stash
@@ -322,6 +327,7 @@ dashboard/mcp_oauth_expiry_watch.py::_watches
 dashboard/member_self_changes.py::_changes
 dashboard/members_roster_goals.py::_state_ref
 dashboard/memory_breakdown.py::_confirmed_daemon
+dashboard/memory_send_notice.py::_pending
 dashboard/origin.py::_refusal_log_last
 dashboard/redaction_audience.py::_frames
 dashboard/remote_dispatch_headroom.py::_login_cache
@@ -372,6 +378,7 @@ dashboard/tailnet.py::_whois_cache
 dashboard/tailnet_live_allowlist.py::_SNAPSHOT
 dashboard/tailnet_proxy_proof.py::_daemon_uid_cache
 dashboard/terminal_commands.py::_probe_gate
+dashboard/token_auth_app_scope.py::_app_perms_cache
 dashboard/token_secret.py::_EPHEMERAL_SECRET
 dashboard/token_secret.py::_SECRET
 dashboard/warm_task_brief.py::_skips_logged
@@ -388,6 +395,7 @@ decisions/impl_sagemaker.py::_clients
 decisions/impl_systemone.py::_sessions
 decisions/local_runtime.py::_RUNTIME
 decisions/log.py::_swept_on
+decisions/outcomes.py::_pending
 decisions/points/compaction_keep.py::_attempts
 decisions/points/compaction_keep.py::_pending
 deny_guidance.py::_rule_class_state
@@ -431,6 +439,7 @@ executors.py::_subprocess_pool
 executors.py::_tool_gate_pool
 executors.py::_update_pool
 feature_videos.py::_issued_ids
+feature_videos_cache.py::_cache
 feature_videos_cache.py::_task
 gateway_identity.py::_CACHED_IDS
 github_runner.py::_RESOLVE_CACHE
@@ -446,6 +455,7 @@ history_words.py::_cut
 hooks.py::_unc_agents_root_cache
 hooks.py::_unc_data_home_root_cache
 host_task_sizing.py::_cached
+host_timezone.py::_STATE
 imaging.py::_pil_handle
 instances/registry.py::_PATH_LOCKS
 instances/run_marker.py::_PUBLISHED_LISTENERS
@@ -468,11 +478,14 @@ knowledge/retrieval.py::_matrix_cache
 learn.py::_PATH_GENERATIONS
 learn.py::_PATH_LOCKS
 lesson_events.py::_HOOK
+lesson_triggers_runtime.py::_CACHE
 llm_helpers_parts/background_turns.py::_lite_resets_failed
 lts_boot.py::_kas_refusal
 mcp_caller.py::_FROM_ENV_CACHE
 mcp_core.py::_KNOWLEDGE_CACHE
+mcp_core_parts/gateway.py::_API
 mcp_core_parts/gateway.py::_API_PORT
+mcp_core_parts/gateway.py::_API_UNIX_SOCKET
 mcp_discovery_managed.py::_resolved_managed_invocation
 mcp_discovery_probe_state.py::_probe_cache
 mcp_gateway/daemon/identity.py::_CONN_INDEX
@@ -499,7 +512,9 @@ mediated_request_capability.py::_active
 mediated_request_capability.py::_cancel_generation
 mediated_request_capability.py::_pending
 member_goals.py::_LOCKS
+memory_graph_redact.py::_cache
 memory_provider/app_client.py::_providers
+memory_provider/migration.py::_live
 memory_provider/migration.py::_plan_samples
 memory_provider/render.py::_rule_blocks
 memory_provider/resolver.py::_snapshots
@@ -520,6 +535,7 @@ messaging/session_trust.py::_trusted_sessions
 messaging/spawn_approval_delivery.py::_HOOKS
 messaging/turn_ceiling.py::_notification_sink
 metrics/app_present.py::_TASK
+metrics/app_present.py::_pending
 metrics/consent_pins.py::_pinned_env
 metrics/crew_log_export.py::_dispose
 metrics/crew_log_export.py::_evicted_max_opened_ts
@@ -557,6 +573,7 @@ name_grant_refusals.py::_DECLINE_NOTICES
 notifications/vapid_keys.py::_cached
 onboarding_sources/__init__.py::_SOURCES_CACHE
 platform/app_update_request.py::_requests
+platform/context.py::_ACTIVE
 platform/context.py::_SCAN_VERDICTS
 platform/governance_health.py::_last_incident
 platform/policy_distribution_cache.py::_cache_dir_ready
@@ -582,6 +599,7 @@ publish_provider.py::_INSTANCES
 publish_sync.py::_publish_lock_users
 recall_pool.py::_pool
 recall_pool.py::_settings_cache
+recall_pool_v2.py::_executor
 recovery/ladder.py::_default
 relay_viewer/browser_origin.py::_opens
 remote_control/guard.py::_guard
@@ -594,6 +612,12 @@ safety_override_grant.py::_suspended_trust_restore
 sandbox_cgroup.py::_CGROUP_SCOPE_PROBE
 sandbox_cgroup.py::_CGROUP_SCOPE_PROBE_SESSION
 sandbox_cgroup.py::_CPU_DELEGATED
+sandbox_slice.py::_SCOPE_OOM_POLICY_OK
+sandbox_slice.py::_SCOPE_OOM_POLICY_PROBED_AT
+sandbox_slice.py::_SLICE_LIMITS_EPOCH
+sandbox_slice.py::_SLICE_MEMHIGH_APPLIED
+sandbox_slice.py::_SLICE_MEMHIGH_EPOCH
+sandbox_slice.py::_SLICE_MEMHIGH_EVENTS_SEEN
 sandbox_slice.py::_SLICE_OOM_SEEN
 sandbox_slice.py::_SLICE_RECLAIM_LAST_AT
 sandbox_slice.py::_SLICE_THROTTLE_EDGE_AT
@@ -644,6 +668,7 @@ shared_crew/access.py::_tailnet_answer
 shared_crew/access_set.py::_SEED_LIMIT
 shared_crew/access_set.py::_STATE
 shared_crew/admission_gate.py::_ticker
+shared_crew/capabilities.py::_REGISTRY
 shared_crew/containment.py::_ACTIVE_SLICES
 shared_crew/containment.py::_HARD_MODE_REPORT
 shared_crew/owner.py::_computer_name
@@ -663,10 +688,13 @@ skills_discovery.py::_package_record_cache
 slack/agent_sessions/session_events.py::_NEWEST_TITLE_TS
 slack/agent_sessions/session_events.py::_TITLE_LOCKS
 slack/agent_sessions/session_events.py::_channel_stop_running
+slack/code_channels/actions.py::_seen
 slack/code_channels/audience.py::_private
+slack/code_channels/audience.py::_shared
 slack/code_channels/binding.py::_BINDING_ANCHORS
 slack/code_channels/board/__init__.py::_audience_retried
 slack/code_channels/board/__init__.py::_conductor_channels
+slack/code_channels/board/__init__.py::_timers
 slack/code_channels/board/__init__.py::_unbound
 slack/code_channels/board/__init__.py::_unsent
 slack/code_channels/board/__init__.py::_worker_channels
@@ -687,8 +715,11 @@ slack/code_channels/board/publisher.py::_pin_checked
 slack/code_channels/board/publisher.py::_retry_at
 slack/code_channels/board/publisher.py::_unsaved_alerts
 slack/code_channels/board/publisher.py::_unsaved_ts
+slack/code_channels/board/stops.py::_stops
 slack/code_channels/board/thread_board.py::_latest
+slack/code_channels/board/thread_board.py::_tasks
 slack/code_channels/commands.py::_gh_cache
+slack/code_channels/commands.py::_seen
 slack/code_channels/comments.py::_last_read
 slack/code_channels/comments.py::_task
 slack/code_channels/dispatch_record.py::_left
@@ -726,6 +757,7 @@ slack/code_channels/views.py::_record_locks
 slack/code_channels/worker_approvals.py::_cards
 slack/code_channels/worker_stop.py::_recent
 slack/code_channels/workspace/core.py::_RAISED
+slack/code_channels/workspace/core.py::_SERVICE
 slack/code_channels/wrapup.py::_carrying
 slack/code_channels/wrapup.py::_recoveries
 slack/code_channels/wrapup.py::_requests
@@ -747,6 +779,7 @@ stt/models.py::_store
 stt/preflight.py::_cached
 subagent_mcp_roster.py::_cache
 subagent_mcp_roster.py::_refresh_future
+subagent_parts/agent_policy.py::_parent_project_resolver
 subagent_parts/start_pricing.py::_host_read_in_flight
 subagent_persistence.py::_UNRECLAIMABLE_MEMO
 subagent_persistence_state.py::_LIVE_RUN_STATES
