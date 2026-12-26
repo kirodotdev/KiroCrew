@@ -1,0 +1,161 @@
+"""Probing a remote MCP server that speaks the older HTTP+SSE transport.
+
+Such a server refuses the ``initialize`` POST that Streamable HTTP starts with, and
+answers over a stream: a GET opens it, its first event (``endpoint``) names the
+address to POST to, and each reply comes back as a ``message`` event. kiro-cli falls
+back to it the way the MCP specification describes, so a server that works in a chat
+must not read as one that cannot be reached. ``_probe_remote``
+(:mod:`kiro_crew.mcp_discovery_remote`) uses this only after such a refusal, on the
+session it already pinned to the vetted address.
+
+Everything the server sends is untrusted: the address in ``endpoint`` must have the
+configured url's own origin, redirects are not followed, and the stream is bounded in
+time and in size.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import codecs
+import json
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import aiohttp
+
+#: The statuses with which a server refuses a POST it has no route for. The
+#: specification names "400, 404 or 405" as the ones to try the older transport on.
+SSE_FALLBACK_STATUSES = frozenset({400, 404, 405})
+#: How long the stream may take to name its address. A Streamable HTTP server may
+#: answer the same GET with a stream that never does.
+ENDPOINT_WAIT_SECS = 5.0
+#: The most one stream may send before the probe gives up on it.
+MAX_STREAM_CHARS = 8_000_000
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+class SseStreamError(Exception):
+    """The stream ended, or sent something the probe does not accept."""
+
+
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme, parts.hostname, parts.port or _DEFAULT_PORTS.get(parts.scheme)
+
+
+def message_url(stream_url: str, endpoint: str) -> str:
+    """The address *endpoint* names, or raise when it leaves the configured origin.
+
+    The credential headers go to this address, so another host never gets them.
+    """
+    url = urljoin(stream_url, endpoint.strip())
+    try:
+        same = _origin(url) == _origin(stream_url)
+    except ValueError:
+        same = False
+    if not same:
+        raise SseStreamError("the server named a message address on another host")
+    return url
+
+
+async def _events(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple[str, str]]:
+    """Each ``(event, data)`` of the stream, in order."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    buffer, size, event, data = "", 0, "message", []  # type: str, int, str, list[str]
+    async for chunk in resp.content.iter_any():
+        text = decoder.decode(chunk)
+        size += len(text)
+        if size > MAX_STREAM_CHARS:
+            raise SseStreamError("the server's stream is too large")
+        buffer += text
+        *lines, buffer = buffer.split("\n")
+        for raw in lines:
+            line = raw.rstrip("\r")
+            if not line:
+                if data:
+                    yield event, "\n".join(data)
+                event, data = "message", []
+                continue
+            field, _, value = line.partition(":")
+            value = value.removeprefix(" ")
+            if field == "event":
+                event = value
+            elif field == "data":
+                data.append(value)
+
+
+class SseChannel:
+    """One open stream and the address its server takes messages on."""
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        headers: Mapping[str, str],
+        events: AsyncIterator[tuple[str, str]],
+    ) -> None:
+        self._session = session
+        self._url = url
+        self._headers = {**headers, "Content-Type": "application/json"}
+        self._events = events
+
+    async def notify(self, body: Mapping[str, Any]) -> None:
+        async with self._session.post(
+            self._url, json=body, headers=self._headers, allow_redirects=False
+        ) as resp:
+            if not 200 <= resp.status < 300:
+                raise SseStreamError(f"HTTP {resp.status}")
+
+    async def request(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Send *body* and return the reply that carries its id."""
+        await self.notify(body)
+        async for event, data in self._events:
+            if event != "message":
+                continue
+            try:
+                reply = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(reply, dict) and reply.get("id") == body["id"] and "method" not in reply:
+                return reply
+        raise SseStreamError("the server closed its stream before it answered")
+
+
+@asynccontextmanager
+async def open_sse_channel(
+    streams: aiohttp.ClientSession,
+    messages: aiohttp.ClientSession,
+    url: str,
+    headers: Mapping[str, str],
+) -> AsyncIterator[SseChannel | aiohttp.ClientResponse | None]:
+    """The channel at *url*, or ``None`` when no older-transport server answers there.
+
+    *streams* opens the stream and *messages* sends to it: the stream holds its
+    connection for as long as the channel is used.
+
+    A server may ask for a sign-in only where its stream opens, so a ``401`` or ``403``
+    is handed back as the response it is.
+    """
+    get_headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
+    get_headers["Accept"] = "text/event-stream"
+    async with streams.get(url, headers=get_headers, allow_redirects=False) as resp:
+        if resp.status in (401, 403):
+            yield resp
+            return
+        if resp.status != 200 or resp.content_type != "text/event-stream":
+            yield None
+            return
+        events = _events(resp)
+        try:
+            async with asyncio.timeout(ENDPOINT_WAIT_SECS):
+                event, data = await anext(events)
+        except (TimeoutError, StopAsyncIteration):
+            yield None
+            return
+        if event != "endpoint":
+            yield None
+            return
+        yield SseChannel(messages, message_url(url, data), headers, events)

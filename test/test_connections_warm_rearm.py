@@ -168,8 +168,16 @@ async def test_a_row_whose_process_and_session_both_live_keeps_its_url(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "declined"),
+    [
+        ("OAuth token exchange failed: invalid_grant", False),
+        ("OAuth token exchange failed: access_denied", False),
+        ("OAuth authorization failed: access_denied", True),
+    ],
+)
 async def test_the_reaper_fails_an_adopted_row_whose_session_reports_a_refused_sign_in(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, error: str, declined: bool
 ):
     """An adopted row owns no client, so the reaper reads the refused exchange off its
     session. A refused server whose grant landed anyway is left to its own watcher."""
@@ -177,7 +185,7 @@ async def test_the_reaper_fails_an_adopted_row_whose_session_reports_a_refused_s
     def _refused(server: str) -> JsonRpcMessage:
         return JsonRpcMessage(
             method=METHOD_MCP_SERVER_INIT_FAILURE,
-            params={"serverName": server, "error": "OAuth token exchange failed: invalid_grant"},
+            params={"serverName": server, "error": error},
         )
 
     class _Handle:
@@ -225,6 +233,7 @@ async def test_the_reaper_fails_an_adopted_row_whose_session_reports_a_refused_s
 
     assert _mints["linear"]["state"] == "failed"
     assert _mints["linear"]["reason"] == "mint_sign_in_rejected"
+    assert _mints["linear"].get("declined", False) is declined
     assert _mints["notion"]["state"] == "waiting"
 
 

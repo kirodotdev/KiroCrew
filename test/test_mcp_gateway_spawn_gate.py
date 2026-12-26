@@ -17,6 +17,7 @@ import asyncio
 import errno
 import json
 import re
+import shutil
 import sys
 import time
 from collections import deque
@@ -1381,9 +1382,59 @@ class TestAcquireBackendOrder:
         assert got_a.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "a"})
         assert got_b.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "b"})
         assert got_a.launch_env_hash != got_b.launch_env_hash
+        # What the ``mcp_servers`` scope judges a call it serves on: the launch it got.
+        runs = (f"command:{shutil.which('demo-mcp-server') or 'demo-mcp-server'}",)
+        for got in (got_a, got_b):
+            assert got.governed_as is not None
+            assert got.governed_as.servers == {base.server_name: runs}
         exited.set()
         await _settle()
         assert admission.budget.procs_in_use == 0
+        await admission.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "launch", [["npx", "-y", "@acme/tickets"], ["own-server", "--stdio"]], ids=["npx", "path"]
+    )
+    async def test_policy_judges_a_shared_process_by_the_launch_as_declared(
+        self, monkeypatch, tmp_path, launch
+    ) -> None:
+        """Not by the ``node`` start of a prefetched package, nor by a bare name whose
+        folder only the declared ``PATH`` holds."""
+        from kiro_crew.mcp_gateway.pool import BackendPool
+        from kiro_crew.mcp_server_policy import server_items
+
+        for name in ("own-server", "own-server.bat"):
+            (tmp_path / name).write_text("", encoding="utf-8")
+            (tmp_path / name).chmod(0o755)
+        declared = {"PATH": str(tmp_path)}
+        key = PoolKey.from_register(_register_frame())
+        target = "KIROCREW_MCP_TARGET_" + key.server_name.upper().replace("-", "_")
+        monkeypatch.setenv(target, " ".join(launch))
+        exited = asyncio.Event()
+
+        async def fake_spawn(**kwargs: Any) -> Backend:
+            backend = _fake_backend()
+            backend.process.wait = exited.wait
+            return backend
+
+        def prefetched(pool_key: PoolKey):
+            _command, _args, env, work_dir = _resolver(pool_key)
+            return "node", ["/store/entry.js"], env, work_dir
+
+        monkeypatch.setattr(gw, "spawn_backend", fake_spawn)
+        monkeypatch.setattr(gw, "_declared_env_to_forward", lambda k: declared)
+        monkeypatch.setattr(gw, "resolve_secret_uris", lambda env, home: (env, []))
+        admission = _admission(capacity=1, max_procs=2)
+        got, _ = await gw._acquire_backend(
+            BackendPool(max_backends=2), key, prefetched, admission=admission, prewarm=True
+        )
+        entry = {"command": launch[0], "args": launch[1:], "env": declared}
+        assert got.governed_as.servers == {key.server_name: server_items(entry)}
+        if launch[0] == "own-server":
+            assert str(tmp_path) in got.governed_as.servers[key.server_name][0]
+        exited.set()
+        await _settle()
         await admission.close()
 
     @pytest.mark.asyncio

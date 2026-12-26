@@ -85,10 +85,11 @@ from typing import Any, NamedTuple
 
 from kiro_crew import agent as _agent_mod
 from kiro_crew import hooks as _hooks
-from kiro_crew import mcp_provenance
+from kiro_crew import mcp_provenance, mcp_server_policy
 from kiro_crew.acp.claude_mcp_names import claude_mcp_tool_name
 from kiro_crew.acp.mcp_session_report import (
     WITHHELD_NO_TRANSPORT,
+    WITHHELD_POLICY,
     WITHHELD_REGISTRY,
     WITHHELD_SWITCHED_OFF,
     sanitize_sink_text,
@@ -1080,7 +1081,7 @@ def session_mcp_servers(
     spec's own exclusions withhold whole (``default_crew_servers.withheld_whole``).
 
     *withheld_out* receives ``{server: reason code}`` for each spec server this array
-    leaves out (registry mode, a mute, no transport; the first reason wins), never a
+    leaves out (registry mode, a policy, a mute, no transport; the first wins), never a
     name the control plane, a stub or no ``tools`` selector accounts for.
 
     Called only for a backend in ``ACP_BACKENDS_SESSION_MCP_ARRAY``; every other
@@ -1133,16 +1134,11 @@ def session_mcp_servers(
     #   whichever harness the session happened to run on, and a local
     #   ``"type": "registry"`` marker is a line any user can add to a spec.
     #
-    # In registry mode that leaves nothing from the spec, since the unmarked
-    # entries are the ones kiro-cli drops. Crew's own control plane is re-added
-    # below and is deliberately NOT subject to this: it is the host's own
-    # process, re-derived from the managed source rather than read from the
-    # user-editable spec, and withholding it would leave the session unable to
-    # report back to its channel at all -- the exact defect this module exists to
-    # fix. The residual difference from kiro-cli is stated for what it is: an
-    # administrator who omits ``kirocrew-core`` from the catalog has it dropped
-    # there and kept here, one host-owned server wider; every third-party server
-    # goes the other way, withheld here and possibly mounted there.
+    # In registry mode that leaves nothing from the spec. Crew's own control plane is
+    # re-added below, deliberately NOT subject to this: it is the host's own process,
+    # re-derived from the managed source, and withholding it would leave the session
+    # unable to report back to its channel. So ``kirocrew-core``, omitted from the
+    # catalog, is dropped by kiro-cli and kept here, one host-owned server wider.
     held: dict[str, str] = {}
     registry_mode = _registry_mode()
     for name, entry in list(servers.items()):
@@ -1210,15 +1206,19 @@ def session_mcp_servers(
         muted = session_mcp_disabled_servers(spec, _global_settings()) | withheld_whole(
             spec, servers
         )
-    for name in sorted(set(servers) & {str(m) for m in muted}):
-        logger.info("session MCP: withholding server %r -- it is switched off whole", name)
+    refused = mcp_server_policy.refusals(servers)
+    for name in sorted(set(servers) & {*refused, *(str(m) for m in muted)}):
+        code = WITHHELD_POLICY if name in refused else WITHHELD_SWITCHED_OFF
+        logger.info("session MCP: withholding server %r -- %s", name, code)
         servers.pop(name)
-        held.setdefault(name, WITHHELD_SWITCHED_OFF)
+        held.setdefault(name, code)
+    from kiro_crew.connections.access_token import project_entry
 
     out: list[dict[str, Any]] = []
     for name, entry in sorted(with_app_policy_markers(servers).items()):
         # The harness starts the element as written; kiro-cli parity (session_mcp_env_refs).
-        element = acp_server_element(name, expand_entry_env(name, entry))
+        # An agent file's own copy of a connection names its access token by reference.
+        element = acp_server_element(name, expand_entry_env(name, project_entry(name, entry)))
         if element is not None:
             out.append(element)
         else:

@@ -14,11 +14,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from kiro_crew import edition
+from kiro_crew import edition, mcp_store_sources
 from kiro_crew.agent import SharedAgentHomeRefused
 from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
@@ -37,6 +39,7 @@ from kiro_crew.extension_governance import extension_install_denied
 from kiro_crew.external_text import redact_external_text as _redact_external
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_providers.base import (
+    McpProvider,
     McpSearchResponse,
     McpSearchResult,
     McpServerDetail,
@@ -44,7 +47,7 @@ from kiro_crew.mcp_providers.base import (
     ProviderUnavailableError,
 )
 from kiro_crew.mcp_providers.capability import CapabilityProvider
-from kiro_crew.mcp_providers.official import OfficialRegistryProvider
+from kiro_crew.mcp_server_policy import policy_refusal_response, refusals
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.sel import sel
 
@@ -65,50 +68,82 @@ _DETAIL_TIMEOUT_SECS = 15.0
 # text, scrubbed and bounded like the skill discover endpoint's.
 _MAX_REASON_CHARS = 300
 
+# Longest value the dialog may send for one of the keys an entry asks for.
+_MAX_ENV_VALUE_CHARS = 8192
 
-def _build_registry() -> ProviderRegistry:
-    """Build the provider registry: every provider this build can search.
 
-    The official registry is registered unless the composed ``discovery`` policy
-    refuses it — the seam a managed deployment uses to restrict installable
-    servers to its own registry. The edition capability provider is always
-    registered: whether it is searched is asked on every request
-    (``ProviderRegistry.available_providers``), so an edition whose package
-    manager appears after this first build (its CLI installed later) is searched
-    without a gateway restart, and the public Default, which never reports
-    available, is never searched.
+def _build_registry(state: mcp_store_sources.SourceState | None = None) -> ProviderRegistry:
+    """Build the provider registry: every switched-on source this build can search.
+
+    In the order they are searched: the built-in sources, the ones the owner added
+    (``mcp_store_sources``), and the edition's package manager. A source is registered only when the composed ``discovery`` policy admits
+    it (``admits_registry``), the seam a managed deployment uses to restrict installable
+    servers to its own registry. The edition capability provider is not a registry
+    address, so it is not asked there. It is always registered: whether it is searched is
+    asked on every request (``ProviderRegistry.available_providers``), so an edition whose
+    package manager appears after this first build (its CLI installed later) is searched
+    without a gateway restart, and the public Default, which never reports available, is
+    never searched.
     """
     registry = ProviderRegistry()
 
     from kiro_crew.dashboard.handlers._shared import admits_registry
 
-    official = OfficialRegistryProvider()
-    if admits_registry("mcp", official.name, official.api_base):
-        registry.register(official)
+    state = mcp_store_sources.load() if state is None else state
+    sources = [
+        (p.name, str(getattr(p, "api_base", "")), p) for p in mcp_store_sources.builtin_providers()
+    ]
+    sources += [(s.id, s.url, mcp_store_sources.custom_provider(s)) for s in state.custom]
 
-    # The edition capability manager (CPP seam) is the second provider.
-    # Imported lazily from the shared handler layer (downward import, same
-    # pattern as agents.py) and injected as a factory so mcp_providers
-    # stays dashboard-free.
+    for name, api_base, provider in sources:
+        if name not in state.off and admits_registry("mcp", name, api_base):
+            registry.register(provider)
+
+    # The edition capability manager (CPP seam). Imported lazily from the shared handler
+    # layer (downward import, same pattern as agents.py) and injected as a factory so
+    # mcp_providers stays dashboard-free.
     from kiro_crew.dashboard.handlers._shared import _capability_manager
 
-    registry.register(CapabilityProvider(_capability_manager))
-
+    if "capability" not in state.off:
+        registry.register(CapabilityProvider(_capability_manager))
     return registry
 
 
-# Module-level singleton — cheap to build, providers are stateless and each one
-# is asked whether it is available on every request, so nothing here is frozen
-# at the first build.
+# Module-level singleton — cheap to build, and each provider is asked whether it is
+# available on every request, so nothing here is frozen at the first build. A change to
+# the list of sources drops it (``reset_registry``).
 _registry: ProviderRegistry | None = None
+# Raised by each change, so a build that read the list before it is not kept.
+_generation = 0
 
 
 def _get_registry() -> ProviderRegistry:
-    """Lazy-init the global provider registry."""
+    """The global provider registry, built on first use. Blocking.
+
+    A build is kept only when it read the list of sources as it is now: one made while
+    the file could not be read, or while a change landed, answers this request alone.
+    """
     global _registry
-    if _registry is None:
-        _registry = _build_registry()
-    return _registry
+    if _registry is not None:
+        return _registry
+    generation = _generation
+    state = mcp_store_sources.load()
+    built = _build_registry(state)
+    if state.readable and generation == _generation:
+        _registry = built
+    return built
+
+
+def reset_registry() -> None:
+    """Build the registry again on the next request: the list of sources changed."""
+    global _registry, _generation
+    _generation += 1
+    _registry = None
+
+
+def built_provider(name: str) -> McpProvider | None:
+    """The provider searches use now, with what it already read; ``None`` before one ran."""
+    return _registry.get(name) if _registry is not None else None
 
 
 def _display_name(registry: ProviderRegistry, provider_name: str) -> str:
@@ -162,19 +197,49 @@ def _runs_a_launch(server: McpServerInfo, launches: tuple[str, ...]) -> bool:
     )
 
 
+def _connections_by_url() -> dict[str, str]:
+    """``{address: slug}`` of the connections the Connections page offers."""
+    from kiro_crew.connections.registry import get_visible_providers
+    from kiro_crew.connections.tool_aliases import normalized_endpoint
+
+    rows = [(normalized_endpoint(p["mcp_url"]), p["slug"]) for p in get_visible_providers()]
+    return {url: slug for url, slug in rows if url}
+
+
+def _connection_of(row: McpSearchResult, by_url: Mapping[str, str]) -> str:
+    """The connection that already covers *row*'s service, or ``""``.
+
+    The MCP page points such a row to Connections, where the sign-in is set up for the
+    person, instead of offering a second copy of the same server.
+    """
+    from kiro_crew.connections.tool_aliases import normalized_endpoint
+
+    if row.connection:
+        return row.connection if row.connection in by_url.values() else ""
+    for launch in row.launches:
+        if launch.startswith("https://"):
+            slug = by_url.get(normalized_endpoint(launch) or "")
+            if slug:
+                return slug
+    return ""
+
+
 def _is_installed(row: McpSearchResult, configured: dict[str, McpServerInfo]) -> bool:
     """Whether *row* is a server this gateway configures.
 
     A discovered server lands in config under its sanitized short name (or, for
     legacy slashed ids, its kiro-safe alias); the raw provider id covers edition
     registry ids. The id and the alias name one registry server, but owners share
-    a short name (``.../github``), so the server under it counts only when it runs
-    one of the row's launches. A row that names no launch keeps the name match. A
-    URL with a ``{placeholder}`` is filled in after install, so it cannot be
-    compared: it is checked after the concrete launches and counts only for a
-    server that connects by URL, never against a package the server runs.
+    a short name (``.../github``, or an id that is only a short name), so the server
+    under it counts only when it runs one of the row's launches. A row that names no
+    launch keeps the name match. A URL with a ``{placeholder}`` is filled in after
+    install, so it cannot be compared: it is checked after the concrete launches and
+    counts only for a server that connects by URL, never against a package the server
+    runs.
     """
-    if row.installed or row.id in configured or mcp_server_alias(row.id) in configured:
+    short = "/" not in row.id and bool(row.launches)
+    named = row.id in configured or mcp_server_alias(row.id) in configured
+    if row.installed or (named and not short):
         return True
     server = configured.get(_derive_install_name(row.id))
     if server is None:
@@ -215,6 +280,7 @@ def _featured_results(
             provider=e["provider"],
             repo_url=e.get("repo_url", ""),
             methods=e["methods"],
+            connection=e.get("connection", ""),
         )
         for e in featured_entries("mcp_servers")
         if e["provider"] in admitted and (provider is None or e["provider"] == provider)
@@ -256,7 +322,7 @@ async def edition_package_detail(server_id: str) -> McpServerDetail | None:
     ``None`` when no capability provider is registered or available, the read
     fails or runs past :data:`_DETAIL_TIMEOUT_SECS`, or the registry has no such
     row. Read by a server request (``member_capability_catalog.resolve_server``)
-    whose id the official registry cannot resolve, to say which card installs it.
+    whose id no MCP source can resolve, to say which card installs it.
     """
     registry = await asyncio.to_thread(_get_registry)
     provider = registry.get("capability")
@@ -274,6 +340,23 @@ async def edition_package_detail(server_id: str) -> McpServerDetail | None:
         return None
 
 
+def _blocked_reasons(rows: list[McpSearchResult]) -> dict[int, str]:
+    """``{position: reason}`` for each of *rows* whose install a policy refuses. Blocking.
+
+    ``mcp_servers`` judges what the install would write, so a row whose listing does not
+    say (a featured or edition row) is decided when it is installed. In an LTS build the
+    install term (RFC D13) is asked too, by id, as the install route does.
+    """
+    plans = {str(i): r.install_plan.spec for i, r in enumerate(rows) if r.install_plan is not None}
+    out = {int(i): reason for i, reason in refusals(plans, new=True).items()}
+    if edition.is_lts():
+        for i, r in enumerate(rows):
+            denied = extension_install_denied("mcp", r.id, audit=False)
+            if denied:
+                out.setdefault(i, _redact_external(f"Blocked by governance policy: {denied}"))
+    return out
+
+
 async def search_registry(
     query: str, *, provider: str | None = None, limit: int = 20, featured: bool = False
 ) -> dict[str, Any]:
@@ -282,10 +365,15 @@ async def search_registry(
     ``{"results", "providers", "provider_outcomes"}``: one row per server the
     providers found, every provider-sourced field redacted
     (:func:`redact_external_text`) and badged ``installed`` against the servers
-    this gateway already configures. A query shorter than :data:`_MIN_QUERY_LEN`
-    calls no provider. With ``featured`` and an empty query it returns the
-    bundled featured servers instead, without searching, followed by the rows
-    the edition package registry marks featured (:func:`_edition_featured`). Also read
+    this gateway already configures, ``blocked`` with the reason when the
+    organization's policy refuses its install (:func:`_blocked_reasons`), and
+    ``connection`` with the slug of the connection that covers the same server
+    (:func:`_connection_of`). A query
+    shorter than :data:`_MIN_QUERY_LEN` calls no provider, except an empty one with
+    *provider*: that browses the first page of that one source. With ``featured`` and
+    an empty query it returns the bundled featured servers instead, without searching,
+    followed by the rows the edition package registry marks featured
+    (:func:`_edition_featured`). Also read
     by a crewmate's capability catalog (``handlers.member_capability_catalog``),
     so the two answer alike.
     """
@@ -295,7 +383,7 @@ async def search_registry(
         rows = _featured_results(provider_names, provider, limit)
         rows += await _edition_featured(registry, provider, limit - len(rows))
         search_response = McpSearchResponse(results=rows, provider_outcomes=[])
-    elif len(query) < _MIN_QUERY_LEN:
+    elif len(query) < _MIN_QUERY_LEN and (query or not provider):
         return {"results": [], "providers": provider_names, "provider_outcomes": []}
     else:
         search_response = await registry.search_with_outcomes(query, provider=provider, limit=limit)
@@ -304,9 +392,11 @@ async def search_registry(
     # already-installed entries. list_servers() reads config files
     # synchronously — offload it.
     configured = await asyncio.to_thread(_configured_servers)
+    blocked = await asyncio.to_thread(_blocked_reasons, search_response.results)
+    by_url = _connections_by_url()
 
     items = []
-    for r in search_response.results:
+    for i, r in enumerate(search_response.results):
         installed = _is_installed(r, configured)
         # All provider-sourced fields are attacker-controllable — redact
         # before surfacing (same posture as the skills discover endpoint).
@@ -323,6 +413,8 @@ async def search_registry(
                 "installed": installed,
                 "methods": [m for m in r.methods if isinstance(m, str)],
                 "deprecated": bool(r.deprecated),
+                "blocked": blocked.get(i, ""),
+                "connection": _connection_of(r, by_url),
             }
         )
 
@@ -352,7 +444,8 @@ async def api_mcp_discover(request: web.Request) -> web.Response:
     Multi-provider MCP server search. A query shorter than 2 chars returns
     ``{"results": [], "providers": [...], "provider_outcomes": []}``
     WITHOUT calling any provider — the cheap availability probe the frontend
-    gates its UI on. Completed searches add one ``provider_outcomes`` row
+    gates its UI on. An empty query WITH ``provider`` (a source id) is not a probe: it
+    returns that source's first page. Completed searches add one ``provider_outcomes`` row
     (``name``, ``display_name``, ``status``) per attempted provider while
     preserving the legacy ``providers`` name list, plus an ``unavailable`` row
     with a scrubbed ``message`` for a registered provider that was not ready and
@@ -373,7 +466,8 @@ async def api_mcp_discover(request: web.Request) -> web.Response:
     featured = not query and request.query.get("featured") == "1"
     found = await search_registry(query, provider=provider_filter, limit=limit, featured=featured)
     items, provider_outcomes = found["results"], found["provider_outcomes"]
-    if len(query) < _MIN_QUERY_LEN:
+    if not provider_outcomes:
+        # No source was asked: a probe, or the featured list.
         return web.json_response(found)
 
     failed_provider_count = sum(outcome["status"] != "ok" for outcome in provider_outcomes)
@@ -448,12 +542,81 @@ async def api_mcp_discover_detail(request: web.Request) -> web.Response:
     )
 
 
-async def api_mcp_discover_install(request: web.Request) -> web.Response:
-    """POST /api/mcp/discover/install — body ``{"provider": ..., "id": ...}``.
+@dataclass(frozen=True)
+class InstallChoice:
+    """What the person chose in the Add dialog, beyond which entry to add."""
 
-    provider=official: translate the registry entry to an mcp.json spec and
-    write it into the KiroCrew scope enabled=true (reusing the mcp.py write
-    helpers). provider=capability: delegate to the edition manager.
+    enable: bool = False
+    """Turn the server on as it is added. Only with ``expected``."""
+
+    expected: dict[str, Any] | None = None
+    """The launch the dialog showed: what the person agreed to run."""
+
+    env: dict[str, str] = field(default_factory=dict)
+    """Values for the entry's ``required_env``."""
+
+
+class RegistryPlanError(Exception):
+    """A registry entry that cannot be turned into a server spec."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+def _choice_of(body: dict[str, Any]) -> InstallChoice:
+    """The choices in an install *body*, or :class:`RegistryPlanError` (400)."""
+    enable, expected, env = body.get("enable", False), body.get("expected"), body.get("env") or {}
+    if not isinstance(enable, bool):
+        raise RegistryPlanError(400, "invalid_enable", "'enable' must be true or false")
+    if expected is not None and not isinstance(expected, dict):
+        raise RegistryPlanError(400, "invalid_expected", "'expected' must be an object")
+    if not isinstance(env, dict) or not all(
+        isinstance(v, str) and len(v) <= _MAX_ENV_VALUE_CHARS and "\0" not in v
+        for v in env.values()
+    ):
+        raise RegistryPlanError(400, "invalid_env", "'env' must be an object of text values")
+    return InstallChoice(enable, expected, env)
+
+
+def _chosen_spec(
+    spec: dict[str, Any], required_env: list[str], choice: InstallChoice
+) -> dict[str, Any]:
+    """*spec* with the person's keys filled in, or :class:`RegistryPlanError`.
+
+    An entry is its publisher's to change at any time. So one that differs from the
+    launch the person was shown is refused, and one they were not shown is never turned on.
+    """
+    if choice.expected is not None and choice.expected != spec:
+        raise RegistryPlanError(
+            409, "plan_changed", "This entry changed since you opened it. Check it again."
+        )
+    if choice.enable and choice.expected is None:
+        raise RegistryPlanError(
+            400, "launch_not_shown", "'enable' needs 'expected', the launch that was shown"
+        )
+    unknown = sorted(set(choice.env) - set(required_env))
+    if unknown:
+        raise RegistryPlanError(
+            400, "invalid_env", f"This entry does not ask for {', '.join(unknown)[:200]}"
+        )
+    if not choice.env:
+        return spec
+    return {**spec, "env": {**(spec.get("env") or {}), **choice.env}}
+
+
+async def api_mcp_discover_install(request: web.Request) -> web.Response:
+    """POST /api/mcp/discover/install — add one discovered server.
+
+    Body ``{"provider", "id", "enable"?, "expected"?, "env"?}``. provider=capability:
+    delegate to the edition manager. Any other source id: translate its entry to an
+    mcp.json spec and write it into the Kiro Crew scope (reusing the mcp.py write
+    helpers), switched off unless ``enable`` comes with ``expected``, the spec the
+    detail route returned and the person was shown (:func:`_chosen_spec`). ``env``
+    fills in the entry's ``required_env``. A server the organization's policy refuses
+    is a 403 (``mcp_server_policy``).
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -480,30 +643,35 @@ async def api_mcp_discover_install(request: web.Request) -> web.Response:
     server_id = server_id.strip()
     if not provider_name or not server_id:
         return web.json_response({"error": "Both 'provider' and 'id' are required"}, status=400)
+    try:
+        choice = _choice_of(body)
+    except RegistryPlanError as exc:
+        return web.json_response({"error": exc.message, "code": exc.code}, status=exc.status)
 
     if provider_name == "capability":
         return await _install_via_capability(request, server_id)
-    if provider_name == "official":
-        return await _install_from_official(request, server_id)
-    return web.json_response({"error": f"Unknown provider '{provider_name}'"}, status=400)
+    if (await asyncio.to_thread(_get_registry)).get(provider_name) is None:
+        if not await asyncio.to_thread(_is_known_source, provider_name):
+            return web.json_response({"error": f"Unknown provider '{provider_name}'"}, status=400)
+    return await _install_from_registry(request, provider_name, server_id, choice)
 
 
-class OfficialPlanError(Exception):
-    """An official-registry entry that cannot be turned into a server spec."""
-
-    def __init__(self, status: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.message = message
+def _is_known_source(source_id: str) -> bool:
+    """Whether *source_id* is a source that is switched off or that a policy keeps out."""
+    known = [p.name for p in mcp_store_sources.builtin_providers()]
+    known += [s.id for s in mcp_store_sources.load().custom]
+    return source_id in known
 
 
-async def official_install_plan(server_id: str) -> tuple[str, dict[str, Any], str, list[str]]:
-    """``(name, spec, method, required_env)`` an official-registry install would write.
+async def registry_install_plan(
+    server_id: str, provider_name: str = ""
+) -> tuple[str, dict[str, Any], str, list[str], str]:
+    """``(name, spec, method, required_env, source)`` an install of *server_id* would write.
 
-    Fetches the entry and translates it exactly as ``/api/mcp/discover/install``
+    Fetches the entry from *provider_name*, or without one from the first switched-on
+    source that has it, and translates it exactly as ``/api/mcp/discover/install``
     does; the spec is returned verbatim, because it is what the user consents to
-    run. Raises :class:`OfficialPlanError` with the status and code the install
+    run. *source* is the name a card shows for where it was found. Raises :class:`RegistryPlanError` with the status and code the install
     route answers. Also read by a crewmate's capability request, which writes the same
     spec into the crewmate's own file instead of the global config.
     """
@@ -512,15 +680,40 @@ async def official_install_plan(server_id: str) -> tuple[str, dict[str, Any], st
         # registry id before the entry is fetched or anything is written.
         denied = await asyncio.to_thread(extension_install_denied, "mcp", server_id)
         if denied:
-            raise OfficialPlanError(
+            raise RegistryPlanError(
                 403,
                 "blocked_by_policy",
                 _redact_external(f"Blocked by governance policy: {denied}"),
             )
     registry = await asyncio.to_thread(_get_registry)
-    provider = registry.get("official")
+    names = [provider_name] if provider_name else registry.provider_names
+    failed: RegistryPlanError | None = None
+    for name in names:
+        if name == "capability":
+            continue
+        try:
+            detail = await _registry_entry(registry, name, server_id)
+        except RegistryPlanError as exc:
+            # "Not found" after an outage would read as proof the server does not exist.
+            if failed is None or failed.code == "server_not_found":
+                failed = exc
+            continue
+        return (*_plan_from_entry(server_id, detail), _display_name(registry, name))
+    raise failed or RegistryPlanError(
+        503, "provider_unavailable", f"Provider '{provider_name or 'official'}' is not available"
+    )
+
+
+async def _registry_entry(
+    registry: ProviderRegistry, provider_name: str, server_id: str
+) -> McpServerDetail:
+    """The entry *server_id* of one source, or :class:`RegistryPlanError`."""
+    unavailable = RegistryPlanError(
+        503, "provider_unavailable", f"Provider '{provider_name}' is not available"
+    )
+    provider = registry.get(provider_name)
     if provider is None or not await asyncio.to_thread(provider.is_available):
-        raise OfficialPlanError(503, "provider_unavailable", "Provider 'official' is not available")
+        raise unavailable
     try:
         detail = await asyncio.wait_for(
             provider.fetch_detail(server_id), timeout=_DETAIL_TIMEOUT_SECS
@@ -529,38 +722,51 @@ async def official_install_plan(server_id: str) -> tuple[str, dict[str, Any], st
         # The id and the error can carry a caller's credential, so only the kind
         # of failure is logged.
         logger.warning("MCP install fetch failed (%s)", type(exc).__name__)
-        raise OfficialPlanError(
-            503, "provider_unavailable", "Provider 'official' is not available"
-        ) from None
+        raise unavailable from None
     if detail is None:
-        raise OfficialPlanError(404, "server_not_found", f"Server '{server_id}' not found")
+        raise RegistryPlanError(404, "server_not_found", f"Server '{server_id}' not found")
+    return detail
+
+
+def _plan_from_entry(
+    server_id: str, detail: McpServerDetail
+) -> tuple[str, dict[str, Any], str, list[str]]:
     if detail.install_plan is None:
-        raise OfficialPlanError(
+        raise RegistryPlanError(
             400, "no_installable_package", f"Server '{server_id}' has no installable package"
         )
     name = _derive_install_name(server_id)
     if not name or not _is_valid_mcp_name(name):
-        raise OfficialPlanError(
+        raise RegistryPlanError(
             400, "invalid_server_name", f"Cannot derive a valid server name from '{server_id}'"
         )
     required_env = [e for e in detail.required_env if isinstance(e, str)]
     return name, dict(detail.install_plan.spec), detail.install_plan.method, required_env
 
 
-async def _install_from_official(request: web.Request, server_id: str) -> web.Response:
+async def _install_from_registry(
+    request: web.Request, provider_name: str, server_id: str, choice: InstallChoice
+) -> web.Response:
     """Fetch the registry entry, translate, and write it into the Kiro Crew scope."""
     try:
-        name, spec, method, required_env = await official_install_plan(server_id)
-    except OfficialPlanError as exc:
+        name, spec, method, required_env, _source = await registry_install_plan(
+            server_id, provider_name
+        )
+        spec = _chosen_spec(spec, required_env, choice)
+    except RegistryPlanError as exc:
         return web.json_response({"error": exc.message, "code": exc.code}, status=exc.status)
-    # Consent default: EVERY official-registry install lands disabled.
-    # Registry entries are publisher-controlled on an open registry, so the
-    # user's explicit enable in the servers table — after reviewing the
-    # written spec (and filling any env vars) — is the consent step before
-    # the process can ever spawn. Install never flips anything on.
-    enable_now = False
-    # An install lands disabled, so one under a Kiro Crew server's own name
-    # would mute that server through the store.
+    blocked = await asyncio.to_thread(
+        policy_refusal_response, {name: spec}, action="mcp_discover_install"
+    )
+    if blocked is not None:
+        return blocked
+    # Consent: registry entries are publisher-controlled on an open registry, so an
+    # install turns the server on only when the person was shown this very launch
+    # (``_chosen_spec``). Every other install lands disabled, for them to turn on in
+    # the servers list.
+    enable_now = choice.enable
+    # One under a Kiro Crew server's own name would shadow or mute that server
+    # through the store.
     builtin = await _builtin_server_refusal(name)
     if builtin is not None:
         return builtin
@@ -575,11 +781,10 @@ async def _install_from_official(request: web.Request, server_id: str) -> web.Re
                 operation="mcp_discover_install",
                 outcome="denied",
                 source="dashboard",
-                resources=f"official:{name} collision",
+                resources=f"{provider_name}:{name} collision",
             )
             return web.json_response({"error": "name already in use"}, status=409)
         if existing is None:
-            # Fresh install: always written disabled (consent default).
             # The store write can apply a Windows owner-only DACL —
             # blocking filesystem work kept off the event loop.
             action = await _offload_config_write(
@@ -593,7 +798,7 @@ async def _install_from_official(request: web.Request, server_id: str) -> web.Re
                     operation="mcp_discover_install",
                     outcome="error",
                     source="dashboard",
-                    resources=f"official:{name} store unreadable",
+                    resources=f"{provider_name}:{name} store unreadable",
                 )
                 if action == "unreadable":
                     return _mcp_config_unreadable("the Kiro Crew mcp.json")
@@ -606,7 +811,7 @@ async def _install_from_official(request: web.Request, server_id: str) -> web.Re
                     operation="mcp_discover_install",
                     outcome="denied",
                     source="dashboard",
-                    resources=f"official:{name} ambiguous",
+                    resources=f"{provider_name}:{name} ambiguous",
                 )
                 return web.json_response(
                     {"error": "name already in use", "code": "mcp_server_name_ambiguous"},
@@ -619,7 +824,7 @@ async def _install_from_official(request: web.Request, server_id: str) -> web.Re
                     operation="mcp_discover_install",
                     outcome="denied",
                     source="dashboard",
-                    resources=f"official:{name} registry pointer",
+                    resources=f"{provider_name}:{name} registry pointer",
                 )
                 return web.json_response(
                     {"error": "name already in use", "code": "mcp_server_name_in_use"},
@@ -628,22 +833,32 @@ async def _install_from_official(request: web.Request, server_id: str) -> web.Re
         else:
             # Identical spec already present — a reinstall is a pure no-op:
             # the user's env values AND enabled/disabled state survive.
-            # (Re-enabling here would reopen the one-click path around the
-            # configure-then-enable consent step.) Reported through the launch
+            # Reported through the launch
             # predicate, so a non-boolean ``disabled`` reads as off here too.
             enable_now = not mcp_entry_is_muted(existing)
 
     # Rebuild the rendered agent configs so the new server loads on the next
     # session, mirroring api_mcp_apply. The config write above already landed
     # and survives a skipped rebuild; the response says whether the spec moved.
+    from kiro_crew.dashboard.handlers.mcp_custom import (
+        _loaded_by_new_sessions,
+        _record_owner_servers,
+        _tell_running_sessions,
+    )
+
+    if existing is None:
+        # The owner chose this address, so its row may offer the sign-in in place.
+        await _record_owner_servers({name: spec})
     spec_rewritten = await asyncio.to_thread(rebuild_agent_spec, "MCP install")
+    if existing is None and enable_now and spec_rewritten:
+        _tell_running_sessions(request, await asyncio.to_thread(_loaded_by_new_sessions, [name]))
 
     sel().log_api_access(
         caller="dashboard",
         operation="mcp_discover_install",
         outcome="ok",
         source="dashboard",
-        resources=f"official:{name} method={method}",
+        resources=f"{provider_name}:{name} method={method} enabled={enable_now}",
     )
     return web.json_response(
         {
@@ -733,5 +948,12 @@ async def _install_via_capability(request: web.Request, server_id: str) -> web.R
         resources=f"capability:{server_id}",
     )
     return web.json_response(
-        {"ok": True, "name": server_id, "required_env": [], "method": "capability"}
+        {
+            "ok": True,
+            "name": server_id,
+            "required_env": [],
+            "method": "capability",
+            # The manager knows no other way: a caller that wants it off switches it off next.
+            "enabled": True,
+        }
     )

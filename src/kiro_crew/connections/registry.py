@@ -124,6 +124,12 @@ class Provider(_RequiredProviderFields, total=False):
     over it, and no entry sets it today, which is why the field is optional
     rather than required — an entry without it simply carries no default.
 
+    ``access_token_supported`` is true for a provider whose MCP server also takes
+    a personal access token in ``Authorization: Bearer``, so its card can offer
+    one in place of the sign-in (:mod:`kiro_crew.connections.access_token`). Set it
+    only for a server whose ``initialize`` refuses an unknown token, because that
+    answer is the check a token gets before it is saved.
+
     ``auth`` declares how the OAuth client comes into being; see
     :class:`AuthConfig`. Absent means dynamic client registration, which is
     what every launch provider does, so only the exceptions carry the block.
@@ -177,6 +183,7 @@ class Provider(_RequiredProviderFields, total=False):
     """
 
     client_id: str
+    access_token_supported: bool
     auth: AuthConfig
     prerequisite_copy: str
     revoke_manual_path: str
@@ -251,6 +258,7 @@ _L0_EXPECTATION_FIELDS = {"authorization_server", "dcr", "pkce", "verified_on"}
 # tool names do not collide with any other mounted provider declares none.
 _OPTIONAL_PROVIDER_FIELDS = {
     "client_id",
+    "access_token_supported",
     "auth",
     "prerequisite_copy",
     "revoke_manual_path",
@@ -535,6 +543,8 @@ def _validate_provider(raw: object, index: int) -> Provider:
                 raise _validation_error(
                     index, f"{optional} must be a non-empty string when present"
                 )
+    if "access_token_supported" in raw and not isinstance(raw["access_token_supported"], bool):
+        raise _validation_error(index, "access_token_supported must be a boolean")
     if "category" in raw and raw["category"] not in PROVIDER_CATEGORIES:
         raise _validation_error(
             index, "category must be one of " + ", ".join(sorted(PROVIDER_CATEGORIES))

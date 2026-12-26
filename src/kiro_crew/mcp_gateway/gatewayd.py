@@ -319,6 +319,7 @@ from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     agent_socket_resolver,
     bind_control_plane_to_owner,
     bound_to_owner_port,
+    declared_launch,
     env_target_resolver,
     resolvable_target_stems,
     resolve_once_resolver,
@@ -421,6 +422,7 @@ from kiro_crew.mcp_gateway.shutdown_budget import DRAIN_SECS, POOL_SHUTDOWN_SECS
 from kiro_crew.mcp_gateway.spill import cleanup_old_spill_files
 from kiro_crew.mcp_gateway.stub import TARGET_UNKNOWN_REASON
 from kiro_crew.mcp_gateway.stub import fallback_counts as stub_fallback_counts  # noqa: F401
+from kiro_crew.mcp_server_policy import shared_server
 from kiro_crew.metrics import mcp_gateway_gauges
 from kiro_crew.metrics.provider import get_recorder  # noqa: F401
 from kiro_crew.metrics.provider import _CONSENT_RECHECK_SECS
@@ -1500,6 +1502,10 @@ async def _acquire_backend(
         # fingerprint of the declared env this spawn applies, taken from the same
         # read, before the ``PATH`` and temp handling below.
         launch_env_hash = launch_approval.env_fingerprint(declared)
+        # What policy judges the process by is the launch as it was declared: below, its
+        # ``PATH`` leaves this mapping, and ``resolve_once_resolver`` has already put
+        # ``node`` in place of a package it prefetched.
+        judged_env = declared
         declared_path_key = spec_path_key(declared)
         if declared_path_key is not None:
             declared_path = await asyncio.to_thread(
@@ -1669,6 +1675,12 @@ async def _acquire_backend(
         configured_folders = await asyncio.to_thread(
             _scope_hooks.launch_folders, list(args), fresh_target[3]
         )
+        governed_as = await asyncio.to_thread(
+            shared_server,
+            pool_key.server_name,
+            *declared_launch(pool_key, command, args),
+            judged_env,
+        )
         try:
             backend = await spawn_backend(
                 pool_key=pool_key,
@@ -1714,6 +1726,7 @@ async def _acquire_backend(
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
         backend.launch_env_hash = launch_env_hash
+        backend.governed_as = governed_as
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

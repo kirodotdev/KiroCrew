@@ -51,7 +51,7 @@ function installReadyFor(
   detail: McpDiscoverDetail | undefined,
 ): boolean {
   if (!detail) return false
-  return server.provider !== 'official' || detail.install_plan != null
+  return server.provider === 'capability' || detail.install_plan != null
 }
 
 function ProviderFailureNotice({

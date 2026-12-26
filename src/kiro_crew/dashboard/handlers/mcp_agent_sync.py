@@ -32,8 +32,13 @@ from kiro_crew.agent import (
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
     _kirocrew_entry_is_muted,
+    _scope_has_entry,
 )
-from kiro_crew.dashboard.handlers.mcp_config_files import _config_entry_for, _global_mcp_json
+from kiro_crew.dashboard.handlers.mcp_config_files import (
+    _config_entry_for,
+    _extra_mcp_scopes,
+    _global_mcp_json,
+)
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
@@ -252,6 +257,54 @@ async def _app_owned_apply_refusal(changes: Iterable[Any]) -> web.Response | Non
         if refused is not None:
             return refused
     return None
+
+
+async def _shared_token_refusal(changes: Iterable[Any]) -> web.Response | None:
+    """The 409 for sharing a server whose token only Kiro Crew can read, else ``None``.
+
+    Its entry holds a reference to the vault. Another program would send that text as
+    the token, so its copy could never sign in. A change for a server the shared file
+    already holds adds nothing and is taken.
+    """
+    from kiro_crew.connections.access_token import uses_access_token
+
+    def shared() -> str | None:
+        files = {"kiroGlobal": _global_mcp_json()}
+        files.update({f"{scope.id}Global": scope.global_json for scope in _extra_mcp_scopes()})
+        for change in changes:
+            if not isinstance(change, dict) or change.get("uninstall"):
+                continue
+            name = str(change.get("name", "")).strip()
+            wanted = [path for key, path in files.items() if change.get(key)]
+            if not wanted or not uses_access_token(name, _get_kirocrew_entry(name)):
+                continue
+            if not all(_scope_has_entry(name, path) for path in wanted):
+                return name
+        return None
+
+    name = await asyncio.to_thread(shared)
+    if name is None:
+        return None
+    return web.json_response(
+        {
+            "error": (
+                f"{name!r} is signed in with an access token that only Kiro Crew can use, so "
+                f"it cannot be shared; add it in the other program and sign in there"
+            ),
+            "code": "mcp_server_token_not_shared",
+        },
+        status=409,
+    )
+
+
+async def _apply_refusal(
+    changes: list[Any], lock: Callable[[], AbstractAsyncContextManager[Any]]
+) -> web.Response | None:
+    """The answer for an apply batch refused as a whole before its first write."""
+    refused = await _builtin_apply_refusal(changes, lock)
+    if refused is None:
+        refused = await _app_owned_apply_refusal(changes)
+    return refused if refused is not None else await _shared_token_refusal(changes)
 
 
 async def _toggle_all_skip(enabled: bool) -> Callable[[str], bool]:
