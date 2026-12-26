@@ -14,7 +14,7 @@ import { McpStagedEditsProvider, useSetMcpStagedEdits } from '../connections/mcp
 import { setGatewayConnected, __resetGatewayConnectedForTests } from '../../utils/errorReport'
 import type { McpServer } from '../../types'
 
-const { grants, setGrant, approveSlot } = vi.hoisted(() => ({ grants: vi.fn(), setGrant: vi.fn(), approveSlot: vi.fn() }))
+const { grants, setGrant, approveSlot, ownerOk } = vi.hoisted(() => ({ grants: vi.fn(), setGrant: vi.fn(), approveSlot: vi.fn(), ownerOk: vi.fn() }))
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -25,6 +25,9 @@ vi.mock('../../api/client', () => ({
     sharedCrewMode: vi.fn().mockResolvedValue(null),
     sharedCrewPeople: vi.fn().mockResolvedValue(null),
     sharedCrewViewer: vi.fn().mockResolvedValue(null),
+    viewerOwnerOk: () => ownerOk(),
+    // A teammate's list: the Settings security writes stay the owner's, a tool grant does not.
+    viewerOwnerOnlyActions: async () => ['security_policy.write'],
   },
 }))
 
@@ -107,7 +110,20 @@ describe('grant cache refreshes', () => {
 })
 
 describe('McpToolAlwaysAllow', () => {
-  beforeEach(() => { grants.mockReset(); setGrant.mockReset() })
+  beforeEach(() => { grants.mockReset(); setGrant.mockReset(); ownerOk.mockReset(); ownerOk.mockResolvedValue(null) })
+
+  it('lets a Shared Crew teammate write a tool grant, as the owner does', async () => {
+    ownerOk.mockResolvedValue(false)
+    grantServer(['@notes/search'])
+    wrap(<><McpToolAlwaysAllow server="notes" tool="lookup" /><McpOtherToolGrants servers={[]} listsTools={() => false} /></>)
+    await waitFor(() => expect(screen.getAllByRole('switch')).toHaveLength(2))
+    const [lookup, other] = screen.getAllByRole('switch')
+    await waitFor(() => expect(lookup).not.toHaveAttribute('aria-disabled', 'true'))
+    expect(other).not.toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByText('sharedCrew.owner_only')).toBeNull()
+    fireEvent.click(lookup)
+    await waitFor(() => expect(setGrant).toHaveBeenCalledWith('@notes/lookup', true))
+  })
 
   it('turns the grant on with the exact @server/tool ref', async () => {
     grantServer([])

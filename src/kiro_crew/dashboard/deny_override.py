@@ -1532,20 +1532,24 @@ def asked_work_follows(request: Any, state: Any, *, run_follows: bool) -> bool:
 
     What a turn asks for follows when the turn does (:func:`asking_turn_follows`, as the
     spawn route judges its caller). What the machine owner asks for from their own
-    dashboard keeps what the run has (*run_follows*). Nobody else's does: a Shared Crew
-    teammate, an app, a relayed pane, or a channel, cron or teammate turn.
+    dashboard keeps what the run has (*run_follows*), and a Shared Crew teammate's does
+    too unless the table keeps it the owner's (``teammate_rules.STEER_KEEPS_CHAT_MODE``,
+    which it does). Nobody else's does: an app, a relayed pane, or a channel, cron or
+    teammate turn.
     """
     try:
         if request.get("internal_auth") is True:
             return asking_turn_follows(request, state)
         from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
         from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+        from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+        from kiro_crew.shared_crew.teammate_rules import STEER_KEEPS_CHAT_MODE, is_owner_only
 
-        return (
-            run_follows
-            and not relayed_by_pane(request)
-            and is_host_owner_dashboard_request(request)
-        )
+        if not run_follows or relayed_by_pane(request):
+            return False
+        if is_host_owner_dashboard_request(request):
+            return True
+        return is_shared_crew_teammate(request) and not is_owner_only(STEER_KEEPS_CHAT_MODE)
     except Exception:
         # An unreadable caller is not shown to be the owner's.
         return False

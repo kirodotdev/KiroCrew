@@ -30,7 +30,9 @@ __all__ = [
     "OWNER_RULES",
     "OwnerRule",
     "Reason",
+    "STEER_KEEPS_CHAT_MODE",
     "WRITES",
+    "is_owner_only",
     "owner_only_actions",
     "owner_rule_for",
     "owner_rule_for_config_key",
@@ -104,6 +106,9 @@ class OwnerRule:
             applies = not self.methods or method in self.methods
         return applies and any(pattern.match(path) for pattern in self._patterns)
 
+
+#: A steered sub-agent run keeps following its chat's mode (:func:`is_owner_only`).
+STEER_KEEPS_CHAT_MODE: Final = "subagent.steer_keeps_chat_mode"
 
 _CHANNELS = (
     "slack",
@@ -186,6 +191,9 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ),
     ),
     # -- what an agent may do here -----------------------------------------------
+    # A tool grant (``/api/security/tool-grants``, a card's "Always allow this tool") is
+    # open: a teammate writes it for the whole machine, as the owner does (a maintainer's
+    # ruling).
     OwnerRule(
         "security_policy.write",
         Reason.SECURITY,
@@ -195,7 +203,6 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "/api/security/soft-confirm-all",
             "/api/security/mcp-body-fields",
             "/api/security/safety-switches",
-            "/api/security/tool-grants/**",
             "/api/security/trusted-apps/**",
             "/api/security/trusted-registries/**",
             "/api/redaction/allowed-hosts",
@@ -365,6 +372,18 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/pods/sign-in/**",),
         held_in="kiro_crew.dashboard.handlers.pod_sign_in",
     ),
+    # Steering a sub-agent is open; what stays the owner's is that the steered run keeps
+    # following its chat's mode (Trust, Approve for me). A dashboard steer names no session
+    # the run belongs to, so a teammate's steer cannot be told to be about their own work:
+    # it ends that following (``deny_override.asked_work_follows`` asks this row). The
+    # retry and Kiro Workflows routes that direct a run read the same answer.
+    OwnerRule(
+        STEER_KEEPS_CHAT_MODE,
+        Reason.SECURITY,
+        ("/api/spawn/{agent_id}/steer",),
+        methods=_POST,
+        held_in="kiro_crew.dashboard.deny_override",
+    ),
     # -- gone for good -----------------------------------------------------------
     OwnerRule(
         "session.delete",
@@ -469,6 +488,11 @@ def owner_rule_for_config_key(key: str) -> OwnerRule | None:
 
 
 _BY_ACTION: Final = {rule.action: rule for rule in OWNER_RULES}
+
+
+def is_owner_only(action: str) -> bool:
+    """Whether a row keeps *action* the owner's, for a handler that holds its own row."""
+    return action in _BY_ACTION
 
 
 def owner_only_actions() -> list[str]:

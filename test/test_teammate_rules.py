@@ -118,6 +118,11 @@ OPEN = (
     ("POST", "/api/computer-use/frame"),
     ("PUT", "/api/prompts/review"),
     ("DELETE", "/api/cloud/launch/job-1"),
+    # A tool grant: a teammate writes it for the whole machine (a maintainer's ruling).
+    ("POST", "/api/security/tool-grants"),
+    ("POST", "/api/security/tool-grants/remove"),
+    # A steer stays open; only the steered run's chat mode is the owner's (its row).
+    ("POST", "/api/spawn/run-1/steer"),
 )
 
 
@@ -619,3 +624,35 @@ def test_every_action_the_dashboard_asks_about_is_a_row() -> None:
     }
     assert asked, "the dashboard asks about no action: has the hook been renamed?"
     assert asked <= set(owner_only_actions())
+
+
+def test_a_teammates_steer_ends_the_runs_chat_mode_because_its_row_says_so() -> None:
+    """``subagent.steer_keeps_chat_mode`` is the one place this is held back: the steer
+    route stays open, and ``deny_override.asked_work_follows`` asks the row. Without the
+    row a teammate's steer would keep the mode, as the owner's does."""
+    from kiro_crew.dashboard.deny_override import steer_keeps_following
+    from kiro_crew.shared_crew import teammate_rules
+
+    rule = owner_rule_for("POST", "/api/spawn/run-1/steer")
+    assert rule is not None and rule.action == teammate_rules.STEER_KEEPS_CHAT_MODE
+    assert rule.reason is Reason.SECURITY
+    assert rule.held_in == "kiro_crew.dashboard.deny_override"
+
+    def steer(who: str) -> bool:
+        request = make_mocked_request(
+            "POST", "/api/spawn/run-1/steer", app={"state": SimpleNamespace(owner_id=OWNER)}
+        )
+        _publish(request, who)
+        return steer_keeps_following(request, request.app["state"])
+
+    assert steer("owner") is True
+    assert steer("ssm") is False
+    without = {
+        k: v
+        for k, v in teammate_rules._BY_ACTION.items()
+        if k != teammate_rules.STEER_KEEPS_CHAT_MODE
+    }
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(teammate_rules, "_BY_ACTION", without)
+        assert steer("ssm") is True
+        assert steer("owner") is True
