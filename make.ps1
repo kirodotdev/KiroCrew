@@ -99,7 +99,7 @@ function Invoke-Step($exe, [string[]]$stepArgs, $what) {
 function Read-Marker($path) {
     if (-not (Test-Path $path)) { return "" }
     try {
-        return ([string](Get-Content $path -First 1)).Trim()
+        return ([string](Get-Content $path -First 1 -Encoding UTF8)).Trim()
     } catch {
         return ""
     }
@@ -129,7 +129,7 @@ function Ensure-Python {
     # installs only, so it never hands back the Store alias stub.
     if (Get-Command py -ErrorAction SilentlyContinue) {
         foreach ($v in @("3.12", "3.13")) {
-            $probe = Invoke-Probe "py" @("-$v", "-c", "import sys; print(sys.executable)")
+            $probe = Invoke-PathProbe "py" @("-$v") "sys.executable"
             if ($probe -and (Test-PythonUsable $probe)) {
                 $resolved = Resolve-PythonPath $probe
                 Set-RecordedPython $resolved
@@ -194,6 +194,17 @@ function Invoke-Probe($exe, [string[]]$probeArgs) {
     }
 }
 
+function Invoke-PathProbe($exe, [string[]]$preArgs, [string]$expr) {
+    $code = "import array, os, sys; print(' '.join(map(str, array.array('H', ($expr).encode('utf-16-le', 'surrogatepass')))))"
+    $units = Invoke-Probe $exe ($preArgs + @("-c", $code))
+    if (-not $units) { return "" }
+    try {
+        return -join ($units -split ' ' | ForEach-Object { [char][int]$_ })
+    } catch {
+        return ""
+    }
+}
+
 function Test-PythonUsable($path) {
     if (-not $path) { return $false }
     if (Test-WindowsStorePythonStub $path) { return $false }
@@ -214,7 +225,7 @@ function Test-PythonUsable($path) {
 # directory into pyvenv.cfg and the venv then fails to find `encodings`.
 # Same reasoning as ensure-python.sh's _resolve.
 function Resolve-PythonPath($path) {
-    $real = Invoke-Probe $path @("-c", "import os, sys; print(os.path.realpath(sys.executable))")
+    $real = Invoke-PathProbe $path @() "os.path.realpath(sys.executable)"
     if ($real -and (Test-Path $real)) { return $real }
     return $path
 }
