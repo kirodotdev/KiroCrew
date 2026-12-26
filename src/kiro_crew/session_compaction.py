@@ -240,6 +240,9 @@ class _CompactionOwner(Protocol):
     _session_map: Any
     _background_tasks: set[asyncio.Task[Any]]
 
+    @property
+    def admission_closed(self) -> bool: ...
+
     def _fold_key(self, key: str) -> str: ...
 
     def _idle_held_keys(self) -> frozenset[str]: ...
