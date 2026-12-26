@@ -186,9 +186,9 @@ _BASE_NAMES = frozenset("""
 #: name keeps the kind and signature it had there, except ``_apply_startup_yolo``,
 #: which also takes the gateway's ``approval_mode``, and ``_make_csrf_middleware``,
 #: which also takes the keyword-only listener holders ``tailnet_direct`` and
-#: ``ssm_gate``, and ``_kick_session_search_index``, which also takes the keyword-only
-#: event ``after``.
-_BASE_SHAPE_DIGEST = "f76baca7ef5ad303c89f36a03dc12dbadb58696266791d224ffebb311234dbe3"
+#: ``ssm_gate``, and ``_start_secondary_loopback_site``, which also takes the
+#: keyword-only ``reserved``.
+_BASE_SHAPE_DIGEST = "8a4bc6a081f2d26ae7d39c4630f48db34ca9f4785ac53ff71e811506ee30ac15"
 
 #: The definitions of the one-module file that ``_BASE_OWNERS`` does not name: the two
 #: entrypoints, and the helpers repository guards read by path or that own module
@@ -238,19 +238,31 @@ _DATA_MODULE_SOURCES: dict[str, tuple[str, ...]] = {
 }
 
 #: The pure-data modules beside the server, by dotted name, and every name each binds.
-#: The server imports all of them and nothing else imports either module, so the
-#: server's binding is the one its owners read and the one a test rebinds.
+#: The server imports all of them, so its binding is the one its owners read and the one a
+#: test rebinds. Beside it only ``first_stage`` imports one, for the owner functions it runs
+#: on its own names.
 _DATA_MODULES: dict[str, tuple[str, ...]] = {
     "kiro_crew.dashboard.server_internal_paths": (
-        "_CSRF_SAFE_METHODS",
         "_MIXED_INTERNAL_API_PATHS",
-        "_PRE_AUDIT_DENY_STATUSES",
         "_STRICT_INTERNAL_API_PATHS",
+    ),
+    "kiro_crew.dashboard.server_listener_values": (
+        "AMBIGUOUS_LOOPBACK_HOSTS",
+        "SECONDARY_LOOPBACK_FOR",
+        "_CLIENT_MAX_SIZE",
+        "_CSRF_SAFE_METHODS",
+        "_MAX_HEADER_FIELD_SIZE",
+        "_PRE_AUDIT_DENY_STATUSES",
+        "_TIME_WAIT_BUDGET_SECS",
         "_VIA_PROXY_SUFFIX",
+        "_WSAEACCES",
     ),
     "kiro_crew.dashboard.server_response_headers": (
+        "_BASE_CSP",
         "_IMMUTABLE_CACHE_CONTROL",
         "_IMMUTABLE_PATH_PREFIXES",
+        "_INSTANCES_FRAME_SRC_EXTRA",
+        "_LOOPBACK_FRAME_SRC",
         "_NO_STORE_CACHE_CONTROL",
         "_PERMISSIONS_POLICY",
         "_PNA_REQUEST_HEADER",
@@ -520,7 +532,7 @@ def test_every_moved_name_is_one_object_in_its_owner() -> None:
     strays = [f"{o}:{n}" for o, n in placed if getattr(server, n) is not vars(_owner(o)).get(n)]
     assert strays == []
     names = [name for _, name in placed]
-    assert len(names) == len(set(names)) == 91 + 21
+    assert len(names) == len(set(names)) == 91 + 29
 
 
 def test_the_moved_names_keep_their_base_shapes() -> None:
@@ -533,9 +545,11 @@ def test_the_moved_names_keep_their_base_shapes() -> None:
 #: SHA-256 of the same ``"<name> <kind> <signature>"`` lines for the helpers of
 #: ``_FACADE_DEFS``, captured from the server module before they moved to their homes,
 #: except ``_retake_hops_then_revive`` and ``_revive_intended_instances``, which also
-#: take the keyword-only startup budget ``max_attempts`` and ``backoff_max_secs``.
+#: take the keyword-only startup budget ``max_attempts`` and ``backoff_max_secs``, and
+#: ``_dispatch_healthy_boot_marker``, which also takes the keyword-only ``after``, the
+#: boot MCP probe it waits for.
 #: The two entrypoints are left out: their ``port`` default reads ``KIROCREW_PORT``.
-_FACADE_HELPER_SHAPE_DIGEST = "a5e50f3abc6d976999536b62e3044130b9e77bc9d114ff1b15293495459988ab"
+_FACADE_HELPER_SHAPE_DIGEST = "4ee68cc34bffc7ed552f844c24a937ef32cbbcc903c097fdc8b6dce1b7b6ec37"
 
 
 def test_the_moved_facade_helpers_keep_their_base_shapes() -> None:
@@ -560,18 +574,17 @@ def test_facade_state_stays_on_the_facade() -> None:
     """Owner functions reach module state by name through the server's namespace, so
     a test that rebinds one there is the binding every function sees -- which holds
     only while no owner keeps a copy. The internal-path sets are defined in a
-    pure-data module the server alone imports; their own test below pins that."""
+    pure-data module; their own test below pins that."""
     state = _module_assignments(_FACADE_PATH.read_text(encoding="utf-8"))
     assert {
         "logger",
         "_tailnet_awake_cache",
         "_OWN_HOST_WARM_TASKS",
-        "_BASE_CSP",
+        "_CREWMATE_PRUNE_GATE_TIMEOUT_S",
     } <= state
     assert {"_STRICT_INTERNAL_API_PATHS", "_MIXED_INTERNAL_API_PATHS"} <= set(
         _DATA_MODULES["kiro_crew.dashboard.server_internal_paths"]
     )
-    assert {"_CREWMATE_PRUNE_GATE_TIMEOUT_S", "_TIME_WAIT_BUDGET_SECS"} <= state
     owned = {stem: sorted(_module_assignments(source)) for stem, source in _owner_sources().items()}
     assert {stem: names for stem, names in owned.items() if names} == {}
     assert not hasattr(server, "_startup_tasks")
@@ -612,7 +625,7 @@ def _data_module_importers(sources: dict[str, str]) -> dict[str, list[str]]:
     spelled any way: ``import``, ``from ... import``, relative, ``import_module``."""
     found: dict[str, list[str]] = {}
     for rel, text in sources.items():
-        if "server_internal_paths" not in text and "server_response_headers" not in text:
+        if not any(module.rpartition(".")[2] in text for module in _DATA_MODULES):
             continue
         package = ".".join(Path(rel).with_suffix("").parts[:-1])
         hits = sorted(
@@ -628,14 +641,19 @@ def _data_module_importers(sources: dict[str, str]) -> dict[str, list[str]]:
     return found
 
 
-def test_only_the_facade_imports_a_data_module() -> None:
+def test_only_the_facade_and_the_first_stage_import_a_data_module() -> None:
     sources = {
         path.relative_to(_SRC).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted((_SRC / "kiro_crew").rglob("*.py"))
         if "_vendor" not in path.parts
     }
     assert _data_module_importers(sources) == {
-        _FACADE_PATH.relative_to(_SRC).as_posix(): sorted(_DATA_MODULES)
+        _FACADE_PATH.relative_to(_SRC).as_posix(): sorted(_DATA_MODULES),
+        # Not the internal paths, which load the app manager.
+        "kiro_crew/dashboard/first_stage.py": [
+            "kiro_crew.dashboard.server_listener_values",
+            "kiro_crew.dashboard.server_response_headers",
+        ],
     }
 
 

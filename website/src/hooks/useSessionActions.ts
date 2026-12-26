@@ -4,7 +4,7 @@ import { api, ApiError } from '../api/client'
 import { apiErrorCode, isSlotCapError, slotAttachedDetail } from '../api/apiError'
 import { store, useAppDispatch, useAppStore, type AppDispatch } from '../store'
 import type { MuteFlag } from '../store/dashboardSlice'
-import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSourceSettled, forkSourceStarted, listForkedSlot, requestSlotFolderOpen, switchSlot } from '../store/chatSlice'
+import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSourceSettled, forkSourceStarted, listForkedSlot, requestSlotFolderOpen, setAgentSwitchNotice, switchSlot } from '../store/chatSlice'
 import { updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, markSlotRead, confirmOrphanUnread, markSlotUnread, slotWriteStampOf } from '../store/dashboardSlice'
 import { slotLastTsOf } from '../store/slotLastTs'
 import { emitSlotRead } from '../lib/slotReadRelay'
@@ -478,7 +478,7 @@ export function useSessionActions(mode?: string, opts?: {
   // Destructure the stable `mutate` fns so the action callbacks below aren't
   // recreated on every render (the mutation result objects are new each render).
   const { mutate: forkMutate } = forkMutation
-  const { mutate: pinMutate, mutateAsync: pinMutateAsync } = pinMutation
+  const { mutateAsync: pinMutateAsync } = pinMutation
   const { mutate: muteFlagMutate } = muteFlagMutation
   const { mutate: reloadMutate } = reloadMutation
 
@@ -506,8 +506,12 @@ export function useSessionActions(mode?: string, opts?: {
 
   const togglePin = useCallback((slotKey: string) => {
     const isPinned = store.getState().dashboard.slots.find(s => s.key === slotKey)?.pinned ?? false
-    pinMutate({ key: slotKey, pinned: !isPinned })
-  }, [pinMutate])
+    // The row goes back once the write is refused: say why, or the person takes the pin
+    // they saw for a saved one. A pin made by a drag is reported by the drag's own caller.
+    pinMutateAsync({ key: slotKey, pinned: !isPinned }).catch((err: unknown) => {
+      dispatch(setAgentSwitchNotice({ title: i18nT('pages.chatSidebar.pinned_order_save_failed'), message: errMessage(err), error: true }))
+    })
+  }, [dispatch, pinMutateAsync])
   const pin = useCallback((slotKey: string) => pinMutateAsync({ key: slotKey, pinned: true }), [pinMutateAsync])
 
   const toggleMuteFlag = useCallback((slotKey: string, flag: MuteFlag) => {

@@ -53,16 +53,6 @@ public static class KiroInstallerCapture {
 
   [DllImport("user32.dll")]
   public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
-
-  [DllImport("user32.dll")]
-  public static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
-
-  // The temp directory exactly as the Win32 call returns it. NSIS sets TEMP
-  // from this call, so it is the base of the uninstaller's move root. .NET's
-  // Path.GetTempPath can expand an 8.3 user folder (RUNNER~1) to its long name,
-  // which makes the same directory several characters longer.
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-  public static extern uint GetTempPathW(uint length, System.Text.StringBuilder buffer);
 }
 "@
 
@@ -618,9 +608,8 @@ try {
 }
 }
 
-# Every installed file must be one the next update can move out of the way:
-# the update runs this version's uninstaller, which renames each file into
-# %TEMP%, and a rename past MAX_PATH abandons the update.
+# Every installed file must fit below the folder the next update is unpacked into,
+# four characters deeper than the install itself.
 # packaging/check_windows_path_budget.py states the budget's arithmetic; it is
 # run with the bundled interpreter, -B so measuring writes nothing into the tree.
 $pathBudgetPython = Join-Path $installLocation "resources\backend-dist\kirocrew-backend\python.exe"
@@ -633,22 +622,28 @@ if (Test-Path -LiteralPath $pathBudgetPython -PathType Leaf) {
   Write-Host "No bundled interpreter in this payload; its path budget is not measured."
 }
 
-# Silent re-install over the existing install. electron-updater applies an
-# update by re-running the installer over the install, and a re-run first runs
-# the previous version's uninstaller with `--updated`, which moves every
-# installed file into its own temp directory before the new payload is
-# published. Three cases, as an update meets them:
+# Re-installs over the existing install, the way updates meet it. The installer
+# unpacks the new version into a folder of its own inside the install (.0 to .9)
+# and then swaps the two by renaming (website/electron/build/installer-switch.nsh).
+# The cases:
 #
-#   1. nothing of the install running;
-#   2. the installed app running, held as two processes the way the real app
-#      runs (window, renderer, helpers), which the installer must close;
-#   3. a copy running from the sibling "<install dir> Nightly" directory.
+#   1. nothing of the install running, and an old file too deep for a plain path;
+#   2. no registration left;
+#   3. a file another program holds open: the old version stays, exit code 2;
+#   4. the installer killed while it unpacks, then run again;
+#   5. an install that something else manages: nothing changes, exit code 2;
+#   6. a registered folder that a person uses for something else by now: nothing in it
+#      changes, exit code 2;
+#   7. unpacked beside the install (--prepare) while the app is opened again after a
+#      quit, which must go on running, then only switched in by the next quit;
+#   8. the installed app running and a shell working in the install, which the
+#      installer must close and work around;
+#   9. a copy running from the sibling "<install dir> Nightly" directory, which must
+#      go on running.
 #
-# Each must finish with exit code 0 inside the ceiling, keep the registration
-# on this install root, leave the executable in place and leave the user's
-# pre-existing files alone. Case 3 asserts only that the re-run finishes: which
-# of the sibling's processes survive it is the running-app check's behaviour,
-# not this one's, and is reported rather than asserted.
+# Each run that installs must finish with exit code 0 inside the ceiling, keep the
+# registration on this install root, leave the executable in place, leave none of
+# its own folders behind and leave the user's pre-existing files alone.
 #
 # The held process is the installed KiroCrew.exe itself, run with
 # ELECTRON_RUN_AS_NODE=1 and a timer as its whole program. Its image path is the
@@ -662,13 +657,13 @@ if (Test-Path -LiteralPath $pathBudgetPython -PathType Leaf) {
 # passed so that, were that ever not so, a stray install stays under the temp
 # root this script removes.
 #
-# Ceiling: a re-run is the previous version's uninstall plus a full install,
-# and the uninstall renames the same files the install wrote, so it is bounded
-# by about the same work again. Twice the slowest measured fresh install (98 s,
-# see $MaxInstallSeconds) is 196 s, rounded up to 240 s. When it is exceeded
-# the failure names every live descendant of the installer, every process
-# still running from the install tree, and when the held process exited.
+# Ceiling: a re-run is a full install (see $MaxInstallSeconds) and the removal of
+# the version it replaced, for which 40 s are added. When it is exceeded the
+# failure names every live descendant of the installer, every process still
+# running from the install tree, and when the held process exited.
 $MaxReinstallSeconds = 240
+# Most of it is the removal of the version the switch replaced.
+$MaxSwitchSeconds = 20
 $heldProgram = "setTimeout(function(){},600000)"
 
 function Start-HeldAppProcess {
@@ -738,6 +733,63 @@ function Get-InstallTreeProcesses {
   )
 }
 
+# The folders the installer keeps a second version in: .0 to .9, and .0x to .9x
+# while the app deletes one.
+function Get-InstallerFolders {
+  @(Get-ChildItem -LiteralPath $installLocationFull -Directory -Force |
+    Where-Object { $_.Name -match '^\.\dx?$' })
+}
+
+function Assert-NoInstallerFolders {
+  param([string]$Stage)
+
+  $left = @(Get-InstallerFolders)
+  if ($left.Count -ne 0) {
+    throw "$Stage left $(($left | ForEach-Object { $_.Name }) -join ', ') in the install."
+  }
+}
+
+# The install as one string per file, its path and its length, without the folders
+# above. The \\?\ form lists paths past 259 characters too.
+function Get-InstallListing {
+  $root = "\\?\$installLocationFull\"
+  $own = '^\.\dx?\\'
+  @([IO.Directory]::EnumerateFiles($root, "*", [IO.SearchOption]::AllDirectories) |
+    ForEach-Object { $_.Substring($root.Length) } |
+    Where-Object { $_ -notmatch $own } |
+    ForEach-Object { "$_|$([IO.FileInfo]::new($root + $_).Length)" } |
+    Sort-Object)
+}
+
+function Assert-InstallUnchanged {
+  param([string]$Stage, [string[]]$Before)
+
+  $difference = @(Compare-Object -ReferenceObject $Before -DifferenceObject @(Get-InstallListing))
+  if ($difference.Count -ne 0) {
+    $named = ($difference | Select-Object -First 5 | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }) -join "; "
+    throw "$Stage changed the installed version in $($difference.Count) places: $named"
+  }
+}
+
+# Run the installer with exactly these arguments and return how long it took.
+function Invoke-Installer {
+  param([string]$Stage, [string[]]$Arguments, [int]$ExpectedExitCode, [int]$MaxSeconds, [string]$File = $installer.FullName)
+
+  $runTimer = [System.Diagnostics.Stopwatch]::StartNew()
+  $run = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+  $null = $run.Handle
+  if (-not $run.WaitForExit($MaxSeconds * 1000)) {
+    Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
+    throw "$Stage did not finish within $MaxSeconds seconds."
+  }
+  if ($run.ExitCode -ne $ExpectedExitCode) {
+    throw "$Stage exited with code $($run.ExitCode); expected $ExpectedExitCode."
+  }
+  $seconds = [Math]::Round($runTimer.Elapsed.TotalSeconds, 2)
+  Write-Host "$Stage ended with exit code $ExpectedExitCode after $seconds seconds."
+  return $seconds
+}
+
 function Invoke-SilentReinstall {
   param([string]$Stage, [object[]]$Watched)
 
@@ -773,7 +825,7 @@ function Invoke-SilentReinstall {
       Write-Host "  still running from the install tree: pid $($inTree.ProcessId) $($inTree.ExecutablePath)"
     }
     # What the installer is waiting on: every live descendant, with its command
-    # line (an nsExec probe, the previous version's uninstaller, ...).
+    # line (cmd.exe, say, while it deletes the replaced version).
     $allProcesses = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue)
     $treeIds = @($reinstall.Id)
     $frontier = @($reinstall.Id)
@@ -814,6 +866,7 @@ function Invoke-SilentReinstall {
   if (-not (Test-Path -LiteralPath $installedExecutable -PathType Leaf)) {
     throw "$Stage left no application executable at $installedExecutable."
   }
+  Assert-NoInstallerFolders $Stage
   Assert-PreExistingTreeIntact $Stage
   $seconds = [Math]::Round($reinstallTimer.Elapsed.TotalSeconds, 2)
   Write-Host "$Stage completed in $seconds seconds."
@@ -822,13 +875,26 @@ function Invoke-SilentReinstall {
   }
 }
 
-# 1. Nothing running.
-Invoke-SilentReinstall "Re-install with nothing running" @()
+$silentArguments = @("/S", "/currentuser", "/D=$requestedInstallRoot")
 
-# An update that stopped after the previous version's uninstaller removed the
-# registration leaves the app's executable without the bundled Python and
-# nothing registered. Running the installer again must repair that root in
-# place, not install a second copy one folder below it.
+# 1. Nothing running. Earlier releases installed files whose path no plain Win32
+# call can name; the switch moves them with their folder and the removal reaches them.
+$deepFolder = Join-Path $installLocationFull "resources\kc-deep-probe\$("d" * 120)\$("e" * 120)"
+$deepProbe = Join-Path $deepFolder "deep.txt"
+if ($deepProbe.Length -le 259) {
+  throw "The deep file's path is only $($deepProbe.Length) characters long."
+}
+[void][IO.Directory]::CreateDirectory("\\?\$deepFolder")
+[IO.File]::WriteAllText("\\?\$deepProbe", "probe")
+Invoke-SilentReinstall "Re-install with nothing running" @()
+if ([IO.Directory]::Exists("\\?\$(Join-Path $installLocationFull "resources\kc-deep-probe")")) {
+  throw "Re-install with nothing running kept a folder of the replaced version."
+}
+
+# 2. No registration left. An update by an earlier installer that stopped after it
+# had removed the registration leaves the app's executable without the bundled
+# Python and nothing registered. Running the installer again must repair that root
+# in place, not install a second copy one folder below it.
 foreach ($registration in @(Find-InstallerRegistrations $expectedDisplayName)) {
   $appKey = Join-Path $registration.InstallRoot $registration.Entry.PSChildName
   Remove-Item -LiteralPath $appKey -Recurse -Force
@@ -843,150 +909,165 @@ if ($hadBundledPython -and -not (Test-Path -LiteralPath $pathBudgetPython -PathT
   throw "Re-install over an install with no registration left did not restore $pathBudgetPython."
 }
 
-# An installed file too deep for the previous version's uninstaller to move. It
-# moves each file to $PLUGINSDIR\old-install\<path below the install root>,
-# $PLUGINSDIR being $TEMP\nsXXXX.tmp, and a move target past 259 characters
-# fails. Each probe's target is 262 characters while its installed path stays
-# short enough to create. The installer deletes an over-limit bytecode cache
-# before that uninstaller runs (customInit, KiroClearUnmovableFiles), so the
-# first re-install below must finish like any other; for any other over-limit
-# file it must stop with exit code 2 before moving anything.
-#
-# The move root is measured from the Win32 temp path, which is what NSIS's $TEMP
-# is: .NET's Path.GetTempPath can return a longer form of the same directory,
-# and a probe sized from it is not over the limit the installer measures.
-$win32TempBuffer = New-Object System.Text.StringBuilder 1024
-if ([KiroInstallerCapture]::GetTempPathW(1024, $win32TempBuffer) -eq 0) {
-  throw "GetTempPathW failed; the move probes cannot be sized."
-}
-$win32Temp = $win32TempBuffer.ToString().TrimEnd("\")
-Write-Host "Move root base: Win32 temp '$win32Temp' ($($win32Temp.Length) characters); .NET temp '$([IO.Path]::GetTempPath().TrimEnd("\"))'."
-$moveRootLength = $win32Temp.Length + "\nsa0000.tmp\old-install".Length
-$probeRoot = Join-Path $installLocationFull "resources\kc-move-probe"
-
-function New-UnmovableProbe {
-  param([string]$Leaf, [string]$FileName)
-
-  $template = "resources\kc-move-probe\{0}\$Leaf\$FileName"
-  $fillerLength = 262 - $moveRootLength - 1 - ($template.Length - 3)
-  if ($fillerLength -lt 1 -or $fillerLength -gt 255) {
-    throw "Cannot size a move probe: filler length $fillerLength (move root $moveRootLength characters)."
-  }
-  $relative = $template -f ("d" * $fillerLength)
-  $installed = Join-Path $installLocationFull $relative
-  if ($installed.Length -gt 259 -or (Split-Path -Parent $installed).Length -gt 247) {
-    throw "The move probe's installed path is $($installed.Length) characters; this runner cannot create it."
-  }
-  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $installed) | Out-Null
-  Set-Content -LiteralPath $installed -Value "probe" -Encoding ascii
-  Write-Host "Move probe: $($moveRootLength + 1 + $relative.Length)-character move target for $relative"
-  return $installed
-}
-
-$cacheProbe = New-UnmovableProbe "__pycache__" "deep.cpython-312.pyc"
-Invoke-SilentReinstall "Re-install over a bytecode cache too deep to move" @()
-if (Test-Path -LiteralPath $cacheProbe) {
-  throw "Re-install over a bytecode cache too deep to move left that cache in place."
-}
-if (Test-Path -LiteralPath $probeRoot) {
-  Remove-Item -LiteralPath $probeRoot -Recurse -Force
-}
-
-# A bytecode cache whose installed path itself passes 259 characters while its
-# move target does not, as in an install folder nested a few levels deep: the
-# uninstaller moves a file by its installed path, so only measuring that path
-# finds it, and only the extended-length form deletes it. A short TEMP for this
-# one re-install keeps the move target under the limit. Its directory stays
-# short enough to list by a plain path, as the uninstaller lists it.
-$shortTemp = "C:\kc-tmp"
-$deepTemplate = "resources\kc-move-probe\{0}\__pycache__\deep.cpython-312.pyc"
-$deepFiller = 262 - $installLocationFull.Length - 1 - ($deepTemplate.Length - 3)
-$deepCacheProbe = Join-Path $installLocationFull ($deepTemplate -f ("d" * [Math]::Max($deepFiller, 1)))
-$deepMoveTarget = $shortTemp.Length + "\nsa0000.tmp\old-install".Length + $deepCacheProbe.Length - $installLocationFull.Length
-if ($deepCacheProbe.Length -ne 262 -or $deepMoveTarget -gt 259 -or (Split-Path -Parent $deepCacheProbe).Length -gt 255) {
-  throw "Cannot size the installed-path probe under '$installLocationFull'."
-}
-[void][IO.Directory]::CreateDirectory("\\?\$(Split-Path -Parent $deepCacheProbe)")
-[IO.File]::WriteAllText("\\?\$deepCacheProbe", "probe")
-if (-not [IO.File]::Exists("\\?\$deepCacheProbe")) {
-  throw "The installed-path probe was not written: $deepCacheProbe"
-}
-Write-Host "Move probe: $($deepCacheProbe.Length)-character installed path, $deepMoveTarget-character move target, for a bytecode cache"
-New-Item -ItemType Directory -Force -Path $shortTemp | Out-Null
-$savedTemp = $env:TEMP
-$savedTmp = $env:TMP
+# 3. A file another program holds open without letting anyone delete or rename it.
+# The installer unpacks, tries the switch for 10 seconds, puts everything back each
+# time and gives up.
+$before = @(Get-InstallListing)
+$heldFile = [IO.File]::Open((Join-Path $installLocationFull "resources\app.asar"), "Open", "Read", "Read")
 try {
-  $env:TEMP = $shortTemp
-  $env:TMP = $shortTemp
-  Invoke-SilentReinstall "Re-install over a bytecode cache installed past MAX_PATH" @()
+  $null = Invoke-Installer "Re-install over a file held open" $silentArguments 2 $MaxReinstallSeconds
 } finally {
-  $env:TEMP = $savedTemp
-  $env:TMP = $savedTmp
+  $heldFile.Dispose()
 }
-if ([IO.File]::Exists("\\?\$deepCacheProbe")) {
-  throw "Re-install over a bytecode cache installed past MAX_PATH left that cache in place."
-}
-if (Test-Path -LiteralPath $probeRoot) {
-  Remove-Item -LiteralPath $probeRoot -Recurse -Force
-}
-Remove-Item -LiteralPath $shortTemp -Recurse -Force -ErrorAction SilentlyContinue
+Assert-InstallUnchanged "Re-install over a file held open" $before
+Assert-NoInstallerFolders "Re-install over a file held open"
 
-$sourceProbe = New-UnmovableProbe "pkg" "deep_module.py"
-$filesBefore = @(Get-ChildItem -LiteralPath $installLocationFull -Recurse -File -Force).Count
-# Run visibly, so the refusal dialog can be captured as review evidence, then
-# close it the way OK does. A silent run answers the same dialog by itself.
-$refused = Start-Process -FilePath $installer.FullName -ArgumentList @(
-  "/currentuser",
-  "/D=$requestedInstallRoot"
-) -PassThru
-$null = $refused.Handle
-# A message box carries its text in a static control with ID 0xFFFF; the
-# "Verifying installer" window and the wizard do not.
-$refusalHandle = [IntPtr]::Zero
-$refusalDeadline = [DateTime]::UtcNow.AddSeconds(90)
-do {
-  Start-Sleep -Milliseconds 250
-  $refused.Refresh()
-  $candidate = $refused.MainWindowHandle
-  if ($candidate -ne [IntPtr]::Zero -and
-      [KiroInstallerCapture]::IsWindowVisible($candidate) -and
-      [KiroInstallerCapture]::GetDlgItem($candidate, 0xFFFF) -ne [IntPtr]::Zero) {
-    $refusalHandle = $candidate
+# 4. Killed while it unpacks: the installed version is still whole, and the next
+# run is not in the way of what the first one left.
+$killed = Start-Process -FilePath $installer.FullName -ArgumentList $silentArguments -PassThru
+$null = $killed.Handle
+$unpackDeadline = [DateTime]::UtcNow.AddSeconds(60)
+while (@(Get-InstallerFolders).Count -eq 0 -and -not $killed.HasExited -and [DateTime]::UtcNow -lt $unpackDeadline) {
+  Start-Sleep -Milliseconds 100
+}
+Start-Sleep -Seconds 3
+if ($killed.HasExited -or @(Get-InstallerFolders).Count -eq 0) {
+  throw "The installer to be killed was not unpacking (exited: $($killed.HasExited))."
+}
+Stop-Process -Id $killed.Id -Force
+$killed.WaitForExit()
+Assert-InstallUnchanged "An installer killed while it unpacked" $before
+Invoke-SilentReinstall "Re-install after a killed one" @()
+
+# 5. Something else manages this install, which a marker beside the app says. The
+# installer changes nothing there, whatever it is asked to do.
+$before = @(Get-InstallListing)
+$managedMarker = Join-Path $installLocationFull "resources\EXTERNALLY-MANAGED"
+New-Item -ItemType File -Path $managedMarker | Out-Null
+try {
+  $null = Invoke-Installer "Install over a managed install" $silentArguments 2 60
+  # The template takes /D= once more as the install section of such a run begins.
+  $null = Invoke-Installer "All-users install into a managed install" @("/S", "/allusers", "/D=$installLocationFull") 2 60
+  $null = Invoke-Installer "Preparation in a managed install" @("--prepare", "/NCRC", "/D=$installLocationFull") 3 60
+} finally {
+  Remove-Item -LiteralPath $managedMarker -Force
+}
+Assert-InstallUnchanged "The installer in a managed install" $before
+Assert-NoInstallerFolders "The installer in a managed install"
+
+# 6. The person has deleted the app's folder by hand and keeps files of their own in
+# one of the same name, which is still the registered install. The app has to go into a
+# folder below it. A file is in the way there, so this run ends before it unpacks.
+$aside = "$installLocationFull-aside"
+Move-Item -LiteralPath $installLocationFull -Destination $aside
+try {
+  $ownFile = Join-Path $installLocationFull "src\own-work.txt"
+  New-Item -ItemType Directory -Path (Split-Path -Parent $ownFile) -Force | Out-Null
+  Set-Content -LiteralPath $ownFile -Value "own work" -Encoding ascii
+  Set-Content -LiteralPath (Join-Path $installLocationFull $productFilename) -Value "in the way" -Encoding ascii
+  $null = Invoke-Installer "Install into a folder that is no longer the app's" $silentArguments 2 60
+  if (-not (Test-Path -LiteralPath $ownFile -PathType Leaf)) {
+    throw "Install into a folder that is no longer the app's removed $ownFile."
   }
-} while (-not $refused.HasExited -and $refusalHandle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $refusalDeadline)
-if ($refusalHandle -eq [IntPtr]::Zero) {
-  Stop-Process -Id $refused.Id -Force -ErrorAction SilentlyContinue
-  throw "Re-install over a file too deep to move showed no refusal dialog (exited: $($refused.HasExited))."
+} finally {
+  Remove-Item -LiteralPath $installLocationFull -Recurse -Force
+  Move-Item -LiteralPath $aside -Destination $installLocationFull
 }
-Start-Sleep -Milliseconds 500
-Save-InstallerWindow $refusalHandle (Join-Path $evidence "update-refused-path-too-long.png")
-$WM_CLOSE = 0x0010
-[void][KiroInstallerCapture]::PostMessage($refusalHandle, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
-if (-not $refused.WaitForExit(120000)) {
-  Stop-Process -Id $refused.Id -Force -ErrorAction SilentlyContinue
-  throw "Re-install over a file too deep to move did not stop within 120 seconds."
+
+# 7. The way the app updates. It has the new version unpacked while it runs. Here the
+# person quits before that is done, so the quit's installer waits for it, and they open
+# the app again: it stays open, the old version stays whole, and the new one waits for
+# the next quit, which only switches. A file of the old version shows that the switch
+# took place. The installer runs from the app's own download folder, as it does for the
+# app, and is afterwards where the next differential download looks for it.
+$replacedFile = Join-Path $installLocationFull "resources\kc-replaced.txt"
+Set-Content -LiteralPath $replacedFile -Value "old version" -Encoding ascii
+$before = @(Get-InstallListing)
+$updaterCache = Join-Path $localAppData "$($package.name)-updater"
+$downloaded = Join-Path $updaterCache "pending\KiroCrew-Setup.exe"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $downloaded) | Out-Null
+Copy-Item -LiteralPath $installer.FullName -Destination $downloaded
+$null = Invoke-Installer "Preparation in a folder that is not the install" @("--prepare", "/NCRC", "/D=$requestedInstallRoot") 3 60 $downloaded
+if (@(Get-ChildItem -LiteralPath $requestedInstallRoot -Force | Where-Object { $_.Name -match '^\.\d' }).Count -ne 0) {
+  throw "Preparation in a folder that is not the install wrote into it."
 }
-if ($refused.ExitCode -ne 2) {
-  throw "Re-install over a file too deep to move exited with code $($refused.ExitCode); expected 2."
+$installLog = Join-Path $updaterCache "install.log"
+$unpackings = { @(Get-Content -LiteralPath $installLog -Encoding unicode | Where-Object { $_ -like "* unpacking into *" }).Count }
+$unpackedBefore = & $unpackings
+$updateArguments = @("--updated", "/S", "/NCRC", "/currentuser")
+$openedApp = @()
+$waiting = $null
+$preparation = Start-Process -FilePath $downloaded -ArgumentList @("--prepare", "/NCRC", "/D=$installLocationFull") -PassThru
+try {
+  $null = $preparation.Handle
+  Start-Sleep -Seconds 3
+  $waiting = Start-Process -FilePath $downloaded -ArgumentList $updateArguments -PassThru
+  $null = $waiting.Handle
+  $openedApp = @(Start-HeldAppProcess $installedExecutable)
+  $preparedDeadline = [DateTime]::UtcNow.AddSeconds($MaxInstallSeconds)
+  while (-not $waiting.HasExited -and [DateTime]::UtcNow -lt $preparedDeadline) {
+    # Beside the running app only two programs of the new version run, and neither is
+    # the app: an empty script and the reading of the files a first start needs.
+    foreach ($new in @(Get-InstallTreeProcesses | Where-Object { $_.ExecutablePath -match '\\\.\d\\' })) {
+      if ($new.CommandLine -and $new.CommandLine -notlike '* -e 1' -and $new.CommandLine -notlike '*import read_all; read_all()*') {
+        throw "Preparation beside the install started a program of the new version: $($new.CommandLine)"
+      }
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  if (-not $waiting.HasExited -or -not $preparation.HasExited) {
+    throw "Preparation beside the install did not finish within $MaxInstallSeconds seconds."
+  }
+  if ($preparation.ExitCode -ne 0 -or $waiting.ExitCode -ne 2) {
+    throw "Preparation beside the install ended with $($preparation.ExitCode) and the quit's installer with $($waiting.ExitCode); expected 0 and 2."
+  }
+  if ($openedApp[0].HasExited) {
+    throw "An update ended the app that was opened while it was unpacked."
+  }
+} finally {
+  foreach ($run in @($preparation, $waiting | Where-Object { $_ -and -not $_.HasExited })) {
+    Stop-Process -Id $run.Id -Force -ErrorAction SilentlyContinue
+  }
+  Stop-HeldAppProcess $openedApp $installedExecutable
 }
-if (-not (Test-Path -LiteralPath $sourceProbe -PathType Leaf)) {
-  throw "Re-install over a file too deep to move removed that file."
+Assert-InstallUnchanged "Preparation beside the install" $before
+$null = Invoke-Installer "Preparation of a version that lies there already" @("--prepare", "/NCRC", "/D=$installLocationFull") 0 $MaxSwitchSeconds $downloaded
+if ((& $unpackings) -ne $unpackedBefore + 1) {
+  throw "The prepared version was unpacked $((& $unpackings) - $unpackedBefore) times; expected once."
+}
+$switchSeconds = Invoke-Installer "Switch to the prepared version" $updateArguments 0 $MaxSwitchSeconds $downloaded
+$kept = Get-Item -LiteralPath (Join-Path $updaterCache "installer.exe") -ErrorAction SilentlyContinue
+if (-not $kept -or $kept.Length -ne $installer.Length) {
+  throw "Switch to the prepared version left no installer in $updaterCache for the next differential download."
+}
+Remove-Item -LiteralPath $downloaded -Force
+if (Test-Path -LiteralPath $replacedFile) {
+  throw "Switch to the prepared version left a file of the version it replaced."
 }
 if (-not (Test-Path -LiteralPath $installedExecutable -PathType Leaf)) {
-  throw "Re-install over a file too deep to move left no application executable."
+  throw "Switch to the prepared version left no application executable at $installedExecutable."
 }
-$filesAfter = @(Get-ChildItem -LiteralPath $installLocationFull -Recurse -File -Force).Count
-if ($filesAfter -ne $filesBefore) {
-  throw "Re-install over a file too deep to move changed the install: $filesBefore files before, $filesAfter after."
+Assert-NoInstallerFolders "Switch to the prepared version"
+Assert-PreExistingTreeIntact "Switch to the prepared version"
+if ($env:GITHUB_STEP_SUMMARY) {
+  Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Windows prepared update, switch and clean-up: **$switchSeconds seconds** (ceiling: $MaxSwitchSeconds seconds)."
 }
-Write-Host "Re-install over a file too deep to move stopped with exit code 2 and left the install unchanged."
-Remove-Item -LiteralPath $probeRoot -Recurse -Force
 
-# 2. The installed app running: the re-run must close both processes.
+# 8. The installed app running, as two processes the way the real app runs (window,
+# renderer, helpers), and a shell that works in a folder of the install. The re-run
+# must end both and get past the shell, which is not the app's own program and keeps
+# running.
 $heldOwn = @()
+$shell = $null
 try {
   $heldOwn = @((Start-HeldAppProcess $installedExecutable), (Start-HeldAppProcess $installedExecutable))
+  $shell = Start-Process -FilePath "$env:SystemRoot\System32\ping.exe" -ArgumentList @("-n", "600", "127.0.0.1") `
+    -WorkingDirectory (Join-Path $installLocationFull "resources") -WindowStyle Hidden -PassThru
+  $null = $shell.Handle
   Invoke-SilentReinstall "Re-install over the running app" $heldOwn
+  if ($shell.HasExited) {
+    throw "Re-install over the running app ended a program that is not the app's (pid $($shell.Id))."
+  }
   # The installer proceeds only once its check reads "not running", so the held
   # processes must already be gone; a short wait absorbs process-table lag.
   # Nothing else in this script ends them, so their exit is the installer's doing.
@@ -998,9 +1079,13 @@ try {
   Write-Host "Re-install over the running app closed both of its processes."
 } finally {
   Stop-HeldAppProcess $heldOwn $installedExecutable
+  if ($shell -and -not $shell.HasExited) {
+    Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue
+    $shell.WaitForExit(10000) | Out-Null
+  }
 }
 
-# 3. A sibling copy running. Only the top-level runtime files are copied: the
+# 9. A sibling copy running. Only the top-level runtime files are copied: the
 # held program needs the Electron runtime beside the executable, not the app's
 # resources or the uninstaller.
 $siblingDir = "$installLocationFull Nightly"
@@ -1014,7 +1099,9 @@ try {
   $heldSibling = @((Start-HeldAppProcess $siblingExecutable), (Start-HeldAppProcess $siblingExecutable))
   Invoke-SilentReinstall "Re-install beside a running sibling" $heldSibling
   $survivors = @($heldSibling | Where-Object { -not $_.HasExited })
-  Write-Host "Re-install beside a running sibling left $($survivors.Count) of its $($heldSibling.Count) processes running."
+  if ($survivors.Count -ne $heldSibling.Count) {
+    throw "Re-install beside a running sibling ended $($heldSibling.Count - $survivors.Count) of its $($heldSibling.Count) processes."
+  }
 } finally {
   Stop-HeldAppProcess $heldSibling $siblingExecutable
   $siblingDeadline = [DateTime]::UtcNow.AddSeconds(15)

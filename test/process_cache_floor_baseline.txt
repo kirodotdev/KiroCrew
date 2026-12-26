@@ -260,7 +260,6 @@ dashboard/handlers/artifacts_parts/library_reads.py::_content_cache
 dashboard/handlers/artifacts_parts/library_reads.py::_snippet_cache
 dashboard/handlers/change_cards.py::_STAGE_SWEEP
 dashboard/handlers/connections.py::_testing_slug
-dashboard/handlers/core.py::_INDEX_HTML_CACHE
 dashboard/handlers/credential_redaction.py::_pushed_enabled
 dashboard/handlers/crew_board_flight.py::_running
 dashboard/handlers/crew_board_flight.py::_waiting

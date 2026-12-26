@@ -69,6 +69,7 @@ from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.dashboard import tab_waits
 from kiro_crew.dashboard.channel_folders import CHANNEL_CONFIG_SECTIONS
 from kiro_crew.dashboard.chat_folders import (
     _CHAT_FOLDER_ICON_EPOCHS,
@@ -545,6 +546,9 @@ async def api_chat_folders_cleanup(request: web.Request) -> web.Response:
             {"error": "ids must list the previewed folder ids", "code": "invalid_ids"},
             status=400,
         )
+    # A folder whose chats the startup restore has not brought back yet looks empty.
+    if (loading := await tab_waits.hold_for_every_chat(state)) is not None:
+        return loading
 
     async def _referents() -> tuple[set[str], set[str], set[str]]:
         """Folder ids saved jobs file into, the default folder's id, and folder

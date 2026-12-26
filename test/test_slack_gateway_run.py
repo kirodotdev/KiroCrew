@@ -31,6 +31,7 @@ from slack_gateway_helpers import (
     _mock_context_builder,
     _mock_dashboard_state,
     _mock_sessions,
+    stop_after_boot,
 )
 
 from kiro_crew.config.loader import KiroCrewConfig
@@ -38,6 +39,7 @@ from kiro_crew.slack.gateway import GatewayOrchestrator
 from kiro_crew.testing.wait import await_until, finished
 
 _GATEWAY_LOGGER = "kiro_crew.slack.gateway"
+_SAYS = "kiro_crew.dashboard.start_announcement"
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Tests: _init_dashboard and _init_mcp_discovery
@@ -803,6 +805,78 @@ class TestOrphanNoticeRelease:
             assert isinstance(stopped.__context__, RuntimeError)
 
     @pytest.mark.asyncio
+    async def test_a_start_that_a_stop_cuts_leaves_the_orphans_to_the_next_one(
+        self, tmp_path, monkeypatch, close_subagent_managers
+    ):
+        """The stop comes before the dashboard state exists. Released then, the sweep would
+        spend the resume record and tombstone every run, with no chat left to tell."""
+        import kiro_crew
+        from kiro_crew import subagent_persistence as sp
+        from kiro_crew import subagent_restart_resume
+        from kiro_crew.dashboard import restart_resume
+        from kiro_crew.subagent import SubagentManager
+        from kiro_crew.testing.wait import until_parked
+
+        for var, sub in (("KIROCREW_HOME", "home"), ("KIROCREW_WORKSPACE", "workspace")):
+            (tmp_path / sub).mkdir()
+            monkeypatch.setenv(var, str(tmp_path / sub))
+        sp.create_agent_folder("orp0401", task="read the logs", parent_session="dashboard:chat-7")
+        subagent_restart_resume.write_record(["orp0401"], stop=False, build="1")
+        restart_resume.write_intent(["chat-7"])
+        told: list[str] = []
+
+        async def _notify(parent_session, _msg, _meta=None, _delivery=None):
+            told.append(parent_session)
+            return False
+
+        manager = SubagentManager(
+            sessions=MagicMock(),
+            ctx_builder=MagicMock(),
+            on_done=AsyncMock(),
+            on_orphan_notify=_notify,
+            on_orphan_dm=_notify,
+            hold_orphan_notices=True,
+        )
+        monkeypatch.setattr(manager, "_is_pid_alive", lambda _pid: False)
+        orch, _events = self._booting(no_dashboard=False)
+        sweeps: list[asyncio.Task[None]] = []
+
+        def _init_subagents() -> None:
+            orch.subagent_mgr = manager
+            sweeps.append(asyncio.create_task(manager._reconcile_orphans()))
+
+        async def _start_dashboard() -> None:
+            await until_parked(manager._orphan_notice_gate)
+            kiro_crew.shutdown_event.set()
+            await asyncio.get_running_loop().create_future()
+
+        async def _exit(*_a) -> None:
+            # What the exit path records first, as it records it.
+            await restart_resume.record_running_slots(orch.dashboard_state, stop=True)
+
+        orch._init_subagents = _init_subagents
+        orch._init_dashboard = _start_dashboard
+        monkeypatch.setattr(orch, "_shutdown_and_exit", _exit)
+        loop = asyncio.get_running_loop()
+        kiro_crew.shutdown_event.clear()
+        try:
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(loop, "add_signal_handler"))
+                stack.enter_context(patch("kiro_crew.platform_compat.raise_nofile_soft_limit"))
+                stack.enter_context(patch("kiro_crew.session.cleanup_orphaned_sessions"))
+                await finished(orch.run_until_stopped(), "the gateway")
+            assert not manager._orphan_notice_gate.is_set()
+        finally:
+            kiro_crew.shutdown_event.clear()
+            for sweep in sweeps:
+                sweep.cancel()
+            await asyncio.gather(*sweeps, return_exceptions=True)
+        assert told == []
+        assert sp.read_tombstone("orp0401") is None
+        assert subagent_restart_resume.take_record("1") == frozenset({"orp0401"})
+        assert restart_resume.take_intent_ordered() == ["chat-7"]
+
+    @pytest.mark.asyncio
     async def test_an_api_only_gateway_releases_at_once_beside_its_state(
         self, tmp_path, monkeypatch
     ):
@@ -1074,8 +1148,7 @@ class TestRunSignalAndBgSession:
 
         # Use a fresh asyncio.Event bound to this test's loop. The shared
         # _LazyShutdownEvent can be polluted by prior tests in full-file runs.
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         try:
             with patch.object(loop, "add_signal_handler"):
@@ -1141,21 +1214,18 @@ class TestBgSessionDashboardBranch:
 
         orch._init_dashboard = _init_dash
 
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with patch.object(loop, "add_signal_handler"):
             with patch("kiro_crew.shutdown_event", fresh_event):
                 with patch("kiro_crew.slack.gateway.shutdown_event", fresh_event):
-                    with patch(
-                        "kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1"
-                    ):
+                    with patch(f"{_SAYS}.resolve_dashboard_host", return_value="127.0.0.1"):
                         with patch(
-                            "kiro_crew.slack.gateway.build_dashboard_url",
+                            f"{_SAYS}.build_dashboard_url",
                             return_value="http://127.0.0.1:6779/?t=tok",
                         ):
                             with patch(
-                                "kiro_crew.slack.gateway.format_dashboard_urls",
+                                f"{_SAYS}.format_dashboard_urls",
                                 return_value=["url-line-1", "url-line-2"],
                             ):
                                 with patch("kiro_crew.slack.events.init_socket_mode"):
@@ -1228,21 +1298,18 @@ class TestBgSessionDashboardBranch:
         async def _tracing_probe(_sessions=None):
             trace.append("probe")
 
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with patch.object(loop, "add_signal_handler"):
             with patch("kiro_crew.shutdown_event", fresh_event):
                 with patch("kiro_crew.slack.gateway.shutdown_event", fresh_event):
-                    with patch(
-                        "kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1"
-                    ):
+                    with patch(f"{_SAYS}.resolve_dashboard_host", return_value="127.0.0.1"):
                         with patch(
-                            "kiro_crew.slack.gateway.build_dashboard_url",
+                            f"{_SAYS}.build_dashboard_url",
                             return_value="http://127.0.0.1:6779/?t=tok",
                         ):
                             with patch(
-                                "kiro_crew.slack.gateway.format_dashboard_urls",
+                                f"{_SAYS}.format_dashboard_urls",
                                 return_value=["url-line-1", "url-line-2"],
                             ):
                                 with patch("builtins.print", _tracing_print):
@@ -1278,10 +1345,8 @@ class TestBgSessionDashboardBranch:
     async def test_failing_url_announcement_does_not_abort_boot(self):
         """Announcing the URL is best effort — it must not take the gateway down.
 
-        This block runs on the synchronous boot path, ahead of the MCP probe,
-        so a raise here reaches the boot path. The fault isolation has to be
-        explicit or a formatting/token failure becomes a failed boot of an
-        already-listening dashboard.
+        ``run`` waits for the announcement before the MCP probe, so a formatting or
+        token failure must not become a failed boot of an already-listening dashboard.
         """
         orch = _make_orchestrator(no_dashboard=False, no_open=True)
 
@@ -1307,17 +1372,14 @@ class TestBgSessionDashboardBranch:
 
         orch._init_dashboard = _init_dash
 
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with patch.object(loop, "add_signal_handler"):
             with patch("kiro_crew.shutdown_event", fresh_event):
                 with patch("kiro_crew.slack.gateway.shutdown_event", fresh_event):
-                    with patch(
-                        "kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1"
-                    ):
+                    with patch(f"{_SAYS}.resolve_dashboard_host", return_value="127.0.0.1"):
                         with patch(
-                            "kiro_crew.slack.gateway.format_dashboard_urls",
+                            f"{_SAYS}.format_dashboard_urls",
                             side_effect=RuntimeError("cannot format URL"),
                         ):
                             with patch("kiro_crew.slack.events.init_socket_mode"):
@@ -1386,19 +1448,14 @@ class TestBgSessionDashboardBranch:
 
         orch._init_dashboard = _init_dash
 
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with ExitStack() as stack:
             stack.enter_context(patch.object(loop, "add_signal_handler"))
             stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
             stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
-            stack.enter_context(
-                patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1")
-            )
-            stack.enter_context(
-                patch("kiro_crew.slack.gateway.format_dashboard_urls", return_value=["url"])
-            )
+            stack.enter_context(patch(f"{_SAYS}.resolve_dashboard_host", return_value="127.0.0.1"))
+            stack.enter_context(patch(f"{_SAYS}.format_dashboard_urls", return_value=["url"]))
             stack.enter_context(patch("kiro_crew.slack.events.init_socket_mode"))
             stack.enter_context(patch("kiro_crew.slack.interactions.init"))
             stack.enter_context(patch("kiro_crew.slack.events.SeenCache"))
@@ -1477,8 +1534,7 @@ class TestBgSessionDashboardBranch:
 
         orch._init_dashboard = _init_dash
 
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with ExitStack() as stack:
             stack.enter_context(patch.object(loop, "add_signal_handler"))
@@ -1515,7 +1571,7 @@ class TestBgSessionDashboardBranch:
             ),
             pytest.param(
                 "headless",
-                ["Checking for updates", "Headless: API on", "Probing MCP", "gateway running"],
+                ["Headless: API on", "Checking for updates", "Probing MCP", "gateway running"],
                 id="headless",
             ),
             pytest.param(
@@ -1561,19 +1617,14 @@ class TestBgSessionDashboardBranch:
         if stdout == "hung-up":
             monkeypatch.setattr(sys, "stdout", _HungUpTerminal())
 
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with ExitStack() as stack:
             stack.enter_context(patch.object(loop, "add_signal_handler"))
             stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
             stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
-            stack.enter_context(
-                patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1")
-            )
-            stack.enter_context(
-                patch("kiro_crew.slack.gateway.format_dashboard_urls", return_value=["url"])
-            )
+            stack.enter_context(patch(f"{_SAYS}.resolve_dashboard_host", return_value="127.0.0.1"))
+            stack.enter_context(patch(f"{_SAYS}.format_dashboard_urls", return_value=["url"]))
             stack.enter_context(patch("kiro_crew.slack.events.init_socket_mode"))
             stack.enter_context(patch("kiro_crew.slack.interactions.init"))
             stack.enter_context(patch("kiro_crew.slack.events.SeenCache"))
@@ -1652,16 +1703,13 @@ class TestBgSessionDashboardBranch:
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         stdout = io.StringIO()
 
-        fresh_event = asyncio.Event()
-        fresh_event.set()
+        fresh_event = stop_after_boot(orch)
         loop = asyncio.get_running_loop()
         with ExitStack() as stack:
             stack.enter_context(patch.object(loop, "add_signal_handler"))
             stack.enter_context(patch("kiro_crew.shutdown_event", fresh_event))
             stack.enter_context(patch("kiro_crew.slack.gateway.shutdown_event", fresh_event))
-            stack.enter_context(
-                patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1")
-            )
+            stack.enter_context(patch(f"{_SAYS}.resolve_dashboard_host", return_value="127.0.0.1"))
             # The real formatter, kept off the host's own name and proxy. The
             # SSM pin keeps the boot path host independent: both the formatter
             # and the auto-open skip read is_ssm_session from this module at
@@ -1695,6 +1743,7 @@ class TestBgSessionDashboardBranch:
             stack.enter_context(
                 patch("kiro_crew.slack.gateway.subprocess_executor", return_value=None)
             )
+            stack.enter_context(patch(f"{_SAYS}.subprocess_executor", return_value=None))
             await finished(orch.run(), "the gateway boot")
             if not ssm:
                 await await_until(opened, what="the browser auto-open")

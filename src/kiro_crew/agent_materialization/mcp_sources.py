@@ -27,6 +27,7 @@ from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
 from kiro_crew.agent_spec_format import mcp_file_digest
+from kiro_crew.build_reuse import once_while_apps_stand
 from kiro_crew.env import (
     MCP_PATH_HINT,
     dedup_path,
@@ -103,12 +104,16 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
         # Imported lazily: kiro_crew.apps imports back into agent/security (an import cycle).
         from kiro_crew.apps import bridges as app_bridges
         from kiro_crew.apps.bridges import is_app_backend_mcp_url, registered_app_mcp_servers
-        from kiro_crew.apps.manager import get_app_manifest, is_app_enabled, list_apps
+        from kiro_crew.apps.manager import (
+            get_app_manifest,
+            installed_app_names,
+            is_app_enabled,
+        )
     except Exception:  # noqa: BLE001 — apps subsystem unavailable
         return servers
 
     try:
-        apps = list_apps()
+        names = installed_app_names()
     except Exception:  # noqa: BLE001
         return servers
 
@@ -119,10 +124,7 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
     # is the fallback only for a stdio/command server.
     registered = registered_app_mcp_servers()
 
-    for app in apps:
-        name = app.get("name") if isinstance(app, dict) else None
-        if not name:
-            continue
+    for name in names:
         try:
             if not is_app_enabled(name):
                 continue
@@ -156,6 +158,7 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
     return servers
 
 
+@once_while_apps_stand
 def _app_owned_mcp_keys() -> dict[str, bool]:
     """Every ALIAS an INSTALLED app declares mapped to its enablement.
 
@@ -195,21 +198,15 @@ def _app_owned_mcp_keys() -> dict[str, bool]:
         from kiro_crew.apps.manager import (
             app_enabled_state,
             get_app_manifest,
-            list_apps,
+            installed_app_names,
         )
     except Exception:  # noqa: BLE001 — apps subsystem unavailable
         return owned
     try:
-        apps = list_apps()
+        names = installed_app_names()
     except Exception:  # noqa: BLE001 — an unreadable registry claims nothing KNOWABLE
         return owned
-    for app in apps:
-        name = app.get("name") if isinstance(app, dict) else None
-        if not name:
-            # Keys are minted FROM the name, so a nameless row owns nothing. Not
-            # flagged as unreadable, or one malformed row would narrow every
-            # rebuild's exemption.
-            continue
+    for name in names:
         try:
             _state = app_enabled_state(name)
         except Exception:  # noqa: BLE001 — an unreadable switch is not a switch-off

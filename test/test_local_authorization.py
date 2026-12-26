@@ -24,6 +24,7 @@ from kiro_crew.crew_teams import TEAM_MEMBERS_MAX
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.routes import local_authorization as routes
 from kiro_crew.dashboard.token_auth_paths import _BYPASS_EXACT_METHODS, _exact_method_bypass
+from kiro_crew.members import MEMBER_NAME_MAX_CHARS
 
 VERIFIER = "v" * 43
 CHALLENGE = (
@@ -1362,7 +1363,7 @@ def test_a_request_that_names_no_bot_asks_for_none(store):
     [
         ["scout", "scout"],
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )
@@ -1442,7 +1443,7 @@ def test_a_request_and_a_grant_recorded_without_bots_read_as_none(store, clock, 
     [
         ["scout", "scout"],
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )

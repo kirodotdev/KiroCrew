@@ -278,6 +278,15 @@ python pass matches one literal.
 default relaxed policy — it is handed no provider credentials — and any refusal
 takes the python engine rather than failing the search.
 
+**A host with no sandbox searches in python.** The child is spawned through
+`wrap_argv`, which refuses it where no OS sandbox backend works (a container under
+Docker's default seccomp profile, say) and `agent.sandbox_allow_unsandboxed_exec` is not
+set. The search then takes the python engine: the same rows, more slowly, so a large tree
+can come back `truncated`. `engine` names the engine that answered, and `kirocrew doctor`
+reports the missing backend. Every search meets the same refusal, so the gateway log gets
+it, with its remedy, once per kind for the life of the process; any other spawn failure is
+logged each time, with its traceback.
+
 **Sensitive exclusions are anchored under the root.** `is_sensitive_path` is
 HOME-anchored, so `~/.npmrc` is a credential store and a project's own `.npmrc` is
 an ordinary file the python walk searches. Each entry is therefore resolved to its

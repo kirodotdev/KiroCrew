@@ -235,11 +235,11 @@ async def test_a_denied_app_over_an_unreadable_store_does_not_abort_startup(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr(hooks_mod, "_lifecycle_dispatcher", SimpleNamespace())
     monkeypatch.setattr(hooks_mod, "_route_registry", RouteRegistry(web.Application()))
-    monkeypatch.setattr(hooks_mod, "list_apps", lambda: [info])
+    monkeypatch.setattr(hooks_mod, "get_app", lambda _name: info)
     monkeypatch.setattr(hooks_mod, "_app_hook_root", lambda _name: tmp_path / "apps" / "probe-app")
     monkeypatch.setattr(hooks_mod, "app_execution_denied", lambda *a, **kw: "untrusted")
 
-    await hooks_mod.on_gateway_startup(cron_service=svc)
+    await hooks_mod.on_gateway_startup("probe-app", cron_service=svc)
 
     assert (tmp_path / _CRONS_FILE).read_bytes() == _MALFORMED
 
@@ -259,12 +259,12 @@ async def test_an_unopenable_store_lock_does_not_abort_the_startup_hook(
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr(hooks_mod, "_lifecycle_dispatcher", SimpleNamespace())
     monkeypatch.setattr(hooks_mod, "_route_registry", RouteRegistry(web.Application()))
-    monkeypatch.setattr(hooks_mod, "list_apps", lambda: [info])
+    monkeypatch.setattr(hooks_mod, "get_app", lambda _name: info)
     monkeypatch.setattr(hooks_mod, "_app_hook_root", lambda _name: tmp_path / "apps" / "probe-app")
     monkeypatch.setattr(hooks_mod, "app_execution_denied", lambda *a, **kw: "untrusted")
     monkeypatch.setattr("kiro_crew.cron_service.store.platform_compat.open_lock_file", _denied)
 
-    await hooks_mod.on_gateway_startup(cron_service=svc)
+    await hooks_mod.on_gateway_startup("probe-app", cron_service=svc)
 
     assert (tmp_path / _CRONS_FILE).read_bytes() == _MALFORMED
 

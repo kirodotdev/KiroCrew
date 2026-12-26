@@ -554,7 +554,9 @@ class TestTheClaimIsReadWithTheKeyItWasWrittenUnder:
         slot = self._Slot()
         asked = self._spy(monkeypatch)
 
-        await chat_persistence._recover_mcp_app_claims_async(slot)
+        files = chat_persistence.RestoreFiles()
+        await chat_persistence._recover_mcp_app_claims_async(slot, files)
+        files.close()
 
         assert asked == [effective_session_key(slot)]
         assert asked != [slot.key]
@@ -599,6 +601,7 @@ class TestTheClaimIsReadWithTheKeyItWasWrittenUnder:
         monkeypatch.setattr(chat_persistence, "_rehydrate_slot_from_history", lambda *a, **k: built)
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         await chat_persistence.rehydrate_slot_from_history_async(state, built.key)
@@ -629,6 +632,7 @@ class TestTheClaimIsReadWithTheKeyItWasWrittenUnder:
         monkeypatch.setattr(chat_persistence, "_rehydrate_slot_from_history", lambda *a, **k: built)
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         await chat_persistence.rehydrate_slot_from_history_async(state, built.key)
@@ -730,6 +734,7 @@ class TestTargetedRehydrationRecoversToo:
         )
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
         self._stub_rehydration(monkeypatch, built)
 
@@ -748,6 +753,7 @@ class TestTargetedRehydrationRecoversToo:
         built = self._Slot([self._row("2026-01-01T00:00:00.000001Z")])
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
         self._stub_rehydration(monkeypatch, built)
 
@@ -762,6 +768,7 @@ class TestTargetedRehydrationRecoversToo:
         live = self._Slot([self._row("2026-01-01T00:00:00.000001Z")])
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {live.key: live}
         reads: list[str] = []
         monkeypatch.setattr(
@@ -823,6 +830,7 @@ class TestNoAwaitSeparatesTheDeletionCheckFromTheBuild:
         )
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         await chat_persistence.rehydrate_slot_from_history_async(state, "chat-1-1")
@@ -854,6 +862,7 @@ class TestNoAwaitSeparatesTheDeletionCheckFromTheBuild:
         )
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         got = await chat_persistence.rehydrate_slot_from_history_async(state, "chat-1-1")
@@ -882,6 +891,7 @@ class TestNoAwaitSeparatesTheDeletionCheckFromTheBuild:
         )
         state = MagicMock()
         state.conversation_log = MagicMock()
+        state.conversation_log.delete_in_flight.return_value = False
         state._slots = {}
 
         got = await chat_persistence.rehydrate_slot_from_history_async(state, "chat-1-1")

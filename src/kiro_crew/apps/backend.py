@@ -88,9 +88,11 @@ if "_PART_MODULES" in globals():
         _importlib.reload(_sys.modules[_reloaded])
     del _reloaded
 
+from kiro_crew.apps.backend_runtime.launch import _LaunchGate  # noqa: E402
 from kiro_crew.apps.backend_runtime.pidfile import (  # noqa: E402
-    _proc_start_time,
+    _read_pidfile,
     _record_app_pid,
+    _withdraw_app_pid,
 )
 from kiro_crew.apps.backend_runtime.ports import (  # noqa: E402
     _MAX_PORT,
@@ -125,11 +127,14 @@ from kiro_crew.apps.backend_runtime.tracking import (  # noqa: E402
     AppProcess,
     _advance_lifecycle_locked,
     _await_inflight_spawn,
+    _begin_launch,
+    _end_launch,
     _health_reconcile_lock,
     _lifecycle_generation,
     _lock,
     _processes,
     _spawn_publication_owner,
+    _spawn_withdrawn,
     app_backend_lifecycle_flock,
 )
 
@@ -140,18 +145,13 @@ logger = logging.getLogger(__name__)
 _warned_unconfined_cache = False
 
 
-# backend.log durability bound. The log is opened in APPEND mode so a crash
-# cause written just before a respawn survives the next start (truncate-on-open
-# would erase exactly the line that explains the crash). To stop the file
-# growing without limit ACROSS restarts, a size cap is applied ON OPEN with the
-# shared ``rotate_jsonl_at`` primitive: when backend.log reaches the cap it is
-# rolled aside to backend.log.1 (one previous generation kept, under a
-# non-blocking lock, never raising) before the append handle is taken, so the
-# previous session's log -- including a crash cause -- is still readable next to
-# the fresh current file. The check runs at spawn time only; within a single
-# session the child writes through the inherited stdout descriptor and can
-# overshoot the cap until the next (re)start rolls it, so this bounds growth
-# across restarts rather than continuously.
+# backend.log durability bound. The log is opened in APPEND mode so a crash cause
+# written just before a respawn survives the next start. The cap is applied ON OPEN with
+# the shared ``rotate_jsonl_at`` primitive: at the cap, backend.log is rolled aside to
+# backend.log.1 (one previous generation kept, under a non-blocking lock, never raising)
+# before the append handle is taken. Within a session the child writes through the
+# inherited descriptor and can overshoot the cap, so this bounds growth across restarts
+# rather than continuously.
 _BACKEND_LOG_MAX_BYTES = 1_048_576  # 1 MiB
 
 
@@ -454,11 +454,10 @@ def _start_app_backend(
     # record). A stop followed by a later start may replace our placeholder while we
     # wait for the cross-process flock; such a retired call must not spawn or clean up
     # the successor's state.
-    # Held across the whole body: the backend exists as a PROCESS before its
-    # pidfile record does, and a CLI uninstall probing in that window reads
-    # "no record" as "no backend". Under this cross-process lock the probe
-    # waits until the record is persisted (or the spawn torn down) - see
-    # app_backend_lifecycle_flock.
+    # Held across the whole body: provisioning can run for minutes before there is a
+    # process to record, and a CLI uninstall probing in that window reads "no record"
+    # as "no backend". Under this cross-process lock the probe waits until the backend
+    # is up (or the spawn torn down) - see app_backend_lifecycle_flock.
     # Ordering invariant: while holding the lifecycle flock, revalidate ownership,
     # run the body, and clean every failed/retired reservation before release. A
     # successor can reserve only after that cleanup is complete.
@@ -482,6 +481,7 @@ def _start_app_backend(
                 try:
                     result = _start_app_backend_body(app_name, manifest)
                 finally:
+                    _end_launch(spawn_placeholder)
                     _spawn_publication_owner.reset(owner_context)
             except Exception:
                 _clear_failed_spawn_state(app_name, spawn_placeholder)
@@ -593,6 +593,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         try:
             port = _reserve_free_port(app_name)
         except _SpawnOwnershipLost:
+            return None
+        except PortUnavailableError as exc:
+            logger.error("App %s backend cannot start: %s", app_name, exc)
             return None
     else:
         try:
@@ -1403,6 +1406,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             )
     sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
 
+    if not _begin_launch():
+        logger.info("App %s backend not launched: its start was withdrawn", app_name)
+        return None
     logger.info(
         "Spawning app %s backend: %s", app_name, " ".join(sandboxed_cmd),
     )
@@ -1415,21 +1421,15 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         logger.debug("SEL audit failed for app %s backend spawn: %s", app_name, exc)
 
     try:
-        # UTF-8 with replacement, not the locale codec. A text handle opened
-        # without ``encoding=`` takes the platform default, which on Windows is
-        # the ANSI code page (cp1252), and the provision-error line below can
-        # carry non-ASCII text -- a Unicode traceback glyph, an accented
-        # install path. Under cp1252 that write raises UnicodeEncodeError and
-        # the spawn aborts on the one branch whose whole point is to record
-        # why provisioning failed. ``errors="replace"`` keeps the write total
-        # for any codepoint; the child's own output is appended as raw bytes
-        # through the inherited fd and is not affected by this wrapper.
+        # UTF-8 with replacement, not the locale codec: on Windows that is the ANSI
+        # code page (cp1252), and the provision-error line below can carry non-ASCII
+        # text (a Unicode traceback glyph, an accented install path), so the write
+        # would raise UnicodeEncodeError and abort the spawn on the one branch whose
+        # whole point is to record why provisioning failed. The child's own output is
+        # appended as raw bytes through the inherited fd, untouched by this wrapper.
         #
-        # APPEND, not truncate: a respawn (including a crash-respawn loop) must
-        # not erase the prior session's log, which is exactly where the crash
-        # cause was written. The size cap is applied first by rolling the file
-        # aside with the shared ``rotate_jsonl_at`` primitive when it is full,
-        # so append does not grow it without bound.
+        # APPEND, not truncate: a respawn must not erase the prior session's log, which
+        # is exactly where the crash cause was written. Rolled aside first when full.
         _rotate_jsonl_at(log_path, _BACKEND_LOG_MAX_BYTES)
         log_fh = _open_log_for_append_owner_only(log_path)  # owner-only on Windows too
         # Where THIS session's output begins. backend.log is opened in append
@@ -1454,7 +1454,11 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # Imported here, as the gateway's MCP backend start does, so this module binds no new name.
         from kiro_crew.deploy.engine import aws_spawn_command
 
+        replaced_row = _read_pidfile().get(app_name)
+        gate = None
         try:
+            gate = _LaunchGate()
+            start_fd = gate.child_fd
             # Spawned and recorded for attribution in one step: a call the child
             # makes while it starts is already its app's.
             proc = _attributed_spawn(
@@ -1480,35 +1484,39 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                         if app_name in _host_grants.build_rlimit_apps()
                         else RLIMIT_PROFILE_TOOL
                     ),
+                    start_fd=start_fd,
                 ),
             )
-        except OSError:
+        except BaseException:
             log_fh.close()
+            if gate is not None:
+                gate.close()
             raise
     except OSError as exc:
         logger.error("Failed to start app %s backend: %s", app_name, exc)
         return None
 
-    # Pin the ROOT's creation identity before the survival check. On Windows a
-    # launcher that spawns its real server and exits leaves a tree anchored by an
-    # exited root, and the exact-handle drain locates that tree through the root's
-    # (pid, creation time) -- which must be read now, while this Popen still holds
-    # the process open. POSIX does not need it: the group id IS the leader's pid,
-    # and its single identity probe stays in _record_app_pid on the success path.
-    root_start_time = _proc_start_time(proc.pid) if platform_compat.IS_WINDOWS else None
+    # On record before it runs, for the startup stale-reap (see _reap_stale_app_backends
+    # and backend_runtime.launch): a gateway that dies hard from here on leaves a child the
+    # next start finds. The row also pins the ROOT's creation identity, before the survival
+    # check: on Windows a launcher that spawns its real server and exits leaves a tree
+    # anchored by an exited root, and the exact-handle drain locates that tree through the
+    # root's (pid, creation time) -- which must be read now, while this Popen still holds
+    # the process open.
+    root_start_time = _record_app_pid(app_name, proc.pid, port, spawn_instance)
+    gate.release()
     if not _own_spawned_tree(app_name, proc, root_start_time):
+        _withdraw_app_pid(app_name, proc.pid, root_start_time, replaced_row)
         log_fh.close()
         return None
 
-    # Verify the child SURVIVED its initial bind. A port collision (e.g. another
-    # process grabbed the assigned port between our free-port probe and the child's
-    # bind) makes the backend exit almost immediately with EADDRINUSE. Without this
-    # check we'd return a 'started' record for a dead pid, the caller would proxy to a
-    # dead port (502), and repeated enable/health calls would respawn onto the SAME
-    # doomed port forever (the observed crash-loop). Poll over a short grace window
-    # (the sandbox launcher adds startup latency, so a single 0.4s check can miss a
-    # crash); if it exits, surface the real reason from its log and fail (caller clears
-    # the placeholder; a fresh spawn then re-runs free-port selection).
+    # Verify the child SURVIVED its initial bind. A port collision (another process
+    # grabbed the assigned port between our free-port probe and the child's bind) makes
+    # the backend exit almost at once with EADDRINUSE. Without this check we'd return a
+    # 'started' record for a dead pid, the caller would proxy to a dead port (502), and
+    # later calls would respawn onto the SAME doomed port. If it exits, surface the real
+    # reason from its log and fail (the caller clears the placeholder; a fresh spawn
+    # then re-runs free-port selection).
     if not _survived_spawn(proc, port):
         tail = ""
         try:
@@ -1532,15 +1540,16 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             " [PORT COLLISION]" if collided else "",
             tail or "(no output)",
         )
-        # The launcher is dead; whatever it forked may not be. Nothing tracks that
-        # tree yet, so it is drained here or never.
-        _drain_exited_root_tree(app_name, proc, root_start_time, spawn_instance)
+        # The launcher is dead; whatever it forked may not be. Its row stays for the next
+        # start only when a member of that tree is known to have outlived the drain.
+        gone = _drain_exited_root_tree(app_name, proc, root_start_time, spawn_instance)
+        if gone is not False:
+            _withdraw_app_pid(app_name, proc.pid, root_start_time, replaced_row)
         return None
 
-    # Surviving the bind check does not mean the backend is healthy: we have only
-    # confirmed it did not crash on startup. It is intentionally returned with
-    # healthy=False; the background health-check loop started below flips it to
-    # healthy=True once the health endpoint responds.
+    # Surviving the bind check does not mean the backend is healthy, so it is returned
+    # with healthy=False; the health-check loop started below flips it once the health
+    # endpoint responds.
     ap = AppProcess(
         app_name=app_name,
         port=port,
@@ -1558,29 +1567,25 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         forking_sandbox_launcher=_forking_sandbox_launcher,
     )
 
-    retired = False
+    retired = _spawn_withdrawn()
     with _lock:
         if _spawn_owner is not None and _processes.get(app_name) is not _spawn_owner:
             retired = True
-        else:
+        elif not retired:
             _processes[app_name] = ap
             _allocated_ports[app_name] = port
 
     if retired:
         logger.info(
-            "App %s backend spawn lost publication ownership; terminating pid %d",
+            "App %s backend spawn was withdrawn; terminating pid %d",
             app_name,
             proc.pid,
         )
         _terminate_retired_spawn(app_name, proc, log_fh)
+        _withdraw_app_pid(app_name, proc.pid, root_start_time, replaced_row)
         return None
 
     logger.info("Started app %s backend on port %d (pid %d)", app_name, port, proc.pid)
-
-    # Persist identity for the startup stale-reap (see _reap_stale_app_backends).
-    recorded_start_time = _record_app_pid(app_name, proc.pid, port, spawn_instance)
-    if recorded_start_time is not None:
-        ap.pid_start_time = recorded_start_time
 
     # Health check in background, then a standing liveness watch for as long as the
     # backend is tracked — see _supervise_backend_health.
@@ -1611,25 +1616,20 @@ def _pid_alive(pid: int) -> bool:
 # ---------------------------------------------------------------------------
 # Composition: one import path and one patch surface over the owners
 # ---------------------------------------------------------------------------
-# The backend is split by responsibility across ``backend_runtime``, and this module is
-# its only import path. Callers and tests reach every name as ``backend.X`` -- private
-# helpers and the process table included, because tests read, clear and patch them --
-# so two properties hold.
+# This module is the only import path of the owners in ``backend_runtime``. Callers and
+# tests reach every name as ``backend.X``, private helpers and the process table
+# included, so two properties hold.
 #
 # 1. A read answers with the object the owner holds. A name this module does not use
 #    itself is NOT bound here: ``__getattr__`` reads it from its owner on each access,
-#    through ``sys.modules``, which is the one-storage rule
-#    ``test_mirrored_owner_storage.py`` enforces on every module of this shape. The
-#    names this module's own functions use are bound here by ordinary imports, the
-#    same way each owner binds what it imports from a lower owner.
-# 2. A write reaches every binding of the name. An owner resolves a name through its
-#    own globals, and so does every owner that imported it, so a patch that landed
-#    only on this module would leave the code under test running the unpatched
-#    object -- the test would pass while testing nothing. ``_Facade`` therefore
-#    writes the value into every module that holds the name, which keeps the backend
-#    one namespace for writes: replacing ``_processes`` or shadowing a builtin reaches
-#    every owner as well. Patch the facade, never an owner directly: a write into one
-#    owner reaches no other holder.
+#    through ``sys.modules``, the one-storage rule ``test_mirrored_owner_storage.py``
+#    enforces. The names this module's own functions use are bound here by ordinary
+#    imports, the same way each owner binds what it imports from a lower owner.
+# 2. A write reaches every binding of the name. Each owner resolves a name through its
+#    own globals, so a patch that landed only on this module would leave the code
+#    under test running the unpatched object. ``_Facade`` therefore writes the value
+#    into every module that holds the name. Patch the facade, never an owner
+#    directly: a write into one owner reaches no other holder.
 #
 # The mutable state (``_processes``, ``_allocated_ports``, the locks, the lifecycle
 # generations) is ONE object per name, defined once in its owner and imported by the
@@ -1664,6 +1664,7 @@ _PART_MODULES: tuple[str, ...] = tuple(
         "tracking",
         "probe",
         "pidfile",
+        "launch",
         "ports",
         "provisioning",
         "termination",
@@ -1749,7 +1750,7 @@ if _typing.TYPE_CHECKING:
         _forget_app_pid_if,
         _pidfile_lock,
         _pidfile_path,
-        _read_pidfile,
+        _proc_start_time,
         _read_pidfile_for_update,
         _write_pidfile,
         atomic_write,
@@ -1775,6 +1776,7 @@ if _typing.TYPE_CHECKING:
         _spawned_job_roots,
         _spawned_sessions,
         known_backend_owner,
+        port_shortage,
         process_ancestry,
         recorded_backend_port,
         spawned_backend_owner,
@@ -1853,16 +1855,12 @@ if _typing.TYPE_CHECKING:
         Literal,
         PlatformCompositionError,
         _activation_denied,
-        _app_activation_denied,
         _BackendShutdownEvent,
-        _gateway_shutdown_event,
         _keep_down,
-        _read_installed,
         _restart_exited_backend,
         _settle_superseding_start,
-        app_admission_denied,
+        app_refusal,
         boot_refusal,
-        exempt_from_admission,
         revive_lost_app_backends,
         shipped_builtin_app_root,
         shutdown_event,
@@ -1872,13 +1870,19 @@ if _typing.TYPE_CHECKING:
         _reap_stale_app_backends,
     )
     from kiro_crew.apps.backend_runtime.startup import (  # noqa: F401
-        _BOOT_SPAWN_MAX_WORKERS,
+        _boot_spawn_refused,
         _preclaim_fixed_ports,
+        _reconcile_enabled_apps,
         _rederive_stale_worker_spec,
-        _start_backends_concurrently,
+        _scrub_disabled_app_servers,
+        _settle_app_resources,
+        _start_backends,
+        _take_down,
+        _take_down_apps_turned_off_since,
         concurrent,
         list_apps,
         start_enabled_app_backends,
+        vet_enabled_apps,
     )
     from kiro_crew.apps.backend_runtime.supervision import (  # noqa: F401
         _HEALTH_CHECK_INTERVAL,
@@ -1910,10 +1914,15 @@ if _typing.TYPE_CHECKING:
         Callable,
         ContextVar,
         Iterator,
+        _gateway_ending,
+        _gateway_shutdown_event,
         _in_motion,
+        _launches,
+        _launches_changed,
         _moving_backend,
         _restart_attempts,
         _settles_backend,
+        _spawn_stopping,
         contextlib,
         dataclass,
         field,
@@ -1926,6 +1935,7 @@ if _typing.TYPE_CHECKING:
         running_spawned_backend_pids,
         spawned_backend_names,
         threading,
+        wait_for_launches,
     )
 else:
 

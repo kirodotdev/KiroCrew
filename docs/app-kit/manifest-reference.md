@@ -2010,7 +2010,7 @@ your backend answers is in [api-reference](api-reference.md#memory-provider-cont
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `backend.entryPoint` | string | | Script to run (relative to app root), or a dotted Python module path launched via `python -m` (used by built-in apps like `workflows`, e.g. `kiro_crew.apps.builtins.workflows.server`) |
-| `backend.port` | string | `"auto"` | Port number or `"auto"` for auto-assignment |
+| `backend.port` | string | `"auto"` | Port number or `"auto"` for auto-assignment. App backends share 100 ports (9100 to 9199); when all are in use the backend does not start and `backend_refused` says so |
 | `backend.healthCheck` | string | `"/health"` | Absolute health-check path beginning with `/`; unsafe or ambiguous paths are refused. Polled until it answers at startup, then re-polled for the life of the backend — keep the handler cheap and dependency-free. A backend that stops answering it is dropped from the reverse proxy and its MCP servers are deregistered until it answers again. **The route must answer an UNSIGNED loopback GET directly with a 2xx** — the probe sends no proxy credential and follows no redirect, so a path behind the backend's own auth (401/403) and a path that redirects (3xx) both fail forever and the app never becomes reachable (the gateway then returns `app '<name>' has no reachable backend`). The gateway log names the observed status. |
 | `backend.routes` | string | | Base route path for the backend |
 | `backend.type` | string | `""` | Backend runtime: `"python"`, `"asgi"`, `"node"`, `"exec"` (execute the entry point file as-is), or `""` (auto-detect from `entryPoint` — a `.sh` file or an extensionless file with a non-Python shebang is treated as a shell launcher; one that is not executable runs under its shebang interpreter) |
@@ -2118,9 +2118,39 @@ of those segments. An app that served its own `/kiro/...` routes moves those cal
 `permissions.kiroOperations` ([Kiro calls](api-reference.md#kiro-calls)).
 
 `hooks.routes` handlers are wired up when the app is enabled **through the
-Gateway** -- the dashboard's enable action (`on_app_enable`), also re-run at
-gateway startup (`on_gateway_startup`) -- so on that path they go live without
+Gateway** -- the dashboard's enable action (`on_app_enable`), also re-run when the app
+starts after a gateway start (`on_gateway_startup`) -- so on that path they go live without
 waiting for a Gateway restart.
+
+**When your app starts after a gateway start.** A gateway has every enabled app running,
+but not from its first second:
+
+- Your app starts at once when something uses it: a request to your routes, your backend or
+  a frame of yours, a call of one of your agent tools, a call with your app's token, or an
+  event for your hooks. A due cron job of yours starts it next. A tab of yours that a person
+  closes before that closes at once, and your close hook is called for it when you register it.
+- An app with an HTTP MCP server on its own backend, and the app that serves Crew's memory,
+  start as soon as apps may start.
+- Any other app starts in the background, two at a time, giving way while a person is being
+  served: apps with a fixed `backend.port` first, then apps with hooks or crons, then the
+  rest. With many apps installed that can be a minute or two after the dashboard opens, and
+  longer on a busy gateway. Every app is started in the end.
+
+So do not count on `on_startup` running at the moment the gateway starts, or on another app
+being up. Work that must happen at a time of day belongs in `crons`: a run waits for your app
+to be up. When the gateway stops during that wait, an `every` or a one-shot job runs at the
+next start, and a run of a cron expression is recorded as cancelled. A backend that something
+outside the gateway dials should declare a fixed `backend.port`.
+
+Your `on_startup` runs on the gateway's event loop while people use the dashboard, so do not
+block in it: declare it `async def`, and move slow or blocking work to a thread or a task.
+
+Your backend process starts first, then your crons, routes and `on_startup`. A request that
+starts your app waits up to 15 seconds for it, and a request to your backend also until its
+`healthCheck` first passes, or on a fixed port until it answers at all. After that both get a
+`503` with `Retry-After` and `"code": "app_starting"`. `POST /api/apps/<app>/token` never waits, so a backend can fetch its
+token while it starts. An app that is turned off before it started runs none of its code:
+there is no `on_shutdown` for an app that never ran `on_startup`.
 
 `kirocrew app enable` and `kirocrew app disable` apply live when a running
 Gateway is reachable through the CLI's owner-only Unix socket (POSIX only),

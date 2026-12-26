@@ -274,7 +274,10 @@ async def api_status(request: web.Request) -> web.Response:
     # loop (JSONL + sqlite COUNT under the vector store lock, and a crons.json
     # parse) — the freeze class no-blocking-call-on-event-loop guards against.
     data = await cached_status_snapshot(state)
-    static_info = _get_static_system_info()
+    # Off-loop until it is cached: the first read starts two ``sysctl`` children on macOS.
+    static_info = _STATIC_SYSTEM_INFO
+    if static_info is None:
+        static_info = await asyncio.to_thread(_get_static_system_info)
     if state._owner_hash is not None:
         owner_hash = state._owner_hash
     else:

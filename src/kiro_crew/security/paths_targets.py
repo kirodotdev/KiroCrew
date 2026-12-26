@@ -1120,6 +1120,24 @@ _OVERRIDE_ROOT_ENVS: tuple[tuple[str, str], ...] = (
     ("os_home", "KIROCREW_OS_HOME"),
 )
 
+#: Every variable :func:`_resolve_root_anchors` reads a root or a file from.
+_ANCHOR_ENVS: tuple[str, ...] = (
+    *(env for _field, env in _OVERRIDE_ROOT_ENVS),
+    *(env for _leaf, env in _POLICY_FILE_ENVS),
+    *_ADAPTER_ROOT_ENVS,
+)
+
+
+def _held_roots(logical_home: str | None = None) -> dict[str, str]:
+    """The variables whose root is held as written, with that root: only profile-folder rows
+    name it, and it is off the drive of *logical_home*, by default this process's home. Nothing
+    looks at one: it can be a share that does not answer. Lexical: it reads the environment and
+    asks no volume anything."""
+    if logical_home is None:
+        logical_home = str(Path.home())
+    named = ((env, _qualified_env_root(env)) for env in _PROFILE_FOLDER_ONLY_ENVS)
+    return {env: r for env, r in named if r is not None and _held_off_drive(r, logical_home)}
+
 
 def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _ResolvedRoots:
     """Resolve every root the target set anchors on, in ONE child round trip.
@@ -1141,8 +1159,8 @@ def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _Resol
         (env, configured[env] if env in only else _expanded_env_root(env))
         for env in _ADAPTER_ROOT_ENVS
     )
-    rooted = (*adapters, *configured.items())
-    probed = (r for e, r in rooted if e not in only or not _held_off_drive(r, logical_home))
+    held = _held_roots(logical_home)
+    probed = (root for env, root in (*adapters, *configured.items()) if env not in held)
     wanted = [logical_home, *overrides.values(), *probed]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))
@@ -1257,16 +1275,19 @@ def _resolved_root_key() -> _ResolvedRoots:
 def _decision_roots(*, inline: bool = False) -> _ResolvedRoots:
     """Resolve the anchor roots for ONE gate decision.
 
-    A decision matches a path against several lists (the gate's own, the apps'
-    masks, the keystone artifact parents). A gate resolves the roots here once
-    and hands the answer to every :func:`_home_dir_targets` lookup, so no lookup
-    resolves them on its own. Nothing is kept past the decision, so the
-    roots are still fresh for each one; the ``/mnt/c/Users`` listing among them began under
-    ``_HOME_TARGETS_TTL_MAX_SECS`` (8 s if longer) ago unless the inline gate listed it, and,
-    off the loop, finished within ``_WSL_LISTING_TTL_SECS``. *inline* as :func:`_home_dir_targets`.
+    A decision matches a path against several lists, and hands the roots resolved here to
+    every :func:`_home_dir_targets` lookup. They are fresh for each decision, or inside
+    :func:`gate_walk.one_walk` for the walk; the ``/mnt/c/Users`` listing among them is each
+    decision's own in both, begun under ``_HOME_TARGETS_TTL_MAX_SECS`` (8 s if longer) ago
+    unless the inline gate listed it, and, off the loop, finished within
+    ``_WSL_LISTING_TTL_SECS``. *inline* as :func:`_home_dir_targets`.
     """
     if inline:
-        return _resolve_root_anchors(str(Path.home()))
+        from kiro_crew.gate_walk import shared_roots  # an MCP helper never comes here
+
+        unlisted = functools.partial(_resolve_root_anchors, profiles=False)
+        roots = shared_roots(str(Path.home()), _ANCHOR_ENVS, unlisted, _held_roots)
+        return roots._replace(wsl_profiles=_wsl_windows_profiles(oldest=_HOME_TARGETS_TTL_MAX_SECS))
     return _resolved_root_key()
 
 

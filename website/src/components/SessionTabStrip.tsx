@@ -184,7 +184,8 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
   onTogglePin: (key: string) => void
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const gatewayConnecting = useGatewayConnecting()
+  // Like a session row, a tab opens its chat while the page's first socket is pending.
+  const opens = useGatewayConnecting() || connected
   // What the tabs draw, per tab: the stored title and the status. Strings
   // compared entry by entry, so a write to a session no tab shows, or one that
   // changes nothing a tab draws, leaves the strip and its tabs alone.
@@ -431,7 +432,7 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
         // helper's own contract: last prop wins, so spreading it first
         // would leave the refused click showing only the session name and
         // no reason. Closing still works: it is local.
-        {...offlineProps(connected, i18nT('utils.offline.switch_sessions'), tooltip, gatewayConnecting)}
+        {...offlineProps(opens, i18nT('utils.offline.switch_sessions'), tooltip)}
         onClick={() => onSelect(key)}
         // Middle-click closes, the other half of the convention this PR
         // already imports for OPENING on a sidebar row. A user who learned
@@ -464,7 +465,7 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
             ...(flash.fading ? { outlineColor: 'transparent' } : {}),
           } : {}),
         }}
-        className={`group/tab flex items-center gap-2 px-2 py-1.5 rounded-md select-none overflow-hidden text-xs border ${connected ? 'cursor-pointer' : 'cursor-not-allowed'} ${
+        className={`group/tab flex items-center gap-2 px-2 py-1.5 rounded-md select-none overflow-hidden text-xs border ${opens ? 'cursor-pointer' : 'cursor-not-allowed'} ${
           active
             ? 'bg-bg-elevated text-text border-border'
             : 'text-muted hover:text-text hover:bg-bg-elevated/50 border-transparent'
@@ -601,8 +602,7 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
           else onSelect(key)
         }}
         label={i18nT('pages.chat.sidePanel.all_tabs')}
-        offlineVerb={connected ? undefined : i18nT('utils.offline.switch_sessions')}
-        connecting={gatewayConnecting}
+        offlineVerb={opens ? undefined : i18nT('utils.offline.switch_sessions')}
       />
     </div>
   )

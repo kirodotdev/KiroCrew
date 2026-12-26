@@ -771,7 +771,20 @@ def test_trust_refresh_serializes_validation_and_publish(monkeypatch, tmp_path):
     assert engine._TRUSTED_AWS_BIN_DIRS == ()
 
 
+def _ask_only_the_directory_rules(monkeypatch):
+    """The gateway is the uid that owns ``tmp_path``: to any other, that account's private
+    group is somebody else's. A suite run as root borrows one, as root is refused outright.
+    The group can still be a shared one, so a test of a folder it made pins the umask too."""
+    from kiro_crew import github_runner
+
+    uid = os.getuid() or 1000
+    monkeypatch.setattr(github_runner.os, "geteuid", lambda: uid)
+    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+    monkeypatch.setattr(github_runner, "check_provider_path_component", lambda *a, **kw: None)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@pytest.mark.usefixtures("umask_022")
 def test_trust_refresh_publishes_a_fallback_symlinks_canonical_target(monkeypatch, tmp_path):
     target = tmp_path / "target"
     target.mkdir()
@@ -781,11 +794,7 @@ def test_trust_refresh_publishes_a_fallback_symlinks_canonical_target(monkeypatc
     monkeypatch.setenv("PATH", str(inherited))
     monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(fallback),))
     monkeypatch.setattr(engine, "_TRUSTED_AWS_BIN_DIRS", ())
-    from kiro_crew import github_runner
-
-    monkeypatch.setattr(github_runner.os, "geteuid", lambda: 1000)
-    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
-    monkeypatch.setattr(github_runner, "check_provider_path_component", lambda *a, **kw: None)
+    _ask_only_the_directory_rules(monkeypatch)
 
     engine._refresh_aws_bin_dir_trust()
 
@@ -797,6 +806,7 @@ def test_trust_refresh_publishes_a_fallback_symlinks_canonical_target(monkeypatc
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+@pytest.mark.usefixtures("umask_022")
 def test_retargeting_a_fallback_link_does_not_change_the_child_path(monkeypatch, tmp_path):
     first_target = tmp_path / "first-target"
     second_target = tmp_path / "second-target"
@@ -808,11 +818,7 @@ def test_retargeting_a_fallback_link_does_not_change_the_child_path(monkeypatch,
     monkeypatch.setenv("PATH", str(inherited))
     monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(fallback),))
     monkeypatch.setattr(engine, "_TRUSTED_AWS_BIN_DIRS", ())
-    from kiro_crew import github_runner
-
-    monkeypatch.setattr(github_runner.os, "geteuid", lambda: 1000)
-    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
-    monkeypatch.setattr(github_runner, "check_provider_path_component", lambda *a, **kw: None)
+    _ask_only_the_directory_rules(monkeypatch)
 
     engine._refresh_aws_bin_dir_trust()
     fallback.unlink()

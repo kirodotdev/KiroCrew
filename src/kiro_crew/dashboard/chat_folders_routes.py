@@ -78,6 +78,7 @@ from kiro_crew.dashboard.mate_folders import (
     refuses_write_into,
 )
 from kiro_crew.dashboard.mate_subfolder_delete import delete_empty_bot_subfolder, is_person_browser
+from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
 from kiro_crew.dashboard.snapshot_commit import (
     VocabularyDeleteCancellations,
     slots_with_a_close_in_flight,
@@ -1329,6 +1330,10 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
     denied = await require_owner_for_dashboard_caller(request, "chat.folder_delete")
     if denied is not None:
         return denied
+    # A chat brought back after the delete would still name the folder, and a folder whose
+    # chats are not back yet looks empty.
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
     fid = request.match_info["id"]
     target = next((f for f in state._folders if f["id"] == fid), None)
     if target is None:

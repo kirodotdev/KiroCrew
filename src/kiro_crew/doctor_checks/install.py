@@ -805,13 +805,13 @@ def _doctor_project(issues: list[str]) -> str:
                 issues.append("stale project_dir")
                 stale_project = True
     if proj and Path(proj).is_dir():
-        # Only a directory carrying cli.py's ``_PROJECT_MARKERS`` is a Kiro
+        # Only a directory carrying ``project_dir.PROJECT_MARKERS`` is a Kiro
         # Crew source checkout — claim it only when measured, so an explicit
         # ``KIROCREW_PROJECT_DIR`` naming an unrelated repository is not
         # mislabelled as the checkout.
-        from kiro_crew.cli import _PROJECT_MARKERS  # deferred: cli imports the doctor
+        from kiro_crew.project_dir import PROJECT_MARKERS
 
-        is_checkout = all((Path(proj) / m).is_dir() for m in _PROJECT_MARKERS)
+        is_checkout = all((Path(proj) / m).is_dir() for m in PROJECT_MARKERS)
         if is_checkout:
             print(f"  source dir:  ✅ {proj} (Kiro Crew source checkout)")
         else:

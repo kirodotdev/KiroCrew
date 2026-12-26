@@ -1877,9 +1877,19 @@ def _run(args):  # pragma: no cover
         _remove_temp(own_temp)
 
 
+#: How long :func:`_remove_temp` tries. An ended process lets go within 0.1 s, also on a
+#: busy machine.
+_LET_GO_SECS = 2.0
+
+
 def _remove_temp(folder):
-    if folder:
+    """Delete *folder*, which a process that has just ended can still hold for a moment."""
+    give_up = time.monotonic() + _LET_GO_SECS
+    while folder:
         shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.exists(folder) or time.monotonic() >= give_up:
+            return
+        time.sleep(0.02)
 
 
 if __name__ == "__main__":  # pragma: no cover

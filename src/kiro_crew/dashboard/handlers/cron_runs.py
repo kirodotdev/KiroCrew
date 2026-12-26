@@ -299,6 +299,18 @@ async def api_cron_run(request: web.Request) -> web.Response:
     # as the list GET (api_crons); the read runs in a worker thread, so the loop is
     # not blocked.
     job = await state.crons.get_job_async(job_id)
+    owner = str(getattr(job, "created_by", ""))
+    if owner.startswith("app:"):
+        from kiro_crew.apps import boot_start
+
+        app_name = owner.removeprefix("app:")
+        if boot_start.is_starting(app_name, backend=True):
+            # That app's start brings its backend up and matches its stored jobs to its
+            # current manifest, which can remove this one.
+            starting = await boot_start.start_or_refuse(app_name, backend=True)
+            if starting is not None:
+                return starting
+            job = await state.crons.get_job_async(job_id)
     if not job:
         # The lookup above refreshed the unreadable-store latch: an unreadable store loads
         # as an empty list, so a missing job there is not a job that never existed.
@@ -392,6 +404,10 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     from kiro_crew.chat_names import ClearedName
 
     slot_name = ClearedName(f"cron-{job_id}")
+    # Imported here: a module-level name would join the cron handlers facade's served set.
+    from kiro_crew.dashboard import tab_waits
+
+    await tab_waits.until_free(state, slot_name)
     # The job's tab key is held by an app's or a script cron's slot: it is not adopted (see
     # slot_ownership.app_holds_gateway_key), so there is no tab to open.
     if app_holds_gateway_key(

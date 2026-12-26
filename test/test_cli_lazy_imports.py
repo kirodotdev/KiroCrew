@@ -44,7 +44,8 @@ _CLI_PARSER_PYS = tuple(
 #: cli_chat hold the setup, doctor and chat commands, and acp.client is the edge all
 #: three import (~0.4 s of import time together); cli.py reads their functions on use.
 #: The tunnel keeper, the SSH tunnel manager under it and aiohttp load when ``kirocrew
-#: desktop tunnel`` runs, so no other command line pays for them.
+#: desktop tunnel`` runs, so no other command line pays for them. The stall watchdog and
+#: the service package load only for a gateway that has an alarm to clear or a live target.
 _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands",
     "kiro_crew.cli_commands_workspace",
@@ -73,6 +74,8 @@ _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.instances.tunnel_keeper",
     "kiro_crew.instances.ssh_tunnel_manager",
     "aiohttp",
+    "kiro_crew.dashboard.loop_watchdog",
+    "kiro_crew.service",
 )
 
 
@@ -112,17 +115,19 @@ def test_cli_import_does_not_load_heavy_modules(tmp_path: Path) -> None:
 
 
 def _local_imports_in_main() -> list[tuple[str, str]]:
-    """(module, name) for every function-local kiro_crew import inside main()
-    and the ``cli_parser_*`` registrar functions it calls to build its parser."""
+    """(module, name) for every function-local kiro_crew import inside main(), the
+    ``cli_parser_*`` registrar functions it calls to build its parser, and the functions of
+    ``gateway_entry``, which start the gateway for it."""
     tree = ast.parse(_CLI_PY.read_text(encoding="utf-8"))
     main_fn = next(
         node
         for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name == "main"
     )
+    # The gateway's steps are ``main()``'s too: it calls ``gateway_entry.start`` for them.
     registrars = [
         node
-        for path in _CLI_PARSER_PYS
+        for path in (*_CLI_PARSER_PYS, _SRC / "kiro_crew" / "gateway_entry.py")
         for node in ast.parse(path.read_text(encoding="utf-8")).body
         if isinstance(node, ast.FunctionDef)
     ]

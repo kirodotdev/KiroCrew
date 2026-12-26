@@ -18,9 +18,10 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
+from kiro_crew.apps import boot_start
 from kiro_crew.apps.context import AppContext
 from kiro_crew.apps.manifest import CORE_APP_ROUTE_SEGMENTS
-from kiro_crew.apps.module_loader import load_app_module, unload_app_modules
+from kiro_crew.apps.module_loader import import_off_loop, load_app_module, unload_app_modules
 from kiro_crew.sel import sel
 
 #: The code of the 502 that answers for an app route handler that raised.
@@ -183,7 +184,7 @@ class RouteRegistry:
         Sets health_status to degraded on failure.
         """
         try:
-            register_fn = load_app_module(app_name, app_dir, hook_path)
+            register_fn = await import_off_loop(load_app_module, app_name, app_dir, hook_path)
         except (ImportError, ValueError) as exc:
             logger.error("Failed to load route module for app %s: %s", app_name, exc)
             ctx.health.mark_degraded(f"Route module load failed: {exc}")
@@ -370,11 +371,15 @@ class RouteRegistry:
 
         Supports both exact paths and path parameters.
         Matching priority: exact match first, then pattern match.
+        A request for an app that has not started starts it and waits for its routes.
         """
         app_name = request.match_info.get("app_name", "")
         path = "/" + request.match_info.get("path", "")
         method = request.method
 
+        starting = await boot_start.start_or_refuse(app_name, backend=False)
+        if starting is not None:
+            return starting
         app_routes = self._routes.get(app_name)
         if not app_routes:
             sel().log_api_access(

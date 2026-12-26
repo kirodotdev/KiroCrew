@@ -319,7 +319,7 @@ _CHOOSERS = (
     "apps/manager_activation.py",
     "apps/bridges_crons.py",
     "apps/bridges_mcp.py",
-    "apps/backend_runtime/startup.py",
+    "apps/verdict.py",
     "apps/cron_sdk.py",
 )
 

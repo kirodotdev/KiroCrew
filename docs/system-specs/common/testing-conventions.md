@@ -1758,8 +1758,8 @@ one scope down:
   is what makes it order-independent: the six `test_sandbox_*.py` files legitimately
   reset that cache in their own teardown.
 * `pytest_runtest_setup` also lifts a truststore injection, first
-  (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.__main__` or
-  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS and Windows calls
+  (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.gateway_entry`,
+  `kiro_crew.__main__` or `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS and Windows calls
   `truststore.inject_into_ssl()`: `ssl.SSLContext` and urllib3's copy of it name
   truststore's subclass for the rest of the process. Production runs the prelude at each
   entry point before it imports anything that binds the class; a worker runs it when
@@ -3107,6 +3107,18 @@ found these further classes. Each one passed on the host that wrote it.
   directory to `0o555` and never restored it; pytest's `rm_rf` cannot unlink inside it,
   renames the tree to `/tmp/pytest-of-<user>/garbage-<uuid>/` and leaves it there forever,
   one per run. Restore the mode in a finalizer (`request.addfinalizer`).
+- **A test's own `os` stand-in still holds while pytest deletes `tmp_path`.** The shared
+  `monkeypatch` is undone after `tmp_path` goes (`_a_shared_monkeypatch_first`), so a fake
+  `os.fstat` that raises broke two teardowns on Python 3.12.3 (Ubuntu 24.04), and fakes of
+  `open`, `unlink`, `scandir`, `lstat` and `rmdir` left the directories of 50 more tests
+  behind in silence, because pytest passes `ignore_errors`. The rootdir conftest's
+  `_delete_tmp_path_with_the_real_calls` sets such fakes aside for that one deletion. A
+  fixture that deletes a tree of its own undoes its fakes first
+  (`pytest.MonkeyPatch.context()`).
+- **A tree deeper than the stack cannot be deleted by pytest everywhere.**
+  `shutil.rmtree` recurses once per level on Python 3.12.3, so a test that builds one
+  takes it down itself, bottom up, in a finalizer
+  (`test_a_folder_deeper_than_the_stack_is_refused_not_crashed`).
 - **A process-wide descriptor census is not a leak check.** Three tests compared
   `len(os.listdir("/proc/self/fd"))` before and after, or re-probed a closed fd with
   `os.fstat`; the xdist worker has ten-plus live threads (executors, the SEL writer) that
@@ -3548,6 +3560,42 @@ about the code. Each is a hermeticity gap, and each has one fix:
   the operator's home can be a symlink out of it (`~/.claude` on a dev box mounting a
   shared one), and a target that resolves outside the root is correctly not emitted, so
   a test that asserts every store under `HOME` gives the test a fresh `HOME`.
+- **The umask is the host's.** Ubuntu gives a normal user `002`, so a file a test writes is
+  `0664` there and a folder `0775`; a hardened host's `077` narrows even
+  `mkdir(mode=0o755)` to `0700`. An assertion of `0o644`, a "restored" `chmod 0o755`, and a
+  fixture folder handed to a check that refuses a group-writable one all fail there while
+  the product is right. A test that depends on those modes requests `umask_022`.
+- **Whose group owns `tmp_path` is the host's.** `validate_provider_directory` accepts a
+  group-writable folder when its group holds the gateway user alone, so under `002` it
+  accepts a fixture folder on a host with user-private groups and refuses it on one whose
+  users share a primary group. It asks `os.geteuid()` who that user is: a test that fakes
+  the uid makes the account's own private group somebody else's. Fake it only for a suite
+  run as root (`_ask_only_the_directory_rules` in `test/test_deploy_web_engine.py`), and
+  request `umask_022` where the group is not the subject.
+- **Node need not be on `PATH`.** A test whose verdict comes from running a script in Node
+  takes the binary from `node_vm_child.require_node()`: it skips by name on a machine
+  without Node and fails on CI, where a skip would drop the assertions. One that needs more
+  than the binary (a version floor, a POSIX shell, `website/node_modules`) keeps a check of
+  its own. A test that only names `node` or `npx` (an argv it never launches, an MCP entry's
+  command) pins the lookup instead.
+- **Whether the OS sandbox can be built is the host's.** A container whose seccomp profile
+  refuses user namespaces, as Docker's default one does, has no backend, so `wrap_argv`
+  refuses the spawn and code with a fallback takes it. The grep endpoint then answers with
+  its python engine: five tests read `'python' == 'rg'` there, and eleven more rg arms
+  passed while they covered python. A test whose subject is what a real child answers
+  gives the operator's consent,
+  `monkeypatch.setattr(sandbox, "_allow_unsandboxed_exec", lambda: True)`, under which a
+  host with a backend still confines the child, and asserts which side answered
+  (`_use_engine` and `_grep(..., engine=engine)` in `test/test_file_grep.py`). CI's
+  Linux and Windows shards have no `rg` and skip those arms; `backend-test-sandbox`
+  installs one and runs them.
+- **What a git setting or flag does is the version's.** Ubuntu 24.04 ships git 2.43, which
+  reads neither `diff.srcPrefix` nor `diff.dstPrefix` (2.45 does) and runs no textconv for
+  `git diff --quiet` (2.46 does), so a positive control measured on a newer git is red
+  there while the product is right. Gate that control alone on
+  `git_version_helpers.git_version()`, and keep a control every git passes beside it where
+  there is one: `test_up_to_date_diff_runs_no_textconv_planted_during_the_fetch` proves its
+  driver live with a content `git diff` on any git.
 - **Probe a tool on the `PATH` the child gets.** The LFS test checked
   `shutil.which("git-lfs")` on pytest's own `PATH` and then ran git with `CLIENT_PATH`,
   where a git-lfs found only through a launcher directory does not exist; look it up with
@@ -5880,7 +5928,8 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   reached the Done column. The page's own `GET /api/chat/slots` was serialized before the
   drop and applied after the drop's push, so the old row came back and nothing pushed
   again. Wait for the page's read to finish before the write
-  ([PR #37286](https://github.com/kirodotdev/KiroCrew/pull/37286)):
+  ([PR #37286](https://github.com/kirodotdev/KiroCrew/pull/37286)). The first list a page
+  reads is now `GET /api/chat/short-list`, so that is the read to wait for:
 
   ```ts
   // WRONG: the column renders before the page's slot read has returned
@@ -5890,7 +5939,7 @@ the spec would have hidden a real defect. So before you touch the spec, read the
 
   // RIGHT: arm the wait BEFORE goto, so a fast reply is not missed
   const slotListRead = page.waitForResponse(r =>
-    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/short-list')
   await page.goto('/chat')
   await page.waitForSelector(`[data-testid="column-${col.id}"]`)
   await (await slotListRead).finished()
@@ -5924,7 +5973,7 @@ the spec would have hidden a real defect. So before you touch the spec, read the
 
   // RIGHT: the same barrier as test 8, armed before goto
   const slotListRead = page.waitForResponse(r =>
-    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/slots')
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/chat/short-list')
   await page.goto('/chat')
   await page.waitForSelector(`[data-testid="column-${colTodo.id}"] [data-slot-key="${slotKey}"]`)
   await (await slotListRead).finished()

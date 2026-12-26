@@ -4,9 +4,11 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppSelector, useAppDispatch, useAppStore } from '../store'
 import type { RootState } from '../store'
-import { fetchSlots, sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
+import { sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
+import { armSlotListFallback, showShortList } from '../store/shortList'
 import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
 import { useHostOfflineCover } from './useHostOfflineCover'
+import { noteFirstChatSettled } from '../lib/firstScreen'
 import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue, useSurfaceCountInputs } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
@@ -50,7 +52,6 @@ import { isNotSignedIn } from '../api/signInState'
 import { isPermissionRefusal } from '../api/apiError'
 import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { gcOrphanedStorage } from '../utils/storageGc'
 import { useMetricsReadout } from './topbar/metricsReadout'
 import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
@@ -1115,13 +1116,9 @@ export function useAppShell() {
   useFullScreenExitHint()
 
   useEffect(() => {
-    dispatch(fetchSlots()).then(action => {
-      // Run localStorage GC after we know which sessions are alive
-      if (fetchSlots.fulfilled.match(action)) {
-        const liveIds = new Set((action.payload as Array<{ key: string }>).map(s => s.key))
-        gcOrphanedStorage(liveIds)
-      }
-    })
+    // The session list is the socket's to send; the short list shows the rows until then.
+    const stopShortList = showShortList(dispatch, queryClient)
+    const disarmSlotListFallback = armSlotListFallback(dispatch)
     // The boot notifications fetch is owned by the WebSocket first-connect
     // handler (its snapshot is taken after socket registration, so nothing
     // can fall between snapshot and push -- see notificationsSlice). This
@@ -1131,8 +1128,8 @@ export function useAppShell() {
     const disarmNotificationsFallback = armBootNotificationsFallback(() => dispatch(fetchNotifications()))
     // Fetch status immediately to sync YOLO state (WS status push is periodic)
     api.status().then(s => { dispatch(sseStatus(s)); noteSignInCommand(s.sign_in_command); recordSessionStart(s) }).catch(() => {})
-    return disarmNotificationsFallback
-  }, [dispatch])
+    return () => { stopShortList(); disarmSlotListFallback(); disarmNotificationsFallback() }
+  }, [dispatch, queryClient])
   const { subscribeLogs, subscribeSubagents, forceReconnect } = useWebSocket()
   useDashboardHealthProbe(forceReconnect)
 
@@ -1204,6 +1201,9 @@ export function useAppShell() {
   const closeMobileNav = isMobile ? closeMobileNavDrawer : undefined
   const { activePath, libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive } =
     useRouteActiveModel(location.pathname, location.search, advertisedNavItems)
+  // A load that has left the chat page, by a link the app opened or a press, has no chat to
+  // wait for: what the page on screen reads goes out.
+  useEffect(() => { if (!isChat) noteFirstChatSettled() }, [isChat])
   // Browser tab title and history label: see `ShellTabTitle`. The active
   // session's title is read there, not here: this hook renders the whole
   // shell, and a session switch would re-render all of it only to retitle the tab.

@@ -123,6 +123,7 @@ from kiro_crew import _facade_mirror  # noqa: E402
 #: name answers a forwarded read of it. They are imported here, before the mirror
 #: indexes them, so no reader can find one half-built.
 _CARVED_OWNERS: tuple[str, ...] = (
+    "kiro_crew.platform_compat_bundle",
     "kiro_crew.platform_compat_native",
     "kiro_crew.platform_compat_proctable",
     "kiro_crew.platform_compat_runtime",
@@ -247,6 +248,10 @@ __all__ = sorted(
 )
 
 if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
+    from kiro_crew.platform_compat_bundle import (  # noqa: F401
+        BUNDLED_BACKEND_DIST_DIRNAME,
+        is_bundled_interpreter,
+    )
     from kiro_crew.platform_compat_descendants import (  # noqa: F401
         _WINDOWS_CLEANUP_IDENTITY_LIMIT,
         _WINDOWS_CLEANUP_ROOT_LIMIT,
@@ -464,6 +469,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         PINNED_TREE_MAX_DEPTH,
         PinnedDirectory,
         _is_junction_fallback,
+        _one_lstat_link_or_junction,
         _StrOrPath,
         _win_check_within,
         _win_final_path,
@@ -824,7 +830,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _VT_OUTPUT_MODE,
         _WHEEL_APPLY_MODULE,
         _WINDOWS_ARM_MACHINES,
-        BUNDLED_BACKEND_DIST_DIRNAME,
+        DESKTOP_RESTART_EXIT_CODE,
+        DESKTOP_RESTARTS_ENV,
         REEXEC_CHILDREN_ENV,
         _deadline_clock_id,
         _disarm_process_alarm_before_exec,
@@ -833,6 +840,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _enable_console_vt,
         _ensure_utf8_process_environment,
         _is_windows_store_python_stub,
+        _leave_restart_to_desktop,
         _publish_children_for_successor,
         _rearm_process_alarm_after_failed_exec,
         _restore_workspace_fallback,
@@ -851,7 +859,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         exit_after_failed_restart_exec,
         find_python_interpreter,
         hard_exit,
-        is_bundled_interpreter,
         is_windows_on_arm,
         isolated_python_argv,
         keep_for_reexec,

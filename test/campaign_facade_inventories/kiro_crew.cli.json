@@ -47,7 +47,7 @@
   "seed_cmd",
   "sel"
  ],
- "note": "cli.py keeps main() and the entry-point helpers; the argparse registrars live in cli_parser_*.py and the logging, jail, gateway-boot and knowledge helpers in owners served through kiro_crew._facade_mirror.",
+ "note": "cli.py keeps main() and the entry-point helpers; the argparse registrars live in cli_parser_*.py and the logging, jail, gateway-boot, gateway start, prologue and knowledge helpers in owners served through kiro_crew._facade_mirror.",
  "rebound": {
   "BANNER": "kiro_crew.constants",
   "ConversationLog": "kiro_crew.history",
@@ -79,7 +79,6 @@
   "git_build_info": "kiro_crew.env",
   "handle_cloud": "kiro_crew.cli_cloud",
   "install_log_redaction": "kiro_crew.log_redaction",
-  "maybe_reexec": "kiro_crew.service.live_target",
   "node_too_old_message": "kiro_crew.constants",
   "node_version_meets_floor": "kiro_crew.constants",
   "parse_node_version": "kiro_crew.constants",

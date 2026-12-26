@@ -16969,6 +16969,7 @@
         "update_check_image_release_notes": "Notes de version",
         "update_error_install_unknown": "Une erreur s'est produite lors de l'installation de la mise à jour.",
         "update_error_gateway_still_running": "La passerelle en arrière-plan que {{productName}} a lancée plus tôt utilise encore les fichiers que cette mise à jour remplace. Pour installer la mise à jour, quitte {{productName}}, exécute la commande ci-dessous dans le Terminal, puis rouvre {{productName}}. La commande arrête uniquement cette passerelle en arrière-plan ; tes discussions et tes paramètres sont conservés.",
+        "update_error_disk_space": "Libère au moins 2 Go d'espace disque, puis réessaie.",
         "update_error_integrity": "Le téléchargement a échoué au contrôle d'intégrité et a été supprimé.",
         "update_error_misconfigured": "Cette version ne peut pas rechercher de mises à jour. Réinstallez pour corriger le problème.",
         "update_error_no_release": "Aucune mise à jour n'a encore été publiée pour ce canal.",

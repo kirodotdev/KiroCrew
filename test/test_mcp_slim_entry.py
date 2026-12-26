@@ -579,13 +579,12 @@ def test_slim_start_primes_config_keys_without_admission_side_effects(
 
 def test_full_cli_keeps_registry_scan_off_the_gateway_readiness_path() -> None:
     cli_src = (Path(SRC) / "kiro_crew" / "cli.py").read_text(encoding="utf-8")
-    guard = cli_src.index('\n    if args.command != "gateway":\n')
-    prime = cli_src.index("\n        prime_extension_config_keys()\n")
+    gateway = cli_src.index("\n        gateway_entry.start(args)\n        return\n")
+    prime = cli_src.index("\n    prime_extension_config_keys()\n")
     first_load = cli_src.index("\n    _setup_cli_logging(args.command, args.verbose)\n")
-    gateway_loop = cli_src.index(
-        "\n            asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())\n"
-    )
-    assert guard < prime < first_load < gateway_loop
+    assert gateway < prime < first_load
+    entry_src = (Path(SRC) / "kiro_crew" / "gateway_entry.py").read_text(encoding="utf-8")
+    assert "prime_extension_config_keys" not in entry_src
 
 
 def test_slim_servers_match_the_cli_dispatch() -> None:

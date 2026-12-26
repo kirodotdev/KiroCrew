@@ -1077,6 +1077,30 @@ def read_session_execution(
     if line_state != METADATA_LINE_READABLE:
         reason = _unreadable_reason_for(line_state)
         raise _unavailable(reason)
+    return _execution_of(session_key, record, required=required, repair_project=repair_project)
+
+
+def read_session_execution_from(
+    session_key: str, record: dict[str, Any]
+) -> ExecutionContext | None:
+    """:func:`read_session_execution`, for a caller that has just read the session's
+    metadata line: *record* is that line, and the transcript is not opened again."""
+    if session_key.startswith("subagent:"):
+        # Its carrier is the run's own state, not a transcript's line.
+        return read_session_execution(session_key)
+    with _EXECUTION_LOCK:
+        live = _LIVE_EXECUTIONS.get(_live_key(session_key))
+    return live if live is not None else _execution_of(session_key, record)
+
+
+def _execution_of(
+    session_key: str,
+    record: dict[str, Any],
+    *,
+    required: bool = False,
+    repair_project: str | None | object = ...,
+) -> ExecutionContext | None:
+    """The execution the readable metadata line *record* carries for the session."""
     execution = execution_from_record(record, required=required)
     if execution is not None:
         # Only contextual binding resolution can prove the active project. A

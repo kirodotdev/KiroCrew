@@ -20,13 +20,12 @@ fails when its piece of the change is removed.
 from __future__ import annotations
 
 import json
-import shutil
 import time
 from datetime import datetime, timezone
 from typing import Any
 
 import pytest
-from node_vm_child import NodeVmChild
+from node_vm_child import NodeVmChild, require_node
 
 from kiro_crew import dashboard_agentic, dashboard_frame
 from kiro_crew.artifact_store import dashboard_package as dp
@@ -326,9 +325,7 @@ const marks = () => Object.fromEntries(
 
 
 def _run_frame(read: dict[str, Any], names: list[str], start_ms: int, after: str) -> Any:
-    node = shutil.which("node")
-    if node is None:  # pragma: no cover - CI builds the website, so node is present
-        pytest.skip("node is needed to execute the frame bootstrap")
+    require_node()
     program = "\n".join(
         (
             '"use strict";',

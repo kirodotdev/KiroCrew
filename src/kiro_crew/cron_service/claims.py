@@ -77,6 +77,9 @@ class _RunClaim:
     #: when ``_execute_with_timeout`` arms it; a run waiting for its background jobs
     #: stops them before it (``held_fires.background_jobs_until``). None until armed.
     deadline_awake: float | None = None
+    #: The run waits for the app that owns the job to start, which has no bound: the
+    #: reaper leaves it alone. Nothing of the run is on record yet.
+    waits_for_app: bool = False
     #: Epoch time the run's jitter wait ends, while it is in that wait; None before
     #: the wait and from the moment it ends. A run that holds this has executed
     #: nothing yet, so a reader shows it as waiting, not running.

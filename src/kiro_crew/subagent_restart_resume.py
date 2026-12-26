@@ -44,6 +44,8 @@ from kiro_crew.config.paths import config_dir
 logger = logging.getLogger(__name__)
 
 RECORD_NAME = "resume-subagents-after-restart.json"
+#: What a stop found in that record and this start had still to resume (:func:`write_record`).
+CARRIED_NAME = "resume-subagents-carried-over.json"
 COUNTS_NAME = "subagent-restart-resumes.json"
 #: How many times one conversation is resumed automatically across restarts.
 MAX_AUTOMATIC_RESUMES = 2
@@ -65,6 +67,10 @@ RESUME_TASK = (
 
 def record_path() -> Path:
     return config_dir() / RECORD_NAME
+
+
+def carried_path() -> Path:
+    return config_dir() / CARRIED_NAME
 
 
 def counts_path() -> Path:
@@ -109,18 +115,58 @@ def running_ids(subagents: Any, resumed_chats: frozenset[str] = frozenset()) -> 
     return sorted(ids)
 
 
-def write_record(ids: list[str], *, stop: bool, build: str) -> None:
+def write_record(ids: list[str], *, stop: bool, build: str, owed: bool = False) -> None:
     """Record *ids* for the next start. With none, an earlier record is left alone.
 
     A stop that finds no run, for example one that ends a start before its
     reconciliation took the restart's record, must not delete what that restart
     left: the record is taken once and bounded by its age, so it never acts twice.
+    *owed* says that this start has not taken its record yet. The runs it still had to
+    resume are then carried over, each judged by what cut it: into a restart's record,
+    which resumes on any build, beside a planned restart's own runs, or on their own
+    (:func:`carried_path`) beside the runs a stop cuts.
     """
     path = record_path()
     if not ids:
         return
+    found = _read_json(path) if owed else None
+    if found is not None and _resumes(*found, build=build):
+        if stop:
+            _carry_over(_ids_of(found[1]), found[0], build)
+        else:
+            ids = sorted({*_ids_of(found[1]), *ids})
     record = {"ids": ids, "kind": "stop" if stop else "restart", "build": build}
     atomic_write(path, json.dumps(record), restrict_to_owner=True)
+
+
+def _carry_over(ids: list[str], since: float, build: str) -> None:
+    """Keep *ids*, cut at *since*, for the next start on any build. BLOCKING."""
+    path = carried_path()
+    before = _read_json(path)
+    if before is not None and _resumes(*before, build=build):
+        ids = [*_ids_of(before[1]), *ids]
+        since = min(since, before[0])
+    record = {"ids": sorted(set(ids)), "kind": "restart", "build": build}
+    atomic_write(path, json.dumps(record), restrict_to_owner=True)
+    os.utime(path, (since, since))
+
+
+def _ids_of(record: object) -> list[str]:
+    ids = record.get("ids") if isinstance(record, dict) else None
+    return [i for i in ids if isinstance(i, str) and i] if isinstance(ids, list) else []
+
+
+def _resumes(mtime: float, record: object, *, build: str, now: float | None = None) -> bool:
+    """Whether a start on *build* resumes the runs *record* names."""
+    from kiro_crew.dashboard.restart_resume import record_resumes
+
+    if not isinstance(record, dict) or record.get("kind") not in ("restart", "stop"):
+        return False
+    stop_build = None
+    if record["kind"] == "stop":
+        recorded_build = record.get("build")
+        stop_build = recorded_build if isinstance(recorded_build, str) else ""
+    return record_resumes(mtime, stop_build=stop_build, build=build, now=now)
 
 
 def _read_json(path: Path) -> tuple[float, object] | None:
@@ -145,7 +191,10 @@ def take_record(build: str, *, now: float | None = None) -> frozenset[str]:
     not the build that stopped. Never raises: a record that cannot be read or
     deleted resumes nothing.
     """
-    path = record_path()
+    return _take(record_path(), build, now) | _take(carried_path(), build, now)
+
+
+def _take(path: Path, build: str, now: float | None) -> frozenset[str]:
     try:
         found = _read_json(path)
         if found is None:
@@ -154,23 +203,9 @@ def take_record(build: str, *, now: float | None = None) -> frozenset[str]:
     except OSError:
         logger.warning("Could not take the sub-agent resume record", exc_info=True)
         return frozenset()
-    mtime, record = found
-    if not isinstance(record, dict):
+    if not _resumes(*found, build=build, now=now):
         return frozenset()
-    from kiro_crew.dashboard.restart_resume import record_resumes
-
-    kind, recorded_build = record.get("kind"), record.get("build")
-    if kind not in ("restart", "stop"):
-        return frozenset()
-    stop_build = None
-    if kind == "stop":
-        stop_build = recorded_build if isinstance(recorded_build, str) else ""
-    if not record_resumes(mtime, stop_build=stop_build, build=build, now=now):
-        return frozenset()
-    ids = record.get("ids")
-    if not isinstance(ids, list):
-        return frozenset()
-    return frozenset(i for i in ids if isinstance(i, str) and i)
+    return frozenset(_ids_of(found[1]))
 
 
 async def take_for_boot() -> frozenset[str]:

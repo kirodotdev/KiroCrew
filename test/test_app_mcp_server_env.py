@@ -113,7 +113,7 @@ def test_both_writers_set_the_same_two_values(registered, monkeypatch):
     from kiro_crew import agent
 
     monkeypatch.setattr(agent, "_ceiling_filtered_spec", lambda ref, spec, *, audit=True: spec)
-    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda: [{"name": _APP}], raising=False)
+    monkeypatch.setattr("kiro_crew.apps.manager.installed_app_names", lambda: [_APP], raising=False)
     monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda n: True, raising=False)
     # No live entry, so the rebuild falls back to the manifest for every stdio server.
     monkeypatch.setattr(bridges, "registered_app_mcp_servers", lambda: {})

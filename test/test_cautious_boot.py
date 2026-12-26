@@ -259,6 +259,28 @@ class TestInitializeAndPause:
         assert slept == [MAX_DELAY_SECS]
 
     @pytest.mark.asyncio
+    async def test_groups_that_ask_together_get_one_window_each(self, monkeypatch):
+        """The app backends start on their own task beside the MCP probe. Sharing one
+        window would launch both together, on the host this mode exists to spare."""
+        cautious_boot._decision = CautiousBootDecision(True, MILD_DELAY_SECS, "recent dump")
+        from types import SimpleNamespace
+
+        slept: list[float] = []
+
+        async def _record_sleep(secs):
+            slept.append(secs)
+
+        clock = SimpleNamespace(time=lambda: 1_000.0)
+        monkeypatch.setattr(
+            cautious_boot,
+            "asyncio",
+            SimpleNamespace(get_running_loop=lambda: clock, sleep=_record_sleep),
+        )
+        await pause_before("app backends")
+        await pause_before("MCP server probe")
+        assert slept == [MILD_DELAY_SECS, 2 * MILD_DELAY_SECS]
+
+    @pytest.mark.asyncio
     async def test_pause_before_never_raises_into_boot(self, monkeypatch, caplog):
         """The pause is best-effort: even a pathological sleep failure must not
         propagate into (and abort) gateway startup — asyncio.sleep only raises
@@ -267,10 +289,40 @@ class TestInitializeAndPause:
         cautious_boot._decision = CautiousBootDecision(True, 0.0, "recent dump")
         # Zero delay: still logs + sleeps(0).
         with caplog.at_level(logging.INFO, logger=cautious_boot.logger.name):
-            await pause_before("session restore")
+            await pause_before("cron scheduler")
         name = cautious_boot.logger.name
         messages = [r.getMessage() for r in caplog.records if r.name == name]
-        assert messages == ["cautious boot: pausing 0s before starting session restore"]
+        assert messages == ["cautious boot: pausing 0s before starting cron scheduler"]
+
+    @pytest.mark.asyncio
+    async def test_the_session_restore_never_pauses(self, tmp_path, monkeypatch):
+        """Rebuilding a chat starts no process, and the chats are what a person whose
+        gateway just crashed looks for first."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from chat_test_helpers import _make_state
+
+        from kiro_crew.dashboard import server as srv
+
+        cautious_boot._decision = CautiousBootDecision(True, MAX_DELAY_SECS, "recent dump")
+
+        async def _paused(group):
+            raise AssertionError(f"the restore paused before {group}")
+
+        monkeypatch.setattr(cautious_boot, "pause_before", _paused)
+        restored = AsyncMock(return_value=0)
+        monkeypatch.setattr(srv.chat, "restore_open_slots_async", restored)
+        monkeypatch.setattr(srv.chat, "restore_recent_sessions_async", AsyncMock(return_value=0))
+        dashboard = SimpleNamespace(
+            restore_window_minutes=30,
+            restore_sessions=True,
+            idle_slot_sweep_days=0,
+            surface_channel_sessions=False,
+        )
+        cfg = SimpleNamespace(dashboard=dashboard)
+        await srv._restore_dashboard_sessions(_make_state(tmp_path), cfg)
+        assert restored.await_count == 1
 
 
 # Config plumbing

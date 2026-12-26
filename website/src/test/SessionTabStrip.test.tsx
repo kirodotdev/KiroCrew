@@ -12,7 +12,6 @@ import { render, screen, fireEvent, renderHook, act } from '@testing-library/rea
 import { Provider } from 'react-redux'
 import { createTestStore, expectWheelToScrollRow, openAllTabsMenu } from './helpers'
 import { sseDisconnected } from '../store/dashboardSlice'
-import en from '../i18n/locales/en.manual.json'
 import type { RootState } from '../store'
 import SessionTabStrip from '../components/SessionTabStrip'
 import { useSessionTabs } from '../hooks/useSessionTabs'
@@ -42,12 +41,16 @@ function renderStrip(props: {
   slots?: Slots
   unread?: string[]
   connected?: boolean
+  /** The gateway dropped, or the page's first socket never opened. */
+  outage?: boolean
 }) {
   const onSelect = props.onSelect ?? vi.fn()
   const onClose = props.onClose ?? vi.fn()
   const onTogglePin = vi.fn()
+  const store = makeStore({ slots: props.slots, unread: props.unread })
+  if (props.outage) store.dispatch(sseDisconnected())
   const utils = render(
-    <Provider store={makeStore({ slots: props.slots, unread: props.unread })}>
+    <Provider store={store}>
       <SessionTabStrip
         tabs={props.tabs}
         pinned={props.pinned}
@@ -224,7 +227,7 @@ describe('SessionTabStrip all-tabs menu', () => {
   })
 
   it('refuses a switch from the menu while offline, keeping the menu open and the status word in the name', () => {
-    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', unread: ['chat-2'], connected: false })
+    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', unread: ['chat-2'], connected: false, outage: true })
     const rows = openAllTabsMenu()
     expect(rows[1]).toHaveAccessibleName(/Debugging the reaper.*(unread|Unread)/s)
     act(() => { fireEvent.click(rows[1]) })
@@ -232,16 +235,13 @@ describe('SessionTabStrip all-tabs menu', () => {
     expect(screen.getByRole('menu')).toBeInTheDocument()
   })
 
-  it('while the first socket opens, a refused row keeps its name and says what the top bar says (#53269)', () => {
+  it('switches from the menu while the first socket opens', () => {
     // The strip's store boots with its first socket pending.
-    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', unread: ['chat-2'], connected: false })
+    const { onSelect } = renderStrip({ tabs: ['chat-1', 'chat-2'], activeKey: 'chat-1', connected: false })
     const rows = openAllTabsMenu()
-    expect(rows[1]).toHaveAttribute('aria-disabled', 'true')
-    expect(rows[1]).toHaveAttribute('title', en.app.gateway_connecting)
-    expect(rows[1]).toHaveAccessibleName(/^Debugging the reaper.*(unread|Unread)/s)
-    expect(rows[1].getAttribute('aria-label')).not.toMatch(/gateway offline/)
+    expect(rows[1]).not.toHaveAttribute('aria-disabled', 'true')
     act(() => { fireEvent.click(rows[1]) })
-    expect(onSelect).not.toHaveBeenCalled()
+    expect(onSelect).toHaveBeenCalledWith('chat-2')
   })
 })
 
@@ -441,17 +441,20 @@ describe('SessionTabStrip interaction', () => {
     expect(tab.className).toContain('cursor-not-allowed')
   })
 
-  it('while the first socket opens the tab keeps its name and says it is connecting (#52479)', () => {
+  it('while the first socket opens the tab is live, and says why once that socket fails', () => {
     const store = makeStore()
+    const onSelect = vi.fn()
     render(
       <Provider store={store}>
-        <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={vi.fn()} onClose={vi.fn()} onReorder={vi.fn()} />
+        <SessionTabStrip tabs={['chat-1', 'chat-2']} activeKey="chat-1" connected={false} onSelect={onSelect} onClose={vi.fn()} onReorder={vi.fn()} />
       </Provider>,
     )
     const tab = screen.getByTestId('session-tab-chat-2')
-    expect(tab.getAttribute('aria-disabled')).toBe('true')
-    expect(tab.getAttribute('title')).toBe(en.app.gateway_connecting)
-    expect(tab.getAttribute('aria-label')).toBe('Debugging the reaper')
+    expect(tab.getAttribute('aria-disabled')).toBe('false')
+    expect(tab.getAttribute('title')).toBe('Debugging the reaper')
+    expect(tab.className).not.toContain('cursor-not-allowed')
+    fireEvent.click(tab)
+    expect(onSelect).toHaveBeenCalledWith('chat-2')
     // The strip is memoized and `connected` stays false when the first socket
     // fails, so only the strip's own read of the flag can repaint it.
     act(() => { store.dispatch(sseDisconnected()) })

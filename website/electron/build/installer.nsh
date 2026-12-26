@@ -8,7 +8,8 @@
 ; use one short top-level Win32 cross-fade, but extraction stays on the native
 ; progress page: no timer-driven bitmap swaps or Sleep calls can stall its UI
 ; thread. Fresh installs retain the native finish page. Updates skip every
-; decision page, keep that progress page visible, then relaunch and close.
+; decision page and close by themselves. One that was unpacked beside the running
+; app shows no window; any other shows the progress page while it unpacks.
 ;
 ; SCOPE: outside the install directory, exactly one directory -- the
 ; electron-updater cache under $LOCALAPPDATA, which the generated uninstaller
@@ -45,13 +46,13 @@
 !define KIRO_FADE_OUT_MS 120
 ; RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW
 !define KIRO_RDW_REPAINT 0x185
-; The longest path the previous version's uninstaller can move a file to (MAX_PATH
-; less its terminating NUL), and the longest directory it can create there
-; (CreateDirectoryW also reserves 12 characters for an 8.3 file name). Without the
-; long-path opt-in, which its manifest does not carry, neither limit lifts.
-; packaging/check_windows_path_budget.py turns both into build budgets.
-!define KIRO_MAX_MOVE_PATH 259
-!define KIRO_MAX_MOVE_DIR 247
+
+; What marks an install that something else placed and updates: a file, or any
+; other entry, of this name beside the app. The app's own updater stands down for it
+; (readExternallyManaged in auto-update.js), and this installer changes nothing there.
+!define KIRO_MANAGED_MARKER "resources\EXTERNALLY-MANAGED"
+
+!include "installer-switch.nsh"
 
 ; electron-builder ships these 26 installer languages by default. Keep the
 ; update-only progress contract in the same language as the native MUI chrome.
@@ -82,44 +83,64 @@ LangString KiroUpdateProgress 1055 "Bu işlem birkaç dakika sürebilir."
 LangString KiroUpdateProgress 1054 "อาจใช้เวลาหลายนาที"
 LangString KiroUpdateProgress 1066 "Quá trình này có thể mất vài phút."
 
-; Shown when an installed file is too deep for the previous version's
-; uninstaller to move (see KiroClearUnmovableFiles); the file's path follows.
-; The way forward is an uninstall and a fresh install: an uninstall removes the
-; files without moving them, it keeps the data home and app data (see
-; customUnInstall), and an install over no registered install runs no old
-; uninstaller.
-LangString KiroUnmovableFile 1033 "${PRODUCT_NAME} was not updated, and the installed version still works. To update, uninstall ${PRODUCT_NAME}, then run this installer again. Your sessions and settings are kept.$\r$\n$\r$\nThis installed file's path is too long for the update to move:"
-LangString KiroUnmovableFile 1031 "${PRODUCT_NAME} wurde nicht aktualisiert, die installierte Version funktioniert weiterhin. Deinstallieren Sie ${PRODUCT_NAME} und führen Sie dieses Installationsprogramm dann erneut aus, um zu aktualisieren. Ihre Sitzungen und Einstellungen bleiben erhalten.$\r$\n$\r$\nDer Pfad dieser installierten Datei ist zu lang, um sie beim Update zu verschieben:"
-LangString KiroUnmovableFile 1036 "${PRODUCT_NAME} n'a pas été mis à jour et la version installée fonctionne toujours. Pour mettre à jour, désinstallez ${PRODUCT_NAME}, puis relancez ce programme d'installation. Vos sessions et paramètres sont conservés.$\r$\n$\r$\nLe chemin de ce fichier installé est trop long pour que la mise à jour puisse le déplacer :"
-LangString KiroUnmovableFile 3082 "${PRODUCT_NAME} no se ha actualizado y la versión instalada sigue funcionando. Para actualizar, desinstala ${PRODUCT_NAME} y vuelve a ejecutar este instalador. Tus sesiones y tu configuración se conservan.$\r$\n$\r$\nLa ruta de este archivo instalado es demasiado larga para que la actualización pueda moverlo:"
-LangString KiroUnmovableFile 2052 "${PRODUCT_NAME} 未更新，已安装的版本仍可正常使用。要更新，请卸载 ${PRODUCT_NAME}，然后重新运行此安装程序。您的会话和设置会保留。$\r$\n$\r$\n此已安装文件的路径过长，更新无法移动它："
-LangString KiroUnmovableFile 1028 "${PRODUCT_NAME} 未更新，已安裝的版本仍可正常使用。若要更新，請解除安裝 ${PRODUCT_NAME}，然後重新執行此安裝程式。您的工作階段與設定會保留。$\r$\n$\r$\n此已安裝檔案的路徑過長，更新無法移動它："
-LangString KiroUnmovableFile 1041 "${PRODUCT_NAME} は更新されませんでした。インストール済みのバージョンは引き続き使用できます。更新するには、${PRODUCT_NAME} をアンインストールしてから、このインストーラーをもう一度実行してください。セッションと設定は保持されます。$\r$\n$\r$\nこのインストール済みファイルのパスが長すぎるため、更新で移動できません:"
-LangString KiroUnmovableFile 1042 "${PRODUCT_NAME}이(가) 업데이트되지 않았으며 설치된 버전은 계속 작동합니다. 업데이트하려면 ${PRODUCT_NAME}을(를) 제거한 다음 이 설치 프로그램을 다시 실행하세요. 세션과 설정은 유지됩니다.$\r$\n$\r$\n설치된 이 파일의 경로가 너무 길어 업데이트에서 이동할 수 없습니다:"
-LangString KiroUnmovableFile 1040 "${PRODUCT_NAME} non è stato aggiornato e la versione installata funziona ancora. Per aggiornare, disinstalla ${PRODUCT_NAME} e poi esegui di nuovo questo programma di installazione. Le sessioni e le impostazioni vengono mantenute.$\r$\n$\r$\nIl percorso di questo file installato è troppo lungo perché l'aggiornamento possa spostarlo:"
-LangString KiroUnmovableFile 1043 "${PRODUCT_NAME} is niet bijgewerkt en de geïnstalleerde versie werkt nog. Verwijder ${PRODUCT_NAME} en voer dit installatieprogramma daarna opnieuw uit om bij te werken. Uw sessies en instellingen blijven behouden.$\r$\n$\r$\nHet pad van dit geïnstalleerde bestand is te lang om het tijdens de update te verplaatsen:"
-LangString KiroUnmovableFile 1030 "${PRODUCT_NAME} blev ikke opdateret, og den installerede version virker stadig. Afinstaller ${PRODUCT_NAME} for at opdatere, og kør derefter dette installationsprogram igen. Dine sessioner og indstillinger bevares.$\r$\n$\r$\nStien til denne installerede fil er for lang til, at opdateringen kan flytte den:"
-LangString KiroUnmovableFile 1053 "${PRODUCT_NAME} uppdaterades inte, och den installerade versionen fungerar fortfarande. Avinstallera ${PRODUCT_NAME} och kör sedan det här installationsprogrammet igen för att uppdatera. Dina sessioner och inställningar behålls.$\r$\n$\r$\nSökvägen till den här installerade filen är för lång för att uppdateringen ska kunna flytta den:"
-LangString KiroUnmovableFile 1044 "${PRODUCT_NAME} ble ikke oppdatert, og den installerte versjonen fungerer fortsatt. Avinstaller ${PRODUCT_NAME} og kjør deretter dette installasjonsprogrammet på nytt for å oppdatere. Øktene og innstillingene dine beholdes.$\r$\n$\r$\nBanen til denne installerte filen er for lang til at oppdateringen kan flytte den:"
-LangString KiroUnmovableFile 1035 "${PRODUCT_NAME} ei päivittynyt, ja asennettu versio toimii edelleen. Päivitä poistamalla ${PRODUCT_NAME} ja suorittamalla tämä asennusohjelma sitten uudelleen. Istuntosi ja asetuksesi säilyvät.$\r$\n$\r$\nTämän asennetun tiedoston polku on liian pitkä, jotta päivitys voisi siirtää sen:"
-LangString KiroUnmovableFile 1049 "${PRODUCT_NAME} не обновлено, установленная версия продолжает работать. Чтобы обновить, удалите ${PRODUCT_NAME}, а затем снова запустите этот установщик. Ваши сеансы и настройки сохранятся.$\r$\n$\r$\nПуть к этому установленному файлу слишком длинный, и обновление не может его переместить:"
-LangString KiroUnmovableFile 2070 "O ${PRODUCT_NAME} não foi atualizado e a versão instalada continua a funcionar. Para atualizar, desinstale o ${PRODUCT_NAME} e volte a executar este instalador. As suas sessões e definições são mantidas.$\r$\n$\r$\nO caminho deste ficheiro instalado é demasiado longo para que a atualização o possa mover:"
-LangString KiroUnmovableFile 1046 "O ${PRODUCT_NAME} não foi atualizado e a versão instalada continua funcionando. Para atualizar, desinstale o ${PRODUCT_NAME} e execute este instalador novamente. Suas sessões e configurações são mantidas.$\r$\n$\r$\nO caminho deste arquivo instalado é longo demais para que a atualização possa movê-lo:"
-LangString KiroUnmovableFile 1045 "${PRODUCT_NAME} nie został zaktualizowany, a zainstalowana wersja nadal działa. Aby zaktualizować, odinstaluj ${PRODUCT_NAME}, a następnie ponownie uruchom ten instalator. Twoje sesje i ustawienia zostaną zachowane.$\r$\n$\r$\nŚcieżka tego zainstalowanego pliku jest zbyt długa, aby aktualizacja mogła go przenieść:"
-LangString KiroUnmovableFile 1058 "${PRODUCT_NAME} не оновлено, встановлена версія й далі працює. Щоб оновити, видаліть ${PRODUCT_NAME}, а потім знову запустіть цей інсталятор. Ваші сеанси й налаштування збережуться.$\r$\n$\r$\nШлях до цього встановленого файлу задовгий, тому оновлення не може його перемістити:"
-LangString KiroUnmovableFile 1029 "${PRODUCT_NAME} nebyl aktualizován a nainstalovaná verze dál funguje. Chcete-li aktualizovat, odinstalujte ${PRODUCT_NAME} a potom znovu spusťte tento instalační program. Vaše relace a nastavení zůstanou zachovány.$\r$\n$\r$\nCesta k tomuto nainstalovanému souboru je příliš dlouhá, aby jej aktualizace mohla přesunout:"
-LangString KiroUnmovableFile 1051 "${PRODUCT_NAME} nebol aktualizovaný a nainštalovaná verzia naďalej funguje. Ak chcete aktualizovať, odinštalujte ${PRODUCT_NAME} a potom znova spustite tento inštalačný program. Vaše relácie a nastavenia zostanú zachované.$\r$\n$\r$\nCesta k tomuto nainštalovanému súboru je príliš dlhá na to, aby ho aktualizácia mohla presunúť:"
-LangString KiroUnmovableFile 1038 "A(z) ${PRODUCT_NAME} nem frissült, a telepített verzió továbbra is működik. A frissítéshez távolítsa el a(z) ${PRODUCT_NAME} alkalmazást, majd futtassa újra ezt a telepítőt. A munkamenetek és a beállítások megmaradnak.$\r$\n$\r$\nEnnek a telepített fájlnak az elérési útja túl hosszú ahhoz, hogy a frissítés áthelyezze:"
-LangString KiroUnmovableFile 1025 "لم يتم تحديث ${PRODUCT_NAME}، ولا يزال الإصدار المثبت يعمل. للتحديث، أزل تثبيت ${PRODUCT_NAME} ثم شغّل أداة التثبيت هذه مرة أخرى. سيتم الاحتفاظ بجلساتك وإعداداتك.$\r$\n$\r$\nمسار هذا الملف المثبت طويل جدًا بحيث لا يمكن للتحديث نقله:"
-LangString KiroUnmovableFile 1055 "${PRODUCT_NAME} güncellenmedi ve yüklü sürüm çalışmaya devam ediyor. Güncellemek için ${PRODUCT_NAME} uygulamasını kaldırın, ardından bu yükleyiciyi yeniden çalıştırın. Oturumlarınız ve ayarlarınız korunur.$\r$\n$\r$\nYüklü bu dosyanın yolu, güncellemenin onu taşıyabilmesi için çok uzun:"
-LangString KiroUnmovableFile 1054 "ไม่ได้อัปเดต ${PRODUCT_NAME} และเวอร์ชันที่ติดตั้งยังใช้งานได้ หากต้องการอัปเดต ให้ถอนการติดตั้ง ${PRODUCT_NAME} แล้วเรียกใช้ตัวติดตั้งนี้อีกครั้ง เซสชันและการตั้งค่าของคุณจะยังคงอยู่$\r$\n$\r$\nเส้นทางของไฟล์ที่ติดตั้งนี้ยาวเกินกว่าที่การอัปเดตจะย้ายได้:"
-LangString KiroUnmovableFile 1066 "${PRODUCT_NAME} chưa được cập nhật và phiên bản đã cài đặt vẫn hoạt động. Để cập nhật, hãy gỡ cài đặt ${PRODUCT_NAME}, rồi chạy lại trình cài đặt này. Phiên làm việc và cài đặt của bạn được giữ lại.$\r$\n$\r$\nĐường dẫn của tệp đã cài đặt này quá dài nên bản cập nhật không thể di chuyển tệp:"
+; Why an update did not go in (KiroNotInstalled). The rest of that box is NSIS's own text.
+LangString KiroNotUpdated 1033 "${PRODUCT_NAME} was not updated."
+LangString KiroNotUpdated 1031 "${PRODUCT_NAME} wurde nicht aktualisiert."
+LangString KiroNotUpdated 1036 "${PRODUCT_NAME} n'a pas été mis à jour."
+LangString KiroNotUpdated 3082 "${PRODUCT_NAME} no se ha actualizado."
+LangString KiroNotUpdated 2052 "${PRODUCT_NAME} 未更新。"
+LangString KiroNotUpdated 1028 "${PRODUCT_NAME} 未更新。"
+LangString KiroNotUpdated 1041 "${PRODUCT_NAME} は更新されませんでした。"
+LangString KiroNotUpdated 1042 "${PRODUCT_NAME}이(가) 업데이트되지 않았습니다."
+LangString KiroNotUpdated 1040 "${PRODUCT_NAME} non è stato aggiornato."
+LangString KiroNotUpdated 1043 "${PRODUCT_NAME} is niet bijgewerkt."
+LangString KiroNotUpdated 1030 "${PRODUCT_NAME} blev ikke opdateret."
+LangString KiroNotUpdated 1053 "${PRODUCT_NAME} uppdaterades inte."
+LangString KiroNotUpdated 1044 "${PRODUCT_NAME} ble ikke oppdatert."
+LangString KiroNotUpdated 1035 "${PRODUCT_NAME} ei päivittynyt."
+LangString KiroNotUpdated 1049 "Приложение ${PRODUCT_NAME} не обновлено."
+LangString KiroNotUpdated 2070 "${PRODUCT_NAME} não foi atualizado."
+LangString KiroNotUpdated 1046 "${PRODUCT_NAME} não foi atualizado."
+LangString KiroNotUpdated 1045 "Nie zaktualizowano aplikacji ${PRODUCT_NAME}."
+LangString KiroNotUpdated 1058 "Програму ${PRODUCT_NAME} не оновлено."
+LangString KiroNotUpdated 1029 "Aplikace ${PRODUCT_NAME} nebyla aktualizována."
+LangString KiroNotUpdated 1051 "Aplikácia ${PRODUCT_NAME} nebola aktualizovaná."
+LangString KiroNotUpdated 1038 "A(z) ${PRODUCT_NAME} nem frissült."
+LangString KiroNotUpdated 1025 "لم يتم تحديث ${PRODUCT_NAME}."
+LangString KiroNotUpdated 1055 "${PRODUCT_NAME} güncellenmedi."
+LangString KiroNotUpdated 1054 "${PRODUCT_NAME} ไม่ได้รับการอัปเดต"
+LangString KiroNotUpdated 1066 "${PRODUCT_NAME} chưa được cập nhật."
+
+LangString KiroPathTooLong 1033 "The path of the install folder is too long:"
+LangString KiroPathTooLong 1031 "Der Pfad des Installationsordners ist zu lang:"
+LangString KiroPathTooLong 1036 "Le chemin du dossier d'installation est trop long :"
+LangString KiroPathTooLong 3082 "La ruta de la carpeta de instalación es demasiado larga:"
+LangString KiroPathTooLong 2052 "安装文件夹的路径太长："
+LangString KiroPathTooLong 1028 "安裝資料夾的路徑太長："
+LangString KiroPathTooLong 1041 "インストール先フォルダーのパスが長すぎます:"
+LangString KiroPathTooLong 1042 "설치 폴더의 경로가 너무 깁니다:"
+LangString KiroPathTooLong 1040 "Il percorso della cartella di installazione è troppo lungo:"
+LangString KiroPathTooLong 1043 "Het pad van de installatiemap is te lang:"
+LangString KiroPathTooLong 1030 "Stien til installationsmappen er for lang:"
+LangString KiroPathTooLong 1053 "Sökvägen till installationsmappen är för lång:"
+LangString KiroPathTooLong 1044 "Banen til installasjonsmappen er for lang:"
+LangString KiroPathTooLong 1035 "Asennuskansion polku on liian pitkä:"
+LangString KiroPathTooLong 1049 "Путь к папке установки слишком длинный:"
+LangString KiroPathTooLong 2070 "O caminho da pasta de instalação é demasiado longo:"
+LangString KiroPathTooLong 1046 "O caminho da pasta de instalação é longo demais:"
+LangString KiroPathTooLong 1045 "Ścieżka folderu instalacji jest za długa:"
+LangString KiroPathTooLong 1058 "Шлях до папки встановлення надто довгий:"
+LangString KiroPathTooLong 1029 "Cesta ke složce instalace je příliš dlouhá:"
+LangString KiroPathTooLong 1051 "Cesta k priečinku inštalácie je príliš dlhá:"
+LangString KiroPathTooLong 1038 "A telepítési mappa elérési útja túl hosszú:"
+LangString KiroPathTooLong 1025 "مسار مجلد التثبيت طويل جدًا:"
+LangString KiroPathTooLong 1055 "Kurulum klasörünün yolu çok uzun:"
+LangString KiroPathTooLong 1054 "เส้นทางของโฟลเดอร์ติดตั้งยาวเกินไป:"
+LangString KiroPathTooLong 1066 "Đường dẫn của thư mục cài đặt quá dài:"
 
 !ifndef BUILD_UNINSTALLER
 
 Var KiroInstallDir
-Var KiroPerUserDefault
-Var KiroPerMachineDefault
 Var KiroHasPerUserInstallation
 Var KiroHasPerMachineInstallation
 Var KiroScope
@@ -141,13 +162,6 @@ Var KiroAppExeName
 ; physically exists beside the root this update writes.
 Var KiroStaleSibling
 Var KiroStaleSiblingProbe
-; KiroClearUnmovableFiles: the install root being walked, the prefix its file
-; operations put before it, the length of the previous uninstaller's move root,
-; and the first installed file that cannot be moved there ("" when none).
-Var KiroWalkRoot
-Var KiroWalkPrefix
-Var KiroMoveRootLength
-Var KiroUnmovable
 
 ; The fade operates on the top-level dialog, the only window type for which
 ; AW_BLEND is supported. It runs once per page boundary and leaves the native
@@ -220,9 +234,9 @@ FunctionEnd
 
 ; electron-builder's generated uninstaller removes $INSTDIR recursively. A
 ; fresh install must therefore own a directory that did not exist beforehand,
-; or one that already holds this app's executable. Normalize a /D override to a
-; product-name leaf and keep nesting past any other collision. Registered
-; updates retain their existing install root.
+; or one that already holds this app's files. Normalize a /D override to a
+; product-name leaf and keep nesting past any other collision. A registered
+; install root is kept while it still holds the app, or nothing.
 ;
 ; AN UPDATE NEVER RELOCATES THE INSTALL, and that is checked FIRST -- before the
 ; registry-derived guards below, not through them. electron-updater re-runs this
@@ -272,8 +286,9 @@ FunctionEnd
 ; that the target IS one of our install roots, and the proof is the presence of
 ; this app's own executable in it. Path equality against the canonical default is
 ; deliberately not used as the test: a path can match while the directory belongs
-; to something else, whereas our executable being there cannot. A registered root
-; is still short-circuited by the $KiroHasPer*Installation guards below.
+; to something else, whereas our executable being there cannot. The registry is no
+; proof either: a person can delete the app's folder by hand and later keep files of
+; their own in one of the same name, so a registered root is held to KiroIsOurs.
 ;
 ; $KiroAppExeName, not ${APP_EXECUTABLE_FILENAME}: that define is unavailable at
 ; !include time, and NSIS drops it with `warning 6000` instead of failing loudly,
@@ -298,19 +313,48 @@ FunctionEnd
 ; be able to quietly invalidate. The cost of being wrong is not a failed update:
 ; the generated uninstaller removes $INSTDIR recursively, so adopting a directory
 ; we did not create deletes whatever the user already had there.
+
+; Set $0 to 1 when this installer may replace what is in $KiroInstallDir: nothing is
+; in it (the template makes /D= itself before customInit runs, with SetOutPath in
+; .onInit), or files of this app are. One of them is enough: a virus scanner can have
+; taken the executable, and an installer that was ended can have left a part of a
+; version, or a whole one in one of its own folders (.0 to .9, KiroUnpack).
+Function KiroIsOurs
+  Push $1
+  StrCpy $0 1
+  ${DirState} "$KiroInstallDir" $1
+  ${If} $1 = 1
+    StrCpy $0 0
+    ${If} $KiroAppExeName != ""
+    ${AndIf} ${FileExists} "$KiroInstallDir\$KiroAppExeName"
+    ${OrIf} ${FileExists} "$KiroInstallDir\Uninstall $KiroAppExeName"
+    ${OrIf} ${FileExists} "$KiroInstallDir\resources\backend-dist\kirocrew-backend\*.*"
+      StrCpy $0 1
+    ${EndIf}
+    ${For} $1 0 9
+      ${If} ${FileExists} "$KiroInstallDir\.$1\LICENSE.electron.txt"
+        StrCpy $0 1
+      ${EndIf}
+    ${Next}
+  ${EndIf}
+  Pop $1
+FunctionEnd
+
 Function KiroEnsureAppInstallDir
   ${If} $KiroVisibleUpdate == 1
   ${AndIf} $KiroAppExeName != ""
   ${AndIf} ${FileExists} "$KiroInstallDir\$KiroAppExeName"
     Return
   ${EndIf}
-  ${If} $KiroScope == "current"
-  ${AndIf} $KiroHasPerUserInstallation == 1
-    Return
-  ${EndIf}
+  StrCpy $1 $KiroHasPerUserInstallation
   ${If} $KiroScope == "all"
-  ${AndIf} $KiroHasPerMachineInstallation == 1
-    Return
+    StrCpy $1 $KiroHasPerMachineInstallation
+  ${EndIf}
+  ${If} $1 == 1
+    Call KiroIsOurs
+    ${If} $0 = 1
+      Return
+    ${EndIf}
   ${EndIf}
 
   ; Reject a direct file destination or a missing child below a file.
@@ -339,180 +383,14 @@ Function KiroEnsureAppInstallDir
     StrCpy $KiroInstallDir "$KiroInstallDir\${APP_FILENAME}"
   ${EndIf}
 
-  KiroCheckFreshInstallDir:
-  ; A product-name folder holding this app's executable is one of our install
-  ; roots (the update bypass's proof), not a collision: an update interrupted
-  ; after the old uninstaller removed the registration leaves one, and
+  ; A product-name folder that is ours is no collision: an update by an earlier
+  ; installer that was cut short after it had removed the registration leaves one, and
   ; installing over it repairs it instead of nesting a second copy below it.
-  ${If} $KiroAppExeName != ""
-  ${AndIf} ${FileExists} "$KiroInstallDir\$KiroAppExeName"
-    Goto KiroFreshInstallDirReady
-  ${EndIf}
-  IfFileExists "$KiroInstallDir\*.*" KiroFreshInstallDirExists 0
-  IfFileExists "$KiroInstallDir" KiroFreshInstallDirExists KiroFreshInstallDirReady
-
-  KiroFreshInstallDirExists:
-  StrCpy $KiroInstallDir "$KiroInstallDir\${APP_FILENAME}"
-  Goto KiroCheckFreshInstallDir
-
-  KiroFreshInstallDirReady:
-FunctionEnd
-
-; Make the install the previous version's uninstaller is about to remove movable,
-; or stop before it starts.
-;
-; Before writing anything, this installer runs that uninstaller (template
-; uninstallOldVersion, on every install over an existing one, `--updated` or
-; not), and the uninstaller moves the installed files one by one into its own
-; $PLUGINSDIR\old-install (un.atomicRMDir). That is old code, already on the
-; user's machine, so its behaviour cannot be changed here; this function runs
-; first so that it never meets a file it cannot move. Left to itself, the first
-; move that fails makes it move everything back and exit 2; the template
-; retries that five times, reports it as "cannot be closed", and gives up. A
-; move fails deterministically when the target path passes
-; ${KIRO_MAX_MOVE_PATH} characters or sits in a directory past
-; ${KIRO_MAX_MOVE_DIR}, and the target is about 11 characters longer than the
-; installed path, so a file Windows installed can still be one it cannot move.
-; It also fails when the installed path itself passes ${KIRO_MAX_MOVE_PATH}:
-; the move names the file by that path, and in an install folder nested a few
-; levels deep the installed path is the longer of the two.
-; If the moves back are interrupted (a restart, a killed installer), the files
-; already moved stay in %TEMP% and the install is left without them.
-;
-; So every file is measured by the longer of the two first. The walk lists and
-; tells directories from files by plain paths, as the uninstaller does, so a
-; directory it renames whole is measured whole; it tests and deletes a file
-; through $KiroWalkPrefix, the extended-length form, because past MAX_PATH a
-; plain-path Delete does nothing and sets no error flag. An over-limit
-; bytecode cache (a .pyc in __pycache__) is deleted: Python compiles the module
-; from its source instead, and earlier releases shipped such caches (the bundled
-; runtime also writes new ones beside its sources). An over-limit file of the
-; bundled engine's Node distribution (\resources\backend-dist\kas\<version>\node
-; or below) is deleted too: the engine runs only the distribution's node.exe,
-; and earlier Windows releases shipped the whole distribution, npm included.
-; node.exe and the LICENSE beside it are never deleted, so an over-limit one
-; stops the update like any other file and a refused update leaves the old
-; version's engine whole. Any other over-limit file cannot be helped, so the
-; caller stops before the uninstaller has moved a thing.
-;
-; The uninstaller's $PLUGINSDIR is a GetTempFileName name directly under the
-; same user's $TEMP: a three-letter prefix, the hex form of a 16-bit number and
-; .tmp. The caller measures the longest such name, four hex digits, so a file
-; this passes moves whatever number the uninstaller draws.
-;
-; Deleting from the install is safe because KiroClearUnmovableRoot walks only a
-; root holding this app's executable, and every file it deletes is a bytecode
-; cache Python rebuilds from source or a Node distribution file the engine never
-; runs.
-;
-; $R0 = the directory to measure, relative to $KiroWalkRoot ("" or "\a\b").
-Function KiroClearUnmovableFiles
-  Exch $R0
-  Push $R1
-  Push $R2
-  Push $R3
-  Push $R4
-  Push $R5
-  Push $R6
-
-  ; $R5 = 1 when the uninstaller could not create this directory, so it cannot
-  ; move any file inside it either.
-  StrLen $R3 "$R0"
-  IntOp $R3 $R3 + $KiroMoveRootLength
-  StrCpy $R5 0
-  ${If} $R3 > ${KIRO_MAX_MOVE_DIR}
-    StrCpy $R5 1
-  ${EndIf}
-  ; $R4 = 1 when this directory is a bytecode cache (LogicLib == ignores case).
-  StrCpy $R4 $R0 "" -12
-  ${If} $R4 == "\__pycache__"
-    StrCpy $R4 1
-  ${Else}
-    StrCpy $R4 0
-  ${EndIf}
-  ; $R6 = 1 when this directory is the bundled engine's Node distribution or
-  ; below it: the segment after \resources\backend-dist\kas\<version> is node.
-  ; The appended "\" stops the scan for the version's end on the last segment.
-  StrCpy $R6 0
-  StrCpy $R3 $R0 28
-  ${If} $R3 == "\resources\backend-dist\kas\"
-    StrCpy $R3 27
-    ${Do}
-      IntOp $R3 $R3 + 1
-      StrCpy $R2 "$R0\" 1 $R3
-    ${LoopUntil} $R2 == "\"
-    StrCpy $R2 "$R0\" 6 $R3
-    ${If} $R2 == "\node\"
-      StrCpy $R6 1
-    ${EndIf}
-  ${EndIf}
-
-  FindFirst $R1 $R2 "$KiroWalkRoot$R0\*.*"
-  ${DoWhile} $R2 != ""
-    ${If} $R2 != "."
-    ${AndIf} $R2 != ".."
-      ${If} ${FileExists} "$KiroWalkRoot$R0\$R2\*.*"
-        Push "$R0\$R2"
-        Call KiroClearUnmovableFiles
-      ${Else}
-        ; $R3 = the longer of the installed path and the move target.
-        StrLen $R3 "$KiroWalkRoot$R0\$R2"
-        ${If} $R3 <= ${KIRO_MAX_MOVE_PATH}
-          StrLen $R3 "$R0\$R2"
-          IntOp $R3 $R3 + $KiroMoveRootLength
-        ${EndIf}
-        ${If} $R3 > ${KIRO_MAX_MOVE_PATH}
-        ${OrIf} $R5 == 1
-          StrCpy $R3 $R2 "" -4
-          ${If} $R4 == 1
-          ${AndIf} $R3 == ".pyc"
-            Delete "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
-          ${EndIf}
-          ; Never node.exe, nor the LICENSE in the directory holding it.
-          ${If} $R6 == 1
-          ${AndIf} $R2 != "node.exe"
-            ${IfNot} ${FileExists} "$KiroWalkPrefix$KiroWalkRoot$R0\node.exe"
-            ${OrIf} $R2 != "LICENSE"
-              Delete "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
-            ${EndIf}
-          ${EndIf}
-          ${If} ${FileExists} "$KiroWalkPrefix$KiroWalkRoot$R0\$R2"
-          ${AndIf} $KiroUnmovable == ""
-            StrCpy $KiroUnmovable "$KiroWalkRoot$R0\$R2"
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-    FindNext $R1 $R2
-  ${Loop}
-  FindClose $R1
-
-  Pop $R6
-  Pop $R5
-  Pop $R4
-  Pop $R3
-  Pop $R2
-  Pop $R1
-  Pop $R0
-FunctionEnd
-
-; Pop an install root and run KiroClearUnmovableFiles over it, but only when
-; it holds this app's executable (the ownership proof KiroEnsureAppInstallDir's
-; update bypass uses). $KiroAppExeName is tested for non-emptiness for the
-; reason given there.
-Function KiroClearUnmovableRoot
-  Pop $KiroWalkRoot
-  ${If} $KiroWalkRoot != ""
-  ${AndIf} $KiroAppExeName != ""
-  ${AndIf} ${FileExists} "$KiroWalkRoot\$KiroAppExeName"
-    ; \\?\ before the root works only for a normalized drive-letter path; a
-    ; root it does not resolve (a UNC path, say) keeps the plain form.
-    StrCpy $KiroWalkPrefix ""
-    ${If} ${FileExists} "\\?\$KiroWalkRoot\$KiroAppExeName"
-      StrCpy $KiroWalkPrefix "\\?\"
-    ${EndIf}
-    Push ""
-    Call KiroClearUnmovableFiles
+  KiroCheckFreshInstallDir:
+  Call KiroIsOurs
+  ${If} $0 <> 1
+    StrCpy $KiroInstallDir "$KiroInstallDir\${APP_FILENAME}"
+    Goto KiroCheckFreshInstallDir
   ${EndIf}
 FunctionEnd
 
@@ -562,19 +440,30 @@ FunctionEnd
 !macroend
 
 !macro customPageAfterChangeDir
-  ; The native install-mode page calls electron-builder's setInstallMode
-  ; macros, which can replace $INSTDIR after .onInit/customInit has run.
-  ; Define this callback inside the installer-only post-directory hook so its
-  ; installer variables never leak into the separately compiled uninstaller.
-  Function KiroValidateInstallDirAfterMode
-    StrCpy $KiroScope "current"
+  ; Decide $INSTDIR for the scope in $installMode, and prove that this installer may
+  ; replace what is in it: a switch moves everything there out and deletes it. The
+  ; template sets $INSTDIR anew, from the registry or from /D=, not only in .onInit
+  ; but also on its install-mode page and, in a silent all-users run, as the install
+  ; section begins, so this runs after each of them.
+  ; Defined inside the installer-only post-directory hook, where the template's
+  ; variables exist and none leaks into the separately compiled uninstaller.
+  Function KiroSettleInstallDir
+    StrCpy $KiroInstallDir $INSTDIR
     ${If} $installMode == "all"
       StrCpy $KiroScope "all"
+      ${If} $KiroHasPerMachineInstallation == 1
+        StrCpy $KiroInstallDir $perMachineInstallationFolder
+      ${EndIf}
+    ${Else}
+      StrCpy $KiroScope "current"
+      ${If} $KiroHasPerUserInstallation == 1
+        StrCpy $KiroInstallDir $perUserInstallationFolder
+      ${EndIf}
     ${EndIf}
-    StrCpy $KiroInstallDir $INSTDIR
     ClearErrors
     Call KiroEnsureAppInstallDir
     ${If} ${Errors}
+    ${OrIf} ${FileExists} "$KiroInstallDir\${KIRO_MANAGED_MARKER}"
       ${IfNot} ${Silent}
         MessageBox MB_OK|MB_ICONSTOP "$(^CantWrite)$KiroInstallDir"
       ${EndIf}
@@ -585,7 +474,7 @@ FunctionEnd
   FunctionEnd
 
   Function KiroInstallModeLeave
-    Call KiroValidateInstallDirAfterMode
+    Call KiroSettleInstallDir
     Call KiroFadeOutPage
   FunctionEnd
 
@@ -653,49 +542,10 @@ FunctionEnd
 
     !define MUI_FINISHPAGE_RUN
     !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
-
-    ; The extraction page is the entire update UI. Once it reaches 100%, start
-    ; the updated app through electron-builder's locked launch contract and
-    ; close successfully instead of waiting on a redundant Finish click.
-    Function KiroFinishPagePre
-      ${If} $KiroVisibleUpdate == 1
-        ${If} ${isForceRun}
-          Call StartApp
-        ${EndIf}
-        !insertmacro quitSuccess
-      ${EndIf}
-    FunctionEnd
-
-    !define MUI_PAGE_CUSTOMFUNCTION_PRE KiroFinishPagePre
   !endif
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW KiroFadeInPage
   !define MUI_PAGE_CUSTOMFUNCTION_LEAVE KiroFadeOutPage
   !insertmacro MUI_PAGE_FINISH
-!macroend
-
-; app-builder-lib stages the complete differential-aware 7z under $PLUGINSDIR,
-; then normally copies every file into $INSTDIR. The bundled Python runtime is
-; almost entirely under resources, so on the normal same-volume install path a
-; directory rename publishes those thousands of files in one filesystem
-; operation. Rename is attempted only for the two stable Electron directories
-; in per-user installs. Per-machine installs deliberately use CopyFiles so the
-; payload inherits the Program Files ACL instead of retaining the staging
-; user's temporary-directory ACL. CopyFiles also handles root files, future
-; directories, cross-volume TEMP layouts, occupied destinations and retries
-; exactly as upstream does.
-!macro customPublishAppPackage SOURCE DESTINATION
-  ${If} $installMode != "all"
-    ClearErrors
-    Rename "${SOURCE}\resources" "${DESTINATION}\resources"
-    ${If} ${Errors}
-      ClearErrors
-    ${EndIf}
-    Rename "${SOURCE}\locales" "${DESTINATION}\locales"
-    ${If} ${Errors}
-      ClearErrors
-    ${EndIf}
-  ${EndIf}
-  CopyFiles /SILENT "${SOURCE}\*" "${DESTINATION}"
 !macroend
 
 ; Heal a PERSISTED shortcut left naming a stale sibling install root.
@@ -710,9 +560,9 @@ FunctionEnd
 ; install on every launch.
 ;
 ; GATE. $keepShortcuts, not another FileExists probe, carries the ownership
-; proof here: this macro expands after installApplicationFiles, where
+; proof here: this macro expands after customReplaceInstall, where
 ; "$INSTDIR\${APP_EXECUTABLE_FILENAME}" exists unconditionally because this run
-; just wrote it. installSection.nsh sets $keepShortcuts to "true" only after
+; just put it there. installSection.nsh sets $keepShortcuts to "true" only after
 ; testing ${FileExists} "$appExe" BEFORE extraction -- the same
 ; executable-presence proof KiroEnsureAppInstallDir's update bypass requires --
 ; so ($KiroVisibleUpdate == 1) AND ($keepShortcuts == "true") is exactly "an
@@ -813,6 +663,12 @@ FunctionEnd
       ${EndIf}
     !endif
   ${EndIf}
+
+  ${If} $KiroVisibleUpdate == 1
+    SetErrorLevel 0
+    Call KiroEndUpdate
+  ${EndIf}
+  Call KiroSweep
 !macroend
 
 ; Preserve only the install-root ownership guard from the former custom UI.
@@ -822,138 +678,55 @@ FunctionEnd
   ; Resolved HERE, not at the use site: see the Var declaration for why a
   ; Function body cannot reference ${APP_EXECUTABLE_FILENAME} directly.
   StrCpy $KiroAppExeName "${APP_EXECUTABLE_FILENAME}"
+  ${GetParameters} $0
+  Push "started: $0"
+  Call KiroSay
+  Call KiroNoteStart
   StrCpy $KiroVisibleUpdate 0
   ${If} ${isUpdated}
     StrCpy $KiroVisibleUpdate 1
-    ; Older Kiro Crew clients launch every NSIS update with /S. Convert that
-    ; legacy handoff to the visible, non-interactive update path so users see
-    ; progress on the very first upgrade that contains this fix.
-    ${If} ${Silent}
-      SetSilent normal
-    ${EndIf}
   ${EndIf}
   Call KiroDetectAnimations
-  StrCpy $KiroScope "current"
-  ${If} $installMode == "all"
-    StrCpy $KiroScope "all"
-  ${EndIf}
-  StrCpy $KiroInstallDir $INSTDIR
-  StrCpy $KiroPerUserDefault "$LOCALAPPDATA\Programs\${APP_FILENAME}"
-  StrCpy $KiroPerMachineDefault "$PROGRAMFILES\${APP_FILENAME}"
   StrCpy $KiroHasPerUserInstallation 0
   StrCpy $KiroHasPerMachineInstallation 0
-  !ifdef APP_64
-    ${If} ${RunningX64}
-      StrCpy $KiroPerMachineDefault "$PROGRAMFILES64\${APP_FILENAME}"
-    ${EndIf}
-  !endif
   ${If} $perUserInstallationFolder != ""
-    StrCpy $KiroPerUserDefault $perUserInstallationFolder
     StrCpy $KiroHasPerUserInstallation 1
   ${EndIf}
   ${If} $perMachineInstallationFolder != ""
-    StrCpy $KiroPerMachineDefault $perMachineInstallationFolder
     StrCpy $KiroHasPerMachineInstallation 1
   ${EndIf}
+  Call KiroSettleInstallDir
 
-  ${If} $KiroScope == "all"
-    StrCpy $KiroInstallDir $KiroPerMachineDefault
-  ${ElseIf} $KiroHasPerUserInstallation == 1
-    StrCpy $KiroInstallDir $KiroPerUserDefault
-  ${ElseIf} $KiroInstallDir == ""
-    StrCpy $KiroInstallDir $KiroPerUserDefault
+  ; An update that lies unpacked already takes seconds, so it shows no window. Every
+  ; other one unpacks first and shows its progress. Kiro Crew clients launch updates
+  ; with and without /S, so that is not read as a wish.
+  StrCpy $KiroReopen 0
+  ${If} ${isForceRun}
+    StrCpy $KiroReopen 1
   ${EndIf}
-  ClearErrors
-  Call KiroEnsureAppInstallDir
-  ${If} ${Errors}
-    ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONSTOP "$(^CantWrite)$KiroInstallDir"
-    ${EndIf}
-    SetErrorLevel 2
-    Quit
-  ${EndIf}
-  StrCpy $INSTDIR $KiroInstallDir
-
-  ; Over an existing install, before any uninstaller runs: see
-  ; KiroClearUnmovableFiles. installSection.nsh uninstalls the SHELL_CONTEXT
-  ; install at $INSTDIR, and during an all-users install also the per-user one
-  ; registered under HKCU; both roots are measured first, so a file in the
-  ; second cannot stop the update after the first is already gone. The per-user
-  ; root is read from the same value the template's uninstallOldVersion reads.
-  ; A per-machine install is measured by the elevated instance only, because a
-  ; non-elevated one cannot delete under Program Files and would stop on a
-  ; cache it could have cleared. Nothing has been moved or written when this
-  ; stops, so the installed version keeps working.
-  ;
-  ; shortcut: measures $INSTDIR, which customInit resolves from the same
-  ; InstallLocation value the template hands the uninstaller, and the HKCU
-  ; root only through its InstallLocation; the template falls back to the
-  ; uninstaller's own directory when that value is missing. Measure the
-  ; template's $installationDir instead if the two can ever differ.
-  ${If} $installMode != "all"
-  ${OrIf} ${UAC_IsAdmin}
-    StrLen $KiroMoveRootLength "$TEMP\nsa0000.tmp\old-install"
-    StrCpy $KiroUnmovable ""
-    Push $INSTDIR
-    Call KiroClearUnmovableRoot
-    ${If} $installMode == "all"
-      ; The template uninstalls the HKCU root only when it registered an
-      ; UninstallString, so walk it only then.
-      ReadRegStr $KiroWalkRoot HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
-      !ifdef UNINSTALL_REGISTRY_KEY_2
-        ${If} $KiroWalkRoot == ""
-          ReadRegStr $KiroWalkRoot HKCU "${UNINSTALL_REGISTRY_KEY_2}" UninstallString
-        ${EndIf}
-      !endif
-      ${If} $KiroWalkRoot != ""
-        ReadRegStr $KiroWalkRoot HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
-        ${If} $KiroWalkRoot != $INSTDIR
-          Push $KiroWalkRoot
-          Call KiroClearUnmovableRoot
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-    ; A missing registry value, a directory the walk could not list or a
-    ; delete that failed sets the error flag; clear it so no later ${Errors}
-    ; test reads it as its own failure.
-    ClearErrors
-    ${If} $KiroUnmovable != ""
-      MessageBox MB_OK|MB_ICONSTOP "$(KiroUnmovableFile)$\r$\n$\r$\n$KiroUnmovable" /SD IDOK
-      SetErrorLevel 2
-      Quit
+  StrCpy $KiroNew ""
+  ${If} $KiroVisibleUpdate == 1
+    Call KiroFindPrepared
+    ${If} $KiroNew == ""
+      SetSilent normal
+    ${Else}
+      SetSilent silent
+      ; The install section raises a silent run to an all-users install it finds beside.
+      StrCpy $hasPerMachineInstallation "0"
     ${EndIf}
   ${EndIf}
 !macroend
 
-; Report a failed previous-version uninstall without blocking a silent run.
-;
-; Before installing, the installer runs the previous version's uninstaller
-; (uninstallOldVersion) up to five times. When every attempt returns non-zero,
-; electron-builder's handleUninstallResult shows "$(uninstallFailed): <code>" with
-; no /SD default and then quits with exit code 2. NSIS displays a MessageBox that
-; has no /SD even in a silent install, so an unattended silent run waits forever
-; on a dialog nobody can see or answer. handleUninstallResult runs the
-; customUnInstallCheck / customUnInstallCheckCurrentUser hook INSTEAD of its own
-; body when one is defined, so both hooks carry that body with one change:
-; `/SD IDOK` on the box. A visible install still shows the box and waits for OK,
-; exactly as before; a silent one skips it, logs the code, and exits 2.
-!macro KiroUninstallResultCheck
-  ${If} ${Errors}
-    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
-  ${ElseIf} $R0 != 0
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
-    DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
-    SetErrorLevel 2
-    Quit
-  ${EndIf}
-!macroend
-
-!macro customUnInstallCheck
-  !insertmacro KiroUninstallResultCheck
-!macroend
-
+; An all-users install removes the per-user one it finds, after its own files are
+; in place, by running that one's uninstaller. When that fails the new install is
+; complete all the same, so this reports it and goes on: the template would show a
+; box without /SD, which waits forever in a silent run, and quit.
 !macro customUnInstallCheckCurrentUser
-  !insertmacro KiroUninstallResultCheck
+  ${If} ${Errors}
+  ${OrIf} $R0 != 0
+    DetailPrint `The per-user install could not be removed: $R0.`
+    ClearErrors
+  ${EndIf}
 !macroend
 
 !endif
@@ -977,9 +750,10 @@ FunctionEnd
 ; lowercase (npm forbids uppercase in package names), and $LOCALAPPDATA paths are
 ; case-insensitive regardless.
 ;
-; THE isUpdated GUARD IS LOAD-BEARING. electron-updater runs this very
-; uninstaller as part of an UPDATE (NsisUpdater.doInstall spawns the new
-; installer with `--updated`, which the generated `isUpdated` flag test reads).
+; THE isUpdated GUARD IS LOAD-BEARING. This installer runs no uninstaller for an
+; update, but one of an earlier release put over this version runs this very
+; uninstaller and hands on the `--updated` it was started with, which the
+; generated `isUpdated` flag test reads.
 ; The cache root holds `installer.exe`, the installer that produced the current
 ; install, which the NEXT update diffs against to avoid a full download
 ; (AppUpdater.differentialDownloadInstaller reads it as its `oldFile` baseline),
@@ -987,13 +761,24 @@ FunctionEnd
 ; update path would discard a possibly still-referenced pending download and
 ; force every subsequent update to transfer the whole ~200MB installer. So this
 ; only fires on a real user-initiated uninstall.
+;
+; NOT FOR ALL USERS. There $LOCALAPPDATA is C:\ProgramData, which the updater never
+; uses and where anybody may create folders and links, while this runs with
+; administrator rights.
 !macro customUnInstall
   ${ifNot} ${isUpdated}
     ; Custom installers from earlier releases could create this opt-in value.
     ; Preserve it during auto-update; only a real uninstall revokes the opt-in.
     DeleteRegValue SHELL_CONTEXT "${KIRO_RUN_KEY}" "${PRODUCT_NAME}"
-    DetailPrint "Removing update cache: $LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
-    RMDir /r "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+    ${If} $installMode != "all"
+      ; An update that is being unpacked would go on writing into $INSTDIR.
+      Push "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+      Push 1
+      Call un.KiroPrograms
+      Pop $R0
+      DetailPrint "Removing update cache: $LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+      RMDir /r "$LOCALAPPDATA\${APP_PACKAGE_NAME}-updater"
+    ${EndIf}
     ; The template deletes $INSTDIR in one `RMDir /r` pass right after this
     ; macro and retries nothing. A desktop shell reading the executable's icon
     ; for the shortcuts that still point at it can hold the file without delete

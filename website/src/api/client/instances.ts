@@ -6,6 +6,7 @@
 
 import type { InstanceBots, InstanceVersions, RemoteCrewApprovalState, RemoteCrewCapabilities, RemoteUpdateJob } from '../../types'
 import { toApiError } from '../apiError'
+import { whileSessionLoads } from '../sessionLoading'
 import type { ClientTransport } from './transport'
 
 export interface InstanceTunnelStatus {
@@ -405,9 +406,10 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // through the owner-only proxy. `path` is the peer path (`api/chat/...`,
     // query included); the hub refuses anything outside `api/chat`,
     // `api/stream` and its three room routes (list, read, post), and redacts
-    // every reply before it reaches the browser.
+    // every reply before it reaches the browser. A crew that has just started and
+    // still loads its chats is asked again, as our own gateway is.
     crewPeerGet: (instanceId: string, path: string) =>
-      get(crewPeerUrl(instanceId, path)).then(j),
+      whileSessionLoads(() => get(crewPeerUrl(instanceId, path)).then(j)),
     // The sidebar's folder poll: a connected crew's folder tree, over the same
     // wire as `crewPeerGet`. A crew that answers `proxy_peer_not_connected` or
     // `proxy_peer_restarting` is shown offline in its own group, not journaled as

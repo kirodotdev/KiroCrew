@@ -906,7 +906,7 @@ describe("verifyNestedApps", () => {
 
 describe("scripts/ask-app-stage.js", () => {
   const stage = () => require("../scripts/ask-app-stage.js");
-  const PROJECT = "/work/website/electron";
+  const PROJECT = path.resolve("/work/website/electron");
 
   /** A beforePack context as electron-builder builds it for *platform* and *appOutDir*. */
   function context({ platform = "darwin", appOutDir = "/work/dist/mac-universal", id = "dev.kiro.crew.askproof" } = {}) {
@@ -1000,7 +1000,7 @@ describe("scripts/ask-app-stage.js", () => {
     assert.deepEqual(calls, []);
   });
 
-  it("runs the stage in bash and reports its exit", async () => {
+  it("runs the stage in bash and reports its exit", { skip: HAS_BASH ? false : "needs bash" }, async () => {
     // $0 of `bash -c` is the shell's own name: the command is the literal bash.
     await stage().runStage(["-c", '[ "$0" = bash ]']);
     await assert.rejects(stage().runStage(["-c", "exit 3"]), /exit 3/);

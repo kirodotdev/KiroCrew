@@ -631,36 +631,6 @@ describe("first-download installer design contract", () => {
     assert.doesNotMatch(installer, /!define MUI_FINISHPAGE_TEXT/);
     assert.doesNotMatch(installer, /!define MUI_FINISHPAGE_LINK/);
     assert.match(installer, /!define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"/);
-
-    const updateLocales = [
-      ...installer.matchAll(/^LangString KiroUpdateProgress (\d+) /gm),
-    ]
-      .map((match) => match[1])
-      .sort();
-    const unmovableLocales = [
-      ...installer.matchAll(/^LangString KiroUnmovableFile (\d+) /gm),
-    ]
-      .map((match) => match[1])
-      .sort();
-    assert.deepEqual(
-      unmovableLocales,
-      updateLocales,
-      "KiroUnmovableFile must cover every language shipped by the NSIS installer",
-    );
-  });
-
-  it("publishes the staged Windows payload without a second small-file copy pass", () => {
-    const patchScript = fs.readFileSync(
-      path.join(ROOT, "scripts", "patch-nsis-template.js"),
-      "utf8"
-    );
-    assert.equal(pkg.scripts.postinstall, "node scripts/patch-nsis-template.js");
-    assert.match(patchScript, /EXPECTED_APP_BUILDER_VERSION = "26\.15\.3"/);
-    assert.match(patchScript, /!ifmacrodef customPublishAppPackage/);
-    assert.match(
-      installer,
-      /!macro customPublishAppPackage SOURCE DESTINATION[\s\S]*?Rename "\$\{SOURCE\}\\resources" "\$\{DESTINATION\}\\resources"[\s\S]*?Rename "\$\{SOURCE\}\\locales" "\$\{DESTINATION\}\\locales"[\s\S]*?CopyFiles \/SILENT "\$\{SOURCE\}\\\*" "\$\{DESTINATION\}"/
-    );
   });
 
   it("ships no kiro-cli and has no opt-in to stage one", () => {
@@ -782,15 +752,16 @@ describe("first-download installer design contract", () => {
   });
 
   it("shows native progress for updates without adding setup decisions", () => {
-    assert.deepEqual(
-      [...installer.matchAll(/^LangString KiroUpdateProgress (\d+) /gm)].map((match) => Number(match[1])),
-      [
-        1033, 1031, 1036, 3082, 2052, 1028, 1041, 1042, 1040, 1043, 1030, 1053, 1044,
-        1035, 1049, 2070, 1046, 1045, 1058, 1029, 1051, 1038, 1025, 1055, 1054, 1066,
-      ],
-      "the update progress contract must cover every default electron-builder installer language"
-    );
-    assert.match(installer, /^LangString KiroUpdateProgress 1033 "This can take several minutes\."$/m);
+    for (const name of ["KiroUpdateProgress", "KiroNotUpdated", "KiroPathTooLong"]) {
+      assert.deepEqual(
+        installer.split("\n").filter((line) => line.startsWith(`LangString ${name} `)).map((line) => Number(line.split(" ")[2])),
+        [
+          1033, 1031, 1036, 3082, 2052, 1028, 1041, 1042, 1040, 1043, 1030, 1053, 1044,
+          1035, 1049, 2070, 1046, 1045, 1058, 1029, 1051, 1038, 1025, 1055, 1054, 1066,
+        ],
+        `${name} must cover every default electron-builder installer language`
+      );
+    }
     // The same text shows after a plain quit, which leaves the app closed, so no
     // language may promise a reopen: no product name, no word for "again".
     for (const [, language, text] of installer.matchAll(/^LangString KiroUpdateProgress (\d+) "(.*)"$/gm)) {
@@ -808,13 +779,15 @@ describe("first-download installer design contract", () => {
       installer,
       /!macro customInstallMode[\s\S]*?\$KiroVisibleUpdate == 1[\s\S]*?StrCpy \$isForceMachineInstall 1[\s\S]*?StrCpy \$isForceCurrentInstall 1/
     );
+    // Apps start updates with and without /S. Only one that lies unpacked shows no window.
     assert.match(
       installer,
-      /Function KiroFinishPagePre[\s\S]*?\$KiroVisibleUpdate == 1[\s\S]*?\$\{If\} \$\{isForceRun\}[\s\S]*?Call StartApp[\s\S]*?!insertmacro quitSuccess[\s\S]*?FunctionEnd/
+      /!macro customInit[\s\S]*?\$\{If\} \$KiroVisibleUpdate == 1\n {4}Call KiroFindPrepared\n {4}\$\{If\} \$KiroNew == ""\n {6}SetSilent normal\n {4}\$\{Else\}\n {6}SetSilent silent\n/
     );
+    // An update never reaches the finish page: it ends inside the install section.
     assert.match(
       installer,
-      /!macro customInit[\s\S]*?\$\{If\} \$\{isUpdated\}[\s\S]*?\$\{If\} \$\{Silent\}[\s\S]*?SetSilent normal/
+      /!macro customInstall\n[\s\S]*?\$\{If\} \$KiroVisibleUpdate == 1\n {4}SetErrorLevel 0\n {4}Call KiroEndUpdate\n/
     );
     assert.match(
       installer,
@@ -908,13 +881,14 @@ describe("first-download installer design contract", () => {
       false,
       "KiroEnsureAppInstallDir must not call the plugin-backed ${isUpdated} at include time"
     );
-    // A first install reuses only a product-name folder proven ours by a non-empty
-    // executable name, and nests past any other existing directory, because the
-    // generated uninstaller removes $INSTDIR recursively.
-    assert.match(
-      ensureInstallDir,
-      /KiroCheckFreshInstallDir:\n(?:;.*\n)*\$\{If\} \$KiroAppExeName != ""\n\$\{AndIf\} \$\{FileExists\} "\$KiroInstallDir\\\$KiroAppExeName"\nGoto KiroFreshInstallDirReady\n\$\{EndIf\}\n[\s\S]*?KiroFreshInstallDirExists:\nStrCpy \$KiroInstallDir "\$KiroInstallDir\\\$\{APP_FILENAME\}"/,
-      "a fresh install must reuse only a product-name folder holding our executable and nest past any other"
+    // A first install reuses only a product-name folder proven ours, and nests past
+    // any other existing directory, because the generated uninstaller removes
+    // $INSTDIR recursively. packaging.installer-switch.test.js holds the proof itself.
+    assert.ok(
+      ensureInstallDir.endsWith(
+        'KiroCheckFreshInstallDir:\nCall KiroIsOurs\n${If} $0 <> 1\nStrCpy $KiroInstallDir "$KiroInstallDir\\${APP_FILENAME}"\nGoto KiroCheckFreshInstallDir\n${EndIf}\nFunctionEnd'
+      ),
+      "a fresh install must reuse only an empty folder or one proven ours, and nest past any other"
     );
   });
 
@@ -1061,23 +1035,23 @@ describe("first-download installer design contract", () => {
 
   it("keeps install-root ownership and legacy startup cleanup without custom pages", () => {
     assert.match(installer, /Function KiroEnsureAppInstallDir[\s\S]*?FunctionEnd/);
-    assert.match(installer, /!macro customInit[\s\S]*?Call KiroEnsureAppInstallDir/);
+    assert.match(installer, /!macro customInit[\s\S]*?Call KiroSettleInstallDir/);
     assert.match(
       installer,
-      /!macro customPageAfterChangeDir[\s\S]*?Function KiroValidateInstallDirAfterMode/
+      /!macro customPageAfterChangeDir[\s\S]*?Function KiroSettleInstallDir/
     );
     assert.match(
       installer,
-      /Function KiroInstallModeLeave[\s\S]*?Call KiroValidateInstallDirAfterMode[\s\S]*?Call KiroFadeOutPage[\s\S]*?FunctionEnd/
+      /Function KiroInstallModeLeave[\s\S]*?Call KiroSettleInstallDir[\s\S]*?Call KiroFadeOutPage[\s\S]*?FunctionEnd/
     );
-    assert.doesNotMatch(installer, /Page custom KiroValidateInstallDirAfterMode/);
+    assert.doesNotMatch(installer, /Page custom KiroSettleInstallDir/);
     assert.match(
       installer,
-      /Function KiroValidateInstallDirAfterMode[\s\S]*?Call KiroEnsureAppInstallDir[\s\S]*?StrCpy \$INSTDIR \$KiroInstallDir[\s\S]*?FunctionEnd/
+      /Function KiroSettleInstallDir[\s\S]*?Call KiroEnsureAppInstallDir[\s\S]*?StrCpy \$INSTDIR \$KiroInstallDir[\s\S]*?FunctionEnd/
     );
     const validateInstallDir = normalizedNsisBlock(
       installer,
-      /Function KiroValidateInstallDirAfterMode[\s\S]*?FunctionEnd/
+      /Function KiroSettleInstallDir[\s\S]*?FunctionEnd/
     );
     assert.doesNotMatch(validateInstallDir, /Abort/);
     assert.match(installer, /GetFileAttributesW/);
@@ -1094,229 +1068,7 @@ describe("first-download installer design contract", () => {
     assert.equal(pkg.devDependencies["electron-builder"], "26.15.3");
   });
 
-  it("reports a failed previous-version uninstall without blocking a silent install", () => {
-    const installUtil = fs.readFileSync(
-      path.join(ROOT, "node_modules", "app-builder-lib", "templates", "nsis", "include", "installUtil.nsh"),
-      "utf8"
-    );
-    // The template runs the hooks INSTEAD of its own body, for both hives.
-    const handleResult = normalizedNsisBlock(
-      installUtil,
-      /Function handleUninstallResult[\s\S]*?FunctionEnd/
-    );
-    assert.match(
-      handleResult,
-      /"\$rootKey_uninstallResult" == "SHELL_CONTEXT"\n!ifmacrodef customUnInstallCheck\n!insertmacro customUnInstallCheck\nReturn/
-    );
-    assert.match(
-      handleResult,
-      /"\$rootKey_uninstallResult" == "HKEY_CURRENT_USER"\n!ifmacrodef customUnInstallCheckCurrentUser\n!insertmacro customUnInstallCheckCurrentUser\nReturn/
-    );
-    // The body the hooks replace: a box with no /SD, then exit 2.
-    assert.match(
-      handleResult,
-      /MessageBox MB_OK\|MB_ICONEXCLAMATION "\$\(uninstallFailed\): \$R0"\nDetailPrint `Uninstall was not successful\. Uninstaller error code: \$R0\.`\nSetErrorLevel 2\nQuit/
-    );
-
-    for (const hook of ["customUnInstallCheck", "customUnInstallCheckCurrentUser"]) {
-      const body = normalizedNsisBlock(installer, new RegExp(`!macro ${hook}\\r?\\n[\\s\\S]*?!macroend`));
-      assert.equal(body, `!macro ${hook}\n!insertmacro KiroUninstallResultCheck\n!macroend`);
-    }
-    const check = normalizedNsisBlock(
-      installer,
-      /!macro KiroUninstallResultCheck[\s\S]*?!macroend/
-    );
-    assert.equal(
-      check,
-      [
-        "!macro KiroUninstallResultCheck",
-        "${If} ${Errors}",
-        "DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`",
-        "${ElseIf} $R0 != 0",
-        'MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK',
-        "DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`",
-        "SetErrorLevel 2",
-        "Quit",
-        "${EndIf}",
-        "!macroend",
-      ].join("\n")
-    );
-  });
-
-  it("clears or refuses an installed file the previous uninstaller cannot move, before it runs", () => {
-    const code = installer
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(line => line && !line.startsWith(";"))
-      .join("\n");
-    const defineOf = name => Number(code.match(new RegExp(`^!define ${name} (\\d+)$`, "m"))[1]);
-    const maxMovePath = defineOf("KIRO_MAX_MOVE_PATH");
-    const maxMoveDir = defineOf("KIRO_MAX_MOVE_DIR");
-    // MAX_PATH (260) less the NUL, and CreateDirectoryW's 248 less the NUL.
-    assert.equal(maxMovePath, 259);
-    assert.equal(maxMoveDir, 247);
-    const budget = fs.readFileSync(
-      path.join(REPO_ROOT, "packaging", "check_windows_path_budget.py"),
-      "utf8"
-    );
-    assert.match(budget, /^MAX_USABLE_PATH = 259$/m, "the build budget and the installer must agree");
-
-    // The move root measured is the shape un.atomicRMDir moves into: one
-    // CreateDirectory per directory and one Rename per file, under
-    // $PLUGINSDIR\old-install, with $R0 the directory below $INSTDIR.
-    const uninstaller = fs.readFileSync(UNINSTALLER_TEMPLATE, "utf8");
-    const atomic = normalizedNsisBlock(uninstaller, /Function un\.atomicRMDir[\s\S]*?FunctionEnd/);
-    assert.match(atomic, /^CreateDirectory "\$PLUGINSDIR\\old-install\$R0\\\$R2"$/m);
-    assert.match(atomic, /^Rename "\$INSTDIR\$R0\\\$R2" "\$PLUGINSDIR\\old-install\$R0\\\$R2"$/m);
-
-    // The walk deletes only a .pyc inside __pycache__ or a file of the bundled
-    // engine's Node distribution other than node.exe and the LICENSE beside it,
-    // and only one over a limit.
-    const clear = code.match(/Function KiroClearUnmovableFiles\n[\s\S]*?FunctionEnd/)[0];
-    assert.match(clear, /\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_DIR\}\nStrCpy \$R5 1/);
-    assert.match(clear, /StrCpy \$R4 \$R0 "" -12\n\$\{If\} \$R4 == "\\__pycache__"/);
-    // $R6: the segment right after \resources\backend-dist\kas\<version> is node.
-    assert.match(clear, /^Push \$R6$[\s\S]*^Pop \$R6\nPop \$R5$/m);
-    assert.match(
-      clear,
-      /StrCpy \$R6 0\nStrCpy \$R3 \$R0 28\n\$\{If\} \$R3 == "\\resources\\backend-dist\\kas\\"\nStrCpy \$R3 27\n\$\{Do\}\nIntOp \$R3 \$R3 \+ 1\nStrCpy \$R2 "\$R0\\" 1 \$R3\n\$\{LoopUntil\} \$R2 == "\\"\nStrCpy \$R2 "\$R0\\" 6 \$R3\n\$\{If\} \$R2 == "\\node\\"\nStrCpy \$R6 1\n\$\{EndIf\}\n\$\{EndIf\}/
-    );
-    // The same scan in JS (StrCpy past the end yields ""; LogicLib == ignores
-    // case): only the node directory and what is below it are flagged.
-    const kasPrefix = "\\resources\\backend-dist\\kas\\";
-    assert.equal(kasPrefix.length, 28);
-    const nodeFlag = dir => {
-      if (dir.slice(0, 28).toLowerCase() !== kasPrefix) return 0;
-      const padded = `${dir}\\`;
-      let at = 27;
-      do at += 1; while (padded.substr(at, 1) !== "\\");
-      return padded.substr(at, 6).toLowerCase() === "\\node\\" ? 1 : 0;
-    };
-    const kasDir = `${kasPrefix}0.66.117-node22.23.4`;
-    assert.equal(nodeFlag(`${kasDir}\\node`), 1);
-    assert.equal(nodeFlag(`${kasDir}\\NODE\\node-v22.23.4-win-x64\\node_modules\\npm\\lib`), 1);
-    assert.equal(nodeFlag(kasDir), 0);
-    assert.equal(nodeFlag(`${kasDir}\\nodes`), 0);
-    assert.equal(nodeFlag(`${kasDir}\\bundle`), 0);
-    assert.equal(nodeFlag(`${kasDir}\\bundle\\node`), 0);
-    assert.equal(nodeFlag(`${kasPrefix}node`), 0);
-    assert.equal(nodeFlag(`${kasPrefix}node\\node`), 1);
-    assert.equal(nodeFlag("\\resources\\backend-dist\\kirocrew-backend\\Lib\\node"), 0);
-    assert.equal(nodeFlag(""), 0);
-    const deletes = [...clear.matchAll(/^Delete .*$/gm)];
-    assert.equal(deletes.length, 2);
-    // Longer of installed path and move target; tested and deleted via \\?\ (a plain Delete past MAX_PATH does nothing).
-    assert.match(
-      clear,
-      /StrLen \$R3 "\$KiroWalkRoot\$R0\\\$R2"\n\$\{If\} \$R3 <= \$\{KIRO_MAX_MOVE_PATH\}\nStrLen \$R3 "\$R0\\\$R2"\nIntOp \$R3 \$R3 \+ \$KiroMoveRootLength\n\$\{EndIf\}\n\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_PATH\}\n\$\{OrIf\} \$R5 == 1\nStrCpy \$R3 \$R2 "" -4\n\$\{If\} \$R4 == 1\n\$\{AndIf\} \$R3 == "\.pyc"\nDelete "\$KiroWalkPrefix\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{If\} \$R6 == 1\n\$\{AndIf\} \$R2 != "node\.exe"\n\$\{IfNot\} \$\{FileExists\} "\$KiroWalkPrefix\$KiroWalkRoot\$R0\\node\.exe"\n\$\{OrIf\} \$R2 != "LICENSE"\nDelete "\$KiroWalkPrefix\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{EndIf\}\n\$\{If\} \$\{FileExists\} "\$KiroWalkPrefix\$KiroWalkRoot\$R0\\\$R2"/
-    );
-    assert.match(clear, /^FindFirst \$R1 \$R2 "\$KiroWalkRoot\$R0\\\*\.\*"$[\s\S]*^\$\{If\} \$\{FileExists\} "\$KiroWalkRoot\$R0\\\$R2\\\*\.\*"$/m);
-    // A root is walked only when it holds this app's executable, via \\?\ when that finds it.
-    const root = code.match(/Function KiroClearUnmovableRoot\n[\s\S]*?FunctionEnd/)[0];
-    assert.match(
-      root,
-      /Pop \$KiroWalkRoot\n\$\{If\} \$KiroWalkRoot != ""\n\$\{AndIf\} \$KiroAppExeName != ""\n\$\{AndIf\} \$\{FileExists\} "\$KiroWalkRoot\\\$KiroAppExeName"\nStrCpy \$KiroWalkPrefix ""\n\$\{If\} \$\{FileExists\} "\\\\\?\\\$KiroWalkRoot\\\$KiroAppExeName"\nStrCpy \$KiroWalkPrefix "\\\\\?\\"\n\$\{EndIf\}\nPush ""\nCall KiroClearUnmovableFiles/
-    );
-
-    // customInit measures, after $INSTDIR is final and in the instance that can
-    // delete there, every root installSection.nsh uninstalls, against the
-    // longest name GetTempFileName gives the uninstaller's $PLUGINSDIR, and
-    // stops before either uninstall starts.
-    const init = code.match(/!macro customInit\n[\s\S]*?!macroend/)[0];
-    assert.match(
-      init,
-      new RegExp(
-        [
-          "StrCpy \\$INSTDIR \\$KiroInstallDir",
-          '\\$\\{If\\} \\$installMode != "all"',
-          "\\$\\{OrIf\\} \\$\\{UAC_IsAdmin\\}",
-          'StrLen \\$KiroMoveRootLength "\\$TEMP\\\\nsa0000\\.tmp\\\\old-install"',
-          'StrCpy \\$KiroUnmovable ""',
-          "Push \\$INSTDIR",
-          "Call KiroClearUnmovableRoot",
-          '\\$\\{If\\} \\$installMode == "all"',
-          'ReadRegStr \\$KiroWalkRoot HKCU "\\$\\{UNINSTALL_REGISTRY_KEY\\}" UninstallString',
-          "!ifdef UNINSTALL_REGISTRY_KEY_2",
-          '\\$\\{If\\} \\$KiroWalkRoot == ""',
-          'ReadRegStr \\$KiroWalkRoot HKCU "\\$\\{UNINSTALL_REGISTRY_KEY_2\\}" UninstallString',
-          "\\$\\{EndIf\\}",
-          "!endif",
-          '\\$\\{If\\} \\$KiroWalkRoot != ""',
-          'ReadRegStr \\$KiroWalkRoot HKCU "\\$\\{INSTALL_REGISTRY_KEY\\}" InstallLocation',
-          "\\$\\{If\\} \\$KiroWalkRoot != \\$INSTDIR",
-          "Push \\$KiroWalkRoot",
-          "Call KiroClearUnmovableRoot",
-          "\\$\\{EndIf\\}",
-          "\\$\\{EndIf\\}",
-          "\\$\\{EndIf\\}",
-          "ClearErrors",
-          '\\$\\{If\\} \\$KiroUnmovable != ""',
-          'MessageBox MB_OK\\|MB_ICONSTOP "\\$\\(KiroUnmovableFile\\)\\$\\\\r\\$\\\\n\\$\\\\r\\$\\\\n\\$KiroUnmovable" /SD IDOK',
-          "SetErrorLevel 2",
-          "Quit",
-          "\\$\\{EndIf\\}",
-          "\\$\\{EndIf\\}",
-          "!macroend$",
-        ].join("\\n")
-      )
-    );
-    // The uninstall order this relies on: SHELL_CONTEXT, then HKCU when all-users.
-    const section = fs.readFileSync(
-      path.join(ROOT, "node_modules", "app-builder-lib", "templates", "nsis", "installSection.nsh"),
-      "utf8"
-    );
-    assert.match(
-      section,
-      /!insertmacro uninstallOldVersion SHELL_CONTEXT\n!insertmacro handleUninstallResult SHELL_CONTEXT\n\n\$\{if\} \$installMode == "all"\n {2}!insertmacro uninstallOldVersion HKEY_CURRENT_USER/
-    );
-
-    // The file from the field report, for a nine-character user name: Windows
-    // installed it, the uninstaller could not move it, and its source moves.
-    const win = path.win32;
-    const user = "u".repeat(9);
-    const installRoot = win.join("C:\\Users", user, "AppData\\Local\\Programs\\KiroCrew");
-    const moveRoot = win.join("C:\\Users", user, "AppData\\Local\\Temp", "nsiAC0D.tmp", "old-install");
-    const cacheDir =
-      "\\resources\\backend-dist\\kirocrew-backend\\Lib\\site-packages\\lark_oapi\\api\\" +
-      "security_and_compliance\\v2\\model\\__pycache__";
-    const cache = `${cacheDir}\\p2_security_and_compliance_device_apply_record_device_apply_event_v2.cpython-312.pyc`;
-    const source = win.join(win.dirname(cacheDir), "p2_security_and_compliance_device_apply_record_device_apply_event_v2.py");
-    assert.equal((installRoot + cache).length, 252);
-    assert.ok((installRoot + cache).length <= maxMovePath, "Windows can install it");
-    assert.equal((moveRoot + cache).length, 263);
-    assert.ok((moveRoot + cache).length > maxMovePath, "the uninstaller cannot move it");
-    assert.ok((moveRoot + cacheDir).length <= maxMoveDir);
-    assert.ok((moveRoot + source).length <= maxMovePath, "its source still moves");
-    assert.equal((win.join(installRoot, ...Array(4).fill(win.basename(installRoot))) + cache).length, 288); // five levels deep: the installed path is the longer one
-
-    // The Windows installer job plants both kinds of file and re-runs the installer.
-    assert.match(runtimeScript, /Invoke-SilentReinstall "Re-install over a bytecode cache too deep to move"/);
-    assert.match(runtimeScript, /\$deepMoveTarget -gt 259[\s\S]*?if \(-not \[IO\.File\]::Exists\("\\\\\?\\\$deepCacheProbe"\)\)[\s\S]*?Invoke-SilentReinstall "Re-install over a bytecode cache installed past MAX_PATH"/);
-    assert.match(runtimeScript, /\$refused\.ExitCode -ne 2/);
-    assert.match(runtimeScript, /\$filesAfter -ne \$filesBefore/);
-    // It sizes the probes from the Win32 temp path NSIS's $TEMP comes from, not
-    // .NET's, which can name the same directory by a longer form.
-    assert.match(
-      runtimeScript,
-      /\$moveRootLength = \$win32Temp\.Length \+ "\\nsa0000\.tmp\\old-install"\.Length/
-    );
-    assert.doesNotMatch(runtimeScript, /\$moveRootLength = \[IO\.Path\]::GetTempPath\(\)/);
-    // The refusal dialog is captured as evidence and uploaded with the job's artifacts.
-    assert.match(runtimeScript, /Save-InstallerWindow \$refusalHandle \(Join-Path \$evidence "update-refused-path-too-long\.png"\)/);
-    assert.match(buildWorkflow, /website\/electron\/runtime-evidence\/update-refused-path-too-long\.png/);
-
-    // The dialog tells the user the installed version still works and how to update.
-    const english = installer.match(/^LangString KiroUnmovableFile 1033 "(.*)"$/m)[1];
-    assert.match(english, /installed version still works/);
-    assert.match(english, /uninstall \$\{PRODUCT_NAME\}, then run this installer again/);
-    assert.match(english, /\$\\r\$\\n\$\\r\$\\nThis installed file's path is too long for the update to move:$/);
-    for (const match of installer.matchAll(/^LangString KiroUnmovableFile (\d+) "(.*)"$/gm)) {
-      assert.match(match[2], /\$\\r\$\\n\$\\r\$\\n/, `KiroUnmovableFile ${match[1]} must set the path off on its own line`);
-      assert.equal((match[2].match(/\$\{PRODUCT_NAME\}/g) || []).length, 2, `KiroUnmovableFile ${match[1]}`);
-    }
-  });
-
-  it("re-installs silently over the existing install in all three cases, under a stated ceiling", () => {
+  it("re-installs silently over the existing install, under a stated ceiling", () => {
     for (const stage of [
       "Re-install with nothing running",
       "Re-install over the running app",
@@ -1327,8 +1079,8 @@ describe("first-download installer design contract", () => {
     assert.match(runtimeScript, /^\$MaxReinstallSeconds = 240$/m);
     assert.match(runtimeScript, /throw "\$Stage did not finish within the \$MaxReinstallSeconds-second ceiling\."/);
     assert.match(runtimeScript, /throw "\$Stage exited with code \$\(\$reinstall\.ExitCode\)\."/);
-    // The re-installs run after the installed tree passes the path budget the
-    // previous version's uninstaller has to fit.
+    // The re-installs run after the installed tree passes the path budget: each
+    // unpacks beside the old version, four characters deeper.
     assert.ok(
       runtimeScript.indexOf("check_windows_path_budget.py") <
         runtimeScript.indexOf('Invoke-SilentReinstall "Re-install with nothing running"')

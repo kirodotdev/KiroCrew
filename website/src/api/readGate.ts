@@ -25,20 +25,39 @@
  * only until one has landed; its poll keeps the ordinary line. Opening the
  * dashboard queues about thirty reads at once, and the chat named in the URL is
  * read only once the session list has answered, so in line order its page would
- * go out behind the fifteen or so reads still waiting by then. A front read
- * still waits for a place, so the reads that are out never exceed
- * `READ_GATE_WIDTH` and a send keeps its free connection.
+ * go out behind the fifteen or so reads still waiting by then. The page a person
+ * opened (Artifacts, Schedule, MCP servers, Customize, Knowledge) reads its own
+ * list the same way (`frontUntilRead`), ahead of the lists the shell reads for its
+ * badges.
+ *
+ * A front read may also use one place more than the ordinary ones
+ * (`FRONT_READ_GATE_WIDTH`), so four slow background reads cannot hold up the chat
+ * a person clicked. The reads that are out never exceed that, so a send keeps a
+ * free connection. A read made past `api/client.ts`, by a module that calls the
+ * browser's own `fetch`, takes no place and breaks that promise: the ones the
+ * dashboard makes as it opens (`/api/auth/me`, `/api/config/schema`,
+ * `/api/terminal/sessions`) call `gatedRead` themselves.
  *
  * The session list itself stays in the ordinary line on purpose. The sidebar
  * asks for its folders a moment before the list; sent first, the list answers
  * before the folders and the sidebar paints a flat list, then regroups it.
  *
+ * While a page load puts its first screen together (`lib/firstScreen`), only the reads
+ * that screen is made of go out (`asFirstScreenRead`): the session list, the open chat and
+ * the workspace's look. Every other read is kept back whole, holding no place, and they all
+ * go out when the first screen is over: what a person may have to decide first, then
+ * the front reads, then the ordinary ones.
+ *
  * Counts this document only: a second browser tab on the same gateway has its
  * own count.
  */
+import type { QueryFunctionContext } from '@tanstack/react-query'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { firstScreenOver, noteFirstScreenStatus, onFirstScreenOver } from '../lib/firstScreen'
 
 export const READ_GATE_WIDTH = 4
+/** With one of the browser's six connections left for a send. */
+export const FRONT_READ_GATE_WIDTH = READ_GATE_WIDTH + 1
 
 interface Gate {
   out: number
@@ -50,11 +69,32 @@ interface Gate {
 const gates = new Map<string, Gate>()
 /** How many `asFrontRead` calls are on the stack right now. */
 let frontDepth = 0
+/** How many `asFirstScreenRead` calls are on the stack right now. */
+let firstScreenDepth = 0
+
+/** A read kept back until the first screen is over, and its place in that order. */
+interface KeptBack {
+  rank: number
+  go: () => void
+}
+let keptBack: KeptBack[] = []
+
+/** The reads behind an approval or a question an agent waits on. The approvals are asked
+ *  for once the notifications are in (`websocket/reconnectCatchUp`). */
+const DECISION_READS: ReadonlySet<string> = new Set(['/api/notifications', '/api/approvals', '/api/ask-question/pending'])
+
+onFirstScreenOver(() => {
+  const reads = keptBack.sort((a, b) => a.rank - b.rank)
+  keptBack = []
+  for (const read of reads) read.go()
+})
 
 /** Test seam: forget every read that is out or waiting. */
 export function __resetReadGateForTests(): void {
   gates.clear()
   frontDepth = 0
+  firstScreenDepth = 0
+  keptBack = []
 }
 registerModuleStateReset(__resetReadGateForTests)
 
@@ -73,6 +113,39 @@ export function asFrontRead<T>(read: () => T): T {
   }
 }
 
+/**
+ * Run *read*, and let every gated read it starts before it returns out while the first
+ * screen is not over. For the reads that screen is made of, and no other. Like
+ * `asFrontRead`, it covers only what starts inside the call.
+ */
+export function asFirstScreenRead<T>(read: () => T): T {
+  firstScreenDepth += 1
+  try {
+    return read()
+  } finally {
+    firstScreenDepth -= 1
+  }
+}
+
+/**
+ * *read*, bound to the line the caller is in now: started later, after an `await`,
+ * it still goes to the front when this call was made inside `asFrontRead`.
+ */
+export function keepReadLine<T>(read: () => T): () => T {
+  return frontDepth > 0 ? () => asFrontRead(read) : read
+}
+
+/**
+ * Run the *read* of a query at the front of the line until the query holds data, and
+ * in the ordinary line from then on. For the list a page or a panel is empty without:
+ * a person waits on the first read of it, and on none of the re-reads under it.
+ */
+export function frontUntilRead<T>(
+  { client, queryKey }: Pick<QueryFunctionContext, 'client' | 'queryKey'>, read: () => T,
+): T {
+  return client.getQueryData(queryKey) === undefined ? asFrontRead(read) : read()
+}
+
 function gateFor(input: string): Gate {
   let origin = ''
   try {
@@ -89,10 +162,13 @@ function gateFor(input: string): Gate {
 }
 
 function release(gate: Gate): void {
-  const next = gate.front.shift() ?? gate.waiting.shift()
-  // The place passes straight to the next read in line, so `out` does not move.
-  if (next) next()
-  else gate.out -= 1
+  gate.out -= 1
+  // A finished read makes room for one read at most: an ordinary one still waits
+  // while a front read uses the place past `READ_GATE_WIDTH`.
+  const next = gate.front.shift() ?? (gate.out < READ_GATE_WIDTH ? gate.waiting.shift() : undefined)
+  if (!next) return
+  gate.out += 1
+  next()
 }
 
 /** Resolves once *response*'s body has arrived (or failed, or there is none). */
@@ -109,14 +185,42 @@ async function bodyArrived(response: Response): Promise<void> {
 
 /**
  * Run *start* (the read) now when fewer than `READ_GATE_WIDTH` reads to its origin
- * are out, otherwise when one of them finishes. A read whose *signal* aborts while
- * it waits rejects with the signal's reason and is never started. A read started
- * inside `asFrontRead` waits ahead of the ordinary ones, behind the front reads
- * already waiting.
+ * are out (`FRONT_READ_GATE_WIDTH` for a read started inside `asFrontRead`),
+ * otherwise when one of them finishes. A read whose *signal* aborts while it waits
+ * rejects with the signal's reason and is never started. A front read waits ahead
+ * of the ordinary ones, behind the front reads already waiting. A read that is not
+ * the first screen's takes its place in line only once that screen is over.
  */
 export function gatedRead(input: string, signal: AbortSignal | null | undefined, start: () => Promise<Response>): Promise<Response> {
+  const front = frontDepth > 0
+  if (firstScreenOver()) return takeTurn(input, signal, start, front)
+  if (firstScreenDepth > 0) {
+    const read = takeTurn(input, signal, start, front)
+    read.then(response => noteFirstScreenStatus(response.status), () => undefined)
+    return read
+  }
+  return new Promise<Response>((resolve, reject) => {
+    const aborted = () => signal?.reason ?? new DOMException('aborted', 'AbortError')
+    if (signal?.aborted) { reject(aborted()); return }
+    const leave = () => {
+      keptBack = keptBack.filter(read => read !== mine)
+      reject(aborted())
+    }
+    const mine: KeptBack = {
+      rank: DECISION_READS.has(input) ? 0 : front ? 1 : 2,
+      go: () => {
+        signal?.removeEventListener('abort', leave)
+        takeTurn(input, signal, start, front).then(resolve, reject)
+      },
+    }
+    signal?.addEventListener('abort', leave, { once: true })
+    keptBack.push(mine)
+  })
+}
+
+function takeTurn(input: string, signal: AbortSignal | null | undefined, start: () => Promise<Response>, front: boolean): Promise<Response> {
   const gate = gateFor(input)
-  const line = frontDepth > 0 ? gate.front : gate.waiting
+  const line = front ? gate.front : gate.waiting
   const run = (): Promise<Response> => {
     let request: Promise<Response>
     try {
@@ -130,7 +234,7 @@ export function gatedRead(input: string, signal: AbortSignal | null | undefined,
     }
     return request
   }
-  if (gate.out < READ_GATE_WIDTH) {
+  if (gate.out < (front ? FRONT_READ_GATE_WIDTH : READ_GATE_WIDTH)) {
     gate.out += 1
     return run()
   }

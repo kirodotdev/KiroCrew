@@ -407,53 +407,6 @@ def test_an_app_entry_point_named_like_the_launcher_does_not_set_the_forking_fla
 
 
 class TestFixedAndAutoPortIsolation:
-    def test_boot_preclaims_fixed_ports_before_any_spawn(self, monkeypatch):
-        """A declared fixed port must not be lost to a concurrent auto-port app.
-
-        A fixed port is a requirement, not a preference. Without pre-claiming, an
-        auto worker can select that exact number first and the fixed app is then
-        refused even though other ports were free — an enabled backend left down.
-        """
-        import kiro_crew.apps.backend as bmod
-
-        # These exercise promotion logic, not enablement: their app names are
-        # fabricated and so are not in installed.json. The real gate is pinned by
-        # TestPromotionRequiresAConfirmedEnabledApp.
-        monkeypatch.setattr(bmod, "_app_enabled_state", lambda name: True)
-
-        fixed = bmod._MIN_PORT + 3
-        manifests = {
-            "fixed-app": SimpleNamespace(
-                backend=SimpleNamespace(port=str(fixed), entryPoint="s.py")
-            ),
-            "auto-app": SimpleNamespace(
-                backend=SimpleNamespace(port="auto", entryPoint="s.py")
-            ),
-        }
-        monkeypatch.setattr(bmod, "get_app_manifest", lambda n: manifests.get(n))
-
-        seen: dict[str, int | None] = {}
-
-        def _fake_start(app_name: str):
-            if app_name == "auto-app":
-                # What a concurrent auto spawn sees must already exclude `fixed`.
-                seen["reserved"] = bmod._allocated_ports.get("fixed-app")
-            return AppProcess(app_name=app_name, port=1, pid=1, healthy=True)
-
-        monkeypatch.setattr(bmod, "start_app_backend", _fake_start)
-        with bmod._lock:
-            bmod._allocated_ports.clear()
-        try:
-            started = bmod._start_backends_concurrently(["auto-app", "fixed-app"])
-            assert sorted(started) == ["auto-app", "fixed-app"]
-            assert seen.get("reserved") == fixed, (
-                "the fixed port was not reserved before spawns were submitted, so a "
-                "concurrent auto-port app could still take it"
-            )
-        finally:
-            with bmod._lock:
-                bmod._allocated_ports.clear()
-
     def test_preclaim_tolerates_unreadable_or_invalid_manifests(self, monkeypatch):
         """Pre-claiming is best-effort: it must never itself fail boot."""
         import kiro_crew.apps.backend as bmod
@@ -856,36 +809,7 @@ class TestBootSpawnLatency:
         budget = bmod._SPAWN_SURVIVAL_CHECKS * bmod._SPAWN_SURVIVAL_INTERVAL
         assert elapsed >= budget * 0.9, "no ownership tool → must not short-circuit"
 
-    def test_boot_starts_app_backends_concurrently(self, monkeypatch):
-        """Boot must not serialize per-app spawn latency.
-
-        N apps would cost N x the survival window because each spawn ran to
-        completion before the next began. With 4 apps that is ~6.4s of pure boot
-        latency on the happy path.
-        """
-        import threading
-
-        import kiro_crew.apps.backend as bmod
-
-        # These exercise promotion logic, not enablement: their app names are
-        # fabricated and so are not in installed.json. The real gate is pinned by
-        # TestPromotionRequiresAConfirmedEnabledApp.
-        monkeypatch.setattr(bmod, "_app_enabled_state", lambda name: True)
-
-        names = [f"par-app-{i}" for i in range(4)]
-        concurrent = threading.Barrier(len(names), timeout=10)
-
-        def _fake_start(app_name: str):
-            # Every spawn must be in flight at the same moment, or this blocks
-            # until the barrier times out and raises.
-            concurrent.wait()
-            return AppProcess(app_name=app_name, port=9100, pid=1, healthy=True)
-
-        monkeypatch.setattr(bmod, "start_app_backend", _fake_start)
-        started = bmod._start_backends_concurrently(names)
-        assert sorted(started) == sorted(names)
-
-    def test_concurrent_boot_isolates_a_single_app_failure(self, monkeypatch):
+    def test_a_failed_spawn_costs_its_own_app_alone(self, monkeypatch):
         """One app's spawn failure must never take down the others (or boot)."""
         import kiro_crew.apps.backend as bmod
 
@@ -902,8 +826,8 @@ class TestBootSpawnLatency:
             return AppProcess(app_name=app_name, port=9100, pid=1, healthy=True)
 
         monkeypatch.setattr(bmod, "start_app_backend", _fake_start)
-        started = bmod._start_backends_concurrently(["ok-app", "bad-app", "none-app"])
-        assert started == ["ok-app"]
+        names = ["bad-app", "none-app", "ok-app"]
+        assert bmod._start_backends(names, stopping=lambda _n: False) == ["ok-app"]
 
 
 class TestAppProcess:

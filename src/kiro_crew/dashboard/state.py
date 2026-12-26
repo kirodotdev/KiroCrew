@@ -238,6 +238,9 @@ from kiro_crew.dashboard.state_parts.notification_log import (  # noqa: E402,F40
     hold_file_to_ring,
     sweep_expired_notifications,
 )
+from kiro_crew.dashboard.state_parts.service_wiring import (  # noqa: E402,F401 -- re-exported; see state_parts
+    SessionsToCome,
+)
 from kiro_crew.dashboard.state_parts.session_events import (  # noqa: E402,F401 -- re-exported; see state_parts
     _AUTO_COMPACT_CANCELLED_NOTICE,
     _AUTO_COMPACT_FAILED_NOTICE,
@@ -327,6 +330,7 @@ from kiro_crew.dashboard.state_parts.slot_transcript import (  # noqa: E402,F401
     _redact,
     live_choice,
     load_window_off_loop,
+    summary_of,
 )
 from kiro_crew.dashboard.state_parts.slot_turns import (  # noqa: E402,F401 -- re-exported; see state_parts
     _MAX_CONSUMED_MERGE_CARDS,
@@ -535,6 +539,7 @@ _OWNERS = (
     "kiro_crew.dashboard.state_parts.session_events",
     "kiro_crew.dashboard.state_parts.status_payload",
     "kiro_crew.dashboard.state_parts.slot_directory",
+    "kiro_crew.dashboard.state_parts.service_wiring",
     "kiro_crew.dashboard.state_parts.bot_worker_cap",
     "kiro_crew.dashboard.state_parts.sidebar_stores",
     "kiro_crew.dashboard.state_parts.slots_diff",

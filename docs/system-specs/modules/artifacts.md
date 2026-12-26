@@ -1448,7 +1448,9 @@ one session produced, merging the same two inputs scoped to that session:
 1. **Real artifacts** via `GET /api/artifacts?session=<slot>` — including every
    auto-registered widget. Rows open `/artifacts/<slug>`.
 2. **Session documents** via `GET /api/artifacts/session-docs?session=<slot>` —
-   file-backed, and the only input with a path, so those rows open the file.
+   file-backed, and the only input with a path, so those rows open the file. With
+   `session`, only that chat's transcript is read (`list_sessions(keys=…)`), however
+   many chats there are; the scan that authorizes `materialize` reads every chat.
 
 A materialized document is both, so artifact rows whose slug already appears in
 the document list are dropped in favor of the path-aware row. The star means

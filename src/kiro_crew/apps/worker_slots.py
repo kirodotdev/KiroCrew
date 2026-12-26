@@ -384,7 +384,9 @@ async def acquire_worker_slot(
     until release or *trust_ttl_secs* (capped at :data:`MAX_TRUST_TTL_SECS`); a
     grant whose audit cannot be written is not made, and
     :attr:`WorkerSlotLease.trust_granted` reports that. Every acquire pushes a
-    slot-list update so the dashboard hides the app's slot at once.
+    slot-list update so the dashboard hides the app's slot at once. Right after a
+    gateway restart it also waits for the saved chat under *key* to come back, and
+    raises ``ValueError`` when that takes too long: the caller acquires again.
     """
     _require_app(app)
     if not isinstance(key, str) or not key.strip():
@@ -408,7 +410,12 @@ async def acquire_worker_slot(
     cond = _registry.condition()
     lease: WorkerSlotLease | None = None
     try:
-        if makes_no_chat(key) and state.get_slot(_normalize_slot_key(key)) is None:
+        # A chat the app had before a restart is the startup restore's to build.
+        from kiro_crew.dashboard.owed_tabs import until_not_owed
+
+        slot_key = _normalize_slot_key(key)
+        await until_not_owed(state, slot_key)
+        if makes_no_chat(key) and state.get_slot(slot_key) is None:
             raise ValueError(audited("worker_slot_acquire", app))
         slot = state.get_or_create_slot(name=key, agent=agent, app=app, model=model)
         owner = str(getattr(slot, "_app", "") or "")

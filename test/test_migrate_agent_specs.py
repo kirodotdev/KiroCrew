@@ -34,7 +34,8 @@ def test_valid_spec_is_cleaned_and_counted(agents_dir, monkeypatch):
 
     assert agent_mod.migrate_agent_specs() == 1
     assert "model_managed" not in json.loads(path.read_text(encoding="utf-8"))
-    assert seen == [{"operation": "migrate_agent_specs", "source": "unknown"}]
+    # Found by the pass that only reads, then screened and read again for its rewrite.
+    assert seen == [{"operation": "migrate_agent_specs", "source": "unknown"}] * 2
 
 
 def test_oversized_spec_is_not_rewritten(agents_dir, monkeypatch):

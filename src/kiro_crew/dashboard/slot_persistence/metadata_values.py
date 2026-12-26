@@ -492,8 +492,6 @@ def _restore_created_by(slot: Any, meta: Mapping[str, Any]) -> None:
         # circular import: session control imports the chat persistence facade.
         from kiro_crew.dashboard.session_control_parts.caller_access import (
             UNATTENDED_SLOT_PREFIXES,
-        )
-        from kiro_crew.dashboard.session_control_parts.session_revive import (
             UNVERIFIED_CREATOR,
             _creation_parent,
         )

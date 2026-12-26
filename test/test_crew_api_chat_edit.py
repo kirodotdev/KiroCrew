@@ -46,6 +46,7 @@ from kiro_crew.dashboard import (
     crew_api_conversations,
     crew_api_models,
     crew_api_owner,
+    owed_tabs,
     route_access,
     session_control,
 )
@@ -239,6 +240,18 @@ async def test_a_chat_the_list_does_not_list_is_not_found(world) -> None:
     for chat in (_id(hidden), gone, "chat_" + "0" * 32, "c1"):
         await _refused(world, {"title": "New"}, 404, "not_found", chat)
     assert hidden.title == "Plan"
+
+
+@pytest.mark.asyncio
+async def test_a_chat_still_coming_back_is_unavailable_and_not_unknown(world, monkeypatch) -> None:
+    """An open chat waits for none. An id no open chat has may be one that is on its way."""
+    monkeypatch.setattr(owed_tabs, "CHANGE_WAIT_SECONDS", 0)
+    unknown = "chat_" + "f" * 32
+    world.state.begin_slot_list_rebuild()
+    assert (await _patch(world, {"title": "Now"}))[0] == 200
+    await _refused(world, {"title": "Now"}, 503, "instance_unavailable", unknown)
+    owed_tabs.end(world.state)
+    await _refused(world, {"title": "Now"}, 404, "not_found", unknown)
 
 
 @pytest.mark.asyncio

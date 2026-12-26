@@ -37,6 +37,7 @@ from dashboard_owner_helpers import as_owner
 from file_grep_helpers import _rg_spawn
 from pdf_test_helpers import flate_bomb_pdf, text_pdf
 
+from kiro_crew import sandbox
 from kiro_crew.dashboard.handlers import api_file_grep
 from kiro_crew.dashboard.handlers import files as f
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
@@ -53,28 +54,31 @@ from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 requires_rg = pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
 
 
-def _require_rg_engine() -> None:
-    """Run-time half of :data:`requires_rg`: skip unless the endpoint MAY run it.
-
-    ``shutil.which`` and the resolver disagree wherever the provenance chokepoint
-    refuses a ripgrep that is on ``$PATH`` -- an NFS home whose parents stat as the
-    overflow uid 65534, a root gateway, a world-writable parent. Without this the
-    rg arm of a parity pair runs the PYTHON engine while claiming to cover
-    ripgrep, and the pair asserts one engine twice while reporting two.
-
-    Called from a test BODY, never at import, so the chokepoint's
-    directory-creating lookup happens only when a test actually runs.
-    """
-    if f._grep_rg_executable() is None:
-        pytest.skip("no ripgrep this endpoint may run (refused for its provenance)")
-
-
 def _pin_rg_on_path(monkeypatch) -> None:
-    """Run the ripgrep on ``PATH`` whoever owns it: the subject is the rg ENGINE's answer,
-    and who owns the binary is the host's (provenance has tests of its own)."""
+    """Make the ripgrep on ``PATH`` the engine that answers: the subject is its answer.
+
+    Two things about the host decide whether the endpoint runs it, and each has tests of
+    its own. Who owns the binary is the provenance check's. Whether the OS sandbox can be
+    built is ``wrap_argv``'s: with no backend (a container whose seccomp profile refuses
+    user namespaces) it refuses the spawn and the python engine answers. The pinned
+    consent lets rg run unconfined there, and a host with a backend still confines it.
+    """
     found = shutil.which("rg")
     assert found is not None, "requires_rg guards this test"
     monkeypatch.setattr(f, "_grep_rg_executable", lambda: found)
+    _consent_to_no_sandbox(monkeypatch)
+
+
+def _consent_to_no_sandbox(monkeypatch) -> None:
+    monkeypatch.setattr(sandbox, "_allow_unsandboxed_exec", lambda: True)
+
+
+def _use_engine(engine: str, monkeypatch) -> None:
+    """Make *engine* the one that answers in its arm of a parity pair."""
+    if engine == "python":
+        monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
+    else:
+        _pin_rg_on_path(monkeypatch)
 
 
 def _make_app() -> web.Application:
@@ -94,6 +98,14 @@ def mock_sel():
         yield m.return_value
 
 
+@pytest.fixture(autouse=True)
+def _time_enough(_floor_monkeypatch):
+    """Give a search longer than the product's budget. It may start ripgrep in a new
+    sandbox, or an interpreter for a PDF, and a busy host spends the whole budget on that.
+    The tests about a spent budget set their own."""
+    _floor_monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", 30.0)
+
+
 async def _get(root: Path | str, query: str, **params: str) -> tuple[int, dict]:
     """One request against a fresh app. The client is built INSIDE the coroutine
     because ``TestClient`` binds to the running loop at construction."""
@@ -102,9 +114,13 @@ async def _get(root: Path | str, query: str, **params: str) -> tuple[int, dict]:
         return resp.status, await resp.json()
 
 
-async def _grep(root: Path | str, query: str, **params: str) -> dict:
-    status, payload = await _get(root, query, **params)
+async def _grep(root: Path | str, query: str, *, engine: str = "") -> dict:
+    """The 200 answer, from *engine* where one is named: a search ripgrep did not answer
+    falls back to python, and the rg arm of a parity pair would then cover python twice."""
+    status, payload = await _get(root, query)
     assert status == 200, payload
+    if engine:
+        assert payload["engine"] == engine
     return payload
 
 
@@ -281,10 +297,7 @@ class TestGating:
         """The per-hit filter is the authority. ripgrep's exclusion globs only
         keep it from reading those bytes; a hit that reaches the parser anyway
         must still be dropped, and the fallback has no globs at all."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         secret = str(tree / "alpha.py")
         bounded, canonical = f.is_sensitive_path, f.is_sensitive_canonical_path
         monkeypatch.setattr(
@@ -295,7 +308,7 @@ class TestGating:
             "is_sensitive_canonical_path",
             lambda p: os.path.realpath(p) == secret or canonical(p),
         )
-        payload = await _grep(tree, "needle")
+        payload = await _grep(tree, "needle", engine=engine)
         assert "alpha.py" not in _files(payload)
         assert "deep.py" in _files(payload)
 
@@ -354,11 +367,8 @@ class TestEngines:
     async def test_ignored_directories_and_binaries_are_never_reported(
         self, tree, engine, monkeypatch
     ):
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
-        assert _files(await _grep(tree, "needle")) == {
+        _use_engine(engine, monkeypatch)
+        assert _files(await _grep(tree, "needle", engine=engine)) == {
             "alpha.py",
             "notes.md",
             "deep.py",
@@ -372,14 +382,11 @@ class TestEngines:
     ):
         """``rg --json`` is UTF-8 by definition, so the preview must come back as
         the file's own characters rather than mojibake from a host-locale decode."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "utf8"
         root.mkdir()
         (root / "wide.txt").write_text("αβγδ needle ε\n", encoding="utf-8")
-        payload = await _grep(root, "needle")
+        payload = await _grep(root, "needle", engine=engine)
         assert payload["results"][0]["preview"] == "αβγδ needle ε"
 
     @pytest.mark.asyncio
@@ -387,10 +394,7 @@ class TestEngines:
     async def test_both_engines_number_lines_by_newline_alone(self, tmp_path, engine, monkeypatch):
         """ripgrep's line model: only ``\\n`` ends a line, and a CRLF's ``\\r`` is
         not part of the preview."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "breaks"
         root.mkdir()
         (root / "mixed.txt").write_bytes(b"a\fb\vc\rd\nCRLF needle here\r\n")
@@ -406,15 +410,12 @@ class TestEngines:
         """The fallback matches ``re.escape(query)`` and the document pass uses
         ``str.find``, so ripgrep must match literally too. Unfixed, ``a.c`` was a
         wildcard on an rg host and three characters on every other host."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "regex"
         root.mkdir()
         (root / "literal.txt").write_text("a.c is here\n", encoding="utf-8")
         (root / "wildcard.txt").write_text("abc is not the same string\n", encoding="utf-8")
-        assert _files(await _grep(root, "a.c")) == {"literal.txt"}
+        assert _files(await _grep(root, "a.c", engine=engine)) == {"literal.txt"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
@@ -424,14 +425,11 @@ class TestEngines:
         """``config(`` is an ordinary thing to look for in code. As a regex it does
         not compile, and ripgrep's error exit under ``--no-messages`` is an empty
         stdout — which read as an authoritative "no matches"."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "unbalanced"
         root.mkdir()
         (root / "call.py").write_text("value = config(key)\n", encoding="utf-8")
-        assert _files(await _grep(root, "config(")) == {"call.py"}
+        assert _files(await _grep(root, "config(", engine=engine)) == {"call.py"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
@@ -441,15 +439,12 @@ class TestEngines:
         """Both engines fold case UNCONDITIONALLY. Under ripgrep's --smart-case a
         capital in the query silently made text files case-sensitive while the
         document pass kept folding, so one response disagreed with itself."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "casing"
         root.mkdir()
         (root / "lower.txt").write_text("the widget ships\n", encoding="utf-8")
         (root / "upper.txt").write_text("the WIDGET ships\n", encoding="utf-8")
-        assert _files(await _grep(root, "Widget")) == {"lower.txt", "upper.txt"}
+        assert _files(await _grep(root, "Widget", engine=engine)) == {"lower.txt", "upper.txt"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
@@ -460,16 +455,13 @@ class TestEngines:
         ripgrep scanned a big log to EOF and reported a match the other host never
         saw. Both now skip the file: a bounded engine that silently searched HALF
         a file would be the worse divergence."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         monkeypatch.setattr(f, "_GREP_MAX_FILE_BYTES", 64)
         root = tmp_path / "big"
         root.mkdir()
         (root / "small.txt").write_text("needle\n", encoding="utf-8")
         (root / "large.log").write_text("x" * 200 + "\nneedle at the end\n", encoding="utf-8")
-        assert _files(await _grep(root, "needle")) == {"small.txt"}
+        assert _files(await _grep(root, "needle", engine=engine)) == {"small.txt"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
@@ -478,11 +470,8 @@ class TestEngines:
         so the same project answered differently depending on which host ran it.
         The noisy directories are pruned by _WALK_SKIP_DIRS on both sides instead —
         the half of the ignore semantics the two engines can agree on."""
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
-        assert "ignored.py" in _files(await _grep(tree, "needle"))
+        _use_engine(engine, monkeypatch)
+        assert "ignored.py" in _files(await _grep(tree, "needle", engine=engine))
 
 
 # ── budgets ──────────────────────────────────────────────────────────────────
@@ -492,16 +481,13 @@ class TestBudgets:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
     async def test_the_result_cap_reports_truncated(self, tmp_path, engine, monkeypatch):
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "many"
         root.mkdir()
         for i in range(6):
             (root / f"f{i}.txt").write_text("needle\n", encoding="utf-8")
         monkeypatch.setattr(f, "_GREP_MAX_RESULTS", 3)
-        payload = await _grep(root, "needle")
+        payload = await _grep(root, "needle", engine=engine)
         assert len(payload["results"]) == 3
         assert payload["truncated"] is True
 
@@ -602,10 +588,7 @@ class TestDocumentPass:
         assert "WIDGET" in hit["preview"]
 
     @pytest.mark.asyncio
-    async def test_a_pdf_reports_the_page_it_matched(self, tmp_path, monkeypatch):
-        # The extractor child costs an interpreter start; the budget under test
-        # is the ceiling, not a CI runner's spawn latency.
-        monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", 30.0)
+    async def test_a_pdf_reports_the_page_it_matched(self, tmp_path):
         root = tmp_path / "papers"
         root.mkdir()
         (root / "paper.pdf").write_bytes(text_pdf("the WIDGET plan on page one"))
@@ -617,9 +600,7 @@ class TestDocumentPass:
         assert payload["skipped_docs"] == 0
 
     @pytest.mark.asyncio
-    async def test_a_flate_bomb_pdf_is_skipped_and_the_search_still_answers(
-        self, tmp_path, caplog, monkeypatch
-    ):
+    async def test_a_flate_bomb_pdf_is_skipped_and_the_search_still_answers(self, tmp_path, caplog):
         """The bound this pass depends on: one page past the ceiling is a SKIP.
 
         The extractor runs in a child under ``RLIMIT_AS``, so the inflate that
@@ -631,7 +612,6 @@ class TestDocumentPass:
         ceiling firing apart from the deadline giving up on a child still
         inflating.
         """
-        monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", 30.0)  # the kind, not the clock
         root = tmp_path / "mixed"
         root.mkdir()
         (root / "bomb.pdf").write_bytes(flate_bomb_pdf())
@@ -645,15 +625,9 @@ class TestDocumentPass:
         assert "bomb.pdf skipped: extractor memory" in caplog.text
 
     @pytest.mark.asyncio
-    async def test_a_pdf_the_parser_refuses_is_a_settled_answer(self, tmp_path, monkeypatch):
+    async def test_a_pdf_the_parser_refuses_is_a_settled_answer(self, tmp_path):
         """Not a PDF under a .pdf name: no hit, no skip, no partial flag -- the
         same shape as a workbook that is not a zip."""
-        # The refusal still costs an extractor child (an interpreter start), and
-        # the .docx beside it is opened only after that child answers. Under
-        # the default budget a slow runner spends the whole deadline on the
-        # spawn, reports the PDF as a timeout skip and never reaches spec.docx
-        # -- the budget under test is the parser's verdict, not spawn latency.
-        monkeypatch.setattr(f, "_GREP_TIME_BUDGET_SECS", 30.0)
         root = tmp_path / "mixed"
         root.mkdir()
         (root / "paper.pdf").write_bytes(b"%PDF-1.4\n\x00 the WIDGET plan\n")
@@ -742,16 +716,13 @@ class TestPreviewRedaction:
     async def test_a_credential_on_the_matching_line_is_redacted(
         self, tmp_path, engine, monkeypatch
     ):
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "secrets"
         root.mkdir()
         (root / "settings.py").write_text(
             'AWS_KEY = "' + SAMPLE_SLACK_BOT_TOKEN + '"  # deploy key\n', encoding="utf-8"
         )
-        payload = await _grep(root, "deploy key")
+        payload = await _grep(root, "deploy key", engine=engine)
         preview = payload["results"][0]["preview"]
         assert SAMPLE_SLACK_BOT_TOKEN not in preview
         assert "deploy key" in preview  # the match itself still reads
@@ -958,6 +929,17 @@ class TestTrustedRipgrep:
             assert f._grep_rg_executable() is None
         finally:
             control_dir.chmod(0o755)
+
+    @requires_rg
+    @pytest.mark.asyncio
+    async def test_the_ripgrep_this_host_trusts_answers_the_search(self, tree, monkeypatch):
+        """The whole path once, on a real install: the real policy clears the ``rg`` on
+        ``PATH``, and that binary answers the request. The parity tests above pin the
+        resolver, so none of them would notice a policy that clears nothing."""
+        if f._grep_rg_executable() is None:
+            pytest.skip("no ripgrep this endpoint may run (refused for its provenance)")
+        _consent_to_no_sandbox(monkeypatch)
+        assert "alpha.py" in _files(await _grep(tree, "needle", engine="rg"))
 
     def test_no_rg_means_the_python_engine(self, monkeypatch):
         """No candidate, no provenance question -- and the chokepoint is not called
@@ -1321,10 +1303,7 @@ class TestSymlinkedFilesAreSkipped:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
     async def test_a_symlinked_file_is_not_reported(self, tmp_path, engine, monkeypatch):
-        if engine == "python":
-            monkeypatch.setattr(f, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
+        _use_engine(engine, monkeypatch)
         root = tmp_path / "tree"
         root.mkdir()
         # The real file lives OUTSIDE the searched tree, which is the case worth
@@ -1338,7 +1317,7 @@ class TestSymlinkedFilesAreSkipped:
         # A control, so the test cannot pass by finding nothing at all.
         (root / "plain.txt").write_text("the WIDGET plan\n", encoding="utf-8")
 
-        payload = await _grep(root, "WIDGET")
+        payload = await _grep(root, "WIDGET", engine=engine)
         names = {os.path.basename(r["file"]) for r in payload["results"]}
         assert names == {"plain.txt"}, f"engine {engine} reported {names}"
 
@@ -1726,6 +1705,38 @@ class TestHelpers:
 
         monkeypatch.setattr(f, "wrap_argv", refuses)
         assert f._grep_rg("/r", "needle", f.time.monotonic() + 5) is None
+
+    def test_a_sandbox_refusal_is_logged_once_and_any_other_failure_every_time(
+        self, monkeypatch, caplog
+    ):
+        """Every search on a host with no backend meets the same refusal, so the log gets
+        its remedy once per kind, with no traceback. An error nobody expects keeps both."""
+        monkeypatch.setattr(f, "_grep_rg_executable", lambda: "/usr/bin/rg")
+        monkeypatch.setattr(f, "_GREP_REFUSALS_LOGGED", set())
+        raised = [
+            sandbox.SandboxUnavailableError("set the consent key", "no_backend", "unshare"),
+            sandbox.SandboxUnavailableError("set the consent key", "no_backend", "unshare"),
+            sandbox.SandboxUnavailableError("try again", "transient", "fork"),
+            OSError("spawn failed"),
+            OSError("spawn failed"),
+        ]
+
+        def refuses(cmd):
+            raise raised.pop(0)
+
+        monkeypatch.setattr(f, "wrap_argv", refuses)
+        with caplog.at_level("WARNING", logger=f.logger.name):
+            while raised:
+                assert f._grep_rg("/r", "needle", f.time.monotonic() + 5) is None
+        logged = [(r.getMessage(), r.exc_info is not None) for r in caplog.records]
+        refused = "file_grep: the sandbox refused rg; searching in python: "
+        failed = "file_grep: rg did not answer; falling back to python"
+        assert logged == [
+            (refused + "set the consent key", False),
+            (refused + "try again", False),
+            (failed, True),
+            (failed, True),
+        ]
 
     def test_the_launcher_temp_file_is_unlinked_on_every_path(self, monkeypatch, tmp_path):
         """`wrap_argv` returns (argv, cleanup_path) and the caller owns the temp.

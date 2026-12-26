@@ -923,6 +923,30 @@ Query keys are arrays whose first element names the resource, kebab-case:
 `['mcp-servers']`, `['agents-installed']`, `['agent-detail', name]`. Append the
 parameters a fetch varies on, so a stale entry cannot serve a different subject.
 
+Reads take turns at the read gate (`src/api/readGate.ts`), so they cannot hold every
+connection a send needs. The read that fills what a person just opened goes ahead of
+the background re-reads: write the `queryFn` of a page's or a panel's own list as
+`ctx => frontUntilRead(ctx, () => api.things())`, which fronts the read until the query
+holds data and puts every re-read under it in the ordinary line. A list drawn in
+folders fronts its folder read too, or the rows are drawn flat and then regrouped. A
+read that only decorates rows already on screen waits for them instead
+(`pages/chat/page/transcriptPainted.ts`). A module that calls the browser's own `fetch`
+for a `GET` takes no place at the gate: use the transport, or `gatedRead`.
+
+A load of the chat page puts the session list and the open chat on screen before
+anything else is asked (`src/lib/firstScreen.ts`): meanwhile the gate keeps back every read
+that is not marked `asFirstScreenRead`. While the gateway is still starting no other read would
+be answered, and it would take the connection of a chat the person opens. Mark one only if that
+screen is wrong without it.
+A layer nobody can use before then mounts inside `AfterFirstScreen`.
+
+A change to a chat that a starting gateway has not brought back yet is answered
+`409 session_loading`. The transport asks again for up to a minute, in the order the
+changes to that chat were made (`src/api/sessionLoading.ts`; session.md "Requests naming a
+tab the startup restore still owes"), so a caller keeps its optimistic row, does not
+retry, and takes a rejection as final. An approval and an approval mode are asked once; a
+caller whose address does not say it carries one sends it inside `askedOnce`.
+
 Real-time updates arrive on a single WebSocket at `/api/ws`, read through
 `useWebSocket`, which reconnects with capped exponential backoff (1s doubling to a
 10s ceiling) and re-fetches state through Redux on reconnect instead of reloading

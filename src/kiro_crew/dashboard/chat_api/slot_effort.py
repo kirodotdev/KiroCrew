@@ -1090,10 +1090,6 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             )
         from kiro_crew.dashboard import mode_scope
 
-        # After the policy refusal, so a denied pick keeps its own answer and audit.
-        loading = mode_scope.refuse_while_restoring(state)
-        if loading is not None:
-            return loading
         # A teammate's admission, apart from the pick order: asked before the pick takes
         # its place and once more at the write.
         admitted = (lambda: teammate_still_acting(request)) if subject else None

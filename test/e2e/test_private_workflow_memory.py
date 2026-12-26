@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -17,7 +18,7 @@ import urllib.request
 import pytest
 from e2e.test_gateway_boot_matrix import _await_assistant_reply, _booted
 
-from kiro_crew.testing.wait import finished, wait_until
+from kiro_crew.testing.wait import default_timeout, finished, wait_until
 from kiro_crew.testing.workflow_memory_scenario import (
     progress_summary,
     source,
@@ -178,9 +179,18 @@ def _owner_approves_workflow_starts(client):
         if isinstance(handler, urllib.request.HTTPCookieProcessor):
             handler.cookiejar.add_cookie_header(request)
 
+    # A session is good for the address it signed in from. "localhost" can be two, and the
+    # client that signed in need not pick the one aiohttp does.
+    served = ("localhost", client._port)
+    with socket.create_connection(served, timeout=default_timeout()) as dialed:
+        address = dialed.getpeername()[0]
+    if ":" in address:
+        address = f"[{address}]"
+    headers = {**dict(request.header_items()), "Host": f"localhost:{client._port}"}
+
     async def approve_each():
-        async with aiohttp.ClientSession(headers=dict(request.header_items())) as owner:
-            async with owner.ws_connect(request.full_url) as ws:
+        async with aiohttp.ClientSession(headers=headers) as owner:
+            async with owner.ws_connect(f"http://{address}:{client._port}/api/ws") as ws:
                 frame = await asyncio.wait_for(ws.receive_json(), 30)
                 assert frame.get("type") == "slots", "Owner WebSocket did not register"
                 attached.set()

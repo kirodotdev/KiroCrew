@@ -1,7 +1,8 @@
-"""``POST /api/chat`` during the startup restore: a not-yet-built tab is refused.
+"""``POST /api/chat`` during the startup restore: a send waits for a not-yet-built tab.
 
 A send naming an open tab the restore has not built must not mint a fresh slot under
-its key (it would lose the saved agent). A genuinely new chat is still admitted.
+its key (it would lose the saved agent). It is held while the restore builds the tab and
+refused when that takes too long. A genuinely new chat is admitted at once.
 """
 
 from __future__ import annotations
@@ -12,6 +13,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_app_with_agent_routes, _make_state
+
+from kiro_crew.dashboard import owed_tabs
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
+
+
+@pytest.fixture
+def _no_hold(monkeypatch):
+    """The hold runs out at once: nothing in the test builds the tab."""
+    monkeypatch.setattr(owed_tabs, "SEND_WAIT_SECONDS", 0)
 
 
 @pytest.fixture
@@ -38,6 +48,7 @@ async def _post(st, slot: str):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_hold")
 async def test_unbuilt_open_tab_is_refused_while_restoring(state):
     state.restoring_open_slots = True
     state.restoring_open_slot_keys = frozenset({"chat-1-100"})
@@ -98,8 +109,10 @@ async def test_a_named_key_before_the_snapshot_waits_then_is_refused_when_owed(s
     task = await _waiting(state, "chat-1-100")
 
     _publish(state, {"chat-1-100"})
+    await async_wait_until(lambda: state.restore_front_keys, describe=lambda: "not asked for")
+    owed_tabs.settle(state, "chat-1-100", owed_tabs.LOADING)
 
-    assert await task is True
+    assert await await_until(task, what="the guard") is True
 
 
 @pytest.mark.asyncio
@@ -113,6 +126,7 @@ async def test_a_named_key_before_the_snapshot_waits_then_is_admitted_when_not_o
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_hold")
 async def test_a_named_send_after_the_wait_gets_session_loading_for_an_owed_key(state):
     state.begin_slot_list_rebuild()
     _publish(state, {"chat-1-100"})
@@ -150,19 +164,55 @@ async def test_a_named_send_is_refused_when_the_wait_runs_out(state, monkeypatch
     assert "chat-1-100" not in state._slots
 
 
-def test_the_owed_keys_wait_ends_before_the_dashboard_aborts_the_send():
-    import re
+def test_a_held_send_is_answered_before_the_dashboard_aborts_it():
     from pathlib import Path
 
-    from kiro_crew.dashboard.state_parts.slot_directory import OWED_KEYS_WAIT_SECONDS
-
     ts = Path(__file__).resolve().parents[1] / "website/src/chat-core/transport/sendTurn.ts"
-    match = re.search(r"export const SEND_ABORT_MS = ([0-9_]+)", ts.read_text(encoding="utf-8"))
-    assert match, "SEND_ABORT_MS not found in sendTurn.ts"
-    send_abort_ms = int(match.group(1).replace("_", ""))
+    declared = "export const SEND_ABORT_MS = "
+    line = next(ln for ln in ts.read_text(encoding="utf-8").splitlines() if ln.startswith(declared))
+    send_abort_ms = int(line.removeprefix(declared).rstrip(";").replace("_", ""))
 
-    # Well below, so the 409 or the admit reaches the client before it gives up.
-    assert OWED_KEYS_WAIT_SECONDS * 1000 <= send_abort_ms / 2
+    # Room for the request's own work beside the hold, whose bound covers both waits.
+    assert owed_tabs.SEND_WAIT_SECONDS * 1000 <= send_abort_ms - 4000
+
+
+@pytest.mark.asyncio
+async def test_a_send_to_an_owed_tab_is_held_and_runs_once_in_the_built_chat(state, monkeypatch):
+    """The hold ends when the restore has built the tab, and the send lands in that chat."""
+    monkeypatch.setattr(owed_tabs, "SEND_WAIT_SECONDS", FALLBACK_TIMEOUT_SECS)
+    ran = []
+
+    async def run_chat(_st, slot, message, **_kwargs):
+        ran.append((slot.key, slot.agent, message))
+        slot.append("done", "", "done", broadcast=False)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", run_chat)
+    state.restoring_open_slot_keys = frozenset({"chat-1-100", "chat-2-200"})
+
+    held = asyncio.create_task(_post(state, "chat-1-100"))
+    await async_wait_until(
+        lambda: state.restore_front_keys == ["chat-1-100"], describe=lambda: "no tab asked for"
+    )
+    assert not held.done() and "chat-1-100" not in state._slots
+    # The restore builds the tab with its saved agent, then says so.
+    state.get_or_create_slot("chat-1-100", agent="saved-agent")
+    owed_tabs.settle(state, "chat-1-100")
+
+    status, _body = await await_until(held, what="the held send")
+    assert status == 200
+    assert ran == [("chat-1-100", "saved-agent", "hi")]
+
+
+@pytest.mark.asyncio
+async def test_a_send_to_a_tab_that_could_not_be_read_is_refused_at_once(state, monkeypatch):
+    monkeypatch.setattr(owed_tabs, "SEND_WAIT_SECONDS", FALLBACK_TIMEOUT_SECS)
+    state.restoring_open_slot_keys = frozenset({"chat-1-100"})
+    owed_tabs.settle(state, "chat-1-100", owed_tabs.LOADING)
+
+    status, body = await _post(state, "chat-1-100")
+
+    assert (status, body["code"]) == (409, "session_loading")
+    assert "chat-1-100" not in state._slots
 
 
 @pytest.mark.asyncio
@@ -221,7 +271,7 @@ async def test_restore_publishes_its_keys_before_the_plan_is_built(state, monkey
 
     seen = []
 
-    def plan(_log, keys, _transcripts):
+    def plan(_log, keys, _transcripts, **_stamps):
         seen.append(state.restoring_open_slot_keys)
         return [], None
 
@@ -239,6 +289,7 @@ async def test_restore_publishes_its_keys_before_the_plan_is_built(state, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_hold")
 async def test_a_new_chat_under_construction_is_not_refused(state):
     state.restoring_open_slots = True
     state.restoring_open_slot_keys = frozenset({"chat-1-100"})
@@ -249,6 +300,7 @@ async def test_a_new_chat_under_construction_is_not_refused(state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_hold")
 async def test_an_owed_key_under_construction_is_refused(state):
     state.get_or_create_slot("chat-1-100")
     state.restoring_open_slot_keys = frozenset({"chat-1-100"})
@@ -258,6 +310,7 @@ async def test_an_owed_key_under_construction_is_refused(state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_hold")
 async def test_slot_create_refuses_an_owed_key(state):
     state.restoring_open_slot_keys = frozenset({"chat-1-100"})
     async with TestClient(TestServer(_make_app_with_agent_routes(state))) as client:
@@ -269,6 +322,7 @@ async def test_slot_create_refuses_an_owed_key(state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_no_hold")
 async def test_openai_compat_refuses_an_owed_key(state):
     from aiohttp import web
 

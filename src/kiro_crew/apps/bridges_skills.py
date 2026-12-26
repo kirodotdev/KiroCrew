@@ -21,11 +21,12 @@ from pathlib import Path
 from kiro_crew import platform_compat, skill_live_loaders
 from kiro_crew.apps.bridges_sources import (
     _namespace,
+    _registers_itself,
     _registration_denied,
     _registration_source,
     _skills_dir,
 )
-from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir, get_app
+from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
 from kiro_crew.apps.manifest import (
     AppManifest,
     Containment,
@@ -49,12 +50,23 @@ _APP_SKILL_LINKS = ".app-skill-links.json"
 _APP_SKILL_LINKS_LOCK = threading.Lock()
 
 
+def _links_to(link: Path, target: Path) -> bool:
+    """Whether *link* is the link registration makes to *target*, so it can stay."""
+    try:
+        # Windows names a junction's target in the long-path form.
+        return os.readlink(link).removeprefix("\\\\?\\") == str(target)
+    except (OSError, ValueError):
+        return False
+
+
 def _register_skills(
     app_name: str,
     manifest: AppManifest,
     app_root: Path,
     io_failures: list[str] | None = None,
     left_out: list[str] | None = None,
+    *,
+    screened_root: str | Containment | None = None,
 ) -> list[str]:
     """Symlink app skill directories into ~/.kiro/crew/skills/.
 
@@ -65,7 +77,8 @@ def _register_skills(
     the namespaced directory), when the name is in ``_RESERVED_SKILL_DIRS``, and
     when a real directory of that name already exists; an existing flat link is
     repointed, so it belongs to whichever app registered last. Only the
-    namespaced path is safe to name in a ``skill://`` mapping.
+    namespaced path is safe to name in a ``skill://`` mapping. A link that already
+    points at the skill stays as it is.
 
     ``io_failures``, when supplied, collects the skills skipped because the path
     screen could not check them, which a later registration can still link.
@@ -74,9 +87,16 @@ def _register_skills(
     did not link for a reason a retry does not fix (the entry as the manifest
     spells it and the reason), so enable and update can show the person what to fix.
 
+    ``screened_root`` is ``screen_app_path``'s answer for ``app_root``, from a caller that
+    has just asked it.
+
     Returns list of registered skill names (namespaced).
     """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.apps.registration_batch import rebuild_once
+
     registered: list[str] = []
+    linked = False
 
     def skipped(entry: str, reason: str) -> None:
         if left_out is not None:
@@ -97,7 +117,8 @@ def _register_skills(
     app_skills_dir = skills_root / app_name
     app_skills_dir.mkdir(parents=True, exist_ok=True)
 
-    screened_root = screen_app_path(app_root)
+    if screened_root is None:
+        screened_root = screen_app_path(app_root)
     for skill_path_str in manifest.skills:
         skill_path = app_root / skill_path_str
         contained = contained_in_screened_root(skill_path, screened_root)
@@ -126,7 +147,10 @@ def _register_skills(
 
         # Namespaced link: ~/.kiro/crew/skills/{app_name}/{skill_name}
         link_path = app_skills_dir / skill_name
-        if link_path.exists() or platform_compat.is_link_or_junction(link_path):
+        link_stands = _links_to(link_path, skill_path)
+        if not link_stands and (
+            link_path.exists() or platform_compat.is_link_or_junction(link_path)
+        ):
             if platform_compat.is_link_or_junction(link_path):
                 # Symlink OR Windows junction — remove the link, not its target.
                 platform_compat.unlink_link_or_junction(link_path)
@@ -139,7 +163,9 @@ def _register_skills(
             flat_link = None
         else:
             flat_link = skills_root / skill_name
-            if flat_link.exists() or platform_compat.is_link_or_junction(flat_link):
+            if _links_to(flat_link, skill_path):
+                flat_link = None  # type: ignore[assignment]
+            elif flat_link.exists() or platform_compat.is_link_or_junction(flat_link):
                 if platform_compat.is_link_or_junction(flat_link):
                     platform_compat.unlink_link_or_junction(flat_link)
                 else:
@@ -154,17 +180,22 @@ def _register_skills(
             # symlink on POSIX; directory junction on non-admin Windows (a plain
             # os.symlink there raises WinError 1314 and would silently drop every
             # app skill for the ordinary user).
-            platform_compat.symlink_or_junction(str(skill_path), str(link_path))
+            if not link_stands:
+                platform_compat.symlink_or_junction(str(skill_path), str(link_path))
             if flat_link is not None:
                 platform_compat.symlink_or_junction(str(skill_path), str(flat_link))
             namespaced = _namespace(app_name, skill_name)
             registered.append(namespaced)
-            logger.info("Registered skill: %s -> %s", namespaced, skill_path)
+            if not link_stands or flat_link is not None:
+                linked = True
+                logger.info("Registered skill: %s -> %s", namespaced, skill_path)
         except OSError as exc:
             logger.warning("Failed to link skill %s: %s", skill_name, exc)
             skipped(skill_path_str, f"the link failed ({exc.strerror or type(exc).__name__})")
 
-    _write_app_skill_links()
+    rebuild_once(_write_app_skill_links)
+    if registered and not linked:
+        return registered  # every link stood: this call changed nothing to audit
     if registered:
         sel().log_tool_invocation(
             session_key="",
@@ -201,6 +232,9 @@ def _deregister_skills(app_name: str) -> int:
     Mission Control's did), because a builtin app's own directory is never copied
     into the data home.
     """
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.apps.registration_batch import rebuild_once
+
     skills_root = _skills_dir()
     app_skills_dir = skills_root / app_name
     if not app_skills_dir.exists():
@@ -285,7 +319,7 @@ def _deregister_skills(app_name: str) -> int:
         )
         return 0
     finally:
-        _write_app_skill_links()
+        rebuild_once(_write_app_skill_links)
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +327,7 @@ def _deregister_skills(app_name: str) -> int:
 # ---------------------------------------------------------------------------
 
 
-def reconcile_app_skills(app_name: str) -> list[str]:
+def reconcile_app_skills(app_name: str, *, relink: bool = True) -> list[str]:
     """Reconcile skill symlinks for an enabled app at gateway startup.
 
     Ensures manifest-declared skills are registered (idempotent: existing
@@ -301,21 +335,27 @@ def reconcile_app_skills(app_name: str) -> list[str]:
     created).  Also removes stale symlinks for skills that were removed from
     the manifest since the last registration.
 
-    Called from start_enabled_app_backends() so that an app upgraded in-place
+    Called from vet_enabled_apps() so that an app upgraded in-place
     (new manifest declaring new skills) gets its symlinks without needing a
     disable/enable cycle.
 
-    Returns list of currently-registered namespaced skill names.
+    ``relink=False`` is for a caller that has just vetted and registered this app with no
+    error: the declared skills are linked already, so only stale links are looked for,
+    and whether the app may run is not asked again.
+
+    Returns the namespaced names of the skills this call linked.
     """
-    info = get_app(app_name)
-    if info and info.get("resources") == "app":
+    # Local import: a module-level name would be served by this module's facade.
+    from kiro_crew.apps.registration_batch import rebuild_once
+
+    if _registers_itself(app_name):
         # Self-managed apps own their registration lifecycle -- never touch
         # their symlinks here, even when the manifest declares no skills
         # (dynamically managed skills are not manifest-declared).
         return []
 
     manifest, app_root = _registration_source(app_name)
-    if _registration_denied(
+    if relink and _registration_denied(
         app_name,
         action="skill_reconcile",
         app_root=app_root,
@@ -330,12 +370,12 @@ def reconcile_app_skills(app_name: str) -> list[str]:
         _deregister_skills(app_name)
         return []
 
-    # _register_skills is already idempotent (overwrites existing symlinks)
-    registered = _register_skills(app_name, manifest, app_root)
-
-    # Clean stale links: skills present as symlinks but absent from the manifest
     skills_root = _skills_dir()
     app_skills_dir = skills_root / app_name
+    # _register_skills is already idempotent (overwrites existing symlinks)
+    registered = _register_skills(app_name, manifest, app_root) if relink else []
+
+    # Clean stale links: skills present as symlinks but absent from the manifest
     if app_skills_dir.is_dir():
         manifest_skill_names = {Path(s).name for s in manifest.skills}
         for entry in list(app_skills_dir.iterdir()):
@@ -360,7 +400,7 @@ def reconcile_app_skills(app_name: str) -> list[str]:
                     entry.name,
                     app_name,
                 )
-        _write_app_skill_links()
+        rebuild_once(_write_app_skill_links)
 
     return registered
 

@@ -246,7 +246,12 @@ def is_link_or_junction(path: str | os.PathLike) -> bool:
     checks ``islink`` would treat a junction as a real directory and
     ``rmtree`` THROUGH it, destroying the target's contents. Pair with
     :func:`unlink_link_or_junction` to remove one safely.
+
+    On Windows one ``lstat`` answers both: ``islink`` and ``isjunction`` each open the
+    path, and the link screens ask this about every folder of every path they check.
     """
+    if os.name == "nt" and _ISJUNCTION is getattr(os.path, "isjunction", None):
+        return _one_lstat_link_or_junction(path)
     if os.path.islink(path):
         return True
     if _ISJUNCTION is not None:
@@ -255,6 +260,17 @@ def is_link_or_junction(path: str | os.PathLike) -> bool:
         except (OSError, ValueError):
             return False
     return _is_junction_fallback(path)
+
+
+def _one_lstat_link_or_junction(path: str | os.PathLike) -> bool:
+    """``islink(path) or isjunction(path)`` from one ``lstat``, as each of the two reads it."""
+    try:
+        info = os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISLNK(info.st_mode) or (
+        getattr(info, "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
+    )
 
 
 def first_linked_ancestor(path: str | os.PathLike) -> str | None:

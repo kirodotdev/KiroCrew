@@ -70,8 +70,11 @@ Settings → About's Restart gateway restarts that same gateway through the app:
 it stops the child with liveness recovery disarmed, respawns it and reconnects
 the main window (`runtime/gateway/user-restart.js`). It does not use the
 gateway's own `POST /api/restart`, whose in-place `os.execv` the supervisor
-cannot follow: liveness reads a slow rebind as a wedge and kills it, and on
-Windows the exec starts a new pid the app no longer tracks or stops on quit.
+cannot follow: liveness reads a slow rebind as a wedge and kills it. On Windows,
+where an exec starts a new process the app would not own, that restart ends the
+gateway with exit code 80 and the app starts it again with the page left alone
+(`RESTART_EXIT_CODE` in `gateway-supervisor.js`), unless an edition named a launcher for
+restarts, which then starts the current version.
 The page asks first with `GET /api/restart`, which restarts nothing, so running
 work gets the same "Work is still running" dialog as every other restart.
 The row appears only in the main window, connected to a gateway this app spawned.
@@ -445,13 +448,15 @@ Notes:
 - The result is an assisted (non-one-click, per-user) NSIS installer,
   `KiroCrew Setup <version>.exe` (nightly builds:
   `KiroCrew Nightly Setup <version>.exe`), in `website/electron/dist/`.
-- The pinned electron-builder NSIS template is patched during `npm install` to
-  expose Kiro Crew's staged-payload publish hook. On a normal same-volume
-  per-user install it renames the large `resources` / `locales` trees into place
-  and copies only the small root remainder; per-machine installs keep the
-  upstream copy path so files inherit the Program Files ACL. Cross-volume or
-  occupied destinations also retain the upstream copy-and-retry fallback. The
-  Windows backend ships hash-based (unchecked)
+- The pinned electron-builder NSIS template is patched during `npm install`
+  (`scripts/patch-nsis-template.js`): an installer that defines
+  `customReplaceInstall` replaces an installed version its own way instead of
+  running the old uninstaller first. Ours is `build/installer-switch.nsh`: unpack
+  beside the old version, end its programs, rename the two. An app that a person
+  opened meanwhile is not ended: the next quit renames. `scripts/payload-files.js`
+  writes the number of packed files, which the installer compares with what it
+  unpacked, because its unpacker reports no error on a full disk.
+- The Windows backend ships hash-based (unchecked)
   bytecode for the measured gateway import closure and the MCP stub's, so first launch consumes
   build-time caches rather than generating thousands of files under Defender.
   Unchecked rather than checked so the loader does not also re-read and re-hash
@@ -465,8 +470,8 @@ Notes:
   extraction itself stays on the native progress page without timer-driven art.
 - A fresh install's native Finish page offers to launch the app; it names no
   Kiro CLI prerequisite, since the default agent runs the KAS engine the app
-  carries. Auto-updates skip the Finish page; the installer relaunches the app
-  after a restart, not after a plain quit.
+  carries. Updates end without it, and the installer opens the app after a restart,
+  not after a plain quit.
 
 See `../../docs/guides/windows-install.md` for the CI-built installer and the
 current Windows support status.

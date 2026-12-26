@@ -470,14 +470,15 @@ mark = sys.argv[1]
 def note(word):
     with open(mark, "a") as fh:
         fh.write(word + "\n")
-signal.signal(signal.SIGTERM, lambda *_a: note("term"))
-def done(*_a):
-    note("done")
-    os._exit(0)
-signal.signal(signal.SIGWINCH, done)
+wanted = {signal.SIGTERM, signal.SIGWINCH}
+# Taken one after the other by sigwait, lowest number first. A handler could be cut short by
+# the other one's. SIGWINCH needs one all the same: its default is to be dropped.
+signal.signal(signal.SIGWINCH, lambda *_a: None)
+signal.pthread_sigmask(signal.SIG_BLOCK, wanted)
 os.write(1, b"r")
-while True:
-    signal.pause()
+while signal.sigwait(wanted) == signal.SIGTERM:
+    note("term")
+note("done")
 """
 
 _FAKE_CLIENT = r"""
@@ -521,7 +522,7 @@ def test_a_shared_run_leaves_the_proxy_its_connection_keeps(tmp_path, shared, co
     proc.communicate(timeout=default_timeout())
     assert proc.returncode == code
     pid = int((tmp_path / "mark.pid").read_text(encoding="utf-8"))
-    # A TERM the leader sent is handled before this signal, which a higher number.
+    # A TERM the leader sent is taken before this signal, which has a higher number.
     os.kill(pid, signal.SIGWINCH)
     wait_until(lambda: mark.exists() and "done" in mark.read_text(encoding="utf-8"))
     assert ("term" in mark.read_text(encoding="utf-8")) is ended

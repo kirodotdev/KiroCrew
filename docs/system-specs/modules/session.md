@@ -536,7 +536,9 @@ owns its responsibility:
 - `session_parts/links.py` — Slack threads, outbound mirrors and the origin a session
   came from
 - `session_parts/config_apply.py` — the live config apply, the published compaction
-  threshold and the cold-start queue widths
+  threshold, the provider factory the gateway start hands over once its agent specs are
+  settled (`install_provider_factory`; no session starts before it), and the cold-start
+  queue widths
 - `session_parts/teardown.py` — reset, retirement, destroy, discard, stop, cancel,
   drain and close through the lifecycle service
 - `session_parts/sweeps.py` — the cleanup loop's wiring and watchdog hooks (with the
@@ -883,7 +885,18 @@ leaves the chats marked.
 **A chat's Trust or Read mode is kept across an exit the user did not choose, and
 a chat that lost it says so** (`dashboard/chat_trust_restart.py`; the store and the user-stop
 mark are [security](security.md), "Grants kept across an exit the user did not
-choose"). The periodic flush, the shutdown save every restart runs
+choose"). A kept mode belongs to one chat and waits for that chat: until the restore has
+built it, the chat's entry stays in every write of the record (`_Writer.pending`), so a
+stop or a kill in those seconds loses none. It ends, on disk before the answer, only by
+what would also end the mode of an open chat: a pick in that chat, `POST /api/chat/mode`
+for every chat, an All chats press (below), a new approval mode of the Bot it belongs to
+(below) or a policy that denies the mode
+(`drop_denied`), which also reports the chat. A mode a policy took from a chat that is back
+goes to no other chat of its session that comes back after the policy allows it again
+(`_keep_for_late_sharers` copies what the first one holds). A pick in one chat ends no other chat's
+entry, and YOLO for the whole gateway ends none. When the chat is back its live mode is
+what the record says of it. A chat whose file the restore could not read keeps its entry
+and takes the mode when it is opened later (`chat_opened_late`). The periodic flush, the shutdown save every restart runs
 (`save_all_slots_to_history`) and a write the gateway loop schedules right after any
 slot's mode changes write the open persistent chats holding a mode to the signed
 chats record (`kept_grants.CHATS_RECORD`). A mode pick (one chat's, Approve for me's,
@@ -901,7 +914,9 @@ crewmate chat (`_member_approval_seeded`) and a card-scoped crew-member trust
 taken the previous record. `_restore_dashboard_sessions` takes it before the open-tab
 restore and, after it, gives each kept chat its mode back with the picker's own
 writes (every slot sharing the session, the stored `approval_policy`, the
-inherited-posture walk for its workers), audited as `mode_change:<mode>`. A kept chat
+inherited-posture walk for its workers), audited as `mode_change:<mode>`. A kept mode is
+the chat's own, so a worker that takes one back stops following its creator again, a
+worker whose own pick was Normal included. A kept chat
 gets no note and no row: its tools run as they did before the exit, so there is
 nothing for the owner to act on. A kept chat is
 refused, and gets the turned-off notice instead, when it now addresses another
@@ -977,6 +992,47 @@ it out (`PEER_SAFE_ROWS`), because the pick would go to this gateway.
 `test_chat_trust_restart_notice.py`, `test_kept_grants.py`,
 `test_to_dict_board_fields.py` (the row times and the kind-set twin) and
 `TrustResetNoticeCard.test.tsx` pin it.
+
+**An All chats press never waits for the startup restore** (`dashboard/late_press.py`).
+It sets the chats that are back and answers, with `later`, how many are still to come. A
+chat is back once it has its approval mode, not once it has a slot (`_is_back`).
+Before the answer no chat that is not back can return with more than the pressed mode: a
+wider kept mode is narrowed in the record (Reads stands in for Trust when Reads was
+pressed, any other entry ends) and its own YOLO ends. That holds after the restore too, for
+a chat whose file it could not read, however long after the press the chat opens.
+`finish_late_press` puts the chats
+the restore built since on the mode once, when the last one is back, through the press's
+own writes; a chat with a pick newer than the press keeps it. Which missing chats a press
+reaches is judged by the session they run on, their Slack link and, from the execution
+record, whether they are a Bot's (`pending_modes.bots_of`), which a press never touches; a
+judgement that only takes away, so a chat whose record cannot be read is reached. In the
+moments before the start has read what the last process kept (`pending_modes.until_read`,
+0.2 s after the accept) a press waits for that read, since it could not end what it does
+not know: at most 8 s, then `409 session_loading`. The page never asks an approval mode
+again by itself: said later, it would land on top of the mode picked meanwhile. A mode
+picked for one chat while the press waits is newer than the press and stays. A later pick
+for every chat ends a press still on its way (`late_press.forget`), All chats Off ends one
+that would raise, and a policy that denies the pressed Trust or Reads ends it even when the
+policy allows the mode again before the chats are back. YOLO turned on for the whole gateway meanwhile ends a
+press of Approve for me, as it ends that mode in every open chat; any other press goes on and
+sets each chat's own mode under it, and does not end it, because the press is older. A refused
+press puts the kept modes back.
+`POST /api/chat/mode` for every chat with a mode that lets more run waits for every chat
+instead (8 s, then `409 session_loading`); Normal acts at once.
+
+**A mode picked on a conductor reaches its workers that come back later**
+(`early_posture.note_walk`, `finish_walks`). The pick hands the mode to the inheriting
+workers that are back; at the restore's end, before anything works without a person, the
+same walk runs once more for the ones built since, with the same right to raise. The newest
+pick below a chat is the one that counts, and a worker with a mode of its own keeps it.
+
+**A Bot's new approval mode** (`PUT /api/agents/{name}`) also ends what its thread and its
+workers kept and have not taken back (`pending_modes.end_for_bot`), with the save and on
+disk before the answer: they come back without a mode of their own and take the Profile's
+at their next turn. The save waits for the Bot's thread while the restore runs, and is not
+held back by a thread whose file cannot be read.
+
+`test_modes_while_chats_come_back.py` and `test_modes_of_missing_chats.py` pin these.
 
 **A person's steer is a ledger event.** The work ledger accepts a `steer` event
 (`work_vocab`: actor `person`, kind `steer`, the person's own text redacted and cut
@@ -3121,7 +3177,9 @@ against sweep completeness, and are torn down at `close_all`.
   `dashboard:`-prefixed key is slot-owned by construction, so absence from
   `CleanupState.active_dashboard_slots` settles it; that set is published by
   `chat_utils._sync_dashboard_slots`, which sends the *effective* key of every
-  open slot. A key of any other shape, such as a channel-born slot's channel key
+  open slot. While the startup restore runs, each new slot only adds its own key
+  (`_publish_new_slot`, `SessionManager.add_active_dashboard_slot`), and the restore ends
+  with one full sync. A key of any other shape, such as a channel-born slot's channel key
   or a linked slot's `linked_session_key` (`taskrunner:{id}:chat:{tok}`,
   `cron:{job}`), is slot-owned only if a published live set once carried it.
   That is recorded in `CleanupState.slot_owned_keys` at publish time and pruned
@@ -6932,41 +6990,180 @@ start_pool()
 
 `start_pool(blocking=False)` runs the same sequence in one background task.
 
-### Sends to a tab the startup restore still owes
+### Requests naming a tab the startup restore still owes
 
-During the dashboard's startup restore, a send or a create that names a tab the
-restore has not built yet is refused with `409 session_loading` ("Session is still
-loading") instead of minting a fresh slot under the saved key, which would lose the
-tab's saved state (its agent binding). The guard is
-`DashboardState.session_still_loading` (`dashboard/state_parts/slot_directory.py`),
-called through `_loading_refusal` (`dashboard/chat_api/app_admission.py`) by
-`POST /api/chat` (`chat_send.py`) and `POST /api/chat/slots` (`slot_create.py`), and
-directly by `/v1/chat/completions` for a request naming a slot id
-(`openai_compat.py`).
+After a restart a saved tab has no slot until the startup restore has built it. A
+request naming one must not answer "no such chat" (the page drops the row on a 404), and
+must not mint a fresh slot under the saved key, which would lose the tab's saved state
+(its agent binding). It waits for the tab instead: `dashboard/owed_tabs.py` puts the tab
+at the front of the restore, past the restore budget too (`ask`), holds the request until
+the restore is done with it (`wait_for_tab`), and the request then runs normally on the
+built chat, so a close, a rename or a pin made on a row that is not back yet sticks. In a
+staged start a page of a chat is answered as soon as that chat is back; every other request
+first waits until the gateway takes its listener over
+([slack-gateway](slack-gateway.md#the-staged-start)), and the times below count from there.
 
-- **The owed set.** `restore_open_slots_async` publishes the keys it read from the
-  open-tab snapshot as `restoring_open_slot_keys` and sets the
-  `owed_slot_keys_known` event right after that read. `_restore_dashboard_sessions`
-  clears the set and sets the event in its `finally`, after the recent-sessions pass
-  (which can also rebuild an owed tab) or when either pass raises. Boot reads
-  nothing extra from disk for this.
-- **The window.** Only a key in the owed set with no built slot (absent, or under
-  construction) is refused. Before the snapshot is read, a named key with no live
-  slot waits for the event, at most `OWED_KEYS_WAIT_SECONDS` (5 s, kept below the
-  dashboard's `SEND_ABORT_MS` send abort, so the answer reaches the client before it
-  gives up). If the wait runs out with the set still unknown, the name may be a
-  saved tab, so it is refused with `session_loading` and the client retries. Once
-  the set is known, a key it does not name is admitted as outside the window. A new
-  chat sends no name, never reaches the guard and never waits. Outside the restore
-  window the guard does nothing.
-- **Authorization first.** An app caller that may not claim the tab's transcript
-  gets the uniform `slot_not_found` before any `session_loading` answer;
-  `/v1/chat/completions` applies the guard only to the dashboard's own caller, since
-  an app caller there can never mint a slot and is refused as for any unknown key.
-- **The client.** The dashboard's existing refused-send path puts the typed text
-  back in the composer and shows the server's reason; there is no automatic retry.
+| Request | Waits at most | Where |
+|---|---|---|
+| `GET` / `HEAD` on `/api/chat/slots/{slot}/...` | `OPEN_WAIT_SECONDS`, 15 s (an agent's: 8 s) | `tab_waits.hold_routed` |
+| `GET` / `HEAD` on any other route with `?slot=` (a WebSocket upgrade excepted), from the owner's dashboard | the same; none for a read that has an answer when the chat has no slot (`tab_waits.ANSWERED_WITHOUT_THE_CHAT`: the slash menu, an `@kb` search, the effort levels, the active MCP servers, pending guides and cards, usage by turn, the context trace, the prompt as sent) | the same |
+| any other method on `/api/chat/slots/{slot}/...` | `CHANGE_WAIT_SECONDS`, 8 s, in the chat's line | the same |
+| a chat named in the query or behind a Bot: `/api/chat/threads*`, `GET /api/project/git/repos`, the file, diff and Git routes for a chat that may run on a remote environment (`remote_chat_guard`, the owner's requests, with the developer flag on), `/api/browser/live/{session}/recordings*`, a Bot's `greet` and `fresh-start` | the same two bounds | `tab_waits.hold_for_chat`, in the handler, after its own checks on the caller |
+| a change naming its chat in the body: `POST /api/chat/mode` with a `slot`, a thread reply, an auto-nudge or a monitor, a cron job's target session, a workflow run's chat, Stop all on a messaging conversation, "allow this host", `POST /api/instances/{id}/send-session`, a new chat's parent and the chat it takes its project from | 8 s for all the chats it names, in each chat's line | the handler, the same way or through `slot_ownership.hold_for_chats` |
+| `resume-all` with names | 8 s | `tab_waits.hold_for_chats` |
+| `/api/slash-commands`, `/api/knowledge/search-for-context` and a terminal opened for a chat | the same as for a chat in the path, then the answer they give without the chat | `tab_waits.hold_for_chat` |
+| `POST /api/chat`, `POST /api/chat/slots`, `/v1/chat/completions` naming a chat | `SEND_WAIT_SECONDS`, 6 s, in the chat's line | `DashboardState.session_still_loading` |
+| an app that names its own chat by a name that holds a credential (a send, a create, `ctx.chat_slots.open`, `acquire_worker_slot`) | 8 s, then the same `ChatStillLoading`; a chat that is not the app's is missing at once | `chat_names.usable` |
+| an import retried with its `import_key` | 8 s, then the name the record holds | `session_transfer_install._answer_recorded_import` |
+| what acts on every chat it finds, or decides from all of them what to remove: the bulk model, cleanup and follow-default writes, `POST /api/chat/folders/cleanup`, deleting a folder, a tag or a Bot, changing a Bot (its approval mode alone waits for the Bot's thread and for the kept modes only), a connection's disconnect, "Delete all" and its count, the crew panel's routes, an approval mode that lets every chat run more, `resume-all` without names | 8 s, for the whole restore (`wait_for_all`) | `tab_waits.EVERY_CHAT_ROUTES`, or the handler through `hold_for_every_chat` |
+| session control, the work ledger, the crew board, session reads across crews, the desktop agent's session tools (`/api/desktop-agent-sessions/`) | the same | `tab_waits.EVERY_CHAT_FAMILIES` |
+| `GET /api/chat/slots` | the same, whoever asks: nothing in a short list would say that it is short. None for a person's `?partial=1`, which only our own page sends (`chatSlots()`): it keeps the rows it has, and the socket brings the others | `tab_waits` |
+| `GET /v1/crew/chats` | 8 s, then `503 instance_unavailable` with `Retry-After` | `tab_waits.crew_api_hold` |
+| a chat's id on the Crew API: its items, its stream, its events, a rename or a change of its language model, a message and the retry of one | none for a chat that is open, so the id a create just answered works at once; any other id could be a saved chat that is not back, so it waits for all of them as the list does | `tab_waits.crew_api_find` |
+| `POST /api/chat/manual-order` and the pinned order | never: they store keys, and a key that may still come (`owed_tabs.may_come`) is stored like a live one | `chat_manual_order.py`, `chat_folders.py` |
 
-Pinned by `test/test_chat_send_session_loading.py` and `test/test_slot_list_rebuild.py`.
+`POST /api/chat/all-chats-mode` waits for no chat ("An All chats press never waits for the
+startup restore"). A handler calls a helper after it has admitted the caller and before it
+looks at a slot. **A new handler that takes a slot key outside the path, or loops over
+`state._slots` to change what it finds, does the same**: a chat brought back after it ran
+keeps what the request took away.
+
+Every other agent route waits for nothing. 8 s is below the 10 s after which an agent's
+tools give up on a read (`mcp_core_parts/gateway._get`), so an agent is told that the
+sessions are still loading instead of a timeout.
+
+- **One builder per saved chat.** Whatever else puts a chat under a saved name waits for
+  the restore first (`until_not_owed`) and then finds its slot: a reopen from the
+  transcript (`rehydrate_slot_from_history_async`, so a click on a Bot, a message from an
+  app panel, `send_message` to the origin chat, a check-in and a wake), a resume from Older
+  Sessions, a cron job's tab, a job's result opened as a chat, a workflow's result, an app's
+  worker slot and `ctx.chat_slots`. Behind them `get_or_create_slot` refuses a named create
+  on an owed key (`refuses_create`), and on any name before the registry has been read; only
+  the restore itself passes, inside `owed_tabs.building`. The refusal is
+  `ChatStillLoading`, a `ValueError`; on any HTTP route the checkpoint middleware turns it
+  into `409 session_loading`.
+- **The answer.** A wait that runs out is `409 session_loading` ("Session is still
+  loading"; for a request that needs every chat, "Sessions are still loading. Try again in
+  a few seconds."): nothing was done, and the client asks again. So is a tab whose
+  transcript could not be read, at once, until the restore ends. After that a request
+  naming such a tab reads it again (`_read_again`, one read however many ask), so a file
+  that was slow or locked at the start opens on the next click, and a send never starts a
+  new chat over it. Until then the chat is open: "Delete all", its count and its check of
+  each row leave its transcript alone (`unread_transcripts`), while Older Sessions still
+  lists it, because that row is where a person opens it. A tab the restore finds closed or
+  gone goes on to the handler, which answers its usual 404. A send's bound is below the
+  dashboard's `SEND_ABORT_MS`, so the answer reaches the client before it gives up.
+- **One line per chat.** The changes and messages waiting for one chat form one line
+  (`owed_tabs.wait_in_line`) that ends when its first has waited long enough: all of them
+  are refused together, so the second message never runs while the first, refused, is
+  still to be asked again. Reads stay out of it.
+- **Stop.** `POST /api/chat/slots/{slot}/stop` drops what the line would start a turn
+  with (`owed_tabs.stop`: messages, continue, edit and resend, regenerate, rewind) at the
+  moment it is pressed; those are answered `session_loading`, and what was asked after the
+  Stop is not touched. A connection that merely goes away drops nothing: a reload in the
+  middle of the wait must not lose the message.
+- **"No slot" means "closed" only once the restore has ended** (`owed_tabs.over`). Until
+  then `slot_exists` is True for every name, so a worker that is not back yet has not
+  ended, and `live_slot_count` counts the chats still coming (`coming_count`), so the
+  limit of 500 gives one answer from the first second of a start to the last.
+- **The owed set.** The open-tab snapshot is read right after the listener accepts
+  (`boot_tabs.kick`, see history.md "The open tabs are read once per start"), and
+  its keys are published right after that read, long before the restore starts:
+  `restoring_open_slot_keys` holds them, `owed_slot_keys_known` is set, and the
+  new-chat number moves past every one of them. Until that read any key may be a saved
+  tab, so a request naming one with no live slot waits for it too, inside the same bound.
+  A new chat sends no name and never waits. Boot reads nothing extra from disk for this.
+- **Chats the registry does not list.** A chat filed or pinned while it was in Older
+  Sessions is open at the next start, and no registry names it. The recent-sessions pass
+  owes every one it will build from the moment it has chosen them (`name_unlisted`), and
+  takes one somebody asked for first. A request that names a key the registry does not
+  list before that costs one read of that chat's first line, bounded by
+  `_LINE_WAIT_SECONDS`: when the pass's own rule (`recent_candidates.recent_session_wanted`) takes
+  the chat, it is owed from then on and the open-tab pass builds it next. Any other key, a
+  closed chat, an older session or a name nothing is saved under, does not wait.
+- **Asked for during the start's passes.** The restore builds the chats on screen, then
+  waits for the start's own passes (history.md "What the restore builds, and in which
+  order"). A tab asked for in that time is built at once (`next_ask`, `take_asked`), unless
+  it is a Bot's or a channel's, which the passes can still change: that one is first after
+  them.
+- **The driver.** `restore_open_slots_async` tells the waiters how each tab ended
+  (`settle`), after `on_restored`, so the chat they find has its kept approval mode back.
+  A tab the restore budget left out is answered when the open-tab pass ends, since
+  someone can ask for it until then. `_restore_dashboard_sessions` clears the owed set
+  after the recent-sessions pass (which can also rebuild an owed tab), and `end` answers
+  whoever still waits. A snapshot read that ends after that publishes nothing.
+- **A restore that stops or fails** has not found out which chats are closed, so it says
+  none of the things a completed one says. An error in either pass runs both again after
+  1 s and after 5 s (`RETRY_PAUSES_S`); a chat that has its slot is not built twice. The
+  third error, or a cancel, ends in `abort` instead of `end`: every waiter, and everyone
+  who asks for the rest of the process's life, is told `session_loading`; the unbuilt tabs
+  stay owed and join `unrestored_slot_keys`; `slotsPartial`, `startup_tabs_rebuilt` and
+  the restart notes stay as they were. The gateway then stops with exit status 1
+  (slack-gateway.md "Ready, and the one barrier behind it").
+- **Authorization first.** The wait comes after `slot_route_denial`, so only the owner,
+  an admitted teammate or an internal caller the checkpoint let through is held. An app is
+  judged before the wait, on the first line of the chat it names: its own chat is waited
+  for, and any other name, saved or not, goes on at once to the uniform `slot_not_found`,
+  so neither the answer nor its speed tells a saved tab from no tab
+  (`tab_waits.wait_for_chat`). A Bot's own tools reach the folder, tag, pin and board
+  routes of a chat (`MEMBER_CHAT_PRINCIPAL_KEY`) and may touch only the chats the Bot made,
+  which the handler judges on the slot. They wait for every chat whatever name they give,
+  and after the start for none, so they cannot tell a saved chat of somebody else from no
+  chat either. A read by `?slot=` is on a route this checkpoint does not decide, so it is
+  held there only for the owner's dashboard (`is_owner_dashboard_request`); any other
+  caller waits where the handler asks for it, after the handler's own check. On a send or a
+  create an app that may not
+  claim the tab's transcript gets that 404 before any wait; `/v1/chat/completions` holds
+  only the dashboard's own caller, since an app caller there can never mint a slot.
+- **Focus.** A `slot_focused` frame asks for its tab the same way, whether or not the
+  restore has started (`slot_retention.note_foreground`). `_handle_slot_focused` finds no
+  slot then, so the socket runs it once more when the tab is built, if that tab is still
+  the one it shows (`owed_tabs.when_built`); its debounce and limits are unchanged. The
+  same moment starts the tab's skill read and the replay of its finished sub-agents, and a
+  Bot thread's welcome (`warm_task_brief`) waits for its own.
+- **A worker somebody opens** follows its creator's approval mode, which the restore hands
+  down after the last chat. So the creator of an asked-for worker is built next, and
+  `early_posture.follow_creator` gives the worker what it then holds: by the same walk
+  (`approval_inheritance`), to that worker and the chats between, and only while no chat
+  still to come could be on its session.
+- **A worker's report.** A worker whose turn ends before its Bot's thread is back has its
+  report taken then and recorded once the thread is there
+  (`mate_thread_wakes._report_to_creator`).
+- **The client.** `session_loading` says that the chat exists and that the request
+  did nothing, so the dashboard asks again (`website/src/api/sessionLoading.ts`):
+  half a second later, then at doubling pauses of at most 4 s, for up to
+  `SESSION_LOADING_WAIT_MS` (60 s). `sendTurn` repeats the same payload with the same
+  `sendId`, each try under its own abort deadline, so the message arrives once and
+  its bubble stays pending meanwhile. A Stop during a pause ends the send as one that
+  never left. A change to a chat (a pin, a rename, a close, a model) is asked again the
+  same way by the transport under every call (`writeWhileSessionLoads` in `jfetch`), and
+  fails as any refused change does once the wait is used up; a pin that failed says so.
+  An answer to a tool approval, Approve for me and an approval mode are never asked again
+  for the person: they press again. Where the address does not say what it carries, as with
+  a Bot's mode from its Profile (`PUT /api/agents/{name}`), the caller says so
+  (`askedOnce`). **What was asked of one chat arrives in the order it
+  was asked** (`askInTurn`): from the first refusal on, a later message or change to that
+  chat waits until every earlier one has settled. When the wait is used up, the
+  refused-send path puts the text back in the composer and shows the server's reason. A
+  page of a chat (`api.chatSlotDetail`: an open, a refresh, a split pane, a hover card) is
+  asked for the same way, so a click on a chat that is still loading keeps its row and its
+  skeleton until the text lands; after the wait it is an open that failed, never a chat
+  that is gone: only a `404` takes a row off the list. `whileSessionLoads` asks again for
+  that page, for every other read that needs all the chats, and for a `POST` whose address
+  names no chat (a Bot's thread, greeting and fresh start, a job's result opened as a chat,
+  the folder cleanup), which the transport cannot put in a chat's line. The "Resume N
+  sessions" row counts nothing until the restore is over. `kirocrew resume` asks again for
+  up to 60 s.
+
+A wait costs one future per tab, shared by every request naming it. A caller that times
+out or goes away never stops the build.
+
+Pinned by `test/test_owed_tabs.py`, `test/test_owed_tabs_handlers.py`,
+`test/test_tab_waits.py`, `test/test_one_builder_per_chat.py`,
+`test/test_chat_send_session_loading.py`, `test/test_boot_tabs.py`,
+`test/test_restore_stops_or_fails.py` and `test/test_slot_list_rebuild.py`, and on the page
+by `website/src/api/sessionLoading.test.ts`, `website/src/api/sessionLoadingWrites.test.ts`
+and `website/src/test/sendTurn.sessionLoading.test.ts`.
 
 ## Removing a session from the registry: record the end
 

@@ -512,7 +512,8 @@ test("the child's exit during Settings' Restart gateway is an intended exit, not
   // The stop runs with the restart flag set (user-restart.test.js pins that
   // order); these are the two readers of the flag in the child's exit handler.
   const source = readSource(MODULE_PATH, "utf8");
-  assert.match(source, /const expectedExit = [^;]*\|\|\s*restartingGateway;/);
+  assert.match(source, /const expectedExit = !currentChild \|\| endsGatewayOnPurpose\(\);/);
+  assert.match(source, /return quitting\(\) \|\| installingUpdate \|\| switchingToRemote \|\| restartingGateway;/);
   assert.match(source, /installingUpdate: installingUpdate \|\| switchingToRemote \|\| restartingGateway,/);
 });
 

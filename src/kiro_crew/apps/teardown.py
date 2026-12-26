@@ -245,14 +245,50 @@ async def _note_children_left(name: str, failures: list[str]) -> None:
         failures.append(redact(note))
 
 
+async def run_on_disable(name: str, record: dict[str, Any]) -> str:
+    """Run the app's own ``setup.onDisable``, when *record* declares one.
+
+    Returns what went wrong, redacted, or ``""``. Never raises: no teardown is aborted on
+    the app's script.
+    """
+    setup = (record.get("manifest") or {}).get("setup") or {}
+    on_disable = setup.get("onDisable") or ""
+    if not on_disable:
+        return ""
+    # Call time: the bound's module stays off a manifest load (the facade serves it lazily).
+    from kiro_crew.apps.manifest_lifecycle_timeouts import (  # noqa: PLC0415
+        lifecycle_timeout_seconds,
+    )
+
+    try:
+        script_output = await run_lifecycle_script(
+            name,
+            on_disable,
+            # The stored record keeps the manifest as written: clamp (and log) here.
+            timeout=lifecycle_timeout_seconds(
+                setup.get("onDisableTimeout"), app_name=name, field_name="onDisableTimeout"
+            ),
+            action="on_disable",
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onDisable could not be run for %s", name, exc_info=True)
+        return redact(f"onDisable script could not be run: {exc}")
+    if not script_output.get("failed"):
+        return ""
+    logger.warning("onDisable failed for %s, continuing teardown", name)
+    raw = str(script_output.get("output", ""))[:200]
+    return redact(f"onDisable script failed: {raw}")
+
+
 async def teardown_app_runtime(
     name: str,
     record: dict[str, Any],
     *,
     withdrawing_trust: bool = False,
+    ran_on_disable: bool = False,
     state: "Any | None" = None,
 ) -> TeardownResult:
-    """Stop *name*'s running code.
+    """Stop *name*'s running code. ``ran_on_disable``: the caller has run its script already.
 
     Every caller runs this inside ``bot_chat_app_tools.app_stop_fence(name)`` and
     keeps that span open until its own state write (disabled, uninstalled, trust
@@ -390,8 +426,6 @@ async def teardown_app_runtime(
     # of its own trust by exiting non-zero, or stall it by hanging. The manifest's
     # ``onDisableTimeout`` bounds the hang, and the tracked teardown below runs
     # regardless, so the app still ends up stopped as far as the gateway can reach.
-    setup = (record.get("manifest") or {}).get("setup") or {}
-    on_disable = setup.get("onDisable") or ""
 
     # WHETHER to run the app's own code at all — the one place a persisted flag is
     # consulted, and only ever to run LESS of it.
@@ -443,29 +477,9 @@ async def teardown_app_runtime(
             name,
         )
 
-    if on_disable and app_may_be_running:
-        # Call time: the bound's module stays off a manifest load (the facade serves it lazily).
-        from kiro_crew.apps.manifest_lifecycle_timeouts import (  # noqa: PLC0415
-            lifecycle_timeout_seconds,
-        )
-
-        try:
-            script_output = await run_lifecycle_script(
-                name,
-                on_disable,
-                # The stored record keeps the manifest as written: clamp (and log) here.
-                timeout=lifecycle_timeout_seconds(
-                    setup.get("onDisableTimeout"), app_name=name, field_name="onDisableTimeout"
-                ),
-                action="on_disable",
-            )
-            if script_output.get("failed"):
-                raw = str(script_output.get("output", ""))[:200]
-                _warn(f"onDisable script failed: {raw}")
-                logger.warning("onDisable failed for %s, continuing teardown", name)
-        except Exception as exc:  # noqa: BLE001 - never abort a teardown on the app's script
-            _warn(f"onDisable script could not be run: {exc}")
-            logger.warning("onDisable could not be run for %s", name, exc_info=True)
+    if app_may_be_running and not ran_on_disable:
+        if note := await run_on_disable(name, record):
+            _warn(note)
 
     try:
         hooks_result = await on_app_disable(
@@ -720,6 +734,11 @@ SlotCloseHook = Callable[[str], Awaitable[None]]
 
 _SLOT_CLOSE_HOOKS: dict[str, SlotCloseHook] = {}
 
+#: The slots the user dismissed while their app had not started, by app and slot key, with
+#: the loop to tell the app on. Process memory, like the registry.
+_UNTOLD_CLOSES: dict[str, dict[str, asyncio.AbstractEventLoop]] = {}
+_telling: set[asyncio.Task[bool]] = set()
+
 
 def register_slot_close_hook(app: str, hook: SlotCloseHook) -> None:
     """Ask to be told when the user dismisses one of *app*'s slots.
@@ -727,10 +746,20 @@ def register_slot_close_hook(app: str, hook: SlotCloseHook) -> None:
     Idempotent by app name — re-registering replaces. Apps re-register from their
     own periodic watchdog rather than once at boot, because this registry is
     process memory: a gateway restart empties it, and an app that only registered
-    at import time would go quiet after any reload.
+    at import time would go quiet after any reload. The hook is called at once for each
+    slot dismissed before the app had started.
     """
-    if app:
-        _SLOT_CLOSE_HOOKS[app] = hook
+    if not app:
+        return
+    _SLOT_CLOSE_HOOKS[app] = hook
+    for slot_key, loop in _UNTOLD_CLOSES.pop(app, {}).items():
+        loop.call_soon_threadsafe(_tell_late, app, slot_key)
+
+
+def _tell_late(app: str, slot_key: str) -> None:
+    telling = asyncio.ensure_future(notify_slot_closed(app, slot_key))
+    _telling.add(telling)
+    telling.add_done_callback(_telling.discard)
 
 
 def unregister_slot_close_hook(app: str) -> None:
@@ -772,6 +801,8 @@ async def notify_slot_close_undone(app: str, slot_key: str) -> bool:
     has nothing better to do with a second failure than log it, and the app's own
     reconciliation is what recovers from there.
     """
+    if _UNTOLD_CLOSES.get(app, {}).pop(slot_key, None) is not None:
+        return True
     hook = _SLOT_CLOSE_UNDO_HOOKS.get(app)
     if hook is None:
         return True
@@ -803,7 +834,15 @@ async def notify_slot_closed(app: str, slot_key: str) -> bool:
     is reported rather than raised — the seam keeps its promise not to blow up an
     unrelated app's teardown, and the close path decides what a lost dismissal
     means (see ``api_chat_slot_delete``, which refuses to proceed).
+
+    An app that has not started since the gateway did has registered nothing yet, and drives
+    nothing yet either. It counts as told, and is told as it registers its hook.
     """
+    from kiro_crew.apps import boot_start
+
+    if app not in _SLOT_CLOSE_HOOKS and boot_start.is_starting(app, backend=False):
+        _UNTOLD_CLOSES.setdefault(app, {})[slot_key] = asyncio.get_running_loop()
+        return True
     hook = _SLOT_CLOSE_HOOKS.get(app)
     if hook is None:
         return True
@@ -846,3 +885,4 @@ def forget_app_hooks(app: str) -> None:
     unregister_app_disable_hook(app)
     unregister_slot_close_hook(app)
     unregister_slot_close_undo_hook(app)
+    _UNTOLD_CLOSES.pop(app, None)

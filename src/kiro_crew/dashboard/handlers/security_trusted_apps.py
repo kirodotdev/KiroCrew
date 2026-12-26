@@ -34,7 +34,7 @@ from kiro_crew.apps.registry import (
     resolve_installed_trust_repository,
 )
 from kiro_crew.apps.routes import app_lifecycle_lock
-from kiro_crew.apps.teardown import teardown_app_runtime
+from kiro_crew.apps.teardown import run_on_disable, teardown_app_runtime
 from kiro_crew.config.loader import (  # noqa: F401 - read_config_text: served by the security facade
     ConfigReadError,
     KiroCrewConfig,
@@ -732,9 +732,13 @@ async def api_trusted_app_revoke(request: web.Request) -> web.Response:
     # gone. Stopping the code first means a failed teardown leaves the grant intact,
     # so the client can simply call DELETE again.
 
-    is_builtin = name in await _run_off_loop(builtin_app_names)
+    from kiro_crew.apps import boot_start
 
-    async with app_lifecycle_lock(name):
+    is_builtin = name in await _run_off_loop(builtin_app_names)
+    # A gateway still starting the app holds this lock, and gives it up here. One this
+    # revoke then does not stop gets its start again.
+    start = contextlib.nullcontext() if is_builtin else boot_start.given_up(name)
+    async with start, app_lifecycle_lock(name):
         # Config mutability is checked BEFORE anything is stopped, for the same
         # reason the blanket falling edge checks it: teardown disables the app,
         # and a mutation destined to fail (corrupt `config.json`, an
@@ -1005,11 +1009,15 @@ async def api_trusted_apps_allow_all(request: web.Request) -> web.Response:
         return await _apply_allow_all(request, value, op)
     # Falling edge: one stop fence per app the flag may be admitting, opened before
     # the first sweep and released after the flag write, the second sweep and the
-    # Bot-chat pass, so no Bot chat mounts any of them while trust is withdrawn.
+    # Bot-chat pass, so no Bot chat mounts any of them while trust is withdrawn. For as
+    # long, a gateway that is still starting starts nothing more of any of them.
     from kiro_crew import bot_chat_app_tools
+    from kiro_crew.apps import boot_start
 
     async with contextlib.AsyncExitStack() as fences:
-        for app in sorted(await _blanket_fence_apps()):
+        apps = sorted(await _blanket_fence_apps())
+        await fences.enter_async_context(boot_start.given_up(*apps))
+        for app in apps:
             await fences.enter_async_context(bot_chat_app_tools.app_stop_fence(app))
         response = await _apply_allow_all(request, value, op)
     return response
@@ -1061,6 +1069,7 @@ async def _apply_allow_all(request: web.Request, value: bool, op: str) -> web.Re
     still_running: list[str] = []
     bot_stop_failed: list[str] = []
     sweep_error = ""
+    told: set[str] = set()
     if value is False:
         try:
             await _preflight_agent_config_mutable()
@@ -1082,7 +1091,7 @@ async def _apply_allow_all(request: web.Request, value: bool, op: str) -> web.Re
             )
         try:
             stopped, still_running, bot_stop_failed = await _stop_apps_running_on_blanket_trust(
-                request
+                request, told
             )
         except Exception as exc:  # noqa: BLE001 - reported below, never swallowed
             # NOT a 500 and NOT a success. An unreadable app directory or a thrown
@@ -1142,7 +1151,7 @@ async def _apply_allow_all(request: web.Request, value: bool, op: str) -> web.Re
         # straight at it. Retrying is idempotent and re-sweeps.
         try:
             late_stopped, late_still, late_bot_stop_failed = (
-                await _stop_apps_running_on_blanket_trust(request, require_enabled=True)
+                await _stop_apps_running_on_blanket_trust(request, told, require_enabled=True)
             )
         except Exception as exc:  # noqa: BLE001 - reported, never swallowed
             logger.warning("post-write blanket-trust sweep failed", exc_info=True)
@@ -1285,6 +1294,7 @@ async def _apply_allow_all(request: web.Request, value: bool, op: str) -> web.Re
 
 async def _stop_apps_running_on_blanket_trust(
     request: "web.Request",
+    told: set[str],
     *,
     require_enabled: bool = False,
 ) -> tuple[list[str], list[str], list[str]]:
@@ -1304,11 +1314,19 @@ async def _stop_apps_running_on_blanket_trust(
       it from a process that cannot stop the gateway's backend child). Trusting it
       here skipped the sweep for exactly the apps whose recorded state was least
       trustworthy.
-    * ``True`` — the bounded SECOND pass that runs after the write, whose only job
-      is catching an app enabled DURING the window. It must stay narrow: the flag
+    * ``True`` — the bounded SECOND pass that runs after the write. It catches an app
+      enabled DURING the window, and one the gateway's own start was still spawning.
+      It must stay narrow: the flag
       is already false by then, so an app's ``on_shutdown`` hook cannot be
       loaded, and re-tearing-down an app the first pass already handled would run
       that hook in a state where the loader denies it.
+
+    A gateway that is still starting has given each of them up (``boot_start.given_up``):
+    no hook of it is loaded and no backend launched. One whose own spawn has begun holds
+    its lifecycle lock until that spawn has ended, a minute when it installs dependencies,
+    and the flag must not wait for it. So the first pass runs only its ``onDisable``, for
+    what an earlier process left running, and adds it to *told*: the flag still stands, and
+    the script could not run once it is off. The second pass tears it down.
 
     Apps WITH their own grant are left running: their permission is independent of
     the blanket flag, and stopping them would revoke a grant the user never touched.
@@ -1352,8 +1370,16 @@ async def _stop_apps_running_on_blanket_trust(
     still_running: list[str] = []
     bot_stop_failed: list[str] = []
     from kiro_crew import bot_chat_app_tools
+    from kiro_crew.apps import boot_start
 
-    for name in await _run_off_loop(_candidates):
+    names = await _run_off_loop(_candidates)
+    for name in names:
+        if not require_enabled and boot_start.spawning(name):
+            record = await _run_off_loop(lambda n=name: get_app(n)) or {}
+            if note := await run_on_disable(name, record):
+                logger.warning("blanket-trust teardown of %r: %s", name, note)
+            told.add(name)
+            continue
         try:
             # The stop fence spans the teardown and the disabled-state write.
             async with app_lifecycle_lock(name), bot_chat_app_tools.app_stop_fence(name):
@@ -1364,7 +1390,11 @@ async def _stop_apps_running_on_blanket_trust(
                 if require_enabled and not was_enabled:
                     continue
                 swept = await teardown_app_runtime(
-                    name, record, withdrawing_trust=True, state=request.app.get("state")
+                    name,
+                    record,
+                    withdrawing_trust=True,
+                    ran_on_disable=name in told,
+                    state=request.app.get("state"),
                 )
                 for note in (*swept.warnings, *swept.failures):
                     logger.warning("blanket-trust teardown of %r: %s", name, note)

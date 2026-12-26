@@ -10,7 +10,12 @@
   policy, idle); every other chat falls back to Normal. ``"off"``
   (:data:`ALL_CHATS_OFF`, the lit pill pressed again) turns All chats off: new
   chats open on Normal, no open chat changes, and no pill is lit. The answer is
-  ``{"ok": true, "mode", "applied", "saved"}``, ``saved`` False when the default's
+  ``{"ok": true, "mode", "applied", "later", "saved"}``. A press never waits for the
+  startup restore: ``later`` is how many chats it still has to reach, once they are back
+  (:mod:`~kiro_crew.dashboard.late_press`), and none of them comes back with more than
+  the pressed mode. In the first moments of a start it waits for the read of what the
+  last process kept, which it must be able to end (409 ``session_loading`` when that
+  takes too long). ``saved`` is False when the default's
   directory sync was refused; a ``config.local.json`` that sets the default is
   refused 409 ``all_chats_overlay_owned`` before anything is written. An optional
   ``"shown"`` names the All chats mode the picker displayed: when another press
@@ -35,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from aiohttp import web
 
 from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF, all_chats_stored
-from kiro_crew.dashboard import answering_mode, chat_yolo
+from kiro_crew.dashboard import answering_mode, chat_yolo, late_press
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -144,22 +149,6 @@ def not_saved_response() -> web.Response:
     return web.json_response(
         {"ok": False, "error": "the mode could not be saved; try again", "code": NOT_SAVED_CODE},
         status=503,
-    )
-
-
-def refuse_while_restoring(state: Any) -> web.Response | None:
-    """409 ``chats_loading`` while the startup restore still brings kept modes back.
-
-    Chats are listed as they come back, but their kept modes return in one step
-    after both restores (``chat_trust_restart.restore_or_report``, then the YOLO
-    migration). A pick made before then could race that step, so the picker says to
-    try again; nothing is changed or saved. ``mode_picks_held`` ends right after it.
-    """
-    if getattr(state, "mode_picks_held", False) is not True:
-        return None  # no startup restore running (or a test double without one)
-    return web.json_response(
-        {"ok": False, "error": "chats are still loading", "code": "chats_loading"},
-        status=409,
     )
 
 
@@ -299,11 +288,13 @@ def _begin_unnamed_pick(state: Any) -> Pick:
     """:func:`begin_pick` for a pick with no chat (every slot): newer in every chat.
 
     Each open chat's count moves, so an older pick or All chats press in any of them
-    yields to it, and every older pick's saved entries go before it writes. Its
+    yields to it, and every older pick's saved entries go before it writes. A press the
+    startup restore still had to carry to chats that are not back is over too. Its
     ``is_newest()`` holds while no chat began a newer pick since.
     """
     from kiro_crew.dashboard.chat_trust_restart import drop_proposals
 
+    late_press.forget(state)
     gens = _pick_gens(state)
     claims = _press_claims(state)
     mine: dict[str, int] = {}
@@ -603,6 +594,7 @@ async def apply_all_chats(
     plan: list[tuple[Any, int]] | None = None,
     saved_keys: set[str] | None = None,
     still: Callable[[], bool] | None = None,
+    ends_yolo: bool = True,
 ) -> int:
     """Put every chat All chats reaches on *mode*. Returns how many changed.
 
@@ -614,7 +606,7 @@ async def apply_all_chats(
     the final write so the record keeps what the chats took; *saved_keys*, when
     given, are the only chats Approve for me may turn on in (the ones saved first),
     and every other one stays on Normal; *still*, asked with each chat's own check,
-    stops the rest once it answers False.
+    stops the rest once it answers False; *ends_yolo* is ``apply_approval_mode``'s.
     """
     from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
     from kiro_crew.dashboard.chat_handlers import apply_approval_mode
@@ -679,6 +671,7 @@ async def apply_all_chats(
                 audit_caller=lambda _label: _SEL_CALLER,
                 still_live=_still_follows,
                 owner_set=True,
+                ends_yolo=ends_yolo,
             )
         except Exception:
             logger.warning("All chats could not set the mode of %s", slot.key, exc_info=True)
@@ -761,9 +754,10 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
             status=409,
         )
     raw_slot = body.get("slot")
+    # Every chat's pick count now, before the press awaits anything.
+    arrived = dict(_pick_gens(state))
     pressed = state._slots.get(raw_slot) if isinstance(raw_slot, str) and raw_slot else None
-    # The pressed chat's pick count now, before the press awaits anything.
-    seen = _pick_gens(state).get(_session_of(pressed), 0) if pressed is not None else None
+    seen = arrived.get(_session_of(pressed), 0) if pressed is not None else None
     from kiro_crew.config.loader import overlay_pins
 
     if await asyncio.to_thread(overlay_pins, "dashboard", "default_approval_mode"):
@@ -779,10 +773,12 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
             },
             status=409,
         )
-    # After every refusal above, so a denied press keeps its own answer.
-    loading = refuse_while_restoring(state)
-    if loading is not None:
-        return loading
+    from kiro_crew.dashboard import owed_tabs, pending_modes, tab_waits
+
+    if mode != ALL_CHATS_OFF and not await pending_modes.until_read(
+        state, owed_tabs.CHANGE_WAIT_SECONDS
+    ):
+        return tab_waits.sessions_loading()
     # One press at a time, saved and applied whole: a newer press never finishes
     # before an older one is still writing its chats.
     shown = body.get("shown")
@@ -796,7 +792,7 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
         expected = shown if isinstance(shown, str) else None
         if mode == ALL_CHATS_OFF:
             return await _press_off(state, pressed, expected)
-        return await _press_all_chats(state, mode, pressed, seen, expected)
+        return await _press_all_chats(state, mode, pressed, seen, expected, arrived=arrived)
 
 
 def _all_chats_in(data: dict) -> str:
@@ -851,6 +847,8 @@ async def _press_off(
     # this Off was answered, so the Off is refused and nothing is written.
     if not await asyncio.to_thread(yolo_migration.cancel):
         return not_saved_response()
+    # Nor does an earlier press go on to raise chats that are not back yet.
+    late_press.forget(state, WIDENING_MODES)
     try:
         # False: the file is replaced (Off is in force) but its directory sync was
         # refused, so the answer says it may not be saved.
@@ -881,7 +879,9 @@ async def _press_off(
         )
     except Exception:
         logger.warning("SEL audit failed for turning All chats off", exc_info=True)
-    return web.json_response({"ok": True, "mode": ALL_CHATS_OFF, "applied": 0, "saved": saved})
+    return web.json_response(
+        {"ok": True, "mode": ALL_CHATS_OFF, "applied": 0, "later": 0, "saved": saved}
+    )
 
 
 async def _press_all_chats(
@@ -890,7 +890,11 @@ async def _press_all_chats(
     pressed: Any,
     pressed_seen: int | None,
     expected: str | None = None,
+    *,
+    arrived: dict[str, int] | None = None,
 ) -> web.Response:
+    """Save and apply one press. *arrived*: the pick counts when it came in, so a pick
+    made while the press waited is newer than it and keeps its chat."""
     from kiro_crew.dashboard import yolo_migration
 
     # Newer than an old-YOLO move still waiting for the chats: it never runs. A drop
@@ -898,18 +902,59 @@ async def _press_all_chats(
     # so the press is refused, as Off is, before anything is saved or written.
     if not await asyncio.to_thread(yolo_migration.cancel):
         return not_saved_response()
-    plan = await all_chats_plan(state, pressed, pressed_seen)
-    saved = plan_pick(state, plan)
+    bots = await late_press.bots_chats(state, mode)
+    # No await before the plan lists its chats: a chat that comes back is in the plan, or
+    # it is one of those the late press looks after.
+    late = late_press.begin(state, mode, bots, arrived)
+    answer: web.Response | None = None
+    try:
+        plan = await all_chats_plan(state, pressed, pressed_seen)
+        if arrived is not None:
+            plan = [
+                (slot, seen) for slot, seen in plan if seen == arrived.get(_session_of(slot), 0)
+            ]
+        saved = plan_pick(state, plan)
+        keeps = await _save_plan(state, mode, plan, saved)
+        if keeps is None:
+            # Saved before it takes effect: nothing is written while the disk refuses.
+            return not_saved_response()
+        try:
+            answer = await _press_saved(state, mode, pressed, plan, saved, keeps, late, expected)
+            return answer
+        finally:
+            saved.release()
+    finally:
+        if answer is None or answer.status != 200:
+            late_press.refused(state, late)
+
+
+async def _save_plan(
+    state: DashboardState, mode: str, plan: list[tuple[Any, int]], saved: Pick
+) -> set[str] | None:
+    """Put *mode* for *plan*'s chats in the chats record. Their keys, ``None`` when the disk
+    did not take it."""
     keeps = [slot for slot, _ in plan]
     if mode == "approve_for_me":
         # Only the chats that can hold it: every other one falls back to Normal.
         keeps = [slot for slot in keeps if await approve_for_me_eligible(state, slot)]
     if not await save_widening(state, keeps, mode, owner_set=True, pick=saved, own_pick=False):
-        # Saved before it takes effect: nothing is written while the disk refuses.
-        return not_saved_response()
+        return None
+    return {slot.key for slot in keeps}
+
+
+async def press_plan(state: DashboardState, mode: str, plan: list[tuple[Any, int]]) -> int | None:
+    """Put *plan*'s chats on *mode* for an All chats press answered earlier. How many
+    changed, ``None`` when the disk did not take it. Under the All chats lock.
+
+    A press is refused while YOLO is on for the whole gateway, so one that is on now is
+    newer and stays."""
+    saved = plan_pick(state, plan)
+    keeps = await _save_plan(state, mode, plan, saved)
+    if keeps is None:
+        return None
     try:
-        return await _press_saved(
-            state, mode, pressed, plan, saved, {slot.key for slot in keeps}, expected
+        return await apply_all_chats(
+            state, mode, saved=saved, plan=plan, saved_keys=keeps, ends_yolo=False
         )
     finally:
         saved.release()
@@ -922,6 +967,7 @@ async def _press_saved(
     plan: list[tuple[Any, int]],
     saved: Pick,
     saved_keys: set[str],
+    late: late_press.LatePress,
     expected: str | None = None,
 ) -> web.Response:
     from kiro_crew.sel import sel
@@ -961,10 +1007,22 @@ async def _press_saved(
         )
     except Exception:
         logger.warning("SEL audit failed for the All chats mode", exc_info=True)
+    yolo_saved = chat_yolo.Saved()
+    await asyncio.to_thread(late_press.end_own_yolo, state, late, yolo_saved)
+    if not yolo_saved.ok:
+        await record_or_notify(state, False)
     applied = await apply_all_chats(
         state, mode, pressed, saved=saved, plan=plan, saved_keys=saved_keys
     )
-    return web.json_response({"ok": True, "mode": mode, "applied": applied, "saved": written})
+    return web.json_response(
+        {
+            "ok": True,
+            "mode": mode,
+            "applied": applied,
+            "later": late.count,
+            "saved": written,
+        }
+    )
 
 
 async def cancel_old_yolo_move(state: Any) -> None:
@@ -1070,14 +1128,6 @@ async def api_yolo_scope(request: web.Request) -> web.Response:
         return web.json_response(
             {"ok": False, "error": "unknown scope", "code": "unknown_yolo_scope"}, status=400
         )
-    from kiro_crew.safety_override import yolo_policy_permits
-
-    # Turning YOLO off narrows every chat at once, so it is never held back. The
-    # policy refusal comes first, so a forbidden pick keeps its own answer.
-    held = scope != chat_yolo.SCOPE_OFF and yolo_policy_permits()
-    loading = refuse_while_restoring(state) if held else None
-    if loading is not None:
-        return loading
     code = await set_yolo_scope(state, scope)
     if code:
         return web.json_response(

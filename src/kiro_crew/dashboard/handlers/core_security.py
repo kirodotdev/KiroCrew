@@ -1,8 +1,6 @@
-"""The security event log and posture routes, and the SEL accessor the core routes share.
+"""The security event log and posture routes.
 
-``_sel`` resolves the security event log through the handlers package at call time, so
-a test that patches ``kiro_crew.dashboard.handlers.sel`` is seen by every route that
-audits through it. The routes read the log (``/api/sel/events``), verify its chain
+The routes read the log (``/api/sel/events``), verify its chain
 (``/api/sel/verify``) and summarise the security counters and posture.
 
 Served through :mod:`kiro_crew.dashboard.handlers.core`, which callers and tests
@@ -19,18 +17,12 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_dashboard_request,
     require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.local_secret_routes import _sel
 from kiro_crew.executors import discovery_executor
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
 from kiro_crew.sel import _UnavailableSecurityEventLog, sel_key_problem
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.core")
-
-
-def _sel():
-    """Late-binding _sel() for test monkeypatch compatibility."""
-    import kiro_crew.dashboard.handlers as _pkg  # noqa: F811 — circular import
-
-    return _pkg.sel()
 
 
 # ── Security Event Log API ──

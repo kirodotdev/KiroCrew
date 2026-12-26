@@ -145,7 +145,9 @@ hard exit of a graceful shutdown that ran out of time: the same cleanup hook and
 
 **Startup auto-install.** The owner never has to press Install: at every gateway
 start, in the background task that first reclaims a stray daemon
-(`server_runtime/browser_lifecycle.py`), `auto_setup_browser_harness`
+(`server_runtime/browser_lifecycle.py`) and then takes its turn as the last job of the
+quiet queue ([slack-gateway](slack-gateway.md)), at most a minute after the last saved chat
+is back, `auto_setup_browser_harness`
 (`handlers/browser_harness_status.py`) starts the SAME install job when the
 Harness is missing or stale (`install.harness_current`:
 installed AND the marker's `lock_sha256` equals the shipped lock's digest, so a

@@ -871,6 +871,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/resume_window.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
+        "dashboard/first_stage_chat.py",  # slot_detail's functions again, for a staged start
         "dashboard/chat_api/slot_note.py",
         "dashboard/chat_api/slot_settings.py",
         # Owners composed into dashboard/session_control.py, their redactor calls

@@ -485,7 +485,11 @@ class SecondaryLoopback(NamedTuple):
 
 
 async def _start_secondary_loopback_site(
-    runner: web.AppRunner, port: int, primary_host: str
+    runner: web.AppRunner,
+    port: int,
+    primary_host: str,
+    *,
+    reserved: socket.socket | None = None,
 ) -> SecondaryLoopback | None:
     """Additionally serve the OTHER loopback family on the same port.
 
@@ -538,6 +542,9 @@ async def _start_secondary_loopback_site(
     interface address) is one listener the operator named, and gets no second
     socket.
 
+    *reserved* is this address already bound and listening, for a start that took both
+    families before it served either (``dashboard/first_stage.py``).
+
     Returns the address actually bound together with its live site, or ``None``
     when there is no second listener -- which the caller treats as "publish one
     address, not two". The site goes back to the caller so the listener can be
@@ -553,7 +560,11 @@ async def _start_secondary_loopback_site(
     try:
         # Offloaded for the same reason as the primary reservation: getaddrinfo
         # and bind are blocking syscalls (no-blocking-call-on-event-loop).
-        sock = await asyncio.to_thread(_bind_once, secondary, port)
+        sock = (
+            reserved
+            if reserved is not None
+            else await asyncio.to_thread(_bind_once, secondary, port)
+        )
     except OSError as exc:
         if isinstance(exc, socket.gaierror) or exc.errno in (
             errno.EADDRNOTAVAIL,

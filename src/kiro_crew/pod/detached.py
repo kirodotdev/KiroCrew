@@ -715,6 +715,10 @@ def _stop_run(record: RunRecord, home: Path | None = None) -> list[tuple[int, st
     left = _carriers(record.run_id)
     if left:
         platform_compat.terminate_pids_pinned(left, grace_secs=_SWEEP_GRACE_SECS)
+        # A killed process is read as running until the kernel has ended it.
+        deadline = time.monotonic() + _SWEEP_GRACE_SECS
+        while _carriers(record.run_id) and time.monotonic() < deadline:
+            time.sleep(_POLL_SECS)
     _reap_own(record.pid)
     leader = [(record.pid, record.start_id)] if _leader(record) else []
     return _carriers(record.run_id) + leader + _carriers(record.run_id, home, unreadable=True)

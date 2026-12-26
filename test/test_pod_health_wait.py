@@ -1652,14 +1652,19 @@ class TestWaitHealthyRequiresTheCredential:
         assert owners, "expected the server_runtime owners beside server.py"
         text = server.read_text(encoding="utf-8")
         text += "".join(path.read_text(encoding="utf-8") for path in owners)
+        # A staged start mints it with its listener, and the server takes it over.
+        text += (server.parent / "first_stage.py").read_text(encoding="utf-8")
         mints = [
-            line.strip()
+            line.strip().partition(" = ")[2]
             for line in text.splitlines()
-            if line.strip().startswith("_internal_secret =")
+            if line.strip().startswith(("_internal_secret =", "self.secret ="))
         ]
-        assert mints, "no internal-secret mint found in the dashboard server"
+        taken_over = mints.pop(
+            mints.index("listener.secret  # this run's too, and published already")
+        )
+        assert taken_over and mints.count("os.urandom(16).hex()") == 3
         for mint in mints:
-            assert mint == "_internal_secret = os.urandom(16).hex()", (
+            assert mint == "os.urandom(16).hex()", (
                 "every gateway entrypoint must mint a FRESH internal-API credential; "
                 "pod up's supersede check reads a reused or derived one as the "
                 f"predecessor's and waits out its whole budget -- found: {mint}"

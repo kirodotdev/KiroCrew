@@ -18,7 +18,7 @@
 #     whose Node runs here. On a universal app it holds no symlink or hardlink
 #     and its Node carries both architecture slices.
 #   * The REAL app, launched from its own executable, boots the packaged gateway
-#     and that gateway answers /api/health.
+#     and that gateway finishes its start (/api/ready).
 #   * The bundled KAS engine hand-off (BUNDLE_KAS=0 skips): the gateway child
 #     the shell spawned carries KIROCREW_BUNDLED_KAS_DIR naming the installed
 #     backend-dist/kas/ root (gateway-env.js `bundledKasEnvironment`), and the
@@ -212,7 +212,7 @@ PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); p
 APP_OUT="$LOG_DIR/app-stdout.log"
 APP_ERR="$LOG_DIR/app-stderr.log"
 # KIROCREW_HOME isolates the data home (and the dashboard token) under $WORK;
-# KIROCREW_PORT pins the gateway port so /api/health has one address to ask;
+# KIROCREW_PORT pins the gateway port so there is one address to ask;
 # KIROCREW_SKIP_MODEL_DOWNLOAD keeps the ~610MB embeddings download out of a
 # smoke test. HOME stays the runner's own: Electron needs its real
 # Library/Application Support and Logs directories.
@@ -284,19 +284,21 @@ if [ "${KIROCREW_BUILD_EDITION:-}" = lts ]; then
   exit 0
 fi
 
+# /api/ready, not /api/health: a gateway answers that one before it has loaded most of
+# itself, so it says nothing about a file the package lacks.
 healthy=0
 started=$(date +%s)
 while :; do
-  if curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$PORT/api/health" 2>/dev/null; then
+  if curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$PORT/api/ready" 2>/dev/null; then
     healthy=1
     break
   fi
   if ! kill -0 "$APP_PID" 2>/dev/null; then
-    echo "ERROR: the app exited before its gateway answered /api/health" >&2
+    echo "ERROR: the app exited before its gateway answered /api/ready" >&2
     break
   fi
   if [ $(( $(date +%s) - started )) -ge "$MAX_HEALTH_SECONDS" ]; then
-    echo "ERROR: the installed app's gateway did not answer /api/health within ${MAX_HEALTH_SECONDS}s" >&2
+    echo "ERROR: the installed app's gateway did not answer /api/ready within ${MAX_HEALTH_SECONDS}s" >&2
     break
   fi
   sleep 2
@@ -308,7 +310,7 @@ if [ "$healthy" -ne 1 ]; then
   [ -n "$LAUNCH_LOG" ] && { echo "gateway-launch.log tail:"; tail -n 40 "$LAUNCH_LOG"; }
   exit 1
 fi
-echo "▶ Installed app's gateway answered /api/health in $(( $(date +%s) - started ))s"
+echo "▶ Installed app's gateway answered /api/ready in $(( $(date +%s) - started ))s"
 
 # --- 5. The bundled hand-offs actually happened. ------------------------------
 # The gateway child the supervisor spawned, found by the data home it was given;
@@ -369,7 +371,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| DMG mount + copy | $APP_NAME |"
     echo "| Installed launcher | $launcher_version |"
     echo "| Bundled KAS engine | ${kas_status_row:-skipped (BUNDLE_KAS=0)} |"
-    echo "| App launch -> /api/health | $(( $(date +%s) - started ))s (ceiling ${MAX_HEALTH_SECONDS}s) |"
+    echo "| App launch -> /api/ready | $(( $(date +%s) - started ))s (ceiling ${MAX_HEALTH_SECONDS}s) |"
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 

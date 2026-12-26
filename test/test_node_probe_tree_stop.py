@@ -30,7 +30,6 @@ from kiro_crew import cli_doctor, cli_server
 from kiro_crew import env as env_mod
 from kiro_crew import platform_compat
 from kiro_crew.testing.wait import default_timeout
-from kiro_crew.usage_limit_dev_fakes import ENV_FAKE_USAGE_FILE
 
 pytestmark = [
     pytest.mark.skipif(
@@ -190,49 +189,46 @@ def test_a_node_that_answers_is_read_from_the_callers_process_group(
     assert int(group_file.read_text(encoding="utf-8")) == os.getpgrp()
 
 
-def _past_the_node_probe() -> bool:
-    raise AssertionError("the cancelled gateway start went on past its node probe")
-
-
-def test_a_cancelled_gateway_start_stops_the_node_install_it_waits_on(
+def test_a_cancelled_node_check_stops_the_install_it_waits_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cancelled await does not reach the worker running ``ensure-node.sh``; ``stop`` does.
 
     Left waiting, the worker sits out the script's 120 s timeout, and the
-    interpreter's exit waits for it, so a second Ctrl-C does not end the start.
-    The stand-in install ends on its own, so a start that runs it on the loop
-    thread fails here by assertion, not by the suite's timeout.
+    interpreter's exit waits for it, so a second Ctrl-C does not end the start. The
+    check returns only once the worker has. The stand-in install ends on its own, so a
+    check that runs it on the loop thread fails here by assertion, not by the suite's
+    timeout.
     """
     pidfile = tmp_path / "pids"
     _write_forking_script(tmp_path / "ensure-node.sh", pidfile, _SELF_ENDING_CHILD_WITH_GRANDCHILD)
     _pin_bash(tmp_path, monkeypatch)
     monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
-    # Off: ``_gateway`` installs the developer usage fake when set, and nothing undoes it.
-    monkeypatch.delenv(ENV_FAKE_USAGE_FILE, raising=False)
-    monkeypatch.setattr(cli_server, "activate_mise", lambda: [])
     probes: list[object] = []
     monkeypatch.setattr(kc_cli, "_node_ok", lambda **kw: probes.append(kw) or False)
-    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", _past_the_node_probe)
+    installs: list[bool] = []
+    real_ensure_node = kc_cli._ensure_node
+    monkeypatch.setattr(
+        kc_cli, "_ensure_node", lambda **kw: installs.append(real_ensure_node(**kw))
+    )
 
-    async def cancel_once_the_script_runs() -> tuple[bool, list[int]]:
-        gateway = asyncio.create_task(cli_server._gateway(no_dashboard=True))
+    async def cancel_once_the_script_runs() -> tuple[bool, list[bool], list[int]]:
+        check = asyncio.create_task(cli_server._ensure_supported_node())
         pinned: list[tuple[int, str | None]] = []
         try:
             pinned = _with_start_ids(await asyncio.to_thread(await_pids, pidfile))
-            gateway.cancel()
-            await asyncio.wait([gateway], timeout=default_timeout())
-            assert gateway.done(), "the cancelled gateway start never finished: it hung"
+            check.cancel()
+            await asyncio.wait([check], timeout=default_timeout())
+            assert check.done(), "the cancelled Node check never finished: it hung"
+            returned = list(installs)
             alive = [pid for pid, _ in pinned if not await asyncio.to_thread(await_gone, pid)]
-            return gateway.cancelled(), alive
+            return check.cancelled(), returned, alive
         finally:
             # Before ``asyncio.run`` joins the worker, which waits on these pids.
             _kill_unchanged(pinned)
 
-    cancelled, alive = asyncio.run(cancel_once_the_script_runs())
-    assert cancelled, (
-        "the gateway start ran past its node probe instead of being cancelled while"
-        " the install ran: the install blocked the event loop"
-    )
-    assert alive == [], f"the cancelled start left {alive} of the install running"
+    cancelled, returned, alive = asyncio.run(cancel_once_the_script_runs())
+    assert cancelled, "the Node check ended before it was cancelled: it blocked the event loop"
+    assert returned == [False], "the cancelled check returned before its install had stopped"
+    assert alive == [], f"the cancelled check left {alive} of the install running"
     assert len(probes) == 1, "a stopped install must not probe node again"

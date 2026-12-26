@@ -20,13 +20,14 @@ import { registerModuleStateReset } from './moduleStateReset'
 
 /** Does this webview expose a usable Web Speech synthesis API? Browsers and
  * most desktop-app webviews do; a stripped embedder may not, and then there is
- * nothing to fall back to. */
+ * nothing to fall back to.
+ *
+ * Asks whether `speechSynthesis` is there and never reads it. The first read
+ * makes the browser load the system's voices, and on macOS that holds the
+ * browser's own main thread (0.2 to 0.9 s), so nothing the page has drawn
+ * reaches the screen meanwhile. This runs while the first page is drawn. */
 export function clientSpeechAvailable(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.speechSynthesis !== 'undefined' &&
-    typeof window.SpeechSynthesisUtterance !== 'undefined'
-  )
+  return typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window
 }
 
 let activeUtterance: SpeechSynthesisUtterance | null = null
@@ -41,9 +42,11 @@ export function __resetClientSpeechForTests(): void {
 }
 registerModuleStateReset(__resetClientSpeechForTests)
 
-/** Stop any client-side speech this module started. Safe to call when idle. */
+/** Stop any client-side speech this module started. Idle, it leaves the engine
+ * alone: every new turn stops the voice, and the engine's first use is slow
+ * (see `clientSpeechAvailable`). */
 export function stopClientSpeech(): void {
-  if (!clientSpeechAvailable()) return
+  if (!clientSpeechAvailable() || !activeUtterance) return
   activeUtterance = null
   fellShort = false
   try {

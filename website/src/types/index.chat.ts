@@ -356,6 +356,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** Transcript session key this slot reads and writes, from the backend
    *  `slot_history_key` rule; what the resume endpoint reads. Absent on an older payload. */
   history_key?: string
+  /** A short row (`store/shortList.ts`) for a chat the gateway has not rebuilt yet since it
+   *  started. The live row that replaces it has no such field. */
+  restoring?: true
   /** Opaque id of the server's slot object, new each time a session is opened
    *  under this key. A failed close's restore keeps it; a reopen elsewhere does not.
    *  Absent on an older payload. */

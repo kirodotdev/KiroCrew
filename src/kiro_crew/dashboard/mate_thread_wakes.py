@@ -45,6 +45,7 @@ from typing import Any
 
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
+from kiro_crew.dashboard import owed_tabs
 
 logger = logging.getLogger(__name__)
 
@@ -147,17 +148,23 @@ def _lineage_names(slot_key: str, creator_key: str) -> bool:
     return bool(known) and parent == creator_key
 
 
-def reporting_creator(state: Any, slot: Any) -> Any:
-    """The crewmate thread *slot*'s turn end reports to, else ``None``."""
+def _attested_creator_key(slot: Any) -> str:
+    """The session *slot*'s own record and a gateway witness both name as its creator, or ``""``."""
     creator_key = getattr(slot, "_created_by", "") or ""
     if not isinstance(creator_key, str) or not creator_key:
-        return None
+        return ""
     witnessed = getattr(slot, "_lineage_minted", False) or getattr(
         slot, "_reports_to_creator", False
     )
     if not witnessed and not _lineage_names(slot.key, creator_key):
-        return None
-    creator = state.get_slot(creator_key)
+        return ""
+    return creator_key
+
+
+def reporting_creator(state: Any, slot: Any) -> Any:
+    """The crewmate thread *slot*'s turn end reports to, else ``None``."""
+    creator_key = _attested_creator_key(slot)
+    creator = state.get_slot(creator_key) if creator_key else None
     if creator is None or creator is slot or not is_crewmate_thread(creator):
         return None
     return creator
@@ -1178,6 +1185,9 @@ async def note_cron_result(
             return False
         binding = await asyncio.to_thread(members_mod.read_dm_binding, member)
         thread_key = binding.get("slot_key") if isinstance(binding, dict) else ""
+        if thread_key:
+            # Right after a restart the thread may still be on its way back.
+            await owed_tabs.wait_for_tab(state, thread_key, owed_tabs.WORK_WAIT_SECONDS)
         thread = state.get_slot(thread_key) if thread_key else None
         if thread is None or not is_crewmate_thread(thread):
             return False
@@ -1214,6 +1224,39 @@ def provider_mcp_payload(provider: Any) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _report_to_creator(state: Any, slot: Any, reply_text: object) -> bool:
+    """Record worker *slot*'s turn end for its crewmate; whether it has one to report to.
+
+    A crewmate whose thread is still coming back after a restart gets the report once it is
+    there. The report is taken now, from the turn that ended.
+    """
+    creator = reporting_creator(state, slot)
+    owed = "" if creator is not None else _attested_creator_key(slot)
+    if creator is None and not (owed and owed_tabs.owes(state, owed)):
+        return False
+    from kiro_crew.dashboard.member_message_notes import thread_url
+
+    key, title = slot.key, slot.display_title
+    reply = reply_text if isinstance(reply_text, str) else ""
+    mcp_report = slot.mcp_report_payload()
+
+    def _record(thread: Any) -> None:
+        # The link opens this session in the Bot's side panel, beside its thread.
+        link = thread_url(thread.agent, key)
+        _record_report(state, thread.key, key, title, reply, mcp_report, link=link)
+
+    def _thread_is_back() -> None:
+        thread = state.get_slot(owed)
+        if is_crewmate_thread(thread):
+            _record(thread)
+
+    if creator is not None:
+        _record(creator)
+        return True
+    owed_tabs.ask(state, owed)
+    return owed_tabs.when_built(state, owed, _thread_is_back)
+
+
 def note_turn_end(
     state: Any, slot: Any, reply_text: str | None, *, quiet_end: bool = False
 ) -> None:
@@ -1232,21 +1275,10 @@ def note_turn_end(
 
         # A steer ack is protocol, so a quiet end that folded a steer is still quiet.
         quiet = quiet_end and not strip_steering_markers(reply_text or "").strip()
-        creator = reporting_creator(state, slot) if reply_text is not None and not quiet else None
-        if creator is not None:
-            from kiro_crew.dashboard.member_message_notes import thread_url
-
-            _record_report(
-                state,
-                creator.key,
-                slot.key,
-                slot.display_title,
-                reply_text if isinstance(reply_text, str) else "",
-                slot.mcp_report_payload(),
-                # Opens this session in the Bot's side panel, beside its thread.
-                link=thread_url(creator.agent, slot.key),
-            )
-        elif is_crewmate_thread(slot):
+        reports = reply_text is not None and not quiet
+        if reports and _report_to_creator(state, slot, reply_text):
+            return
+        if is_crewmate_thread(slot):
             if has_pending(state, slot.key):
                 schedule_flush(state, slot.key)
             if slot.key not in _notice_checked(state):

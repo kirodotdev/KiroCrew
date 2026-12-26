@@ -40,6 +40,7 @@ from kiro_crew.dashboard import crew_api_chat_stream as stream
 from kiro_crew.dashboard import crew_api_chat_stream_route as stream_route
 from kiro_crew.dashboard import crew_api_idempotency as idem
 from kiro_crew.dashboard import (
+    owed_tabs,
     route_access,
     slot_queue_repository,
 )
@@ -794,6 +795,39 @@ async def test_a_message_saved_before_a_restart_is_accepted_on_a_retry(
     assert _ids(slot) == ([] if where == "far back" else [first["id"]])
     assert crew.engine.prompts == []
     slot._queue.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_send_and_its_retry_wait_for_a_chat_that_is_still_coming_back(
+    crew, monkeypatch, tmp_path_factory
+) -> None:
+    """A retry is not told that its first answer is gone while its chat has no slot yet."""
+    slot, chat = crew.chat()
+    copy, real = tmp_path_factory.mktemp("left") / "data", send._until_known
+
+    async def _stop(*args: Any) -> None:
+        await crew.settle(slot)
+        await asyncio.to_thread(crew.state._flush_dirty_slots)
+        crew.leave(copy)
+        await real(*args)
+
+    monkeypatch.setattr(send, "_until_known", _stop)
+    first = await crew.post(chat, headers=KEY)
+
+    crew.restart(copy, monkeypatch)
+    crew.state.begin_slot_list_rebuild()
+    monkeypatch.setattr(owed_tabs, "CHANGE_WAIT_SECONDS", 0)
+    async with TestClient(TestServer(_app(crew))) as client:
+        crew.http = client
+        for headers in (KEY, {}):
+            answer = await crew.post(chat, status=503, headers=headers)
+            assert answer["error"]["code"] == "instance_unavailable"
+        (config_dir() / "open_slots.json").write_text(json.dumps({"keys": [slot.key], "ts": 0.0}))
+        assert await asyncio.to_thread(restore_open_slots, crew.state) == 1
+        owed_tabs.end(crew.state)
+        again = await crew.post(chat, headers=KEY)
+    assert (again["status"], again["id"]) == ("accepted", first["id"])
+    assert crew.engine.prompts == []
 
 
 @pytest.mark.asyncio

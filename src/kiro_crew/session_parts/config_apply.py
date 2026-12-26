@@ -1,15 +1,15 @@
 """How configuration reaches a live ``SessionManager``.
 
 A ``config.json`` write the watcher observes, a compaction threshold another writer
-published, and the cold-start queue widths the gateway sizes from the host after it
-binds.
+published, the provider factory the gateway start hands over once its agent specs are
+settled, and the cold-start queue widths it sizes from the host after it binds.
 
 Each function here whose first parameter is ``self`` is a ``SessionManager``
 member: the class binds it by name (``kiro_crew.session``), so it reads and writes the
 manager's own state on the instance, and a patch of the member on the class or
 on an instance reaches every caller.
 
-Instance fields written: ``_adopted_autocompact_pct``, ``_cfg``.
+Instance fields written: ``_adopted_autocompact_pct``, ``_cfg``, ``_provider_factory``.
 
 Instance fields read: ``_background_runtime``, ``_cold_start_agent``, ``_compaction``.
 """
@@ -27,7 +27,7 @@ from kiro_crew.session_allocation import widen_cold_start_semaphore
 if TYPE_CHECKING:
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.config.live import ConfigChange
-    from kiro_crew.session import SessionManager
+    from kiro_crew.session import ProviderFactory, SessionManager
 
 
 # The sections this manager subscribes to; a degraded one defers the apply.
@@ -178,6 +178,15 @@ async def reload_provider_factory(
     ``defer_busy`` resets a session a turn holds when that turn ends instead of now.
     """
     await self._lifecycle_boundary().reload_provider_factory(cfg=cfg, defer_busy=defer_busy)
+
+
+def install_provider_factory(self: SessionManager, provider_factory: ProviderFactory) -> None:
+    """Let sessions start: hand over the factory this manager was built without.
+
+    The gateway start builds the manager before its agent specs are settled and calls
+    this once they are. Until then every start path finds no factory and refuses.
+    """
+    self._provider_factory = provider_factory
 
 
 def widen_cold_start_queues(self: SessionManager) -> None:

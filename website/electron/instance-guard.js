@@ -75,6 +75,21 @@ function classifyGatewayReadiness(statusCode, payload) {
   return "unknown";
 }
 
+/**
+ * `classifyGatewayReadiness` for the first dashboard load, which need not wait for
+ * the whole start: once a page can sign in and list the saved chats, the 503
+ * carries `page_ready: true`. Every other reader of the readiness still sees
+ * that gateway as "starting".
+ *
+ * @param {number|null|undefined} statusCode
+ * @param {{shutting_down?:boolean, page_ready?:boolean}|null} payload
+ * @returns {"ready"|"page-ready"|"shutting-down"|"starting"|"unknown"}
+ */
+function classifyFirstLoadReadiness(statusCode, payload) {
+  const readiness = classifyGatewayReadiness(statusCode, payload);
+  return readiness === "starting" && payload?.page_ready === true ? "page-ready" : readiness;
+}
+
 // Identity families. stable + insider are ONE app (the production install)
 // on two update lanes; nightly is a separate side-by-side install. Both
 // share the bundle id, so the app NAME is the takeover-targeting handle.
@@ -188,6 +203,7 @@ module.exports = {
   identityFamily,
   decideGatewayAction,
   classifyGatewayReadiness,
+  classifyFirstLoadReadiness,
   FAMILY_META,
   HEALTH_IDENTITY_PATH,
   READY_PATH,

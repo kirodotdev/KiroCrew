@@ -829,9 +829,12 @@ async def _handle_restart(
             if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
                 # circular import: dashboard.chat imports events via orchestrator
                 # setup; events imports dashboard.chat for slot persistence
+                from kiro_crew.dashboard import tab_restore
                 from kiro_crew.dashboard.chat import save_all_slots_to_history
 
                 orch.dashboard_state.push_update_progress("restarting", "Restarting server…")
+                # A chat built after the save below would miss it.
+                await tab_restore.stop(orch.dashboard_state)
                 # save_all_slots_to_history does synchronous per-slot file I/O that can
                 # block on a wedged disk; offload it to the dedicated subprocess_executor
                 # (the pool reserved for potentially-hanging teardown work) bounded by
@@ -937,7 +940,7 @@ async def _handle_restart(
         # through a QueueListener thread, so its queued tail -- the restart
         # decision and everything logged during the teardown above -- dies with
         # the os._exit below unless it is drained first.
-        from kiro_crew.cli import drain_log_queue_before_hard_exit
+        from kiro_crew.cli_logging import drain_log_queue_before_hard_exit
 
         await drain_log_queue_before_hard_exit()
         # An owner-asked restart is an orderly exit too: once its teardown is done,

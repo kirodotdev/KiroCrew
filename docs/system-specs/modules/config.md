@@ -311,7 +311,7 @@ raises rather than serving disk bytes. It is whole-file, so every key is covered
 list to maintain. It runs only where
 the per-file bind can detach (`enforcement_active`: a Linux host that can build the namespace
 sandbox, decided by host facts so it never reads the file it protects; always on inside a
-sandbox; the gateway probes userns once at start in a worker thread (`prime_host_verdict`) and
+sandbox; on Linux the gateway probes userns once at start in a worker thread (`prime_host_verdict`) and
 the check is on until that answer exists, never probing on the event loop or per read; a process
 that is not the gateway probes once off-loop so it agrees); off Linux, and on a Linux host
 without user namespaces (a container), the on-disk file is served as written. Every read of a protected file refuses anything but a regular file (a FIFO or
@@ -2610,7 +2610,7 @@ the validated, merged `data` dict, keyed on a fingerprint of both files
 (`st_mtime_ns`, `st_size`, `st_mode`). On a cache miss, validation reuses one
 validator per schema object (`validation._schema_validator`), so the fixed
 schema is checked against its meta-schema once, not on every load. On a cache hit, `load()` still builds
-**fresh dataclasses from a deep copy**, so the many callers that mutate the
+**fresh dataclasses from a deep copy** (`user_json.copy_json_document`), so the many callers that mutate the
 returned config in place (settings handlers, the write-back migration) never
 corrupt the shared cache. The cache is mtime-keyed (not a blind TTL), so a
 runtime edit is reflected on the next `load()`; `save()` also invalidates it
@@ -3293,7 +3293,7 @@ goes to the cap the same way. Pinned by
 error**: when a manifest declares agents but `_register_agents` materializes none
 (source missing or unreadable) it appends a `"registered 0 of N declared
 agent(s)"` entry to `result.errors` — which the boot reconcile in
-`start_enabled_app_backends` logs as "completed with errors" — instead of returning a silent 0-agent success; a partial
+`vet_enabled_apps` logs as "completed with errors", instead of returning a silent 0-agent success; a partial
 registration (some but not all) logs a warning.
 
 ### Materialized-agent snapshot (`config/loader_snapshots.py`)
@@ -3749,7 +3749,10 @@ name:
   write claims nothing and an explicit pick is never claimed.
 - `migrate_agent_specs()` runs at startup (top of `rebuild_agent_config`): lifts
   the keys out of every `~/.kiro/agents/*.json` into the sidecar and removes
-  them (idempotent), fixing installs polluted by older builds.
+  them (idempotent), fixing installs polluted by older builds. It asks each spec first
+  whether it holds one of the keys (`spec_rebuild_memo.holds_none_of`, a no-follow read of a
+  regular file that rewrites nothing), and only a spec that does, or that could not be read
+  that way, goes through the full path screen and the rewrite.
 - The dashboard model PATCH writes the sidecar, never the spec; agent DELETE
   prunes the sidecar entry.
 - `agent_state.lift_and_strip_bookkeeping()` is the single shared
@@ -5786,7 +5789,8 @@ on a folder files the session and changes neither. Every write is one operation 
 the first drag (or picking Manual with nothing saved) seeds the order on screen
 and lands only while nothing is saved; a later drag moves one row next to
 another; and the undo of a first drag clears the order only at the revision that
-drag wrote. Undo, or a drop whose write does not take, also puts the previous
+drag wrote. A chat the gateway is still bringing back after a start takes part like any
+other (`owed_tabs.may_come`). Undo, or a drop whose write does not take, also puts the previous
 sort back. Picking another sort keeps the order, so picking Manual again
 restores it. Only the person's own browser
 writes it: the one writer refuses a caller whose origin is not `dashboard` (an
@@ -5836,7 +5840,7 @@ same two endpoints as the theme fields — surfaced by `GET /api/theme/boot`
 (unauthenticated, so the SPA can pick a language before the token flow completes
 and avoid an English flash) and written by `PUT /api/config/theme`
 (`{"language": "<tag>"}`). Both responses are built by one helper
-(`handlers/core.py::_theme_payload`), so every read site returns the same shape.
+(`dashboard/page_files.py::_theme_payload`), so every read site returns the same shape.
 
 Resolution precedence, implemented in `website/src/i18n/detect.ts`:
 

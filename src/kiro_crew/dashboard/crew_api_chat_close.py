@@ -24,6 +24,11 @@ route answers ``404``.
 Each call says what is true once it returns, so a repeat is a ``200`` that says the chat
 was closed, or open, already. A chat whose close still saves it is neither: it opens again
 when the save fails, so both routes answer ``409 chat_busy`` until that close is over.
+
+After a start an open chat has no slot until the restore built it, and an id does not say
+which saved chat it is. So an id no open chat has waits for all of them first, as on the
+chat's other routes, and a conductor's close waits until its workers are back. A wait that
+runs out is ``503 instance_unavailable`` with nothing done.
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_rows, crew_api_chat_stream
+from kiro_crew.dashboard import crew_api_chat_rows, crew_api_chat_stream, owed_tabs, tab_waits
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import CLOSE_PATH, REOPEN_PATH
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -127,6 +132,16 @@ async def _look(state: Any, chat: str) -> tuple[Any, ClosedChat | None, bool]:
     return found, closed, busy
 
 
+async def _still_coming(request: web.Request, state: Any, chat: str) -> web.Response | None:
+    """The answer while the start has not brought back every chat *chat* could name."""
+    from kiro_crew.dashboard.crew_api_chat_stream_route import _find
+
+    if state is None or owed_tabs.over(state):
+        return None
+    _found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
+    return loading
+
+
 async def _listed_ids(state: Any, ctx: Any) -> dict[str, str]:
     """The chat id of every open chat the list shows, by slot key."""
     from kiro_crew.dashboard.slot_list_pass import shared_slot_list
@@ -169,7 +184,11 @@ def _closed(chat: str, *, already: bool, **more: Any) -> web.Response:
 
 
 async def _close(request: web.Request) -> web.StreamResponse:
-    from kiro_crew.dashboard.chat_handlers import SlotCloseError, close_as_person
+    from kiro_crew.dashboard.chat_handlers import (
+        SlotCloseError,
+        _whole_conductor_line,
+        close_as_person,
+    )
     from kiro_crew.dashboard.crew_api_chat_stream_route import _still_listed
     from kiro_crew.dashboard.crew_api_conversations import audit
     from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -179,8 +198,15 @@ async def _close(request: web.Request) -> web.StreamResponse:
     state = request.app.get("state")
     chat = request.match_info["chat_id"]
     try:
+        if (loading := await _still_coming(request, state, chat)) is not None:
+            return loading
         found, closed, busy = await _look(state, chat)
+        if found is not None:
+            # The answer names the workers the close takes along, so they must be back.
+            await _whole_conductor_line(state, found[1].key)
         ids = await _listed_ids(state, found[2]) if found is not None else {}
+    except owed_tabs.ChatStillLoading:
+        raise
     except Exception as exc:
         logger.warning("Crew API chat close read failed: %s", type(exc).__name__)
         return _unavailable(request, "the chat is unavailable")
@@ -221,6 +247,8 @@ async def _close(request: web.Request) -> web.StreamResponse:
             # Its history did not save, and another chat took its place.
             return _unavailable(request, _UNKNOWN)
         return _unavailable(request, "the chat could not be closed and is still open; try again")
+    except owed_tabs.ChatStillLoading:
+        raise
     except Exception as exc:
         logger.warning("Crew API chat close failed: %s", type(exc).__name__, exc_info=True)
         return _unavailable(request, _UNKNOWN)
@@ -292,6 +320,8 @@ async def _reopen(request: web.Request) -> web.StreamResponse:
     state = request.app.get("state")
     chat = request.match_info["chat_id"]
     try:
+        if (loading := await _still_coming(request, state, chat)) is not None:
+            return loading
         found, closed, busy = await _look(state, chat)
         ctx = await asyncio.to_thread(_Context, None, str(getattr(state, "owner_id", "") or ""))
     except Exception as exc:
@@ -338,6 +368,8 @@ async def _reopen(request: web.Request) -> web.StreamResponse:
             containment=line_still_listed,
             final_check=built_as_listed,
         )
+    except owed_tabs.ChatStillLoading:
+        raise
     except Exception as exc:
         logger.warning("Crew API chat reopen failed: %s", type(exc).__name__, exc_info=True)
         return _unavailable(request, "the chat could not be reopened; try again")

@@ -20,16 +20,86 @@ _SSL_MARKER = "KIROCREW_EXPORTED_SSL_CERT_FILE"
 _REQUESTS_MARKER = "KIROCREW_EXPORTED_REQUESTS_CA_BUNDLE"
 _MARKERS = (_SSL_MARKER, _REQUESTS_MARKER)
 
+#: Before the autouse fixture replaces it.
+_REAL_KEEPS_A_CONTEXT = _ssl_compat._requests_keeps_a_context
+
 
 @pytest.fixture(autouse=True)
 def _reset_ssl_bootstrap(monkeypatch):
     """Keep tests independent and file-bootstrap cases platform-neutral."""
     monkeypatch.setattr(_ssl_compat, "_TRUSTSTORE_INJECTED", False)
+    # truststore's own injection, whatever this worker has loaded: the shortcut writes
+    # ``ssl.SSLContext`` for the whole process (``TestInjectionWithoutTheHttpClients``).
+    monkeypatch.setattr(_ssl_compat, "_requests_keeps_a_context", lambda: True)
     monkeypatch.setattr(sys, "platform", "linux")
     # _ensure_ssl_certs() WRITES these three variables. A plain delenv(raising=False)
     # on a key that is absent records no undo, so the value the code exports would
     # outlive the test and pre-empt every later bootstrap on this worker.
     forget_env_at_teardown(monkeypatch, "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", *_MARKERS)
+
+
+class TestInjectionWithoutTheHttpClients:
+    """``_inject_into_ssl`` loads ``requests`` and ``urllib3`` for nobody.
+
+    truststore gives its class to ``ssl`` and then loads both to hand it to them too. A
+    copy loaded later takes it from ``ssl``, so neither is loaded only for that, unless the
+    installed ``requests`` keeps a context of its own that only the full injection replaces.
+    """
+
+    #: Stands in for ``requests/adapters.py``: with and without the kept context.
+    ADAPTERS = {True: "_preloaded_ssl_context = create_urllib3_context()\n", False: "x = 1\n"}
+
+    def _inject(
+        self, monkeypatch, tmp_path, *, keeps: bool, loaded: tuple[str, ...] = ()
+    ) -> tuple[MagicMock, object, object]:
+        import importlib.machinery
+        import importlib.util
+        import ssl
+
+        package = tmp_path / "requests"
+        package.mkdir()
+        (package / "adapters.py").write_text(self.ADAPTERS[keeps], encoding="utf-8")
+        spec = importlib.machinery.ModuleSpec("requests", None, origin=str(package / "__init__.py"))
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
+        monkeypatch.setattr(_ssl_compat, "_requests_keeps_a_context", _REAL_KEEPS_A_CONTEXT)
+        for name in ("requests", "urllib3"):
+            if name in loaded:
+                monkeypatch.setitem(sys.modules, name, MagicMock())
+            else:
+                monkeypatch.delitem(sys.modules, name, raising=False)
+        full, context = MagicMock(), type("SSLContext", (), {})
+        trust = type("T", (), {"inject_into_ssl": staticmethod(full), "SSLContext": context})
+        monkeypatch.setattr(_ssl_compat, "truststore", trust)
+        monkeypatch.setattr(ssl, "SSLContext", ssl.SSLContext)  # put back at teardown
+        _ssl_compat._inject_into_ssl()
+        return full, context, ssl.SSLContext
+
+    def test_neither_is_loaded_only_to_be_patched(self, monkeypatch, tmp_path):
+        full, context, now = self._inject(monkeypatch, tmp_path, keeps=False)
+        full.assert_not_called()
+        assert now is context
+        assert not {"requests", "urllib3"} & sys.modules.keys()
+
+    @pytest.mark.parametrize("name", ["requests", "urllib3"])
+    def test_one_already_loaded_gets_the_full_injection(self, monkeypatch, tmp_path, name):
+        full, _context, _now = self._inject(monkeypatch, tmp_path, keeps=False, loaded=(name,))
+        full.assert_called_once_with()
+
+    def test_a_requests_that_keeps_a_context_gets_the_full_injection(self, monkeypatch, tmp_path):
+        full, _context, _now = self._inject(monkeypatch, tmp_path, keeps=True)
+        full.assert_called_once_with()
+
+    def test_a_requests_whose_source_cannot_be_read_gets_the_full_injection(
+        self, monkeypatch, tmp_path
+    ):
+        import importlib.machinery
+        import importlib.util
+
+        spec = importlib.machinery.ModuleSpec("requests", None, origin=str(tmp_path / "gone.pyc"))
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: spec)
+        assert _REAL_KEEPS_A_CONTEXT() is True
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+        assert _REAL_KEEPS_A_CONTEXT() is False
 
 
 class TestEnsureSslCerts:

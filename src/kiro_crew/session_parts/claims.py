@@ -9,10 +9,10 @@ member: the class binds it by name (``kiro_crew.session``), so it reads and writ
 manager's own state on the instance, and a patch of the member on the class or
 on an instance reaches every caller.
 
-Instance fields written: ``_allocation``.
+Instance fields written: ``_allocation``, ``_start_hold``.
 
-Instance fields read: ``_compaction``, ``_session_map``, ``identity_check_before_acquire``,
-``parent_turns``.
+Instance fields read: ``_compaction``, ``_provider_factory``, ``_session_map``,
+``identity_check_before_acquire``, ``parent_turns``.
 """
 
 from __future__ import annotations
@@ -60,6 +60,9 @@ _ACQUIRING_TASK: "ContextVar[weakref.ref[asyncio.Task[Any]] | None]" = ContextVa
 #: session. An acquire that then cold-starts still queues for a start permit, and
 #: while the sweep holds every permit it waits for that sweep.
 _IDENTITY_CHECK_BEFORE_ACQUIRE_TIMEOUT_SECS = 30.0
+
+#: Longest one session start waits for what :func:`hold_starts_for` names.
+_START_HOLD_SECS = 20.0
 
 
 def process_shutdown_requested(sessions: SessionManager | None) -> bool:
@@ -223,6 +226,32 @@ async def run_identity_check(self: SessionManager) -> None:
     """
     async with self._acquire_after_identity_check(identity_checked=False):
         pass
+
+
+def hold_starts_for(self: SessionManager, work: asyncio.Future[Any]) -> None:
+    """Let no session or shared runtime start before *work* is done.
+
+    For the gateway's copy of the built-in skills, which a version's first start still makes
+    when the page is already up. An agent process reads those folders once, as it starts,
+    and a session's first prompt lists them once, so one that starts too early lacks the
+    rest for its whole life. A start waits :data:`_START_HOLD_SECS` at most, and once one
+    has waited that long the later ones do not.
+    """
+    self._start_hold = work
+
+
+async def _starts_released(self: SessionManager) -> None:
+    """The wait of :func:`hold_starts_for`. *work* goes on when it runs out."""
+    work = self.__dict__.get("_start_hold")
+    if work is None or self._provider_factory is None:  # with none a start refuses at once
+        return
+    done, _ = await asyncio.wait({work}, timeout=_START_HOLD_SECS)
+    if not done and self.__dict__.get("_start_hold") is work:
+        logger.warning(
+            "The built-in skills are still being copied after %.0fs; sessions start without them",
+            _START_HOLD_SECS,
+        )
+    self._start_hold = None
 
 
 @asynccontextmanager
@@ -440,6 +469,7 @@ async def get_or_create(
     A claim is activity, so it ends the key's idle-compaction stretch first.
     """
     self.cancel_idle_compaction(key)
+    await self._starts_released()
     async with self._acquire_after_identity_check(identity_checked=identity_checked):
         if key == BACKGROUND_KEY:
             # ``_bg`` is one persistent session shared by every background job,

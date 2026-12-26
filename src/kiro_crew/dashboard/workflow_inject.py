@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional
 from kiro_crew import platform_compat
 from kiro_crew.chat_names import ClearedName
 from kiro_crew.credential_cut import MARK, cut_head
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.external_turns import child_report_mark
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
@@ -559,6 +560,9 @@ async def inject_bound_workflow_result(
         origin = snapshot.get("session_key", "")
         getter = getattr(state, "get_slot", None)
         if isinstance(origin, str) and origin and callable(getter):
+            # Right after a restart either tab may still be on its way back.
+            for name in (_slot_key_from_session(origin), f"workflow-{run_id}"):
+                await owed_tabs.until_not_owed(state, name, owed_tabs.WORK_WAIT_SECONDS)
             live = getter(_slot_key_from_session(origin))
             if live is not None:
                 await load_window_off_loop(live)

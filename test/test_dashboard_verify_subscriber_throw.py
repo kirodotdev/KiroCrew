@@ -20,13 +20,12 @@ from __future__ import annotations
 import json
 import random
 import re
-import shutil
 import sys
 import tempfile
 
 import pytest
 from fake_devtools_browser import FakeBrowser
-from node_vm_child import NodeVmChild
+from node_vm_child import NodeVmChild, require_node
 
 from kiro_crew import dashboard_frame, dashboard_synth, dashboard_verify, platform_compat
 
@@ -124,8 +123,7 @@ def _execute(preludes: list[str], document: str) -> dict[str, list[str]]:
     """Run the before-the-page scripts, then every classic inline script of *document* in
     order, each as a script of its own: a throw out of one is counted and the next still
     runs, as in a browser."""
-    if shutil.which("node") is None:  # pragma: no cover - CI builds the website
-        pytest.skip("node is needed to execute the composed document")
+    require_node()
     island = ""
     scripts: list[str] = []
     for match in _SCRIPT.finditer(document):

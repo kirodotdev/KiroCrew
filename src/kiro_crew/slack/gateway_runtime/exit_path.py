@@ -4,7 +4,7 @@ The run marker's writer and self-clear, the signal handlers, the bounded cleanup
 every service, and the final exit.
 
 Orchestrator fields read: ``_adaptive_controller``, ``_app_update_task``, ``_auto_migrate_task``,
-``_background_tasks``, ``_channel_handles``, ``_channel_restart_tasks``,
+``_background_tasks``, ``_channel_handles``, ``_channel_restart_tasks``, ``_listener``,
 ``_console_script_repair_task``,
 ``_dashboard_port``, ``_dashboard_runner``, ``_feature_video_task``, ``_force_exit_claimed``,
 ``_handler_tasks``,
@@ -14,7 +14,8 @@ Orchestrator fields read: ``_adaptive_controller``, ``_app_update_task``, ``_aut
 ``_socket_client``, ``_test_mode``, ``_update_check_task``, ``cron_svc``, ``dashboard_state``,
 ``heartbeat_svc``, ``sessions``, ``subagent_mgr``, ``task_runner``.
 Orchestrator fields written: ``_force_exit_claimed`` (by the signal-handler install),
-``_ctrl_c_marking`` (by the first Ctrl-C), ``_shutdown_step`` (by the bounded cleanup).
+``_ctrl_c_marking`` (by the first Ctrl-C), ``_shutdown_step`` (by the bounded cleanup),
+``_start_can_be_cut`` (by the exit).
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -119,6 +120,12 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         # ``close_all_ws()`` below still stops the flush loop and turn heartbeat.
         self._shutdown_step = "closing dashboard sockets"
         await self.dashboard_state.close_ws_for_shutdown()
+    # Before the records and the save below: a chat built after them would miss both. The
+    # chats not back yet stay in the open-tab registry for the next start.
+    from kiro_crew.dashboard import tab_restore
+
+    self._shutdown_step = "stopping the restore of the saved chats"
+    await tab_restore.stop(self.dashboard_state)
     # The chats this stop cuts go to the last-stop record. `kirocrew resume`
     # resumes them, and the next boot does only when an update ran in between,
     # so a stop and start on one version never re-runs a turn on its own.
@@ -624,13 +631,13 @@ def _write_marker_worker(self: GatewayOrchestrator, run_marker: Any, port: int) 
 
 
 def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
-    """Make owner stop effective before waiting on memory preparation."""
+    """Make a stop signal set the shutdown event, from early in the start on."""
     from kiro_crew.session import cleanup_orphaned_sessions
 
     # ── Signal handlers ──
-    # Installed after READY and before memory preparation or update checks
-    # are awaited. A slow worker must not prevent Ctrl-C from setting the
-    # same event used by the authenticated owner shutdown route.
+    # Installed before the first step that starts a process. A slow step must not
+    # prevent Ctrl-C from setting the same event used by the authenticated owner
+    # shutdown route; ``start_stop.py`` is what ends the start on it.
     loop = asyncio.get_running_loop()
     _shutting_down = False
     _repeat_term_logged = False
@@ -687,7 +694,7 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
         # flush the queued gateway.log tail here, bounded so a wedged disk
         # cannot hang the force exit.
         try:
-            from kiro_crew.cli import _stop_log_queue_listener
+            from kiro_crew.cli_logging import _stop_log_queue_listener
 
             _stop_log_queue_listener(timeout=2.0)
         except Exception:
@@ -795,11 +802,12 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
 
     stop_signals = [signal.SIGINT, signal.SIGTERM]
     # A hangup (the terminal closing, a killed tmux session) stops the gateway
-    # the way SIGTERM does, instead of ending it with no shutdown. Only while it
-    # is at its default: the ignore a gateway started under ``nohup`` inherits
-    # is kept (``inherited_signal_ignores``). Windows has no SIGHUP.
+    # the way SIGTERM does, instead of ending it with no shutdown. Not while it
+    # is ignored: a gateway started under ``nohup`` inherits that and keeps it
+    # (``inherited_signal_ignores``). A staged start's own handler is replaced
+    # here, as its one for SIGTERM is. Windows has no SIGHUP.
     hangup = getattr(signal, "SIGHUP", None)
-    if hangup is not None and signal.getsignal(hangup) is signal.SIG_DFL:
+    if hangup is not None and signal.getsignal(hangup) is not signal.SIG_IGN:
         stop_signals.append(hangup)
     for sig in stop_signals:
         try:
@@ -829,6 +837,8 @@ async def _shutdown_and_exit(
 ) -> None:
     """Use the same bounded cleanup for early owner stop and normal shutdown."""
     from kiro_crew.session import cleanup_orphaned_sessions
+
+    self._start_can_be_cut = False  # ``run`` can reach here itself, and this must finish
 
     # Best-effort, like the force exit's line: a gateway detached from a terminal
     # that has since closed fails every write to stdout, and that must not stop
@@ -868,6 +878,11 @@ async def _shutdown_and_exit(
     # A refused bind address is a third: the policy refuses the address
     # the gateway listens on and the in-app restart could not run, so a relaunch is
     # what binds the address the policy permits.
+    #
+    # Saved chats that could not be restored are a fourth: the gateway never got to its
+    # schedules and channels, and the next start tries the chats again.
+    from kiro_crew.dashboard import tab_restore
+
     exit_code = (
         shutdown_exit_code(watchdog)
         or persistence_lost_exit_code(getattr(self, "_persistence_watchdog_task", None))
@@ -875,7 +890,10 @@ async def _shutdown_and_exit(
         or listener_guard_exit_code(
             getattr(self.dashboard_state, "_secondary_listener_guard", None)
         )
+        # The same guards, for a staged start cut before it had a dashboard state.
+        or (first.exit_code() if (first := getattr(self, "_listener", None)) is not None else 0)
         or bind_refused_exit_code(self.dashboard_state)
+        or tab_restore.failed_exit_code(self.dashboard_state)
     )
 
     # Drop this gateway's run-marker BEFORE _shutdown() releases the
@@ -1069,7 +1087,7 @@ async def _shutdown_and_exit(
     # either drain). Its thread then owns both drains and the exit, so this
     # path parks before each of them instead of racing it: see
     # _park_if_force_exit_claimed.
-    from kiro_crew.cli import drain_log_queue_before_hard_exit
+    from kiro_crew.cli_logging import drain_log_queue_before_hard_exit
 
     await self._park_if_force_exit_claimed()
     await flush_audit_queue_before_hard_exit()

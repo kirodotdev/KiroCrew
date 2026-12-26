@@ -43,6 +43,7 @@ async def start_pool(self: SessionManager, *, blocking: bool = True) -> None:
     with the first allocation left a gateway that serves dashboards and probes,
     and never allocates, with none of them. Starting it is idempotent.
     """
+    await self._starts_released()
     await self._pool.start_pool(blocking=blocking)
     self._ensure_cleanup_task()
 
@@ -149,6 +150,7 @@ async def get_subagent_runtime(
 ) -> "AcpRuntime":
     """Get or spawn the shared companion runtime for a parent (the priority
     and clock callbacks: the allocation boundary's ``get_subagent_runtime``)."""
+    await self._starts_released()
     return await self._allocation_boundary().get_subagent_runtime(
         parent_session_key,
         agent=agent,

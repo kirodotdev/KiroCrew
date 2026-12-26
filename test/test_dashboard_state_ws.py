@@ -1720,6 +1720,7 @@ class TestOwnerSourceStatusTransport:
         state = MagicMock()
         state.owner_id = "U_OWNER"
         state.serialize_slots.side_effect = serialize_slots
+        state.send_members_subscribed = AsyncMock()
         state._yolo = False
         # Real folder list (a MagicMock attr would coerce to [] via
         # _safe_folder_tree); lets the dashboard-user branch below assert the

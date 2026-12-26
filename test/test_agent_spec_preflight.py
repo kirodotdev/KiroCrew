@@ -177,7 +177,13 @@ class TestGatewayInstallVerification:
 
     @staticmethod
     def _run_init_services(orch, *, rebuild):
-        """Drive _init_services with every heavy collaborator stubbed out."""
+        """Drive _init_services with every heavy collaborator stubbed out, then the
+        wait for the specs it began (the server start's, before it serves)."""
+
+        async def boot() -> None:
+            await orch._init_services()
+            await orch._agent_specs_installed()
+
         names = [
             "kiro_crew.slack.gateway.SkillsLoader",
             "kiro_crew.slack.gateway.HookManager",
@@ -203,7 +209,7 @@ class TestGatewayInstallVerification:
                 patch("asyncio.create_subprocess_exec", AsyncMock(return_value=proc))
             )
             try:
-                asyncio.run(orch._init_services())
+                asyncio.run(boot())
             finally:
                 orch._stop_memory_startup()
 

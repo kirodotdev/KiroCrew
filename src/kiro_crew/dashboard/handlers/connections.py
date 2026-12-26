@@ -983,6 +983,11 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
     denied = await _require_owner(request, "connections.disconnect")
     if denied is not None:
         return denied
+    # The sign-in is kept for a project an open chat still works in.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
 
     parsed = await _mint_request(request)
     if isinstance(parsed, web.Response):

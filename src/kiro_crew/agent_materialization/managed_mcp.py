@@ -87,7 +87,6 @@ def policy_cache_only_env() -> dict[str, str]:
     """
     import os
 
-    from kiro_crew.platform.enterprise_policy_fetch import PROFILE_PIN_ENV
     from kiro_crew.platform.policy_distribution import (
         POLICY_CACHE_ONLY_ENV,
         POLICY_MAX_AGE_ENV,
@@ -97,6 +96,8 @@ def policy_cache_only_env() -> dict[str, str]:
 
     if not central_ceiling_installed():
         return {}
+    from kiro_crew.platform.enterprise_policy_fetch import PROFILE_PIN_ENV
+
     env = {POLICY_CACHE_ONLY_ENV: "1"}
     profile_pin = os.environ.get(PROFILE_PIN_ENV)
     if profile_pin:

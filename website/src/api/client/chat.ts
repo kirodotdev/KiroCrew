@@ -21,6 +21,11 @@ import { activeLocale } from '../../i18n/format'
 import { ApiError } from '../apiError'
 import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRead'
 import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
+import { asFirstScreenRead, asFrontRead, keepReadLine } from '../readGate'
+import { readAfterRenewal } from '../readAfterRenewal'
+import { earlyNeedsRenewal, takeEarlyChat } from '../earlyChat'
+import { noteFirstChatSettled } from '../../lib/firstScreen'
+import { whileSessionLoads } from '../sessionLoading'
 import type { ClientTransport } from './transport'
 import type { PromptHistoryItem } from '../../components/composerPromptHistory'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
@@ -250,6 +255,13 @@ async function readNewestPage(slot: string, limit: number, read: SlotDetailRead)
   return page
 }
 
+/** Whether two newest pages of one chat say the same, in whatever order they name it. */
+function sameAnswer(a: ChatSlotDetailResponse, b: ChatSlotDetailResponse): boolean {
+  if (a === b) return true
+  const [one, other] = [a, b] as unknown as Record<string, unknown>[]
+  return Object.keys({ ...one, ...other }).every(field => JSON.stringify(one[field]) === JSON.stringify(other[field]))
+}
+
 export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetch: fetch, sessionKeyHeader: _sk, sendResponseAuthRecovery }: ClientTransport) {
   // A bounded page also asks for the newest prompt above it (`prompt_above=1`)
   // and records the answer for the pinned-prompt banner (api/promptAbove). The
@@ -262,6 +274,46 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     if (identity) p.set('identity', identity)
     const seq = nextPromptAboveRead()
     const page: ChatSlotDetailResponse = await fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
+    notePromptAbove(slot, page, seq)
+    return page
+  }
+  const newestSlotDetail = async (slot: string, limit: number, signal?: AbortSignal, identity?: string): Promise<ChatSlotDetailResponse> => {
+    const seq = nextPromptAboveRead()
+    const page = await readNewestPage(slot, limit, async (query, etag) => {
+      // `page_bytes=1`: a cursor page is cut by the server's byte budget like a
+      // plain one. Safe here because this store pages older with
+      // `before=next_before`; the app-sdk embed does not, so it never sends it.
+      const q = new URLSearchParams(query)
+      // The page reads also ask for the prompt above them; a narrower probe
+      // (a hover preview, a one-row check) is not a page the banner reads.
+      if (q.has('cursor') || q.has('digest')) {
+        q.set('page_bytes', '1')
+        q.set('prompt_above', '1')
+      }
+      if (identity) q.set('identity', identity)
+      const ask = () => asFirstScreenRead(() => fetch(chatSlotDetailPath(slot) + '?' + q, {
+        signal, ...(etag ? { headers: { 'If-None-Match': etag } } : {}),
+      }))
+      const early = takeEarlyChat(slot, q.toString())
+      const again = keepReadLine(ask)
+      const read = async (asked: Promise<Response>): ReturnType<SlotDetailRead> => {
+        const r = await asked
+        if (r.status === 304 && etag) return { page: null, etag }
+        return { page: await j(r), etag: r.headers?.get('etag') ?? null }
+      }
+      // With no early answer the request starts before this call returns, which is what
+      // puts it in the caller's line (`asFrontRead`).
+      if (!early) return read(ask())
+      // One that failed is asked again here, in this read's own line. One refused because
+      // the sign-in had run out is asked again once that is renewed: nothing else opens
+      // this chat again soon.
+      let first: Promise<Response> | null = early.then(answer => (answer.ok || earlyNeedsRenewal(answer) ? answer : again()), again)
+      return readAfterRenewal(() => {
+        const asked = first ?? again()
+        first = null
+        return read(asked)
+      })
+    })
     notePromptAbove(slot, page, seq)
     return page
   }
@@ -329,12 +381,17 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     // `crew=all` keeps a Crew Mode root's workers in the answer: these reads look a
     // session up by key (a worker opened from the side panel included), and the
     // person's own list leaves workers out on the client (`crewModeView`).
-    chatSlots: () => isLookPreviewFrame() ? Promise.resolve(lookPreviewSlots()) : fetch('/api/chat/slots?crew=all').then(j),
+    /** Every session as a short row, for a page whose own early request (`index.html`)
+     *  went out before the gateway listened. `store/shortList` reads the response. */
+    chatShortList: () => asFrontRead(() => asFirstScreenRead(() => fetch('/api/chat/short-list'))),
+    // `partial=1`: after a restart, the chats that are back so far, at once. The page keeps
+    // the rows it has and the socket brings the others; any other reader waits for them all.
+    chatSlots: () => isLookPreviewFrame() ? Promise.resolve(lookPreviewSlots()) : fetch('/api/chat/slots?crew=all&partial=1').then(j),
     /** One Crew Mode root's workers: every session it dispatched, directly or
      *  through another worker (`GET /api/chat/slots/{root}/crew-workers`). */
     /** A closed root (its tab gone) still answers, from saved data:
      *  `root_closed: true` and its saved `root_title`. */
-    crewWorkers: async (root: string, closedLimit?: number): Promise<CrewWorkersAnswer> => {
+    crewWorkers: (root: string, closedLimit?: number): Promise<CrewWorkersAnswer> => whileSessionLoads(async () => {
       // Revalidate with the last ETag (sent as received, weak `W/` prefix included:
       // If-None-Match compares weakly). A 304 means unchanged: keep the cached list.
       // The tag is a digest of the body, so another `closed_limit` matches only an identical list.
@@ -347,7 +404,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       if (etag) crewWorkersEtags.set(root, { etag, data })
       else crewWorkersEtags.delete(root)
       return data
-    },
+    }),
     /** One session's recap under its root, from the ledger and its crew log only
      *  (`GET .../crew-workers/{worker}/recap`). No model call. */
     crewWorkerRecap: (root: string, worker: string): Promise<CrewWorkerRecap> =>
@@ -366,7 +423,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     /** One Crew Mode root's timeline: a lane per session, bars from recorded
      *  transcript rows only (`GET /api/chat/slots/{root}/crew-timeline`). */
     crewTimeline: (root: string): Promise<CrewTimeline> =>
-      fetch('/api/chat/slots/' + encodeURIComponent(root) + '/crew-timeline').then(j),
+      whileSessionLoads(() => fetch('/api/chat/slots/' + encodeURIComponent(root) + '/crew-timeline').then(j)),
     /** Type into one of a root's workers as the person: cuts into its running
      *  turn, or queues for its next one (`POST .../crew-workers/{worker}/steer`). */
     crewWorkerSteer: (root: string, worker: string, message: string): Promise<{ ok: boolean; steered: boolean; queued: boolean; started: boolean; ledger_event?: string | null; ledger_error?: string | null }> => {
@@ -438,35 +495,30 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     unlinkSourceLink: (slot: string, identity: string, expect: string): Promise<{ ok?: boolean; dismissed?: boolean; source_links_total?: number; error?: string; code?: string }> =>
       del('/api/chat/slots/' + encodeURIComponent(slot) + '/source-links/' + encodeURIComponent(identity)
         + '?expect=' + encodeURIComponent(expect)).then(j),
-    /** With *identity*, only a page of that very conversation: a 404 when the
+    /** One page of a chat. A chat the gateway is still rebuilding after a start is
+     *  asked for again until it is back (`api/sessionLoading`), so every reader keeps
+     *  its row and its skeleton instead of reporting a chat that exists as gone.
+     *  With *identity*, only a page of that very conversation: a 404 when the
      *  slot's key holds another one now. */
     chatSlotDetail: async (slot: string, limit?: number, before?: number, signal?: AbortSignal, identity?: string): Promise<ChatSlotDetailResponse> => {
       if (isLookPreviewFrame()) return { key: slot, ...lookPreviewSlotDetail() }
       // Only the newest bounded page is incremental: an older page (`before`) or
       // the whole-history read has no cursor to echo.
-      if (before !== undefined || !limit) return plainSlotDetail(slot, limit, before, signal, identity)
-      const seq = nextPromptAboveRead()
-      const page = await readNewestPage(slot, limit, async (query, etag) => {
-        // `page_bytes=1`: a cursor page is cut by the server's byte budget like a
-        // plain one. Safe here because this store pages older with
-        // `before=next_before`; the app-sdk embed does not, so it never sends it.
-        const q = new URLSearchParams(query)
-        // The page reads also ask for the prompt above them; a narrower probe
-        // (a hover preview, a one-row check) is not a page the banner reads.
-        if (q.has('cursor') || q.has('digest')) {
-          q.set('page_bytes', '1')
-          q.set('prompt_above', '1')
-        }
-        if (identity) q.set('identity', identity)
-        const r = await fetch(chatSlotDetailPath(slot) + '?' + q, {
-          signal, ...(etag ? { headers: { 'If-None-Match': etag } } : {}),
-        })
-        if (r.status === 304 && etag) return { page: null, etag }
-        const page: ChatSlotDetailResponse = await j(r)
-        return { page, etag: r.headers?.get('etag') ?? null }
-      })
-      notePromptAbove(slot, page, seq)
+      const read = before !== undefined || !limit
+        ? () => plainSlotDetail(slot, limit, before, signal, identity)
+        : () => newestSlotDetail(slot, limit, signal, identity)
+      const page = whileSessionLoads(keepReadLine(read), signal)
+      // The first screen of a load does not wait for a chat that cannot be read.
+      page.catch(noteFirstChatSettled)
       return page
+    },
+    /** Whether the newest page of *slot* says anything else by now than the one this page
+     *  holds of it. A page it holds nothing of counts as another. */
+    chatSlotMoved: async (slot: string): Promise<boolean> => {
+      const held = heldPages.get(slot)
+      if (!held) return true
+      const now = await whileSessionLoads(keepReadLine(() => newestSlotDetail(slot, held.limit)))
+      return !sameAnswer(now, held.page)
     },
     /** A slot-detail page read past the held newest page, so a one-off scan cannot
      *  change how the transcript's own refreshes read. */
@@ -586,7 +638,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     sideStop: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/side/stop', {}).then(j) as Promise<{ ok: boolean }>,
     chatMode: (mode: string, slot?: string) => post('/api/chat/mode', { mode, slot: slot || '' }).then(j),
     /** Owner only. Settings' "Apply to open chats" switch (Default Approval Mode), when turned on: `mode` becomes the new-chat default and goes to every open chat the owner drives, own picks included; `off` turns All chats off (new chats open on Normal, no chat changes). `slot` is where it was pressed (empty from Settings); `shown` is the All chats mode the row displayed, and 409 `all_chats_changed` answers a press whose `shown` is no longer the mode. 409 `gateway_yolo_on` while YOLO is on for the whole gateway. */
-    chatAllChatsMode: (mode: 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust', slot: string, shown?: string) => post('/api/chat/all-chats-mode', shown === undefined ? { mode, slot } : { mode, slot, shown }).then(j) as Promise<{ ok: boolean; mode: string; applied: number; /** False when the mode took effect but the disk did not keep it; absent means saved. */ saved?: boolean }>,
+    chatAllChatsMode: (mode: 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust', slot: string, shown?: string) => post('/api/chat/all-chats-mode', shown === undefined ? { mode, slot } : { mode, slot, shown }).then(j) as Promise<{ ok: boolean; mode: string; applied: number; /** Chats the start has not brought back yet: they take the mode when they are. */ later?: number; /** False when the mode took effect but the disk did not keep it; absent means saved. */ saved?: boolean }>,
     /** Owner only. Where YOLO applies: off, the whole gateway, or each chat's own pick. */
     chatYoloScope: (scope: 'off' | 'gateway' | 'chat') => post('/api/chat/yolo-scope', { scope }).then(j) as Promise<{ ok: boolean; scope: string }>,
     /** Owner only. Close the one-time banner about the old YOLO becoming Trust on all chats. */

@@ -24,7 +24,7 @@ from kiro_crew.dashboard.kiro_relay.caller import RelayCaller
 from kiro_crew.dashboard.token_auth_paths import _log_auth
 
 #: The subject the local owner-token bootstrap mints when no owner id is configured
-#: (``handlers/core_local_token.py``: ``owner_id or "local-app"``), which the owner
+#: (``local_secret_routes.py``: ``owner_id or "local-app"``), which the owner
 #: predicate accepts as the owner.
 _LOCAL_OWNER_SUBJECT = "local-app"
 

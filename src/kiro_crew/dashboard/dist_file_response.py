@@ -47,6 +47,12 @@ logger = logging.getLogger(__name__)
 _AIOHTTP_CONTENT_TYPES: mimetypes.MimeTypes | None = getattr(
     web_fileresponse, "CONTENT_TYPES", None
 )
+# aiohttp's table does NOT load the system mime.types database, and the font extensions
+# are missing from Python's own, so a .woff/.woff2/.ttf would be
+# ``application/octet-stream``. Registered here, once, for every route that serves files.
+(_AIOHTTP_CONTENT_TYPES or mimetypes).add_type("font/woff", ".woff")
+(_AIOHTTP_CONTENT_TYPES or mimetypes).add_type("font/woff2", ".woff2")
+(_AIOHTTP_CONTENT_TYPES or mimetypes).add_type("font/ttf", ".ttf")
 
 # Bytes read per hop. ``write`` waits for the client to drain, so a slow reader
 # holds at most one chunk per connection in memory.

@@ -9,8 +9,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from restore_window_helpers import no_pause_between_tries
 
-from kiro_crew.dashboard import channel_slots
+from kiro_crew.dashboard import channel_slots, owed_tabs
 from kiro_crew.dashboard import server as srv
 from kiro_crew.dashboard import state as srv_state
 from kiro_crew.dashboard.state import DashboardState
@@ -111,7 +112,8 @@ class TestPushes:
         state.finish_slot_list_rebuild()
 
         with state.suspend_slots_push():
-            slot = state.get_or_create_slot(dropped_key)
+            with owed_tabs.building(state, dropped_key):
+                slot = state.get_or_create_slot(dropped_key)
             state.begin_slot_construction(slot.key)
 
         frames = _slots_broadcasts(broadcast)
@@ -365,9 +367,12 @@ class TestBootRestore:
             await self._stop_reconciler(state)
 
     @pytest.mark.asyncio
-    async def test_owed_keys_are_cleared_when_the_recent_sessions_pass_raises(
+    async def test_owed_keys_stay_when_the_recent_sessions_pass_raises(
         self, state, _floor_monkeypatch
     ) -> None:
+        """The chat was not shown to be closed, so nothing may read it as closed."""
+        no_pause_between_tries(_floor_monkeypatch, tries=1)
+
         async def _open(st, **_k) -> int:
             st.restoring_open_slot_keys = frozenset({"chat-1-100"})
             st.owed_slot_keys_known.set()
@@ -382,8 +387,10 @@ class TestBootRestore:
             with pytest.raises(RuntimeError):
                 await srv._restore_dashboard_sessions(state, _restore_cfg())
 
-            assert state.restoring_open_slot_keys == frozenset()
+            assert state.restoring_open_slot_keys == frozenset({"chat-1-100"})
+            assert state.unrestored_slot_keys == {"chat-1-100"}
             assert state.owed_slot_keys_known.is_set()
+            assert state.slot_exists("chat-1-100")
         finally:
             await self._stop_reconciler(state)
 
@@ -558,9 +565,11 @@ class TestBootRestore:
         assert state.slot_list_rebuilding is True
 
     @pytest.mark.asyncio
-    async def test_restore_failure_before_reconciler_clears_the_label(
+    async def test_a_restore_that_failed_keeps_the_list_partial(
         self, state, _floor_monkeypatch
     ) -> None:
+        """A complete list would drain the unread dot of every chat that is not back."""
+        no_pause_between_tries(_floor_monkeypatch, tries=1)
         _floor_monkeypatch.setattr(
             srv.chat,
             "restore_open_slots_async",
@@ -572,8 +581,9 @@ class TestBootRestore:
         with pytest.raises(RuntimeError, match="restore died"):
             await srv._restore_dashboard_sessions(state, _restore_cfg())
 
-        assert state.slot_list_rebuilding is False
-        assert state.slot_list_hold_channels() is False
+        assert state.slot_list_rebuilding is True
+        assert state.slot_list_hold_channels() is True
+        assert not state.startup_tabs_rebuilt.is_set()
         assert state._channel_slot_reconciler is None
 
     @pytest.mark.asyncio
@@ -777,7 +787,8 @@ class TestPartialDeadline:
         assert expired["slotsPartial"] is False
         assert expired["slotsHeldKeys"] == [dropped_key]
 
-        state.get_or_create_slot(dropped_key)
+        with owed_tabs.building(state, dropped_key):
+            state.get_or_create_slot(dropped_key)
         state.push_slots_update()
 
         assert _slots_broadcasts(broadcast)[-1].get("slotsHeldKeys", []) == []
@@ -855,7 +866,8 @@ class TestPartialDeadline:
         state.begin_slot_list_rebuild()
         state.replace_channel_slot_holds((), hold_channels=False)
         state.finish_slot_list_rebuild()
-        slot = state.get_or_create_slot(dropped_key)
+        with owed_tabs.building(state, dropped_key):
+            slot = state.get_or_create_slot(dropped_key)
         state.begin_slot_construction(slot.key)
         self._overdue(state)
 
@@ -979,7 +991,8 @@ class TestPartialDeadline:
         state.replace_channel_slot_holds((), hold_channels=False)
         state.finish_slot_list_rebuild()
         with state.suspend_slots_push():
-            slot = state.get_or_create_slot(dropped_key)
+            with owed_tabs.building(state, dropped_key):
+                slot = state.get_or_create_slot(dropped_key)
             state.begin_slot_construction(slot.key)
         # Shorten the deadline only now: a slow host can spend more than 10 ms in the
         # setup above, and an already-expired deadline would clear the label inside

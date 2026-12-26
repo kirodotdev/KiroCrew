@@ -1224,7 +1224,24 @@ def _self_test() -> int:
     accident: every diff shape that used to answer "run everything" is asserted
     here to answer with a list and a verdict that names CI as the full suite's
     owner. A reducer trusted without that is a guess.
+
+    The checks build argv and never launch it, so ``node`` and ``npm`` come from
+    :func:`_self_test_launcher` instead of this host's PATH.
     """
+    host_which = shutil.which
+    shutil.which = _self_test_launcher
+    try:
+        return _self_test_checks()
+    finally:
+        shutil.which = host_which
+
+
+def _self_test_launcher(name: str) -> str:
+    """The absolute path the self-test gives a launcher, in this host's path form."""
+    return str(REPO_ROOT / "self-test-launchers" / name)
+
+
+def _self_test_checks() -> int:
     failures: list[str] = []
 
     def check(name: str, cond: bool) -> None:
@@ -1336,8 +1353,20 @@ def _self_test() -> int:
         check("frontend full argv launcher is npm", Path(fe_full[0]).stem == "npm")
         check("frontend full argv tail", fe_full[1:] == ["--prefix", "website", "test"])
         check("frontend launcher is resolved, not a bare name", Path(fe_full[0]).is_absolute())
+        check(
+            "frontend launcher is the one the lookup named",
+            fe_full[0] == _self_test_launcher("npm"),
+        )
     except SelectionUntrustworthy as exc:
         failures.append(f"frontend full argv unbuildable: {exc}")
+    shutil.which = lambda name: None
+    try:
+        frontend_argv(None)
+        failures.append("frontend_argv accepted a host without npm")
+    except LauncherMissing:
+        pass
+    finally:
+        shutil.which = _self_test_launcher
 
     real = "test/test_prepare_pr_profiles.py"
     be = backend_argv([real])

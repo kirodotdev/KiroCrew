@@ -188,7 +188,7 @@ class TestBuiltinSyncFromReadonlySource:
         assert (base / "beta" / "scripts" / "run.py").exists()
 
     def test_0455_copy_installs_marker_and_verifies(
-        self, wired_source: Path, base: Path, monkeypatch: pytest.MonkeyPatch
+        self, wired_source: Path, base: Path, monkeypatch: pytest.MonkeyPatch, umask_022
     ) -> None:
         """A copytree result preserving 0o455 source dirs is repaired before
         marker creation and matches the source-side normalized fingerprint."""
@@ -213,6 +213,30 @@ class TestBuiltinSyncFromReadonlySource:
 
         assert (dest / _PROVENANCE_MARKER).exists()
         assert _verified_unchanged_fingerprint(dest, src) is not None
+
+    @pytest.mark.parametrize(
+        ("installer", "gateway"),
+        [(0o002, 0o002), (0o002, 0o022), (0o022, 0o002), (0o022, 0o077)],
+        ids=lambda umask: f"{umask:03o}",
+    )
+    def test_an_install_verifies_under_any_umask(
+        self, wired_source: Path, base: Path, umask_022, installer: int, gateway: int
+    ) -> None:
+        """The copy takes its modes from the package, so neither the umask the installer
+        wrote the package under nor the gateway's own makes a clean install read as a
+        user's edit."""
+        os.umask(installer)
+        src = _make_skill_tree(wired_source, "kappa")
+        os.umask(gateway)
+
+        _ensure_builtin_skills(base)
+        dest = base / "kappa"
+
+        assert (dest / _PROVENANCE_MARKER).exists()
+        assert _verified_unchanged_fingerprint(dest, src) is not None
+        for path in (dest, dest / "scripts", dest / "SKILL.md"):
+            packaged = 0o777 if path.is_dir() else 0o666
+            assert stat.S_IMODE(os.stat(path).st_mode) == packaged & ~installer, path
 
     def test_second_sync_does_not_read_install_as_user_customized(
         self, wired_source: Path, base: Path
@@ -247,7 +271,9 @@ class TestBuiltinSyncFromReadonlySource:
         leftovers = [p.name for p in base.iterdir() if "user-backup" in p.name]
         assert leftovers == []
 
-    def test_genuine_user_chmod_still_diverges(self, wired_source: Path, base: Path) -> None:
+    def test_genuine_user_chmod_still_diverges(
+        self, wired_source: Path, base: Path, umask_022
+    ) -> None:
         """Only owner rwx is normalized: any other directory-mode
         customization (here: restricting group/other access) still reads as
         a user edit."""
@@ -336,7 +362,9 @@ class TestDeployManagedReplacement:
         failed install and must keep the fail-loud contract."""
         import kiro_crew.deploy as deploy_pkg
 
-        self._install_once(tmp_path, monkeypatch)
+        installed = self._install_once(tmp_path, monkeypatch)
+        # Edited, so the copy is replaced: a current one is left alone.
+        (installed / "SKILL.md").write_text("edited", encoding="utf-8")
         # Windows moves the copy aside instead (test_deploy_skill_refresh_held_file.py).
         monkeypatch.setattr(deploy_pkg.platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(deploy_pkg, "rmtree_force", lambda _p: False)
@@ -443,7 +471,7 @@ class TestDeployLinkMigrationIsJunctionAware:
 
 
 @_POSIX_MODES
-def test_source_fingerprint_predicts_the_normalized_copy(tmp_path: Path) -> None:
+def test_source_fingerprint_predicts_the_normalized_copy(tmp_path: Path, umask_022) -> None:
     """Hashing a 0o555 source with ``assume_owner_rwx_dirs=True`` equals
     hashing its normalized 0o755 copy with real modes -- which lets the
     sync record the SOURCE fingerprint (immutable while the sync runs) and

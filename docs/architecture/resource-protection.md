@@ -171,6 +171,12 @@ caller can then still signal the group by its id after the command was reaped
 ([memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md)). It is the only
 process the shim leaves running, and it is forked twice, so it is never the command's child.
 
+`--start-fd=` (`popen_limited(start_fd=...)`, passed by the app backend spawn only) makes the
+shim wait on a pipe before anything else and run the command only once the caller has
+written a byte to it. End of file, the caller's death included, ends the shim without
+running it, so a child nobody has on record is never left behind
+([app-kit-platform](../system-specs/modules/app-kit-platform.md)).
+
 ### Defaults: one safe blanket limit, three opt-in knobs
 
 - **`RLIMIT_NOFILE = 1024` (default-on)**, max open file descriptors. It is

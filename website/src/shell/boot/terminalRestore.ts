@@ -4,6 +4,7 @@ import { confirmRestoredTabs, reconcileRestoredTabs } from '../../hooks/useBotto
 import { RUN_IN_TERMINAL_OPENING_GRACE_MS } from '../../utils/fenceShell'
 import { confirmRestoredPanelTerminals, reconcileRestoredPanelTerminals } from '../../hooks/usePanelTabs'
 import { withDeadline } from '../../lib/withDeadline'
+import { gatedRead } from '../../api/readGate'
 import { setTerminalEnabledFlag } from '../../utils/terminalRegistry'
 import { isRelayedPane } from '../../lib/basePath'
 
@@ -14,6 +15,11 @@ import { isRelayedPane } from '../../lib/basePath'
  *  round-trip (it reads an in-memory registry) and far below any wait a user
  *  would sit through for an empty panel. */
 const TERMINAL_PROBE_TIMEOUT_MS = 10_000
+
+/** One look, in its turn among the reads that are out (`api/readGate`). The
+ *  deadline covers the wait for that turn too. */
+const readTerminalSessions = (signal: AbortSignal): Promise<Response> =>
+  gatedRead('/api/terminal/sessions', signal, () => fetch('/api/terminal/sessions', { signal }))
 
 /**
  * The shell's terminal probe: whether the terminal is enabled at all, and the
@@ -30,7 +36,7 @@ export function useTerminalRestoreProbe(): boolean {
     // confirm look further down.
     queryFn: async ({ signal }) => {
       const r = await withDeadline(TERMINAL_PROBE_TIMEOUT_MS, signal, s =>
-        fetch('/api/terminal/sessions', { signal: s }))
+        readTerminalSessions(s))
       // Default-on: the terminal is enabled unless the server explicitly says
       // otherwise. A transient/auth-timing failure of this probe must NOT hide
       // an enabled terminal by falling back to {enabled:false}, which with
@@ -71,7 +77,7 @@ export function useTerminalRestoreProbe(): boolean {
       let second: unknown = null
       try {
         const r = await withDeadline(TERMINAL_PROBE_TIMEOUT_MS, undefined, s =>
-          fetch('/api/terminal/sessions', { signal: s }))
+          readTerminalSessions(s))
         if (r.ok) second = await r.json()
       } catch { /* null: the confirm look could not rule, so every suspect stays */ }
       confirmRestoredTabs(second)

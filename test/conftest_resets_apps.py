@@ -55,6 +55,44 @@ def _forget_hook_load_backoff():
 
 
 @per_test_guard
+def _forget_app_start():
+    """Give every test a process that is starting no apps and has paused no boot group.
+
+    ``boot_start._current`` keeps the apps the last gateway start in this process armed,
+    and ``cautious_boot._window_ends`` when its last group's pause ends. Left set, a
+    later test on the same worker that asks for an app of the same name would wait for a
+    start whose event loop is gone, or a paused group would wait out another test's
+    window. ``starting_servers`` holds session starts for that same start, so it is
+    released too. ``tracking._launches`` names the spawns with a child no record names
+    yet: a spawn a test left behind on a thread would make a later shutdown sweep wait
+    for it. ``teardown._UNTOLD_CLOSES`` names the tabs an app is told of once it starts, each
+    with an event loop that is gone, and ``teardown._telling`` the tasks that tell it.
+    Cleared before and after, so a test that never imported these modules pays four dict
+    lookups.
+    """
+
+    def clear() -> None:
+        start = sys.modules.get("kiro_crew.apps.boot_start")
+        if start is not None:
+            start._current = None
+            start.starting_servers.release()
+        cautious = sys.modules.get("kiro_crew.dashboard.cautious_boot")
+        if cautious is not None:
+            cautious._window_ends = 0.0
+        tracking = sys.modules.get("kiro_crew.apps.backend_runtime.tracking")
+        if tracking is not None:
+            tracking._launches.clear()
+        teardown = sys.modules.get("kiro_crew.apps.teardown")
+        if teardown is not None:
+            teardown._UNTOLD_CLOSES.clear()
+            teardown._telling.clear()
+
+    clear()
+    yield
+    clear()
+
+
+@per_test_guard
 def _forget_host_exec_grant_cards():
     """Give every test no open host-exec grant card and no owner's no remembered.
 
@@ -126,3 +164,22 @@ def _forget_crew_api_stops_in_memory():
     clear()
     yield
     clear()
+
+
+@per_test_guard
+def _forget_hook_reconciler_stop():
+    """Give every test an app hook reconciler that no gateway stop has ended.
+
+    ``hook_reconcile._stopping`` stays set after a gateway stop until the next start, so
+    that no app's hooks load once the stop has begun. Left set, a later test on the same
+    worker that reconciles an app without starting a gateway would never see its hooks
+    load. Cleared before and after, so a test that never imported the module pays one dict
+    lookup.
+    """
+    reconciler = sys.modules.get("kiro_crew.apps.hook_reconcile")
+    if reconciler is not None:
+        reconciler._stopping = False
+    yield
+    reconciler = sys.modules.get("kiro_crew.apps.hook_reconcile")
+    if reconciler is not None:
+        reconciler._stopping = False

@@ -637,8 +637,8 @@ class TestCronFoldersPersistence:
         assert state._cron_folders == before
 
     def test_startup_wiring_calls_load_cron_folders(self):
-        # The two gateway startup paths call load_folders(); each must also
-        # call load_cron_folders() immediately after.
+        # Both gateway startup paths read their record files through the one owner
+        # that names every store, cron folders included.
         import inspect
         from pathlib import Path
 
@@ -647,7 +647,8 @@ class TestCronFoldersPersistence:
         src = inspect.getsource(server_mod) + (
             Path(server_mod.__file__).parent / "server_runtime" / "api_entrypoint.py"
         ).read_text(encoding="utf-8")
-        assert src.count("await asyncio.to_thread(state.load_cron_folders)") >= 2
+        assert src.count("await _load_dashboard_records(state)") == 2
+        assert "load_cron_folders" in server_mod._load_dashboard_records.__code__.co_names
 
 
 class TestCronFoldersConcurrency:

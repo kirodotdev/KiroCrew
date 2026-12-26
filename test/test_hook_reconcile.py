@@ -263,13 +263,11 @@ def test_a_version_that_only_the_record_names_is_the_one_that_is_asked(monkeypat
 
     from kiro_crew import extension_governance
     from kiro_crew.apps import manager
-    from kiro_crew.apps.backend_runtime import restart
 
     record = SimpleNamespace(version="1.4.0", origin="external")
-    monkeypatch.setattr(restart, "_app_activation_denied", lambda *_a, **_k: None)
-    monkeypatch.setattr(restart, "_read_installed", lambda _name: record)
+    monkeypatch.setattr(manager, "_app_activation_denied", lambda *_a, **_k: None)
     monkeypatch.setattr(manager, "_read_installed", lambda _name: record)
-    monkeypatch.setattr(restart, "get_app_manifest", lambda _name: SimpleNamespace(version=""))
+    monkeypatch.setattr(manager, "get_app_manifest", lambda _name: SimpleNamespace(version=""))
     monkeypatch.setattr(
         extension_governance,
         "app_version_denied",

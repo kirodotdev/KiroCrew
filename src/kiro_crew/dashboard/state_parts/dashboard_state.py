@@ -28,6 +28,7 @@ from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, Que
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
 from kiro_crew.dashboard.slot_registry import SlotRegistry, TakeoverWatch, TruncationClaim
 from kiro_crew.dashboard.state_parts import dashboard_services as _dashboard_services
+from kiro_crew.dashboard.state_parts import service_wiring as _service_wiring
 from kiro_crew.dashboard.state_parts import session_events as _session_events
 from kiro_crew.dashboard.state_parts import sidebar_stores as _sidebar_stores
 from kiro_crew.dashboard.state_parts import slot_directory as _slot_directory
@@ -42,9 +43,9 @@ from kiro_crew.dashboard.state_parts.dashboard_services import (
     _new_websocket_hub,
 )
 from kiro_crew.dashboard.state_parts.notification_log import _load_notifications
+from kiro_crew.dashboard.state_parts.service_wiring import _while_alive
 from kiro_crew.dashboard.state_parts.session_events import _record_crew_log_class
 from kiro_crew.dashboard.state_parts.slots_frame import _SLOTS_BROADCAST_INTERVAL_S
-from kiro_crew.keepalive_route import serve_keepalive_route
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging import turn_ceiling
@@ -145,44 +146,18 @@ _DEFAULT_PORT = DASHBOARD_PORT
 _SSE_INTERVAL_SECS = 5
 
 
-def _while_alive(owner: Any, call: Callable[..., Any], gone: Callable[..., Any]):
-    """A hook for a process-global seam that does not keep *owner* alive.
-
-    ``DashboardState`` wires a few module globals that live for the process
-    (``set_share_tree_placement_reader``, ``set_parent_project_resolver``,
-    ``impl_llm.set_runner_factory``). A closure over the state there pins the state, and
-    everything it holds, until the next state replaces it. The gateway keeps its state for
-    the process, so this answers exactly as before; once *owner* is gone the hook returns
-    ``gone(*args)``, which each call site chooses to equal that seam's "not wired" answer.
-    An *owner* that cannot be weakly referenced is held strongly, as it always was.
-    """
-    try:
-        ref = weakref.ref(owner)
-    except TypeError:
-        return lambda *args: call(owner, *args)
-
-    def hook(*args: Any) -> Any:
-        live = ref()
-        return gone(*args) if live is None else call(live, *args)
-
-    return hook
-
-
-def _no_runner_after_close(model: str) -> Callable[[str], Any]:
-    """The decisions runner once its session manager is gone: every ask raises.
-
-    The lane treats a raising ``ask`` as a provider failure and fires the tick ungated,
-    which is what it does with no runner registered at all.
-    """
-
-    async def runner(_prompt: str) -> str:
-        raise RuntimeError(f"decisions runner for {model!r}: the session manager is gone")
-
-    return runner
-
-
 class DashboardState:
     """Shared state injected into all handlers via ``app["state"]``."""
+
+    # The gateway's services (``attach_services``).
+    sessions: SessionManager
+    crons: CronService
+    lessons: LessonStore
+    subagents: SubagentManager | None
+    context_builder: ContextBuilder | None
+    consolidator: HistoryConsolidator | None
+    task_runner: TaskRunner | None
+    slack_client: Any
 
     # Typed here for the owner functions that read them through ``self``.
     notification_bus: NotificationBus
@@ -220,9 +195,6 @@ class DashboardState:
     # while the open-tab pass runs, ``(0, 0)`` (no count) before and after it until
     # the first channel pass has returned; None otherwise (``end_restore_progress``).
     restore_progress: tuple[int, int] | None = None
-    # True from the start of the startup restore until its kept approval modes are
-    # back (``mode_scope.refuse_while_restoring``).
-    mode_picks_held: bool = False
 
     # False until the startup open-tab restore has run once. The periodic flush
     # loop is armed BEFORE that restore, so a flush firing in the gap sees a
@@ -388,33 +360,6 @@ class DashboardState:
         # The stored notes, loaded off the loop by a caller on one; None reads them here.
         notifications: list[dict[str, Any]] | None = None,
     ):
-        self.sessions = sessions
-        # ``/api/session-keepalive`` looks a session up in this registry, so the
-        # providers it publishes are the ones a Kiro Crew tool's heartbeat reaches.
-        serve_keepalive_route(sessions)
-        # The decisions seam's LLM lane needs ONE callable that runs a prompt on a
-        # tool-less background session, and ``decisions/`` deliberately imports
-        # nothing above itself -- so the wiring happens here, where the session
-        # manager first exists. Here rather than in ``server.py`` because both the
-        # gateway and the standalone dashboard construct this object, and a lane
-        # wired on only one of those paths is a lane that answers on one boot and
-        # refuses on the other. Guarded: a lane that cannot be wired must not stop
-        # the dashboard from booting, and an unwired lane already has a defined
-        # behaviour -- every judged tick fires exactly as the ungated timer does.
-        try:
-            from kiro_crew.decisions import impl_llm
-
-            impl_llm.set_runner_factory(
-                _while_alive(
-                    sessions,
-                    lambda live, model: impl_llm.build_session_runner(live, model=model),
-                    _no_runner_after_close,
-                )
-            )
-        except Exception:
-            logger.debug("decisions: LLM lane runner not registered", exc_info=True)
-        self.crons = crons
-        self.lessons = lessons
         self.start_time = start_time
         # Published only at the final boot-to-ready boundary in server.py.
         # The socket binds earlier, so /api/ready can truthfully return 503
@@ -426,10 +371,6 @@ class DashboardState:
         # constructed. The central chat runner reads this latch so every turn
         # entry path is protected, including task/workflow continuations.
         self.kiro_prerequisite_service: Any = None
-        self.subagents = subagents
-        if subagents is not None:
-            # A queued run a restart left reads its chat here (``_take_spawn_senders``).
-            subagents.spawn_dashboard_state = self
         self.channel_manager: Any = None  # lazy-init in server.py
         # A gateway launch defers legacy channel-agent relaunch until memory
         # preparation settles. Standalone dashboard callers keep the immediate
@@ -491,7 +432,6 @@ class DashboardState:
         self._interrupted_restore_pending = False
         self.workflow_startup_task: asyncio.Task[None] | None = None
         self.kas_workflow_hooks_task: asyncio.Task[None] | None = None
-        self.context_builder = context_builder
         self.conversation_log = conversation_log
         # Set except while the startup crewmate prune is pending: the gateway
         # clears it before the listener binds (``_register_crewmate_prune_gate``)
@@ -510,9 +450,6 @@ class DashboardState:
         # ``crewmate_prune_settled`` -- a writer starts only after the pass has
         # returned, never beside a pass that can still delete.
         self.crewmate_prune_abandon = threading.Event()
-        self.consolidator = consolidator
-        self.task_runner = task_runner
-        self.slack_client = slack_client
         # One lock per effective session key serialises the whole Slack link
         # attempt. Weak values: the holder and every waiter keep the lock alive
         # through their own reference, and the entry goes with the last of them.
@@ -654,10 +591,9 @@ class DashboardState:
         # Time-based coalescing state for push_slots_update(). Guarded by a
         # threading.Lock because callers are not all on the event loop.
         self._slots_broadcast_lock = threading.Lock()
-        # True while the startup open-tab restore is in flight. Suppresses the
-        # open_slots.json snapshot so a periodic flush cannot overwrite the file
-        # being restored from with a half-populated slot set — see
-        # _persist_open_slots.
+        # True while the startup open-tab restore is in flight. A periodic flush then
+        # only adds to open_slots.json: a half-populated slot set must not replace
+        # the file being restored from — see _persist_open_slots.
         self.restoring_open_slots = False
         # Set once the startup restore has read its snapshot and published the tabs it
         # owes (``restoring_open_slot_keys``), or ended without one; see
@@ -794,8 +730,7 @@ class DashboardState:
         # waiter that arrives after it still sees it. From then on, every tab the
         # startup restore and the channel reconciler's first complete pass rebuilt
         # is in ``_slots`` and published to the surface registry. The gateway
-        # holds the boot orphan sweep's notices until it is set (``run()``), and
-        # ``dashboard.saved_chats_gate`` holds the walks of the user's history.
+        # holds the boot orphan sweep's notices until it is set (``run()``).
         self.startup_tabs_rebuilt: asyncio.Event = asyncio.Event()
         # The slot each connected owner dashboard reports in the foreground, by
         # connection (``slot_retention.note_foreground``). The idle sweep never
@@ -993,7 +928,7 @@ class DashboardState:
         self._loop_watchdog: "LoopStallWatchdog | None" = None
         # Starts the apps' shutdown (hooks, then their backends) as one shared task. The
         # gateway's stop runs it before it closes the listener; set by the app platform's
-        # boot (``app_platform._start_app_backends``).
+        # boot (``app_platform._settle_apps``).
         self._app_shutdown_before_close: "Callable[[], asyncio.Future[None]] | None" = None
         # Listener guard: rebinds the TCP site when its LISTEN socket dies (the
         # Windows proactor accept-failure path) and carries the non-zero exit
@@ -1048,7 +983,6 @@ class DashboardState:
         self._refine_origin: str = ""
         self._refine_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._refine_session_key: str = ""
-        # slack_client is set via constructor param above; gateway may override later
         self._refine_answer_future: asyncio.Future | None = None  # type: ignore[type-arg]
         # WebSocket clients (multiplexed real-time connection)
         self._ws_clients: list[web.WebSocketResponse] = []
@@ -1131,55 +1065,22 @@ class DashboardState:
             get_service().attach_broadcast(self.broadcast_ws)
         except Exception:
             logger.debug("eventlog attach_broadcast failed", exc_info=True)
-        # Runtime services share the gateway's policy, never a model-supplied mode.
-        from kiro_crew.dashboard.external_turns import spawned_memory_mode
-        from kiro_crew.dashboard.handlers._shared import (
-            live_session_memory_mode,
-            require_live_session_memory_mode,
-            resolve_session_memory_mode,
-        )
-
-        if self.subagents is not None:
-            self.subagents._memory_mode_for_session = lambda key: spawned_memory_mode(
-                self, key, require_live_session_memory_mode(self, key)
-            )
-            # The spawn gate resolves a parent's project-scope agent spec in the
-            # directory that parent's kiro-cli runs in.
-            from kiro_crew.dashboard.handlers._shared import session_project_for_spawn_gate
-            from kiro_crew.subagent import set_parent_project_resolver
-
-            set_parent_project_resolver(
-                _while_alive(self, session_project_for_spawn_gate, lambda _key: ())
-            )
-            # A child's prompt carries the folder steering its parent receives.
-            from kiro_crew.dashboard.handlers._shared import session_folder_steering_dirs
-
-            self.subagents._parent_steering_dirs = lambda key: session_folder_steering_dirs(
-                self, key
-            )
         # Chat runtime sharing places a chat only inside its own session tree.
         from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_tree_placement_reader
 
         set_share_tree_placement_reader(
             _while_alive(self, _share_tree_placement, lambda _key: ("", False))
         )
-        if self.context_builder is not None:
-            self.context_builder.live_memory_mode_for_session = (
-                lambda key: live_session_memory_mode(self, key)
-            )
-            self.context_builder.child_memory_mode_for_session = lambda key: spawned_memory_mode(
-                self, key, live_session_memory_mode(self, key)
-            )
-            self.context_builder.memory_mode_for_session = lambda key: resolve_session_memory_mode(
-                self, key
-            )
-            # A channel turn's build reads the sub-agent notices queued on its tab.
-            from kiro_crew.dashboard.chat_runner import read_tab_notices
-
-            self.context_builder.tab_notices_for_session = lambda key: read_tab_notices(self, key)
-            # A Bot's `[DASHBOARD]` block reads its page's session folds from the unit
-            # this state's live session serves, the one its Dashboard tab draws.
-            self.context_builder.dashboard_state = self
+        self.attach_services(
+            sessions=sessions,
+            crons=crons,
+            lessons=lessons,
+            subagents=subagents,
+            context_builder=context_builder,
+            consolidator=consolidator,
+            task_runner=task_runner,
+            slack_client=slack_client,
+        )
 
     def note_crew_log_class(self, slot: Any) -> None:
         """Record *slot*'s current class in its crew log, if it has moved.
@@ -1434,6 +1335,9 @@ class DashboardState:
     context_snapshot_for = _dashboard_services.context_snapshot_for
     _persist_context_snapshots = _dashboard_services._persist_context_snapshots
 
+    # state_parts/service_wiring.py
+    attach_services = _service_wiring.attach_services
+
     # state_parts/session_events.py
     register_channel_transport = _session_events.register_channel_transport
     get_channel_transport = _session_events.get_channel_transport
@@ -1529,6 +1433,7 @@ class DashboardState:
 
     # state_parts/slots_push.py
     suspend_slots_push = _slots_push.suspend_slots_push
+    drop_slots_push = _slots_push.drop_slots_push
     publish_restored_slots = _slots_push.publish_restored_slots
     _deferred_slots_flush = _slots_push._deferred_slots_flush
     push_slots_update = _slots_push.push_slots_update
@@ -1618,6 +1523,7 @@ _MEMBER_OWNERS = frozenset(
     {
         "kiro_crew.dashboard.state_parts.dashboard_services",
         "kiro_crew.dashboard.state_parts.dashboard_state",
+        "kiro_crew.dashboard.state_parts.service_wiring",
         "kiro_crew.dashboard.state_parts.session_events",
         "kiro_crew.dashboard.state_parts.sidebar_stores",
         "kiro_crew.dashboard.state_parts.slot_directory",

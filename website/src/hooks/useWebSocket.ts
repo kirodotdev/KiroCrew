@@ -17,6 +17,7 @@ import {
   takeSideQueueEditForClose, abortActiveOlderFetch, selectSlotMessages,
 } from '../store/chatSlice'
 import { store } from '../store'
+import { showPreviewList } from '../store/shortList'
 import { TAB_ID } from '../api/tabId'
 import { readSideChatDraft, writeSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { mergeIntoDraft } from '../utils/chatDrafts'
@@ -32,6 +33,7 @@ import { BOTS_MISSING_QUERY_KEY } from '../pages/settings/botsMissingQuery'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
 import { MCP_GATEWAY_STATUS_QUERY_KEY } from '../pages/overview/mcpShareRefusedQuery'
 import { teamRoots } from '../pages/chat/command-center/model'
+import { historyPaneIsOpen } from './historyPaneOpen'
 import {
   applySessionProjection,
   readSessionProjectionFrame,
@@ -96,6 +98,7 @@ import { autoBatched, batchedUnlessAnyOpen, batchedUnlessOpen } from '../lib/str
 import { ackRead } from '../lib/readOutbox'
 import { noteShownHere } from '../lib/slotReadRelay'
 import { noteCrewSteerReceipt } from '../lib/crewSteerNotice'
+import { noteSocketSettled } from '../lib/firstScreen'
 
 /* The dashboard's single multiplexed WebSocket. `useWebSocket` composes the
    owners under ./websocket — connection, stream buffers, voice, approvals,
@@ -298,6 +301,8 @@ export function useWebSocket() {
         return
       }
       runFirstConnect(ws, catchUp)
+      // Last, so the reads above are among those the end of the first screen lets out.
+      noteSocketSettled()
     }
 
     // The routing table: one arm per frame type. An arm whose frame family
@@ -318,7 +323,7 @@ export function useWebSocket() {
       // product drawn from fixtures: no live frame may repaint it with the
       // user's real sessions, runs or notices. The socket stays open only so
       // the frame never shows a disconnected state.
-      if (isLookPreviewFrame()) return
+      if (isLookPreviewFrame()) { showPreviewList(dispatch); return }
       // The binary family: a live frame (owner sockets only), for the desktop
       // view or the live-browser card by its header type. It never touches the
       // JSON router, the store or React: each live store paints and acks it.
@@ -639,7 +644,7 @@ export function useWebSocket() {
               dispatch(refreshMayChangeCatalog(kinds) ? triggerRefresh() : triggerRefreshExceptCatalog())
             })
             if (!othersNow) dispatch(triggerLiveRefresh())
-            if (kinds.includes('history')) dispatch(fetchHistory(false))
+            if (kinds.includes('history') && historyPaneIsOpen()) dispatch(fetchHistory(false))
             if (kinds.includes('voice')) voice.followVoiceConfig()
             break
           }
@@ -1355,6 +1360,7 @@ export function useWebSocket() {
     }
 
     ws.onclose = (ev) => {
+      noteSocketSettled()
       if (socket.wsRef.current === ws) {
         reconnectSnapshot.disarm()
         computerUseLiveStore.reset()

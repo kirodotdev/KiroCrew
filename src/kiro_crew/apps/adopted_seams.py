@@ -137,22 +137,18 @@ def _takes_registry(hook: Callable[..., Any]) -> bool:
 def _activation_refusal(name: str) -> str:
     """Why governance or admission keeps *name*'s code from running, or ``""``.
 
-    The same two ceilings boot and enable apply: the governance ``apps`` scope,
-    evaluated fail-closed, and the admission policy for a boot, whose kill-switch
-    wins in every mode. An adopted record is not a wheel copy, so no built-in
-    carve-out applies. A decision that cannot be read refuses. Blocking: it reads the
-    policy files.
+    The questions boot and enable ask (:func:`kiro_crew.apps.verdict.app_refusal`), with
+    governance evaluated fail-closed. An adopted record is not a wheel copy, so it is
+    asked as no built-in. Its execution trust is the caller's, which knows the tree.
     """
-    from kiro_crew.apps.admission import app_admission_denied
-    from kiro_crew.apps.manager import _app_activation_denied, get_app_manifest
+    from kiro_crew.apps.verdict import app_refusal
 
-    try:
-        denied = _app_activation_denied(name, fail_closed=True)
-        if not denied:
-            denied = app_admission_denied(name, manifest=get_app_manifest(name), action="boot")
-    except Exception as exc:  # noqa: BLE001 - an unreadable ceiling is a refusal
-        return f"the activation decision could not be read: {type(exc).__name__}"
-    return denied or ""
+    refusal = app_refusal(name, action="boot", origin="", strict=True)
+    if refusal is None:
+        return ""
+    if refusal.error is not None:
+        return f"the activation decision could not be read: {type(refusal.error).__name__}"
+    return refusal.reason
 
 
 def _audit_refusal(name: str, reason: str) -> None:

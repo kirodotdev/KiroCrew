@@ -171,7 +171,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tail_events,
         api_work_ledger_accept_eval,
         api_work_ledger_get,
-        worker_holds_open_item,
     )
     from kiro_crew.dashboard.handlers.work_ledger_recording import (  # noqa: F401
         _BOARD_LOCKS,
@@ -305,6 +304,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.work_ledger import (  # noqa: F401
         WorkLedgerError,
+        worker_holds_open_item,
     )
     from kiro_crew.work_vocab import (  # noqa: F401
         WORK_CONDUCTOR_FIELDS,

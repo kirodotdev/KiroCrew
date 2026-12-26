@@ -297,11 +297,12 @@ class TestCronEntryFolder:
 
 
 class TestRegistrationFilesJobIntoFolder:
-    def _register(self, home, defs, state=None):
+    def _register(self, home, defs, state=None, register=None):
         """Persist ``defs`` as an installed app's cron defs and register them.
 
         ``state`` stands in for the gateway's dashboard: when given, its folder
         creator is wired onto the service, as the dashboard does at startup.
+        ``register`` is the caller under test, an enable's by default.
         """
         from kiro_crew.apps.bridges import _app_crons_path, register_app_crons_with_service
         from kiro_crew.cron import CronService
@@ -336,7 +337,7 @@ class TestRegistrationFilesJobIntoFolder:
                 wire_app_cron_folder_creator(state)
             await svc.start()
             try:
-                await register_app_crons_with_service("test-app", svc)
+                await (register or register_app_crons_with_service)("test-app", svc)
                 return svc.list_jobs(include_disabled=True)
             finally:
                 await svc.stop()
@@ -401,6 +402,40 @@ class TestRegistrationFilesJobIntoFolder:
         assert len(made) == 1  # one folder for both jobs, saved through the state
         assert sorted(j.folder_id for j in jobs) == [made[0]["id"]] * 2
         assert state.refreshes == ["crons"]
+
+    def test_the_gateway_s_own_start_creates_no_folder(self, folders_on_disk, monkeypatch):
+        """Folders come from what a person does. The start registers the job ungrouped,
+        although the dashboard's creator is wired by the time the apps start."""
+        from kiro_crew.apps import hooks_integration
+
+        monkeypatch.setattr("kiro_crew.apps.bridges._registration_denied", lambda *a, **k: False)
+        monkeypatch.setattr(hooks_integration, "app_execution_denied", lambda *a, **k: None)
+        state = _FakeDashboardState(load_cron_folders())
+        before = load_cron_folders()
+
+        async def _start(name, svc):
+            info = {"name": name, "enabled": True, "manifest": {}}
+            await hooks_integration._start_app_hooks(
+                name, info, cron_service=svc, broadcast_fn=None, spawn_impl=None
+            )
+
+        jobs = self._register(
+            folders_on_disk,
+            [
+                {
+                    "name": "test-app/s",
+                    "every": 300,
+                    "agent": "bg",
+                    "message": "go",
+                    "folder": "Pipeline",
+                }
+            ],
+            state=state,
+            register=_start,
+        )
+        assert [(j.name, j.folder_id) for j in jobs] == [("test-app/s", "")]
+        assert load_cron_folders() == before
+        assert state.refreshes == []
 
     def test_ambiguous_folder_is_never_created(self, folders_on_disk, monkeypatch):
         monkeypatch.setattr("kiro_crew.apps.bridges._registration_denied", lambda *a, **k: False)

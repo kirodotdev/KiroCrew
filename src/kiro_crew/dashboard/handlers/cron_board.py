@@ -569,9 +569,9 @@ async def create_or_adopt_cron_folder(state: DashboardState, name: str) -> tuple
 def wire_app_cron_folder_creator(state: DashboardState) -> None:
     """Let the app cron bridge create missing folders through this dashboard.
 
-    Call only after ``state.load_cron_folders()`` (before it the in-memory list is
-    empty, and a create would save over the folders on disk), and only after the
-    socket binds, so the startup registration pass adds no write to the boot path.
+    Call only after ``state.load_cron_folders()``: before it the in-memory list is
+    empty, and a create would save over the folders on disk. The gateway's own start
+    never asks for one (``register_app_crons_with_service(create_folders=False)``).
     """
 
     async def _create(name: str) -> tuple[str, str | None]:

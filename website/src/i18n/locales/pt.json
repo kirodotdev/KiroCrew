@@ -16969,6 +16969,7 @@
         "update_check_image_release_notes": "Notas da versão",
         "update_error_install_unknown": "Algo deu errado ao instalar a atualização.",
         "update_error_gateway_still_running": "O gateway em segundo plano que o {{productName}} iniciou antes ainda está usando os arquivos que esta atualização substitui. Para instalar a atualização, feche o {{productName}}, execute o comando abaixo no Terminal e abra o {{productName}} novamente. O comando para apenas esse gateway em segundo plano; seus chats e configurações são mantidos.",
+        "update_error_disk_space": "Libere pelo menos 2 GB de espaço em disco e tente novamente.",
         "update_error_integrity": "O download não passou na verificação de integridade e foi descartado.",
         "update_error_misconfigured": "Esta compilação não consegue verificar atualizações. Reinstale para corrigir.",
         "update_error_no_release": "Nenhuma atualização foi publicada para este canal ainda.",

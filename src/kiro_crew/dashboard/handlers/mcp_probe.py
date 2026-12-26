@@ -604,8 +604,14 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         # which shares state with this module, so importing it at module top
         # would cycle. Kept in-function like the other function-local mcp_discovery
         # imports in this module; noqa: F811 for their same-named imports.
+        # Local import: a module-level name would be served by this module's facade.
+        from kiro_crew.apps.starting_servers import wait_for_starting_app_servers
         from kiro_crew.mcp_discovery import probe_all  # noqa: F811
 
+        await wait_for_starting_app_servers()
+        if process_shutdown_requested(state.sessions if state is not None else None):
+            # A stop ends that wait too: a server started now would outlive the gateway.
+            return
         global_mcps: dict[str, Any] = await asyncio.to_thread(_read_global_mcps)
         kirocrew_mcps = await asyncio.to_thread(_kirocrew_mcp_servers)
         switched_off = await asyncio.to_thread(_kirocrew_switched_off_names)

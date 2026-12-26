@@ -369,6 +369,7 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
     from kiro_crew.agent_sdk.agent_specs import declares_session_label
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
     from kiro_crew.change_card_mcp_server import detects_chat_folder
+    from kiro_crew.gate_walk import one_walk
     from kiro_crew.mcp_gateway.hashing import hash_command
     from kiro_crew.mcp_gateway.mate_overlays import list_mate_sources, with_conductor_source
     from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
@@ -418,56 +419,71 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                 argv = [str(a) for a in args] if isinstance(args, list) else []
                 facts.launches.setdefault(name, set()).add(hash_command(command, argv))
 
-    try:
+    with one_walk():
         try:
-            agent_paths = iter_agent_spec_files_strict(source_dir)
-        except FileNotFoundError:
-            agent_paths = []
-        paths = with_conductor_source(list(agent_paths), mate_source_dir)
-        if mate_source_dir is not None:
-            mates = list_mate_sources(mate_source_dir)
-            facts.complete = mates.complete
-            paths.extend(mates.files)
-        for sources, binding in ((agent_paths, True), (paths, False)):
-            for path in sources:
-                try:
-                    collect(
-                        read_agent_spec_strict(
+            try:
+                agent_paths = iter_agent_spec_files_strict(source_dir)
+            except FileNotFoundError:
+                agent_paths = []
+            paths = with_conductor_source(list(agent_paths), mate_source_dir)
+            if mate_source_dir is not None:
+                mates = list_mate_sources(mate_source_dir)
+                facts.complete = mates.complete
+                paths.extend(mates.files)
+            # Each file is read once, and both passes take that read.
+            read: dict[Path, Any] = {}
+
+            def spec_of(path: Path) -> Any:
+                if path not in read:
+                    try:
+                        read[path] = read_agent_spec_strict(
                             path, operation="mcp_folder_facts", source="unknown"
-                        ),
-                        source=str(path),
-                        binding=binding,
-                        mate=mate_source_dir is not None
-                        and Path(path).is_relative_to(mate_source_dir),
-                    )
-                except (OSError, ValueError) as exc:
-                    # The rewriter and the row scan skip an invalid or unreadable
-                    # spec too, so one bad file leaves every other launch readable.
-                    # A Windows sharing violation (another writer replacing the file
-                    # this moment) is not a spec that declares nothing: the read is
-                    # incomplete, so a server it holds is not taken for removed
-                    # (``auto_share.stale_on``) and the next look reads it again.
-                    if getattr(exc, "winerror", None) in _SHARING_VIOLATIONS:
-                        facts.complete = False
-                    # A file that would not parse may still declare a server once
-                    # it is fixed, so nothing it held is taken for removed either.
-                    facts.some_unparsed = True
-                    continue
-        settings = source_dir.parent / "settings" / "mcp.json"
-        try:
-            collect(
-                loads_user_json(settings.read_text(encoding="utf-8")),
-                source=str(settings),
-                injected=True,
-            )
-        except FileNotFoundError:
-            pass
-        except ValueError:
-            # Invalid settings inject no servers, as in the rewriter.
-            facts.some_unparsed = True
-    except OSError:
-        facts.complete = False
-        logger.warning("MCP folder facts could not read every source; keeping normal approvals")
+                        )
+                    except (OSError, ValueError) as exc:
+                        read[path] = exc
+                found = read[path]
+                if isinstance(found, (OSError, ValueError)):
+                    raise found
+                return found
+
+            for sources, binding in ((agent_paths, True), (paths, False)):
+                for path in sources:
+                    try:
+                        collect(
+                            spec_of(path),
+                            source=str(path),
+                            binding=binding,
+                            mate=mate_source_dir is not None
+                            and Path(path).is_relative_to(mate_source_dir),
+                        )
+                    except (OSError, ValueError) as exc:
+                        # The rewriter and the row scan skip an invalid or unreadable
+                        # spec too, so one bad file leaves every other launch readable.
+                        # A Windows sharing violation (another writer replacing the file
+                        # this moment) is not a spec that declares nothing: the read is
+                        # incomplete, so a server it holds is not taken for removed
+                        # (``auto_share.stale_on``) and the next look reads it again.
+                        if getattr(exc, "winerror", None) in _SHARING_VIOLATIONS:
+                            facts.complete = False
+                        # A file that would not parse may still declare a server once
+                        # it is fixed, so nothing it held is taken for removed either.
+                        facts.some_unparsed = True
+                        continue
+            settings = source_dir.parent / "settings" / "mcp.json"
+            try:
+                collect(
+                    loads_user_json(settings.read_text(encoding="utf-8")),
+                    source=str(settings),
+                    injected=True,
+                )
+            except FileNotFoundError:
+                pass
+            except ValueError:
+                # Invalid settings inject no servers, as in the rewriter.
+                facts.some_unparsed = True
+        except OSError:
+            facts.complete = False
+            logger.warning("MCP folder facts could not read every source; keeping normal approvals")
     return facts
 
 

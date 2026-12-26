@@ -612,7 +612,7 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         TURN_ACTOR_META_KEY,
     )
     from kiro_crew.dashboard.chat_utils_injected_rows import COMPOSER_SEND_META
-    from kiro_crew.dashboard.session_control import (
+    from kiro_crew.dashboard.session_control_parts.delivery_containment import (
         CHANNEL_RECIPIENT_META_KEY,
         QUEUED_CONTAINMENT_META_KEY,
         SEND_ORIGIN_META_KEY,

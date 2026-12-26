@@ -28,13 +28,7 @@ from test_artifacts_handlers_coverage import _FakeLog as _ChatLog
 from test_artifacts_handlers_coverage import _req as _artifact_request
 from test_dashboard_worktree_coverage import _make_app as _worktree_app
 from test_file_grep import _get as _grep_post
-from test_file_grep import (
-    _pin_rg_on_path,
-    _require_rg_engine,
-    _write_docx,
-    _write_pptx,
-    requires_rg,
-)
+from test_file_grep import _use_engine, _write_docx, _write_pptx, requires_rg
 from test_project_git_status_log import _git  # noqa: F401
 from test_project_git_status_log import _make_app as _git_app
 from test_project_git_status_log import _repo_template, repo  # noqa: F401
@@ -475,14 +469,6 @@ class TestChatDocumentSave:
 class TestFileGrep:
     """The Files rail's content search, ``POST /api/file-grep``, on either engine."""
 
-    @staticmethod
-    def _engine(engine: str, monkeypatch) -> None:
-        if engine == "python":
-            monkeypatch.setattr(handlers.files, "_grep_rg_executable", lambda: None)
-        else:
-            _require_rg_engine()
-            _pin_rg_on_path(monkeypatch)
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize("engine", ["python", pytest.param("rg", marks=requires_rg)])
     # A cooldown over the root's prefix reaches the root check, every walk and hit check and the
@@ -496,7 +482,7 @@ class TestFileGrep:
         (root / "pkg" / "deep.py").write_text("a needle here\n", encoding="utf-8")
         _write_docx(root / "pkg" / "spec.docx", ["the needle decision"])
         _write_pptx(root / "deck.pptx", ["the needle roadmap"])
-        self._engine(engine, monkeypatch)
+        _use_engine(engine, monkeypatch)
         _stall(root)
         if home_key:
             _stall(Path.home())
@@ -530,7 +516,7 @@ class TestFileGrep:
         root = fenced.parent.parent
         (root / ".env").write_text("needle\n", encoding="utf-8")
         (root / "ok.txt").write_text("needle\n", encoding="utf-8")
-        self._engine(engine, monkeypatch)
+        _use_engine(engine, monkeypatch)
         # No exclusion globs and no sandbox mask, so ripgrep reports the fenced matches
         # and the per-hit check is what leaves them out.
         monkeypatch.setattr(handlers.files, "_grep_sensitive_globs", lambda root: [])

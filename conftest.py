@@ -472,6 +472,7 @@ from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for 
     _checkout_start,
     _CheckoutStart,
     _create_tmp_root,
+    _delete_tmp_path_with_the_real_calls,
     _note_test_start,
     _note_tmp_creator,
     _prefer_short_tmp_base,
@@ -702,6 +703,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _pin_the_profile_standalone_for_the_process()
     _prefer_short_tmp_base()
     _install_short_tmp_root()
+    _delete_tmp_path_with_the_real_calls()
     _redirect_hypothesis_database()
     _redirect_bytecode_cache()
     _install_determinism_audit_hook()

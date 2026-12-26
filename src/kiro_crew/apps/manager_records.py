@@ -584,15 +584,17 @@ def _read_installed(
     ``check_consent=False`` skips the consent check, and with it the manifest
     read that check can make, so ``sessionApprovalConsentPending`` is only the
     value decoded from the file, not the effective one (a record with no key
-    reads False). Only ``builtin_owns_installed``, the frame-sources scan, the
-    app-loop disabled check and the skills catalog's disabled-app read pass it;
-    they never read that flag. The owner's disable still applies.
+    reads False). It is for a caller that never reads that flag and hands the
+    record to nobody who does: one that asks who owns the app, whether it is
+    enabled, or its name. The owner's disable still applies.
     """
+    from kiro_crew.apps import app_file_reads  # noqa: PLC0415 - not a facade name
+
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if not meta_path.is_file():
         return None
     try:
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        data = app_file_reads.record_json(meta_path)
         meta = InstalledApp.from_dict(data)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         logger.warning("Failed to read %s: %s", meta_path, exc)
@@ -1907,11 +1909,13 @@ class AppResult:
 
 def get_app_manifest(name: str) -> AppManifest | None:
     """Return the parsed manifest for an installed app, or None."""
+    from kiro_crew.apps import app_file_reads  # noqa: PLC0415 - not a facade name
+
     manifest_path = app_dir(name) / APP_MANIFEST_FILENAME
     if not manifest_path.is_file():
         return None
     try:
-        return AppManifest.from_json_file(manifest_path)
+        return app_file_reads.manifest_at(manifest_path)
     except Exception:
         return None
 
@@ -1945,22 +1949,26 @@ _config_keys_refresh_lock = threading.Lock()
 
 def _scan_installed_app_config_keys(root: Path) -> frozenset[str]:
     keys: set[str] = set()
-    for entry in (root / name for name in _recorded_app_names(root)):
-        manifest = get_app_manifest(entry.name)
-        try:
-            installed = _read_installed(entry.name, manifest=manifest)
-        except Exception:
-            # InstalledApp.from_dict performs real coercion and can raise for a
-            # malformed field. One damaged record must not freeze every other
-            # app's last published declarations.
-            logger.warning(
-                "Skipping malformed installed-app record for %s", entry.name, exc_info=True
-            )
-            continue
-        if installed is None:
-            continue
-        if manifest is not None and not manifest.config_keys_error:
-            keys.update(manifest.config_keys)
+    from kiro_crew.apps.app_file_reads import may_declare  # noqa: PLC0415 - not a facade name
+    from kiro_crew.gate_walk import one_walk  # noqa: PLC0415 - not a facade name
+
+    with one_walk():
+        for name in _recorded_app_names(root):
+            try:
+                installed = _read_installed(name, check_consent=False)
+            except Exception:
+                # InstalledApp.from_dict performs real coercion and can raise for a
+                # malformed field. One damaged record must not freeze every other
+                # app's last published declarations.
+                logger.warning(
+                    "Skipping malformed installed-app record for %s", name, exc_info=True
+                )
+                continue
+            if installed is None or not may_declare(name, "config_keys"):
+                continue
+            manifest = get_app_manifest(name)
+            if manifest is not None and not manifest.config_keys_error:
+                keys.update(manifest.config_keys)
     return frozenset(keys)
 
 

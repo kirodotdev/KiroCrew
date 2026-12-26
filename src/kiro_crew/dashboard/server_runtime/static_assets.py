@@ -182,18 +182,9 @@ async def _serve_dist_file(dist_dir: Path, subdir: str, tail: str) -> web.Stream
     return DistFileResponse(path)
 
 
-def _register_dist_static_routes(app: web.Application, dist_dir: Path) -> None:
-    """Register static routes for the React ``dist/`` build on ``app``.
-
-    Extracted from ``start_dashboard`` so the route wiring (which subdirectories
-    of the build get served at which prefix) is unit-testable without standing
-    up the full gateway. Every prefix is registered whether or not the build has
-    that subdirectory yet, and resolved per request
-    (:func:`_resolve_dist_file`): a build that lands after the gateway started,
-    or a staging step that re-points ``static/dist``, is served at once. App
-    window entries are the exception: they are enumerated here, at start, so a
-    window first built after start has no route until a restart.
-    """
+def _register_build_folders(app: web.Application, dist_dir: Path) -> None:
+    """Serve each folder of the build at its own prefix. Both applications of a staged
+    start take these routes from here."""
     # Each build subdirectory at its own prefix; without a route each would fall
     # through to the SPA fallback, and the browser would parse index.html as a
     # module, a font or an image. Literal paths, so the shell-exclusion drift
@@ -209,6 +200,21 @@ def _register_dist_static_routes(app: web.Application, dist_dir: Path) -> None:
     # App Store brand assets: builtin app icons and hero images, referenced by
     # absolute url('/app-assets/...') from each builtin's app.json.
     app.router.add_get("/app-assets/{tail:.+}", _dist_file_handler(dist_dir, "app-assets"))
+
+
+def _register_dist_static_routes(app: web.Application, dist_dir: Path) -> None:
+    """Register static routes for the React ``dist/`` build on ``app``.
+
+    Extracted from ``start_dashboard`` so the route wiring (which subdirectories
+    of the build get served at which prefix) is unit-testable without standing
+    up the full gateway. Every prefix is registered whether or not the build has
+    that subdirectory yet, and resolved per request
+    (:func:`_resolve_dist_file`): a build that lands after the gateway started,
+    or a staging step that re-points ``static/dist``, is served at once. App
+    window entries are the exception: they are enumerated here, at start, so a
+    window first built after start has no route until a restart.
+    """
+    _register_build_folders(app, dist_dir)
     # PNA/CORS preflight for /vendor, forward-compat: a private-network
     # preflight OPTIONS would otherwise 405 and fail the widget iframe's runtime
     # load closed if Chrome starts sending one for this initiator class (today

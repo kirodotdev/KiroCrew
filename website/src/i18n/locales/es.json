@@ -16969,6 +16969,7 @@
         "update_check_image_release_notes": "Notas de la versión",
         "update_error_install_unknown": "Algo salió mal al instalar la actualización.",
         "update_error_gateway_still_running": "La puerta de enlace en segundo plano que {{productName}} inició antes todavía usa los archivos que reemplaza esta actualización. Para instalar la actualización, cierra {{productName}}, ejecuta el comando de abajo en Terminal y vuelve a abrir {{productName}}. El comando solo detiene esa puerta de enlace en segundo plano; tus chats y tu configuración se conservan.",
+        "update_error_disk_space": "Libera al menos 2 GB de espacio en disco y vuelve a intentarlo.",
         "update_error_integrity": "La descarga no pasó la comprobación de integridad y se descartó.",
         "update_error_misconfigured": "Esta compilación no puede buscar actualizaciones. Reinstálala para solucionarlo.",
         "update_error_no_release": "Todavía no se ha publicado ninguna actualización para este canal.",

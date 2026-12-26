@@ -638,6 +638,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "session-memory titles below.",
     ),
     (
+        "Short session list",
+        "dashboard/short_list.py",
+        "Each open session's title and last line, served by `GET /api/chat/short-list` "
+        "before the live list and kept on disk for the next start "
+        "(`sessions/.index/open_rows.json`). Conversation content, so both are redacted "
+        "in full whatever the owner's setting: the file outlives that setting, and one "
+        "answer serves the owner and a Shared Crew teammate alike.",
+    ),
+    (
         "Workflow management responses",
         "dashboard/handlers/workflows.py",
         "Authored workflow source, reusable definitions, revision lineage, and run output "

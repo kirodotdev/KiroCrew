@@ -4,7 +4,7 @@ When the gateway starts and the crash-dump store holds a RECENT loop-stall
 dump, the previous instance wedged and hard-exited only minutes ago — very
 likely under host resource pressure that has not cleared yet. Launching the
 entire startup battery at once (MCP gateway, cron scheduler, app backends,
-MCP probes, session restores) onto such a host is exactly what re-wedges the
+MCP probes) onto such a host is exactly what re-wedges the
 new instance: the gateway *had* the signal (it logs the prior dump at boot)
 but did not act on it.
 
@@ -78,6 +78,11 @@ class CautiousBootDecision:
     delay_secs: float
     reason: str
 
+
+# The loop time the last group's pause ends at. Groups that ask at the same time (the
+# app backends start on their own task, the MCP probe on another) then get one window each
+# instead of sharing one, which would launch them together.
+_window_ends: float = 0.0
 
 # Boot-scoped cache. Written exactly once by ``initialize()`` (awaited on the
 # gateway loop before any pause site runs) and only read by ``pause_before``.
@@ -202,16 +207,36 @@ async def pause_before(group: str) -> None:
 
     No-op when inactive or never initialized. The cached decision is immutable,
     so nothing read before this await can go stale because of it; callers'
-    own post-await state is unaffected (this function only sleeps).
+    own post-await state is unaffected (this function only sleeps). A group that asks
+    while another one is still pausing waits that one's window out first, then its own.
+    """
+    global _window_ends
+    decision = _decision
+    if decision is None or not decision.active:
+        return
+    now = asyncio.get_running_loop().time()
+    delay = max(0.0, _window_ends - now) + decision.delay_secs
+    _window_ends = now + delay
+    logger.info("cautious boot: pausing %.0fs before starting %s", delay, group)
+    await asyncio.sleep(delay)
+
+
+async def pauses_over() -> None:
+    """Wait until no group is pausing any more; return at once when none is.
+
+    For a caller that needs a group whose own task is still pausing: asking for it now
+    would start it inside that pause.
     """
     decision = _decision
     if decision is None or not decision.active:
         return
-    logger.info("cautious boot: pausing %.0fs before starting %s", decision.delay_secs, group)
-    await asyncio.sleep(decision.delay_secs)
+    left = _window_ends - asyncio.get_running_loop().time()
+    if left > 0:
+        await asyncio.sleep(left)
 
 
 def _reset_for_tests() -> None:
     """Clear the boot-scoped cache (test isolation only)."""
-    global _decision
+    global _decision, _window_ends
     _decision = None
+    _window_ends = 0.0

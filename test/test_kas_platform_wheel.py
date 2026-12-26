@@ -422,7 +422,7 @@ def test_the_boot_path_calls_the_facade_the_test_floor_stubs():
     """``conftest_floor_services._no_engine_install_at_gateway_start`` stubs the facade
     attribute; a boot path that called the owner directly would download in tests."""
     for rel in (
-        "src/kiro_crew/dashboard/server.py",
+        "src/kiro_crew/dashboard/server_runtime/start_around_tabs.py",
         "src/kiro_crew/dashboard/server_runtime/api_entrypoint.py",
     ):
         source = (_REPO / rel).read_text(encoding="utf-8")

@@ -131,6 +131,16 @@ describe('useResumeAll — the outcome frame and the 202 in either order', () =>
     expect(result.current.pending).toBe(false)
   })
 
+  it('counts nothing while the gateway still restores sessions, then every one of them', () => {
+    const { result, rerender } = renderHook(
+      ({ restoring }: { restoring: boolean }) => useResumeAll({ localSlots: slots, connected: true, restoring }),
+      { wrapper: wrap, initialProps: { restoring: true } },
+    )
+    expect(result.current.count).toBe(0)
+    rerender({ restoring: false })
+    expect(result.current.count).toBe(slots.length)
+  })
+
   it('stops waiting when the socket goes down, since a frame sent then never arrives', async () => {
     resumeAll.mockResolvedValue({ ok: true, total: 1, run_id: 'r2' })
     const { result, rerender } = renderHook(

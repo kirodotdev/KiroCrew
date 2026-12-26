@@ -16113,6 +16113,7 @@
         "update_check_image_release_notes": "发行说明",
         "update_error_install_unknown": "安装更新时出了点问题。",
         "update_error_gateway_still_running": "{{productName}} 之前启动的后台网关仍在使用此更新将替换的文件。要安装此更新，请退出 {{productName}}，在终端中运行下方的命令，然后重新打开 {{productName}}。该命令只会停止这个后台网关，你的聊天和设置都会保留。",
+        "update_error_disk_space": "请先腾出至少 2 GB 磁盘空间，然后重试。",
         "update_error_integrity": "下载的更新未通过完整性校验，已丢弃。",
         "update_error_misconfigured": "此版本无法检查更新，请重新安装以修复。",
         "update_error_no_release": "此更新通道尚未发布任何更新。",

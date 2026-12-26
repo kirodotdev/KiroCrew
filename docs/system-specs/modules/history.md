@@ -99,7 +99,7 @@ use:
   `history_search_memo.py` (what every search over one directory shares: the
   byte budgets of the log's fold and snippet caches, the content-addressed
   count and snippet memos and their byte ceilings, the single-flight table and
-  the memo-gated counter) and `history_search_listing.py` (`listing_row`, the
+  the memo-gated counter), `history_search_listing.py` (`listing_row`, the
   one place a catalog row is read from one transcript, which the directory
   scan and the listing index share through
   `SessionCatalogProjection._listing_row`; the unreadable-file warning and the
@@ -151,6 +151,9 @@ use:
   bounded-page index base on disk and carries it across first-line rewrites
   (see "Bounded transcript pages"), and the reads owner imports it inside the
   functions that use it, so the facade serves none of its names.
+  `history_tab_chains.py` (`TabChainReads`, the base class of
+  `TranscriptReadProjection`) is outside the facade too: which files make one
+  chat (`chained_keys`, the tab-id index and its invalidation).
 - `history_rewrite.py` owns locked compaction rewrites and size-based rotation,
   and holds the synced whole-file replace (`rewrite_transcript`) and two
   metadata-line rewrite helpers (`rewrite_metadata_line`,
@@ -159,7 +162,10 @@ use:
   behind `list_sessions_indexed` and the index half of `listing_has_messages`
   (see "The listing index" under `ConversationLog`). `__init__` constructs it
   empty; it reads no file until the first `list_sessions_indexed` or
-  `warm_listing_index`.
+  `warm_listing_index`. `history_listing_store.py` owns the file its rows are kept
+  in between two starts (see "The saved transcript heads").
+- `history_patience.py` owns the wait for a transcript that never answers (see "A silent
+  transcript").
 - `history_consolidation.py` defines `HistoryConsolidator` (construction,
   `reconfigure`, retry accounting, off-loop counting and every scheduling entry
   point through `consolidate_now`) and is a mirrored facade
@@ -292,7 +298,8 @@ byte scan off the event loop); authoritative full reads (restore, search, export
 consolidation) never build or touch it, so callers that never paginate pay
 nothing for the feature. A page seeks to
 the nearest checkpoint and decodes only the intersecting range plus at most one
-stride. Tab-chain membership and ordering come from the same `_tab_id_index` as
+stride. Tab-chain membership and ordering come from the same `_tab_id_index` (see
+"The saved transcript heads" for what it is built from) as
 `read_messages_chained`, including its terminal fallback (a chain none of whose
 members yields a row is served from the key's own file); there is no second
 lineage model, and a chain whose membership changes during a page read is treated
@@ -712,6 +719,24 @@ pane or restores the previous chat, because the chat is gone. An announced open
 that failed raises the pane's `failed` notice keyed to that chat: it shows, with a
 Retry that repeats the announced open, only while that chat is the active one, and
 a `switchSlot` or `refreshSlot` load of that chat clears it.
+
+**A closed chat answers the click at once.** Resuming a chat from Older Sessions, the
+palette or a notification rebuilds it from its transcript, which can take seconds. From
+the click until the answer the pane shows that chat's title and the skeleton every open
+shows (`pages/chat/page/OpeningSession.tsx`, `selectOpeningSession` in `lifecycle.ts`).
+The chat being left is still the active one to the store, so everything in the pane is
+`inert` (`heldWhile`): the transcript, the docked composer with its draft, and the
+title's menu, which on a phone sits in the top bar. Neither a click, a tap nor the
+keyboard reaches the old chat through them, the shortcuts that act on the open chat do
+nothing, and dictation sends nothing. The caret goes back to the message box it was in
+(`useCaretBack`). On a phone the pick closes the sessions drawer at the tap. The view goes back to the open chat when the resume is refused, when the user opens
+another chat, and after `PENDING_OPEN_LEASE_MS` (10 s) without an answer.
+
+**What nobody is looking at waits.** A chat's document list, which only badges file rows,
+is read once the chat's rows have been painted (`transcriptPainted.ts`). The gateway
+builds the Older Sessions list from every saved chat, so a pushed `history` refresh
+re-reads it only while a pane shows it (`hooks/historyPaneOpen.ts`); opening the
+pane reads it.
 
 In a dev build `refreshSlot` and `warmSlotCache` count, per slot, each read and
 each walk that fetched older pages (with the pages and the reason), readable in
@@ -1239,8 +1264,15 @@ side is the irreversible false positive, which nothing undoes.
 - **Cache-fill staleness guard** — transcript memos use a cache identity of `(st_mtime_ns, st_ctime_ns, st_size, st_ino)` (`_cache_identity`), rather than mtime alone. That makes the normal atomic rewrite visible even when housekeeping restores its pre-write mtime via `_restore_mtime`; the replacement inode or changed ctime forces a miss. `st_size` catches an in-place append that lands on the same clock tick, which the timestamps alone miss on NTFS (coarse write clock, and Windows `st_ctime` is creation time); it cannot catch a same-length rewrite, which the generation below (this process) and the flock witness (another process) cover. A per-key invalidation **generation** still closes in-process fill races: `_invalidate_cache` bumps it BEFORE dropping entries, and each fill snapshots it before `stat` then re-checks it around publish via `_publish_if_current`, discarding a fill if it moved. `_meta_cache`, `_title_scan_cache`, `_has_messages_cache`, `_recent_cache`, `_folded_cache`, `_snippet_cache`, and `_msg_cache` record both identity and generation; `_folded_cache`/`_snippet_cache` serialize stat → read → store under `_file_lock`, while `_msg_cache`'s unlocked on-loop fallback additionally needs a cross-process flock-hold witness. The generation table is process-wide (class-level, keyed by transcript directory + sanitized stem), and invalidation covers each spelling of one session — logical key, sanitized `path.stem`, and canonical/legacy Slack aliases in both directions (`_cache_key_identities`).
 - `recent(key)` — last 20 messages for context injection
 - `recent_with_provenance(key)` — entries with source citations, newest first until it has enough and on into the rows a size rotation archived (`history_archive_tail.recent_cited`); an archived line that is surely not a cited row is passed over unparsed, and an archive that cannot be read ends the search with what was found. Never a display-only row (`DISPLAY_ONLY_ROLES`, the `notice` and `card` roles): notices are drawn for the reader, not conversation, and the consolidator's memory and skill-detection prompts skip them the same way while its offset still passes them (the Slack thread-parent row reaches a model only through its fenced block)
-- `list_sessions(*, keys=None)` — lists all sessions with title (first user message or LLM-generated). Rows are ordered by `modified`. Each row's ISO `created` string is in UTC (`+00:00`), so a reader that sorts by its text orders rows by instant: the metadata `created_at` converted to UTC (a dashboard slot writes UTC, `metadata_now_iso` the host's offset, an older build a naive stamp read as host local time), or the file's `st_mtime` when there is none; a `created_at` that does not parse is listed as stored. Each returned session's meta dict also carries `folder_id` when present in the persisted metadata line, so sessions can be grouped by the folder they were filed in. Given `keys`, it reads only those sessions' files (the app-ownership screen uses this). A whole-directory listing is memoized per directory, shared by every `ConversationLog` over it (`history_listing_memo`), keyed on the directory's `st_mtime_ns` and the process-wide write epoch (`_dir_write_epoch`), and served for at most `history_listing_memo.TTL_SECS` (2s) as fresh row copies. Every write through a log in this process moves the epoch, so it is seen at once; another process's write is seen within the TTL. A listing that was incomplete, raced an in-process write or raised while reading a metadata line or a head (a line that does not parse included) is not stored.
-- `list_sessions_indexed()` (the listing index) — the rows `list_sessions()` returns, in the same order, as fresh copies a caller may decorate, answered from `SessionListingIndex` (`history_listing_index.py`). The index holds one row per transcript, each read by `listing_row`, within two bounds. `MAX_ROWS` (100,000) bounds the transcript count. `MAX_RETAINED_BYTES` (256 MiB) bounds the charges from `_retained_bytes`. Each charge includes the row's compact JSON (`json.dumps(row, default=str, separators=(",", ":"))`), CPython allocation bounds per JSON token, the full allocated size of each non-ASCII string, and `_ROW_OVERHEAD` (1,400 bytes) for the entry and its share of the index maps. The charge includes keys and values at every nesting depth. Each entry's charge is computed once, when the entry is made. A typical row is charged about 4.3 KB, so the byte budget binds first, at about 62,000 typical rows. The index keeps the charges as a running total, moved on every insert, replace and drop, so a call checks it with one comparison. Rows are never clamped: the index lists the scan's rows or none. A pass that counts more than `MAX_ROWS` transcripts drops every row before it reads one. A build or reconcile whose fresh rows alone pass the byte budget stops before its next read, and a call or reconcile that leaves the total over the budget drops every row. Either way the index logs one warning per index, and each call then returns `list_sessions()` itself; `listing_has_messages` answers from its stamp memo, and the build is tried again at most every `RECONCILE_SECS`. Removing a transcript drops its row on the call that re-reads it, and the stem leaves the order at the next names pass or reconcile. The first build reads every transcript and opens each one once: `listing_row` reads an untitled session's head (`_scan_head_lines`) from the handle it read the metadata line from, and reads the head by path only when the metadata came from `_meta_cache` or that open raised. The dashboard gateway builds it in the startup restore, whose recent-session pass (`restore_recent_sessions_async`) lists through it; a gateway with no dashboard builds it at boot through `warm_listing_index` (`SessionListingIndex.warm`). Either way the first later call finds the index built; see "Session search index writer" for when it runs. `warm` acquires the index lock without waiting and returns False when a call holds it, because that call builds the index or finds it built. A call that arrives during the boot build waits on the index lock, as it waits on any other pass, and then reads no transcript. `warm` asks its `should_stop` before every `_STOP_CHECK_EVERY` (256) transcripts. A build that stops or raises commits nothing: the rows, the build state and the journal replay position stay as they were, so the next call builds the index. `warm` logs one line with its outcome (built, not built, or superseded by a listing), the transcripts it indexed and its wall time. After a build, four signals keep the rows current. A write through any `ConversationLog` in this process calls `_invalidate_cache`, which records the sanitized stem in `_dir_bumped_stems` (per directory, stem to the write epoch of its latest bump, in bump order), and each call re-reads only the stems bumped since the last call. The call then drops every record that each index over the directory has replayed. `_BUMP_JOURNAL_MAX` (8,192 records, about 200 bytes each) caps the rest per directory: past it the oldest records go and `_dir_bump_floors` records the newest epoch dropped, and an index that had not replayed up to that epoch re-reads every transcript on its next call, so no write is lost. A bumped stem the index does not hold, whose file exists, makes the call re-read the directory's names, because only the directory order places a new row. Each call also stats the directory once. When its `(st_dev, st_ino, st_mtime_ns)` moved since the last names pass, or its mtime is less than `_DIR_STAMP_SETTLE_NS` (2 s) old by the wall clock, the call re-reads the directory's names before it answers. So a file created, removed or renamed with no journal record (the trash's move and restore, a slot or archive import, another process) shows on that call, and Delete all reads the same rows. The settle rule covers a change in the same timestamp tick as the stamp's read. A names pass reads only the files the index holds no row for. A change to a file's content with no journal record (another process's append, a file replaced under a listed name) is found by a stat reconcile: a call that finds the last one at least `RECONCILE_SECS` (5 s) old hands one to the maintenance pool and answers from the rows it holds. The reconcile stats every transcript outside the index lock, re-reads only files whose cache identity moved, and swaps the result in under the lock, keeping any row a call re-read meanwhile and the order of any names pass that ran meanwhile. Such a change therefore shows on the first call after the reconcile that follows it; the bound assumes calls keep arriving, which the dashboard's history refreshes provide, and the design assumes this gateway makes nearly every write to its home. A read that failed with an I/O error is retried on every call. A head the read cannot interpret, such as a JSON line that is not an object, keeps its row until the file's stamp or generation moves, and the scan does not memoize a listing that holds it. A `scandir` error other than a missing directory keeps the rows, the order and the memoized listing, and the next pass tries again; only a missing directory empties the index. The listing is the scan's dedup and sort over the rows, in the directory order of the last pass, memoized until a row or the order changes. `GET /api/sessions` reads it for every request without an app claim, and so do `DELETE /api/sessions` and `GET /api/sessions/clearable/count`, so the pane and its Delete all read one listing. The callers that read titles, folders, agents, keys or the search window read it too: `suggestions._build_context`, `session_storage._titles_by_stem`, `session_status._created_history_roster`, `chat_follow_default._closed_lines`, `chat_folders_records._folder_history_counts` (the sidebar's folder counts) and `archived_session_names_in_folders`, `chat_folder_suggest._folder_sample_titles`, `session_documents._collect_session_docs`, the Shared Crew People, session list and access reads (`routes_identity._catalog_rows`), the channel folder backfill (`channel_slots.backfill_channel_folder`), the channel resume picker and its title fallback (`session_resume.resolve_session_choices`), the startup recent-session restore (`restore_recent_sessions_async`), the Webex `/sessions` command (`transport_dispatch_commands._handle_sessions`), the channel slot reconcile (`channel_slots._reconcile_channel_slots_locked`, through `list_sessions_status`), and `SessionCatalogProjection.agent_usage`, `_search_titles` and `_search_parsed`. Each of them sees another process's append to an existing transcript (or its metadata rewrite) only after the next reconcile, up to `RECONCILE_SECS` and only while calls keep arriving, where the scan saw it within `history_listing_memo.TTL_SECS`; files created or removed by anyone still show on the next call. An app-scoped listing keeps the direct scan, and so do `session_revive._consider` (it picks the newest stacked `dashboard_` file by mtime, which a stale mtime could get wrong), the synchronous recent-session restore (`restore_drivers._restore_recent_sessions_steps`, not used at boot), the one-shot crew-mode migration (`crew_mode_migration._closed_roots`), and the search index pass (`SessionCatalogProjection.backfill_index`): it runs in the index worker's own process, which writes no transcript, so every gateway append would reach its index only after a reconcile, up to two worker passes later. The MCP `list_sessions` tool reads the direct scan for the same reason: its tool-server process writes no transcript, so an index there would show a gateway append only on the listing after the reconcile that follows it.
+- `list_sessions(*, keys=None)` — lists all sessions with title (first user message or LLM-generated). Rows are ordered by `modified`. Each row's ISO `created` string is in UTC (`+00:00`), so a reader that sorts by its text orders rows by instant: the metadata `created_at` converted to UTC (a dashboard slot writes UTC, `metadata_now_iso` the host's offset, an older build a naive stamp read as host local time), or the file's `st_mtime` when there is none; a `created_at` that does not parse is listed as stored. Each returned session's meta dict also carries `folder_id` when present in the persisted metadata line, so sessions can be grouped by the folder they were filed in. It carries `pinned: true` for a pinned one, so the startup restore can tell an open chat from an older session when the line itself cannot be read. Given `keys`, it reads only those sessions' files (the app-ownership screen uses this). A whole-directory listing is memoized per directory, shared by every `ConversationLog` over it (`history_listing_memo`), keyed on the directory's `st_mtime_ns` and the process-wide write epoch (`_dir_write_epoch`), and served for at most `history_listing_memo.TTL_SECS` (2s) as fresh row copies. Every write through a log in this process moves the epoch, so it is seen at once; another process's write is seen within the TTL. A listing that was incomplete, raced an in-process write or raised while reading a metadata line or a head (a line that does not parse included) is not stored.
+- `list_sessions_indexed()` (the listing index) — the rows `list_sessions()` returns, in the same order, as fresh copies a caller may decorate, answered from `SessionListingIndex` (`history_listing_index.py`). The index holds one row per transcript, each read by `listing_row`, within two bounds. `MAX_ROWS` (100,000) bounds the transcript count. `MAX_RETAINED_BYTES` (256 MiB) bounds the charges from `_retained_bytes`. Each charge includes the row's compact JSON (`json.dumps(row, default=str, separators=(",", ":"))`), CPython allocation bounds per JSON token, the full allocated size of each non-ASCII string, and `_ROW_OVERHEAD` (1,400 bytes) for the entry and its share of the index maps. The charge includes keys and values at every nesting depth. Each entry's charge is computed once, when the entry is made. A typical row is charged about 4.3 KB, so the byte budget binds first, at about 62,000 typical rows. The index keeps the charges as a running total, moved on every insert, replace and drop, so a call checks it with one comparison. Rows are never clamped: the index lists the scan's rows or none. A pass that counts more than `MAX_ROWS` transcripts drops every row before it reads one. A build or reconcile whose fresh rows alone pass the byte budget stops before its next read, and a call or reconcile that leaves the total over the budget drops every row. Either way the index logs one warning per index, and each call then returns `list_sessions()` itself; `listing_has_messages` answers from its stamp memo, and the build is tried again at most every `RECONCILE_SECS`. Removing a transcript drops its row on the call that re-reads it, and the stem leaves the order at the next names pass or reconcile. The first build starts from the rows the last run saved (see "The saved transcript heads"): it stats every transcript and opens the ones that changed. With no such file it reads every transcript and opens each one once: `listing_row` reads an untitled session's head (`_scan_head_lines`) from the handle it read the metadata line from, and reads the head by path only when the metadata came from `_meta_cache` or that open raised. The dashboard gateway builds it in the startup restore, whose recent-session pass (`restore_recent_sessions_async`) lists through it; a gateway with no dashboard builds it at boot through `warm_listing_index` (`SessionListingIndex.warm`). Either way the first later call finds the index built; see "Session search index writer" for when it runs. `warm` acquires the index lock without waiting and returns False when a call holds it, because that call builds the index or finds it built. A call that arrives during the boot build waits on the index lock, as it waits on any other pass, and then reads no transcript. `warm` asks its `should_stop` before every `_STOP_CHECK_EVERY` (256) transcripts. A build that stops or raises commits nothing: the rows, the build state and the journal replay position stay as they were, so the next call builds the index. `warm` logs one line with its outcome (built, not built, or superseded by a listing), the transcripts it indexed and its wall time. After a build, four signals keep the rows current. A write through any `ConversationLog` in this process calls `_invalidate_cache`, which records the sanitized stem in `_dir_bumped_stems` (per directory, stem to the write epoch of its latest bump, in bump order), and each call re-reads only the stems bumped since the last call. The call then drops every record that each index over the directory has replayed. `_BUMP_JOURNAL_MAX` (8,192 records, about 200 bytes each) caps the rest per directory: past it the oldest records go and `_dir_bump_floors` records the newest epoch dropped, and an index that had not replayed up to that epoch re-reads every transcript on its next call, so no write is lost. A bumped stem the index does not hold, whose file exists, makes the call re-read the directory's names, because only the directory order places a new row. Each call also stats the directory once. When its `(st_dev, st_ino, st_mtime_ns)` moved since the last names pass, or its mtime is less than `_DIR_STAMP_SETTLE_NS` (2 s) old by the wall clock, the call re-reads the directory's names before it answers. So a file created, removed or renamed with no journal record (the trash's move and restore, a slot or archive import, another process) shows on that call, and Delete all reads the same rows. The settle rule covers a change in the same timestamp tick as the stamp's read. A names pass reads only the files the index holds no row for. A change to a file's content with no journal record (another process's append, a file replaced under a listed name) is found by a stat reconcile: a call that finds the last one at least `RECONCILE_SECS` (5 s) old hands one to the maintenance pool and answers from the rows it holds. The reconcile stats every transcript outside the index lock, re-reads only files whose cache identity moved, and swaps the result in under the lock, keeping any row a call re-read meanwhile and the order of any names pass that ran meanwhile. Such a change therefore shows on the first call after the reconcile that follows it; the bound assumes calls keep arriving, which the dashboard's history refreshes provide, and the design assumes this gateway makes nearly every write to its home. A rebuild (after a lost journal record) never starts from the saved rows. A read that failed with an I/O error is retried on every call. A head the read cannot interpret, such as a JSON line that is not an object, keeps its row until the file's stamp or generation moves, and the scan does not memoize a listing that holds it. A `scandir` error other than a missing directory keeps the rows, the order and the memoized listing, and the next pass tries again; only a missing directory empties the index. The listing is the scan's dedup and sort over the rows, in the directory order of the last pass, memoized until a row or the order changes. `GET /api/sessions` reads it for every request without an app claim, and so do `DELETE /api/sessions` and `GET /api/sessions/clearable/count`, so the pane and its Delete all read one listing. The callers that read titles, folders, agents, keys or the search window read it too: `suggestions._build_context`, `session_storage._titles_by_stem`, `session_status._created_history_roster`, `chat_follow_default._closed_lines`, `chat_folders_records._folder_history_counts` (the sidebar's folder counts) and `archived_session_names_in_folders`, `chat_folder_suggest._folder_sample_titles`, `session_documents._collect_session_docs`, the Shared Crew People, session list and access reads (`routes_identity._catalog_rows`), the channel folder backfill (`channel_slots.backfill_channel_folder`), the channel resume picker and its title fallback (`session_resume.resolve_session_choices`), the startup recent-session restore (`restore_recent_sessions_async`), the Webex `/sessions` command (`transport_dispatch_commands._handle_sessions`), the channel slot reconcile (`channel_slots._reconcile_channel_slots_locked`, through `list_sessions_status`), and `SessionCatalogProjection.agent_usage`, `_search_titles` and `_search_parsed`. So does the start pass that learns the closed Crew Mode roots (`crew_mode_migration._closed_roots`), which takes only the candidates from it and reads each one's own line. Each of them sees another process's append to an existing transcript (or its metadata rewrite) only after the next reconcile, up to `RECONCILE_SECS` and only while calls keep arriving, where the scan saw it within `history_listing_memo.TTL_SECS`; files created or removed by anyone still show on the next call. An app-scoped listing keeps the direct scan, and so do `session_revive._consider` (it picks the newest stacked `dashboard_` file by mtime, which a stale mtime could get wrong), the synchronous recent-session restore (`restore_drivers._restore_recent_sessions_steps`, not used at boot), and the search index pass (`SessionCatalogProjection.backfill_index`): it runs in the index worker's own process, which writes no transcript, so every gateway append would reach its index only after a reconcile, up to two worker passes later. The MCP `list_sessions` tool reads the direct scan for the same reason: its tool-server process writes no transcript, so an index there would show a gateway append only on the listing after the reconcile that follows it.
+- **A silent transcript** (`history_patience.py`): a file whose `open`, or the first read after it, does not return, while the rest of the folder is fine. Nothing can interrupt that call, so the module keeps it to the one thread that asked. `asked(path)` goes around the open and the first read in `listing_row`, the head scan, `_read_metadata_state`, `_read_messages_locked`, the tail reads and `_row_index`. Once somebody has waited `SILENT_AFTER_S` (3 s) for a file, every other read of it is refused at once with `NoAnswer`, an `OSError`, so it reads as a file that cannot be read now; when the first read gets its answer the file is readable again. `read_each` is for a pass that reads many transcripts under a lock every other reader waits for: the tab-chain index, the listing index (build, names pass, reconcile and re-read), the direct scan, the restore budget's lines and the choice of the recent chats. It reads on a helper thread, one hand-off for the whole pass, and goes on without a silent file, so the pass always ends. Three silent files in a row are the folder (`FolderNotAnswering`). A silent transcript is not listed, and the listing is reported incomplete. The tab-chain index leaves it out until it answers (its late answer drops the index), and a chain that the saved heads say holds it is refused, not read without it. Pinned by `test_history_patience.py`.
+- **The saved transcript heads** (`history_listing_store.py`, `sessions/.index/heads.jsonl`): the listing index's rows and the tab ids, kept between two starts, so a start opens only the transcripts that changed. The file is a header line (`v`, `rules`, `n`) and one line per transcript: stem, cache identity (`mtime_ns`, `ctime_ns`, size, inode), the settled `has_messages`, `tab_id`, the row's memory charge and the row. One line per transcript, so neither side holds the GIL for the whole file. Two readers share one load per `ConversationLog` (`SavedHeads`). The listing index's first build passes the rows to `_stat_pass`, which keeps a row only while its transcript still has the saved identity, the test the reconcile uses; a changed or new transcript is read, and a deleted one gives no row. The first `_rebuild_tab_id_index` takes a tab id under the same test. That serves Older Sessions, the folder counts, the tab chains and the title half of search. Measured on a Mac with 2,500 chats: first listing 268 ms without the file and 21 ms with it, tab ids 277 ms and 35 ms.
+  - **What the file is trusted for.** It sits beside the transcripts with their permissions (`0600`), so a writer able to forge an entry can rewrite that transcript's first line instead. A tab id decides whose rows are read together, so `chained_keys` joins a file only after its first line was read again in this process, a dashboard key must be a member of its own chain, and any mismatch rebuilds the index from the files. A saved id that hides a member leaves nothing to check there, so the derivation seam (`publication_hold`, `_settled_chain_hold`) and the fork's picture copy call `forget_saved_tab_ids` first: every tab id is then read from its transcript, once in the life of the log. Ownership, memory mode, deletes and permissions are decided from the transcript's own line, as before.
+  - **What is never in it.** An incognito or temporary chat, and a transcript whose first line could not be read, whose mode is unknown: each is read from its file on every start. Nor the owner's name: the creator a legacy session lists is filled in on load (`attribution.with_owner_creator`), because that name is learned after a start.
+  - **When it is dropped whole.** Another format, other row code (`rules` is the build's version and the newest mtime of the modules a row is built by), a count that does not add up, a line that does not have the shape `_entry_line` writes, a link or a pipe in its place, or more than `MAX_FILE_BYTES` (64 MiB). The start then reads the transcripts, as it does with no file. An older gateway ignores the file, and what it writes moves the identities.
+  - **When it is written.** By the gateway only (`save_listing_index`): after the boot build, at shutdown (last in `save_all_slots_to_history`), and with a reconcile at most every `SAVE_SECS` (10 min). Nothing is written while the index is not built, when nothing changed since the file was read or written, or while a build holds the index lock for more than a second. An entry whose transcript is gone is left out.
+  - **Deletes.** `delete_session` cuts the chat's line out in place (`forget`) after it unlinked the transcript, and `move_to_trash` does for every chat it moved, so the title leaves the disk with the chat; a file that cannot be cut is removed. A bulk clear removes the file before its first delete (`drop`), because each cut reads all of it; the next save writes the rows that are left. A save takes its rows and replaces the file under one lock with `forget`, so a delete is either not in those rows or cuts them afterwards.
 - `indexed_has_messages(key)` — what the `user_only` listing and the `user_only` bulk clear ask first of an untitled row that `list_sessions_indexed` returned. It returns the index's settled answer for the row's stem with no `stat`, after the index replays this process's bumps, so it is as current as the indexed row: another process's append shows after the next reconcile, as the row's title does. It returns None when the index holds no settled answer, and the caller then asks `listing_has_messages`.
 - `listing_identities()` — the index's cache identity for each listed transcript stem, with no `stat`, as current as the rows `list_sessions_indexed` last returned. It returns None when the index is not built, is due a rebuild, or is over a bound. The Artifacts session-docs display scan passes each row's identity to `read_file_change_messages`.
 - `list_sessions_status()` — the `list_sessions_indexed()` rows plus whether the listing is complete, read from the same index (`SessionListingIndex.list_sessions_status`) and as current as those rows. Both answer as the direct scan (`SessionCatalogProjection.list_sessions_status`) answers. When the call could not read the directory (its names pass or build failed, or the index is not built) it returns no rows and False. When a listed transcript's last stat or read raised an I/O error other than a missing file, it returns the rows and False, and the index re-reads that file on every call. A missing directory lists complete and empty, and a file that vanished is dropped. Over a bound the answer is the direct scan's. The channel slot reconcile reads it on every pass (every `RECONCILE_INTERVAL_SECS`, 30 s, and whenever a channel transport asks it to surface a session) and holds every channel key while the listing is incomplete. The folder deletes that keep a folder holding closed chats (the empty-folder cleanup, an agent's `if_empty` delete and the person's delete of a folder inside a Bot's home) count them from it through `chat_folders_records.archived_folder_counts`, and delete nothing while the listing is incomplete. A pass therefore re-reads only the transcripts that changed, where the direct scan stats every transcript, and reads each head its caches miss, once a write in this process has moved the write epoch or `history_listing_memo.TTL_SECS` (2 s) has passed.
@@ -1396,7 +1428,12 @@ daemon child, `kirocrew-session-index`, alive. A child that dies restarts with a
 backoff that doubles from 1 s to 60 s; the backoff and the rapid-restart count reset
 after `_HEALTHY_UPTIME_SECS` (300 s) of healthy uptime, and after
 `_MAX_RAPID_RESTARTS` (5) rapid restarts the next rapid death makes the supervisor give up and search falls back
-to scanning the transcripts. The child retires itself when its parent is gone. Every
+to scanning the transcripts. It gives up at once when an update removed the Python the
+gateway runs on, which no later try brings back. The gateway's exit and its in-place restart end the child
+before they end the process (`pre_exec_stops`): a pass in progress gets `EXIT_GRACE_SECS`
+(1 s) and is then cut, which costs the next start's first pass the same work, so nothing
+writes the index once the gateway is gone. A gateway that dies does neither, and the child
+retires itself within `_PARENT_CHECK_SECS` (5 s) of the end of its pass. Every
 `INDEX_OPTIMIZE_EVERY_PASSES` (60) passes the child runs `SessionSearchIndex.optimize`
 (FTS merge, `VACUUM`, WAL truncate) through `optimize_if_written`, which skips it while
 no connection has committed (`PRAGMA data_version` and the connection's
@@ -1405,15 +1442,13 @@ holds nothing to merge or reclaim. The
 gateway migrates the index schema before it starts the child, and deletion stays in
 the gateway: `delete_session` removes the index row before unlinking the transcript.
 Once the child is started, the supervisor (`_kick_session_search_index`, which both
-gateway entrypoints call after the listener serves) runs the warm-up on one worker
-thread. On the dashboard it first waits for `startup_tabs_rebuilt`, for at most
-`saved_chats_gate.RESTORE_WAIT_SECS` (300 s): the warm-up holds the GIL the startup
-restore needs, so running both at once makes the person wait longer for their chats.
-A restore that ran through has built the listing index by then, and `warm_listing_index`
-(looked up with `getattr` so a log without it still boots) finds it built; after one that
-did not, it builds it. With no dashboard
-nothing is waited for and the warm-up makes the boot's one pass over the transcript
-heads. Then `warm_search` takes its
+gateway entrypoints call after the listener serves, the dashboard once its chats are
+restored; the first job of the quiet queue, see [slack-gateway](slack-gateway.md), which it
+leaves once the search is warm) runs the warm-up on one worker thread: beside the
+restore it would hold the GIL the restore needs. `warm_listing_index` (looked up with
+`getattr` so a log without it still boots) finds the listing index built when the restore
+listed through it, and otherwise makes the boot's one pass over the transcript heads; its
+rows are saved for the next start (`save_listing_index`). Then `warm_search` takes its
 `_SEARCH_SCAN_WINDOW` sessions from that index and opens the search index with one
 shortlist read. `shutdown_event` stops the build at its next check and skips the
 search warm-up. A failed build is logged and leaves the index for the first listing to
@@ -1715,15 +1750,18 @@ the slot's first read of `messages`. The startup recent-session restore
 (`restore_recent_sessions_async`: foldered, pinned and recently modified sessions)
 builds every such tab the same way, with no eager budget, through
 `_recent_row_tail`; the synchronous `restore_recent_sessions` still loads every
-window. Only the in-memory window waits: the transcript is not rewritten, and the
+window. Only the in-memory
+window waits: the transcript is not rewritten, and the
 window that loads is the one an eager restore builds, so older rows still page in
 from disk.
 
 The startup restore needs every transcript's metadata line three times: for the tab-id
-chain index, for the listing, and to choose the recent sessions. It reads each line once.
-`history_first_lines.hold_first_lines` raises the metadata cache's bound from
-`_METADATA_CACHE_MAX` to `HELD_FIRST_LINES` (65,536) while both restores run and puts it
-back on every exit; without it a store larger than the bound evicts each line before the
+chain index, for the listing, and to choose the recent sessions. It reads each line at
+most once: the first two take it from the saved heads while the file is unchanged (see "The
+saved transcript heads"), and a line read from its file stays in the metadata cache for the
+next. `history_first_lines.hold_first_lines` raises the metadata cache's bound from
+`_METADATA_CACHE_MAX` to `HELD_FIRST_LINES` (65,536) while the restore runs, the start's
+own passes included, and puts it back on every exit; without it a store larger than the bound evicts each line before the
 next walk reaches it. The cache is also bounded by bytes at all times, hold or no hold:
 `_METADATA_CACHE_MAX_BYTES` (64 MiB) over `metadata_entry_weight`, which counts every
 nested key and value, so a store with very large first lines cannot fill the gateway's
@@ -1732,12 +1770,14 @@ about 17,000 to 36,000 ordinary chats fit. A line
 that does not fit is not kept: the next walk reads it from its file, and no session is
 dropped for it. A hit still needs the file's current stamp and write generation, so
 a line changed between two walks is read again. `recent_candidates` judges all the
-listed sessions in one thread hop, and `_prefetch_recent_session` judges each one kept
+listed sessions in one worker call, so an old chat it does not restore costs no thread hop
+of its own, and no read either when its row carries a close time.
+`_prefetch_recent_session` judges each one kept
 again as it reads it, so a session closed after the first look is not restored.
-A close whose flag has not reached the file yet is seen too: the driver stamps the time
-before the listing and asks `slot_closed_since` about it right before each build. A
+A close whose flag has not reached the file yet is seen too: the driver asks
+`slot_closed_since` about the whole time since the accept right before each build. A
 session that has a slot at the first look is judged like the rest, because a reopen that
-fails takes its slot back.
+fails takes its slot back; it is not owed to anybody meanwhile.
 
 A row's window load reads that window through the page index
 (`dashboard/slot_window_tail.py`): the newest `_WINDOW_ROWS` rows from
@@ -1780,7 +1820,222 @@ building ordinary ones at `slot_retention.RESTORE_SLOT_BUDGET`; pinned,
 foldered, loop-driven and crew-bound tabs, and tabs a restart record names
 (`restart_resume.recorded_slot_names`), are always built, and one notification reports
 the tabs left in history (see the `slot_retention.py` entry in
-learn-cron-dashboard):
+learn-cron-dashboard).
+
+**The open tabs are read once per start.** `dashboard/boot_tabs.py` reads
+`open_slots.json` right after the listener accepts (`kick`, a tracked background
+task; the headless API server restores no tab and never calls it), and
+`restore_open_slots_async` builds from that `BootTabs` (`tabs_for_restore`) instead of
+reading again. A request that needs the saved tabs before they are built waits for the
+same result with `boot_tabs_of(state, timeout)`, which answers `None` when it did not
+land in time. With no kick, or when the kicked read failed, the restore reads for
+itself and raises what that read raises. A staged start kicks it before the rest of the
+gateway is loaded and takes the first half only (the names, and what was on screen); the
+second half, which reads up to one line per tab, begins when a reader or the start's own
+kick wants it.
+
+| Field | What it holds |
+|---|---|
+| `raw_keys` | the registry's entries as read, unvalidated; only to count what was listed |
+| `keys` | each valid entry once, through `_sanitize_open_slot_key`: the focused tab, the visible tabs, then the newest transcript first |
+| `transcripts` | the transcript a Task Runner result tab names; `transcript_key(key)` answers for every tab |
+| `known` | False when a generation exists and could not be read, so tabs may be missing |
+| `looped` | the loop-driven and restart-recorded tabs; `None` when the loop store cannot be read |
+| `stamps` | per key, `ConversationLog.file_identity` of its transcript; `None` without a file |
+| `kept` | the entries of `keys` the restore builds |
+
+The read has two halves, each in a worker thread. After the first, which reads the
+registry, the tabs are owed (session.md "Requests naming a tab the startup restore still
+owes"). The second stats each transcript once, orders the tabs and applies the budget.
+With no more tabs than the budget, or an unreadable loop store, `kept` is `keys` and no
+transcript is opened, so it can hold a tab that was closed or whose file is gone.
+Past the budget the first lines are read (the log's metadata cache keeps them for the
+restore): a closed, absent or unreadable tab takes none of the budget's places, and
+after the last place only the exempt tabs above are kept. Chats made since the accept
+take no place either.
+
+A missing registry, and a damaged one with no usable `open_slots.json.prev`, mean no
+tab was open (`known` stays True). There is no size limit: a very large registry only
+makes the result land later, a waiting request gives up at its own timeout, and the
+restore waits. The result describes the disk at the start and is never brought up to
+date, so the restore still reads each tab's line right before it builds the tab, and a
+chat closed or deleted meanwhile does not come back. Pinned by `test/test_boot_tabs.py`.
+
+**What the restore builds, and in which order.** The chats on screen come first
+(`dashboard/screen_restore.py`): right after the kept approval modes are read, and before
+the start's own passes, it builds at most `SCREEN_TABS` (8) tabs. Those are the ones a page
+shows or asked for, then the tab focused at the last shutdown, then the tabs visible beside
+it; the last two are known from the first half of the registry read
+(`boot_tabs.saved_screen`), before the tabs are ordered. Then the passes run
+(`server_runtime/start_around_tabs.py`): the channel transcript merge, the Bot pass, the
+folder labels, and last the memory preparation, which moves schedules onto the member ids
+the Bot pass creates. While they run, only a tab somebody asks for is built. A Bot's or a
+channel's chat is not built before they are over, because they can still change it. The
+config and the agent map are read again after them. A file on screen that gives no answer
+within `FILE_LIMIT_S` (5 s) ends this early part: the pass below tries that tab again, and
+only that pass tells anybody about a tab it could not read. In a staged start this early part
+runs before the rest of the gateway is loaded (`screen_restore.begin`), on the state the
+gateway then keeps; `restore_screen` waits for the chat being built at that moment, goes on
+from it and does for the chats that are back what needs the services (`on_restored`), so no
+chat is built twice (`test/test_screen_ahead.py`).
+
+The passes begin once the requests reading a tab that is back have their answer
+(`answers_are_out`, at most `ANSWERS_WAIT_S`, 0.5 s): beside a pass that keeps a thread busy,
+that answer takes several times as long. For the same reason the jobs of the start that no
+person waits for are held until the passes are over
+(`tab_restore.until_jobs_may_start`, `start_around_tabs._start_beside_tabs`), at most
+`JOBS_HOLD_S`, 5 s: the enabled apps, the default installs, the sweeps, the change cards, the
+comparison behind the Crew API's chat list events, the closes owed to a connected gateway.
+Pinned by `test/test_screen_first.py` and `test/test_start_around_tabs.py`.
+
+After that `restore_open_slots_async` builds
+exactly `kept`, in order, and the tabs someone asked for (`owed_tabs.ask`: a click or any
+request naming the tab, a send, a focus). An asked-for tab is built next, whatever the
+budget; one asked for after the restore passed it over is queued again while the open-tab
+pass runs. The rest stay in Older Sessions, which counts every tab still coming back as
+open (`_open_row_test`), so no chat shows twice meanwhile and a bulk delete takes none of
+them. The recent-session pass then builds the filed and pinned chats no registry lists, and
+the ones inside the window when `restore_sessions` is on (session.md "Requests naming a tab
+the startup restore still owes").
+
+**No file can hold the restore.** Every read of the restore runs in a worker thread of its
+own (`dashboard/restore_files.py`, `RestoreFiles.read`) and is waited for at most
+`ANSWER_LIMIT_S`, 15 s: the registry and the order of its tabs, each chat's files, the
+listing of the sessions folder and the choice of the filed and recent chats. A file that has
+not answered by then, one a scanner or another program holds open or one only the cloud has,
+costs its own chat and no other: the key stays in the registry, `unrestored_slot_notice`
+names it, a warning in the log says which chat and which file, and the restore goes on. A
+chat of the second pass whose read or build raises is handled the same way, and so is a
+filed or pinned chat whose line cannot be read: it is missing, not closed. A line that could
+not be read when the chats were chosen is read once more at the chat's turn; when that fails
+too, the row of the listing, made from the line a moment earlier, says whether the chat is
+one this pass builds, and an older session stays where it was. After `NO_ANSWERS_MAX` (3)
+silent files in one try it is the folder that does not answer, and the restore has failed
+(`FolderNotAnswering`; session.md says what a failure means). Files are counted, not chats:
+the one a stuck read was really opening (`history_patience.give_up`), so three healthy chats
+that wait behind one silent file are one. A folder that cannot be listed is a failure too:
+no row is not "every filed chat is closed".
+
+What is no chat's file has a limit of its own. A read that waits for a pass over every
+transcript ("A silent transcript" above) goes on waiting, because that pass always ends. The
+fold of the session tree, which the first chat of a worker waits for, reads every session's
+log: after `FOLD_LIMIT_S`, 60 s, the workers come back without their creator, as after a
+fold that failed (`RestoreReads.session_tree`). Each of the start's passes has
+`tab_restore.PASS_LIMIT_S`, 120 s, and is then left for the next start, as one that fails
+is (`tab_restore.run_pass`).
+
+The threads are not the loop's shared ones, so a stuck read takes no place from other work,
+and they are not joined at exit, so it cannot keep the process alive. Pinned by
+`test/test_restore_file_limit.py` and, with `open` itself stuck for an open chat, for a chat
+closed long ago and for a file several chats share, by
+`test/test_restore_silent_transcripts.py`.
+
+**A chat closed or deleted while its start brings chats back stays so.** The page answers
+long before the last chat is back, so the restore meets chats that changed meanwhile. A tab
+it has built once and that has no slot now is not built again (`owed_tabs.was_built`), and a
+close at any time since the accept stands (`boot_tabs.accepted_at`, compared with the close
+tombstone right before each build), whatever the line says yet: the close writes `closed`
+only after its own waits. A chat whose permanent delete is under way is not built
+(`delete_in_flight`): that delete has already looked for the slot it must remove. It is
+judged once more at the end of the pass, so a refused delete costs no tab; one still under
+way then leaves the chat in the registry, not told, and it is read again when somebody names
+it. Pinned by `test/test_closed_or_deleted_in_the_window.py`.
+
+**The registry while the restore runs.** `_persist_open_slots` runs every 5 s from the start
+on. Until the open-tab pass has read the last tab it merges: the keys on disk stay, and a
+chat opened meanwhile joins them, so a stop, a kill or an in-app restart in those seconds
+loses neither. It also merges for the rest of the process when that pass did not finish or
+the registry could not be read. `_persist_context_snapshots` removes no reading while that
+holds, and never one of a tab in `unrestored_slot_keys`.
+
+**What the restore does once instead of once per chat.** Both passes share one
+`RestoreReads` (`slot_persistence/restore_inputs.py`): the config is loaded once, in the
+worker that reads the first chat, and the agent-to-model map is built only when a line has
+no `model` key. A targeted rehydrate loads its config in its worker too. Each new slot adds
+its own key to the published open-slot set, and one full `_sync_dashboard_slots` ends the
+restore. `transcript_binding.alias_index` is open around both passes, so a new slot's
+aliases are looked up instead of searched for among every slot; each entry found is still
+checked against the live slot table. The recent-session pass reads
+`list_sessions_indexed`, which leaves the listing index built for the first Older Sessions
+read. The restore starts no agent process, so it takes no cautious-boot pause. Close and
+delete are still re-checked with no await before each build, slots are still built on the
+event loop, and `open_slots.json` stays the only record of which tabs are open. Pinned by
+`test/test_restore_reads_once.py`.
+
+**The open tabs' last rows are kept for the next start.** `<sessions>/.index/open_rows.json`
+(`dashboard/short_list_store.py`, written by `short_list.save`, read by
+`dashboard/short_list_boot.py`) holds one short row per open persistent tab, so a page
+opened while the restore runs can list every session at once ("The short session list" in
+learn-cron-dashboard.md). `open_slots.json` stays the only authority on which tabs come
+back: a saved row is looked up only by a key the restore owes.
+
+```json
+{"v": 1, "rules": "<loaded_rules_marker()>", "dir": [mtime_ns, ctime_ns, size, ino],
+ "rows": {"<slot key>": {"s": [mtime_ns, ctime_ns, size, ino], "r": {}}}}
+```
+
+- **What a row may say.** `short_list_store.FIELDS` names each field with a type and
+  length check, applied when a row is written and again when it is read; a default is
+  left out. The time of the newest reply is one of them, so an unread chat is badged at
+  once; when the person last read it is asked of the read store at each answer. Running state, queue, approvals, Trust, YOLO, answer options and source
+  links are not in it: whoever can write the file could otherwise fake an approval or
+  steer what the gateway reads with the owner's credentials.
+- **Text.** The title and the last line are display text, redacted in full under
+  `always_scan` whatever the owner's switch says. The file names the redaction rules it
+  was written under (`history_index.loaded_rules_marker`) and is not used under others.
+  Mode 0600, like the transcripts.
+- **When it is written.** By the periodic flush after `open_slots.json`, at most every
+  30 s while the same tabs are open, on the next flush when a saved tab was closed or
+  is no longer persistent, and once more at shutdown. Never while the startup restore
+  still owes a tab. A write that failed counts as none: the next flush reads what the
+  file really holds and writes again.
+- **Whose rows are in it.** A chat is on the record only when its slot, a mode change
+  still on its way to the slot, and its transcript's own first line all say so
+  (`_on_record`, `short_list_boot.shows_again`): a channel conversation goes incognito in
+  the channel, on its transcript alone. The transcripts are looked at again whenever the
+  directory moved, and at shutdown.
+- **A permanent delete** takes the chat's row out at once
+  (`delete_routes._forget_saved_copies`), by the tab's key or by the transcript it runs
+  on, which is not its own for a scheduled job's tab. It deletes the file whole when no
+  reader can use it or it cannot be written again.
+- **When the rows stand as they are.** `dir` is the identity the `sessions/` directory
+  had while the rows were collected. While it still has it, no transcript was made,
+  replaced or removed since, and closing a chat, deleting it or taking it off the record
+  does one of the three, so every saved row stands after a single stat. An append moves
+  no directory time and changes only the last line shown. `dir` is written only when the
+  directory stood still from before the first transcript was looked at to after the
+  last, and its last change is over 50 ms old (2.5 s on a filesystem that keeps whole
+  seconds): a second change inside one clock tick would not show. The save at shutdown,
+  which comes right after the last chats are written, waits those 50 ms out. A tab that
+  closed while the others were collected gives no row. Past the restore budget this way
+  names only the chats sure to come back (pinned, filed, or in the newest places less the
+  ones an unnamed tab could take).
+- **When each row is held against its transcript.** Without that proof, its `s` must equal
+  the transcript's identity in `BootTabs.stamps`, for the keys in `BootTabs.kept`.
+  Otherwise that one transcript's first line and its newest messages are read and the row
+  made from them, keeping only the saved row's list stamps (`LIST_STAMPS`: which list the
+  chat belongs in is not in the line). The last line, the times and the unread mark come
+  from the messages by the live row's own rules (`slot_transcript.summary_of`), never from
+  the file's time, so the list does not change its order when the live rows come. A chat
+  whose line says closed or not persistent gives no row. With no file, as on the first
+  start after an update, every kept tab is read this way; the lines stay in the log's
+  metadata cache, where the restore finds them. The restore builds the first tab first,
+  so this read starts at the last one and skips the tabs a list has shown by then. The first
+  list of a staged start reads the first 40, and up to 40 more that the file has as pinned or
+  filed (`pinned_or_filed`, which looks at no text and so asks for no rules), and leaves the
+  others out. A tab
+  saved with no transcript (`"s": null`) has no row: no start brings it back.
+- **When the file is dropped whole.** A wrong version, other rules, more than 2 MB, or
+  bad JSON. It is a copy that can always be made again, so it is written without an
+  fsync and is in no backup.
+
+A staged start answers from the same file before the history is loaded
+(`dashboard/first_stage_list.py`) while the directory stands as it was saved, and otherwise
+from the transcripts once it can read a chat (`first_stage_chat.list_from_transcripts`).
+
+Pinned by `test/test_short_list.py` and `test/test_first_stage_list.py`.
+
+The owners in `slot_persistence/`:
 
 - `write_guards.py` -- the paired window/queue snapshot, the routing snapshot, the
   note-row filter, the line a full save folds, the delete witness with the

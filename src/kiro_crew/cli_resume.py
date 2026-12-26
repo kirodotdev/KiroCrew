@@ -40,6 +40,8 @@ _RESUME_READY_WAIT_SECS = 15.0
 #: What :func:`_ready_status` returns when ``/api/ready`` did not answer within the
 #: probe's own timeout: a gateway is listening, so the wait goes on.
 _READY_TIMED_OUT = -1
+#: How long a press is asked again while the gateway still brings the named chats back.
+_LOADING_WAIT_SECS = 60.0
 _HTTP_REFUSAL = re.compile(r"HTTP (\d+) (.*)", re.DOTALL)
 _clock = time.monotonic
 _sleep = time.sleep
@@ -96,22 +98,46 @@ def _signed_in(port: int) -> GatewayClient:
 
 def _press(port: int, body: dict[str, Any]) -> dict[str, Any]:
     """POST *body* to the Resume-all route once the gateway is ready."""
-    answer = _signed_in(port).call("POST", RESUME_ALL_PATH, body)
+    answer = _ask_while_loading(_signed_in(port), RESUME_ALL_PATH, body)
     return answer if isinstance(answer, dict) else {}
 
 
-def _refusal(exc: RuntimeError) -> str:
-    """``HTTP <status> <code>: <error>`` from a refused request, else its text."""
-    text = str(exc)
-    match = _HTTP_REFUSAL.search(text)
+def _ask_while_loading(client: GatewayClient, *request: Any) -> Any:
+    """POST *request*, again while the answer is that the chats it names are still loading.
+
+    That answer promises that nothing was done and that the chats are there, so it is no
+    failure until it has lasted :data:`_LOADING_WAIT_SECS`.
+    """
+    deadline = _clock() + _LOADING_WAIT_SECS
+    while True:
+        try:
+            return client.call("POST", *request)
+        except RuntimeError as exc:
+            _status, _detail, body = _refused(exc)
+            if body.get("code") != "session_loading" or _clock() >= deadline:
+                raise
+            _sleep(_SIGN_IN_POLL_SECS)
+
+
+def _refused(exc: RuntimeError) -> tuple[str, str, dict[str, Any]]:
+    """The status, the text and the JSON body of a refused request; empty when it was none."""
+    match = _HTTP_REFUSAL.search(str(exc))
     if match is None:
-        return _failure(exc)
+        return "", "", {}
     status, detail = match.groups()
     try:
         body = json.loads(detail)
     except ValueError:
         body = None
-    if isinstance(body, dict) and ("code" in body or "error" in body):
+    return status, detail, body if isinstance(body, dict) else {}
+
+
+def _refusal(exc: RuntimeError) -> str:
+    """``HTTP <status> <code>: <error>`` from a refused request, else its text."""
+    status, detail, body = _refused(exc)
+    if not status:
+        return _failure(exc)
+    if "code" in body or "error" in body:
         return safe_terminal_line(f"HTTP {status} {body.get('code', '')}: {body.get('error', '')}")
     return safe_terminal_line(f"HTTP {status} {detail}")
 
@@ -123,7 +149,7 @@ def _continue_each(port: int, sessions: list[str]) -> bool:
     for session in sessions:
         name = safe_terminal_line(session)
         try:
-            client.call("POST", continue_path(session))
+            _ask_while_loading(client, continue_path(session))
         except NoGateway as exc:
             reached = False
             print(f"❌ {name}: no answer from the gateway ({_failure(exc)})", file=sys.stderr)

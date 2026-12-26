@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.platform import PlatformCompositionError, current_context, safe_context_call
@@ -404,8 +405,15 @@ async def _install_one(name: str, reg: Any, fresh: dict[str, Any], *, enabled: b
         return "installed" if enabled else "installed_disabled"
 
 
-async def reconcile_default_installs() -> dict[str, str]:
+async def reconcile_default_installs(
+    hold: Callable[[], Awaitable[None]] | None = None,
+) -> dict[str, str]:
     """Install every marked app not yet handled. Returns name -> outcome.
+
+    *hold* is awaited first. It is part of this coroutine because the gateway makes the
+    task before it says ready: an edition that installs apps of its own looks for a
+    running task of this very coroutine then, and waits for it, since both fetch the same
+    registry into the same cache.
 
     Never raises except ``PlatformCompositionError`` (and cancellation): it runs
     as a background task after boot, and a failed install is retried on the next
@@ -413,6 +421,8 @@ async def reconcile_default_installs() -> dict[str, str]:
     """
     from kiro_crew.apps import registry as reg_mod
 
+    if hold is not None:
+        await hold()
     try:
         registries = await asyncio.to_thread(_allowed_registries)
     except PlatformCompositionError:

@@ -31,7 +31,6 @@ from typing import NamedTuple
 # The display name's own cleaner, from its light home: the config load runs this, and
 # kiro_crew.members would pull the roster and hook graph into every server's floor.
 from kiro_crew.control_chars import _named_dropped, _strip_controls, _strip_keeping_new_emoji
-from kiro_crew.external_text import external_text_requires_redaction
 
 #: How many starters a Bot keeps. Four stacked buttons fit an empty chat on a phone.
 STARTER_MAX_COUNT = 4
@@ -74,6 +73,16 @@ class CleanedStarters(NamedTuple):
     left_out: list[LeftOut | DroppedCharacters]
 
 
+def _looks_like_a_credential(text: str, stripped: str) -> bool:
+    """Whether the redactors would change *text*, or *stripped*, the same starter without
+    its newer emoji. They load here: a config load cleans starters and never asks them."""
+    from kiro_crew.external_text import external_text_requires_redaction
+
+    return external_text_requires_redaction(text) or (
+        stripped != text and external_text_requires_redaction(stripped)
+    )
+
+
 def clean_starters(raw: object, *, check_credentials: bool = True) -> CleanedStarters:
     """The starters in *raw* that pass, and a warning for each value left out.
 
@@ -111,10 +120,7 @@ def clean_starters(raw: object, *, check_credentials: bool = True) -> CleanedSta
             reason, why = "empty", "is empty"
         elif len(text) > STARTER_MAX_CHARS:
             reason, why = "too_long", f"is longer than {STARTER_MAX_CHARS} characters"
-        elif check_credentials and (
-            external_text_requires_redaction(text)
-            or (stripped != text and external_text_requires_redaction(stripped))
-        ):
+        elif check_credentials and _looks_like_a_credential(text, stripped):
             reason, why = "credential", "looks like a credential"
         elif text in kept:
             reason, why = "repeated", "repeats an earlier starter"

@@ -11,15 +11,12 @@ Hermetic: the synthetic repo is the parity repo of ``test_prepare_pr_local_revie
 from __future__ import annotations
 
 import json
-import re
-import subprocess
 from pathlib import Path
 
 import pytest
 import test_prepare_pr_local_review as _lr
+from git_version_helpers import git_version
 from push_guard_helpers import _git
-
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 local_review = _lr.local_review
 _parity_repo_template = _lr._parity_repo_template
@@ -68,20 +65,7 @@ def test_the_heads_gitattributes_cannot_hide_its_own_change(parity_repo, tmp_pat
     assert "Binary files" not in patch
 
 
-def _git_has_attr_source() -> bool:
-    done = subprocess.run(
-        ["git", "version"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        timeout=FALLBACK_TIMEOUT_SECS,
-    )
-    found = re.search(r"(\d+)\.(\d+)", done.stdout)
-    return bool(found) and (int(found.group(1)), int(found.group(2))) >= (2, 40)
-
-
-@pytest.mark.skipif(not _git_has_attr_source(), reason="git --attr-source needs git 2.40")
+@pytest.mark.skipif(git_version() < (2, 40), reason="git --attr-source needs git 2.40")
 def test_the_target_tips_attributes_render_the_patch(parity_repo, tmp_path):
     merge_base = _git(parity_repo, "merge-base", "HEAD", "main")
     _commit(parity_repo, {"changed.py": b"VALUE = 2\n"})

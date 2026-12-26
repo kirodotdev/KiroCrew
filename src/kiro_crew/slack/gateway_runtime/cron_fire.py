@@ -6,8 +6,9 @@ guard, and dispatches: the command and script arms, the message job's fire-time 
 the wait while the host's sign-in has expired, and the first-run tab, then the agent
 sequence or the single-agent turn. This module also owns what a fire needs before
 its turn runs: the capture, resolving a crew alias to the agent it dispatches, and
-acquiring the session that agent runs in; and arming the scheduler once memory is
-ready, and saying when startup moved an unreadable cron store aside.
+acquiring the session that agent runs in; and taking the jobs of disabled and
+execution-denied apps off, arming the scheduler once memory is ready, and saying when
+startup moved an unreadable cron store aside.
 
 Orchestrator fields read: ``_cfg``, ``_cron_injecting``, ``_no_crons``,
 ``_running_script_ids``, ``cron_svc``, ``ctx_builder``, ``dashboard_state``,
@@ -596,25 +597,38 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             inject_cron_run_ending_to_dashboard(self.dashboard_state, run, detail)
 
     _cron_svc.set_run_ending_alert(_write_run_ending)
+    from kiro_crew.apps.boot_start import bring_up_for_job
+
+    _cron_svc.set_app_starter(bring_up_for_job)
     if self._no_crons:
         logger.info("Cron scheduler disabled (--no-crons)")
-    else:
-        # CronService.create has loaded durable jobs but has not armed a
-        # timer yet. Remove jobs owned by disabled or execution-denied apps
-        # at this boundary; if cleanup cannot complete, leave the entire
-        # scheduler stopped rather than risk firing a denied command.
-        from kiro_crew.apps.bridges import reconcile_app_crons_for_execution
-
-        try:
-            await reconcile_app_crons_for_execution(self.cron_svc)
-        except Exception:
-            logger.exception(
-                "App cron execution reconciliation failed; refusing to arm " "the cron scheduler"
-            )
-            return
-        self._cron_reconciled = True
-        if arm:
+    elif arm:
+        await self._reconcile_app_crons()
+        if self._cron_reconciled:
             await self._start_cron_after_memory_ready()
+
+
+async def _reconcile_app_crons(self: GatewayOrchestrator) -> None:
+    """Take the jobs of disabled and execution-denied apps off before a timer is armed.
+
+    ``CronService.create`` has loaded durable jobs but has not armed a timer yet. If
+    this cleanup cannot complete, the entire scheduler stays stopped rather than risk
+    firing a denied command: ``_start_cron_after_memory_ready`` arms nothing while
+    ``_cron_reconciled`` is false. The gateway start runs it from
+    ``_settle_agent_specs``: admission reads the policy first-run setup seeds.
+    """
+    if self._no_crons or self.cron_svc is None:
+        return
+    from kiro_crew.apps.bridges import reconcile_app_crons_for_execution
+
+    try:
+        await reconcile_app_crons_for_execution(self.cron_svc)
+    except Exception:
+        logger.exception(
+            "App cron execution reconciliation failed; refusing to arm the cron scheduler"
+        )
+        return
+    self._cron_reconciled = True
 
 
 async def _record_bound_script_failure(self: GatewayOrchestrator, job: CronJob) -> None:
@@ -1426,7 +1440,11 @@ def _announce_cron_quarantine(self: GatewayOrchestrator) -> None:
 
 
 async def _start_cron_after_memory_ready(self: GatewayOrchestrator) -> None:
-    """Arm overdue jobs only after the memory preparation fence completes."""
+    """Arm overdue jobs only after the memory preparation fence completes.
+
+    It waits for no app: a run of an app's job brings its own app up first
+    (``boot_start.bring_up_for_job``, set in :func:`_init_cron`).
+    """
     if self._no_crons or self.cron_svc is None or not self._cron_reconciled:
         return
     if self._cron_armed:

@@ -376,7 +376,8 @@ def _update(force: bool = False, release: str | None = None) -> None:
             if commands_refused_here():
                 print(f"\n❌ {EXTERNALLY_MANAGED_MESSAGES[UNAVAILABLE_COMMANDS_UNSUPPORTED]}")
             else:
-                print("\n❌ The policy-defined update command failed — see the log above.")
+                print("\n❌ The policy-defined update command failed.")
+                print("  The log above says why.")
             print("  Not falling back to the built-in updater: this host's policy")
             print("  selects its own update mechanism.")
             sys.exit(1)
@@ -958,7 +959,7 @@ def _build_and_install(proj: str) -> None:
     Exits 1 when the install or the build fails.
     """
     # Ensure a supported Node.js for frontend builds
-    from kiro_crew.cli import _ensure_node  # circular import: cli -> cli_server -> cli
+    from kiro_crew.cli_gateway_boot import _ensure_node  # read here: a patch seam
     from kiro_crew.platform.update_governance import git_command_env
     from kiro_crew.platform.update_stale_dashboard import dashboard_is_stale
 

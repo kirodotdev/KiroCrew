@@ -15,20 +15,19 @@ from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
+    UNVERIFIED_CREATOR,
     SessionControlError,
     _audit,
     _caller_is_ownership_fenced,
     _created_by_other,
+    _creation_parent,
     prewarm_enabled_check,
 )
 from kiro_crew.dashboard.session_control_parts.delivery_containment import (
     _has_channel_mirror,
     _probe_channel_mirror_for_key,
 )
-from kiro_crew.dashboard.session_control_parts.session_status import (
-    _bounded_status_title,
-    _creation_parent,
-)
+from kiro_crew.dashboard.session_control_parts.session_status import _bounded_status_title
 from kiro_crew.dashboard.session_control_parts.session_tree import _slot_tree_parent
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _check_caller_slot_fields,
@@ -275,12 +274,6 @@ def _revived_slot_refusal(slot: "_ChatSlot", caller_slot: "_ChatSlot") -> tuple[
     ):
         return ("target session belongs to a different workspace", "workspace_mismatch")
     return None
-
-
-#: The creator a revived slot carries when its transcript names one that the creation
-#: records do not confirm. Non-empty, so the slot stays FENCED (an agent made it), and it
-#: contains ``:``, so no slot key and no caller key can ever equal it.
-UNVERIFIED_CREATOR = "unverified:creator"
 
 
 def reconfirm_restored_creators(state: Any) -> int:

@@ -155,6 +155,30 @@ async def test_clears_all_when_nothing_protected() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_saved_titles_are_gone_before_the_first_delete(tmp_path) -> None:
+    """Each delete cuts its title out of that file, which reads all of it."""
+    from kiro_crew.history_listing_store import heads_path
+
+    keys = [_history_key_for(f"chat-{index}") for index in range(3)]
+    request, state, _deleted = _make_request([{"key": key} for key in keys])
+    log = state.conversation_log
+    log._dir = tmp_path
+    heads_path(tmp_path).parent.mkdir()
+    heads_path(tmp_path).write_text("titles", encoding="utf-8")
+    delete, there = log.delete_session.side_effect, []
+
+    def _delete(key: str, **how: bool) -> bool | None:
+        there.append(heads_path(tmp_path).exists())
+        return delete(key, **how)
+
+    log.delete_session.side_effect = _delete
+    status, body = await _call_and_parse(request)
+
+    assert (status, body["cleared"]) == (200, 3)
+    assert there == [False, False, False]
+
+
+@pytest.mark.asyncio
 async def test_bulk_cleanup_uses_only_preunlink_claims() -> None:
     keys = [_history_key_for(f"chat-{index}") for index in range(3)]
     sessions = [{"key": key} for key in keys]

@@ -25,7 +25,8 @@ died with a turn's events unwritten. That costs one more file per turn, not one
 per event.
 
 An event is added to the end of its stream's file, which is then synced, before it
-is given to a reader, so an event costs its own size, not the stream's. The file is
+is given to a reader, so an event costs its own size, not the stream's. Events of one
+change go in together, with one sync. The file is
 written whole only when this process has not written it as it is now, when a gap line
 goes in, and when it is full. A file written whole is synced, and so is its directory
 and the directory above (as ``ConversationStore._write`` does): a power loss never
@@ -58,7 +59,7 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -288,12 +289,12 @@ class EventLog:
         self._write(self._path(conversation_id), "".join(texts[first:]))
         self._ends[conversation_id] = (_number(lines[-1]), size)
 
-    def _append(self, conversation_id: str, event: dict[str, Any]) -> bool:
-        """Add *event*, numbered one above the stream's newest line, to the end of its
-        file, when the file is as this process last wrote it and has room for it.
-        ``False``, with nothing written, when the file is to be read and written whole
-        instead (:meth:`_store`). Raises the ``OSError`` of a file that could not be
-        looked at or written."""
+    def _append(self, conversation_id: str, events: Sequence[dict[str, Any]]) -> bool:
+        """Add *events*, numbered from one above the stream's newest line, to the end of
+        its file in one write, when the file is as this process last wrote it and has
+        room for them. ``False``, with nothing written, when the file is to be read and
+        written whole instead (:meth:`_store`). Raises the ``OSError`` of a file that
+        could not be looked at or written."""
         end = self._ends.get(conversation_id)
         if end is None:
             return False
@@ -304,14 +305,18 @@ class EventLog:
                 return False
         except FileNotFoundError:
             return False
-        text = json.dumps({"seq": newest + 1, **event}) + "\n"
+        lines = [
+            json.dumps({"seq": seq, **event}) + "\n"
+            for seq, event in enumerate(events, start=newest + 1)
+        ]
+        text = "".join(lines)
         added = len(text.encode("utf-8"))
-        if len(text) > _LINE_MAX or size + added > MAX_FILE_BYTES:
+        if any(len(line) > _LINE_MAX for line in lines) or size + added > MAX_FILE_BYTES:
             return False
-        # A write that failed may have left part of the line.
+        # A write that failed may have left part of the lines.
         del self._ends[conversation_id]
         self._add(path, text)
-        self._ends[conversation_id] = (newest + 1, size + added)
+        self._ends[conversation_id] = (newest + len(lines), size + added)
         return True
 
     def _lines(self, conversation_id: str) -> list[dict[str, Any]]:
@@ -462,26 +467,27 @@ class EventLog:
                 self._turn_ended(conversation_id, written)
         self._wake(conversation_id)
 
-    def _put(self, key: str, event: dict[str, Any]) -> bool:
-        """Write *event*, numbered one above the newest line, to the stream *key*;
-        whether it was written. Never raises: an event that cannot be written leaves
-        the stream broken. The caller holds ``RETENTION_LOCK``."""
+    def _put(self, key: str, *events: dict[str, Any]) -> bool:
+        """Write *events*, numbered from one above the newest line, to the stream *key*,
+        synced once; whether they were written. Never raises: events that cannot be
+        written leave the stream broken. The caller holds ``RETENTION_LOCK``."""
         try:
             # Before the promise: an open marker of a process that died counts.
             broken = self._broken(key)
             self._promise(key)
-            if broken or not self._append(key, event):
+            if broken or not self._append(key, events):
                 lines = self._lines(key)
                 if broken:
                     lines = self._mended(lines)
                 seq = (_number(lines[-1]) if lines else 0) + 1
-                self._store(key, [*lines, {"seq": seq, **event}])
+                numbered = [{"seq": at, **event} for at, event in enumerate(events, start=seq)]
+                self._store(key, [*lines, *numbered])
             if broken:
                 self._unbreak(key)
         except (OSError, ValueError) as exc:
             logger.warning(
                 "Crew API event %s of %s was not written: %s",
-                event["type"],
+                events[0]["type"],
                 key,
                 type(exc).__name__,
             )

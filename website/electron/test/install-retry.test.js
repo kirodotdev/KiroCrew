@@ -12,8 +12,11 @@ const {
   noteInstall,
   planAtStart,
   retryAtStart,
-  failedTarget,
+  failedTarget: failedTargetOn,
+  forgetSettled,
 } = require("../runtime/update/install-retry");
+
+const failedTarget = (store, version) => failedTargetOn(store, version, "darwin");
 
 function memoryStore(initial = {}) {
   const data = { ...initial };
@@ -62,6 +65,54 @@ test(`retries stop after ${MAX_START_RETRIES}, and About is told which version d
   assert.strictEqual(failedTarget(store, "0.16.1"), "0.16.2");
   // Once the app runs another version, the notice is gone.
   assert.strictEqual(failedTarget(store, "0.16.2"), "");
+});
+
+test("on Windows the start after an install that did not come in says so, and tries nothing", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "C:\\cache\\Setup.exe" });
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "0.16.2");
+  assert.strictEqual(failedTargetOn(store, "0.16.2", "win32"), "", "it came in");
+  assert.strictEqual(failedTargetOn(memoryStore(), "0.16.1", "win32"), "", "no install was tried");
+  // Only macOS installs again at start (main.js retryInstallAtStart).
+  const main = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "main.js"), "utf8");
+  assert.match(main, /async function retryInstallAtStart\(probeGateway\) \{\n {2}if \(process\.platform !== "darwin"/);
+});
+
+test("a start on the new version forgets the install, so an older version put back by hand is not told that it failed", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "C:\\cache\\Setup.exe" });
+  forgetSettled(store, "0.16.1", { osPlatform: "win32", argv: ["KiroCrew.exe", "--updated"] });
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "0.16.2", "the version it left still tells it");
+  forgetSettled(store, "0.16.2", { osPlatform: "win32", argv: ["KiroCrew.exe", "--updated"] });
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "");
+});
+
+test("on Windows a person who opens the app while the installer may still unpack is not told that it failed", () => {
+  const MINUTE = 60 * 1000;
+  const QUIT = 1_800_000_000_000;
+  for (const [name, osPlatform, argv, minutes, told] of [
+    ["opened by the person at once: the installer leaves the update for the next quit", "win32", ["KiroCrew.exe"], 0, ""],
+    ["and 9 minutes later", "win32", ["KiroCrew.exe"], 9, ""],
+    ["opened after every installer has ended", "win32", ["KiroCrew.exe"], 10, "0.16.2"],
+    ["started by the installer, which could not install", "win32", ["KiroCrew.exe", "--updated"], 0, "0.16.2"],
+    ["macOS tries again at start", "darwin", ["app"], 0, "0.16.2"],
+  ]) {
+    const store = memoryStore();
+    noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "C:\\cache\\Setup.exe" }, QUIT);
+    forgetSettled(store, "0.16.1", { osPlatform, argv, now: QUIT + minutes * MINUTE });
+    assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), told, name);
+    // A start by hand right afterwards forgets only what never failed.
+    if (osPlatform !== "win32") continue;
+    forgetSettled(store, "0.16.1", { osPlatform, argv: ["KiroCrew.exe"], now: QUIT + minutes * MINUTE });
+    assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), told, `${name}, and opened again`);
+  }
+});
+
+test("the updater's start forgets it", () => {
+  const { harness } = require("./ipc-registrar-test-helpers");
+  const h = harness({ storeValues: { [RECORD_KEY]: { from: "9.8.6", to: "9.8.7", file: null, tries: 0 } } });
+  h.registerUpdater(h.registrar); // the harness's app is 9.8.7
+  assert.strictEqual(h.store.data[RECORD_KEY], null);
 });
 
 for (const governance of ["governed", "unknown"]) {

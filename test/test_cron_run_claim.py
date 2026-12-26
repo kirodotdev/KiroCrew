@@ -138,6 +138,7 @@ class TestReleaseClearsEveryField:
             "started_monotonic",
             "jitter",
             "deadline_awake",
+            "waits_for_app",
             "waiting_until",
             "job",
             "task",

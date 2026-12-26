@@ -48,6 +48,7 @@ from kiro_crew.dashboard.handlers._shared import (
     string_field_error,
 )
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
 from kiro_crew.dashboard.snapshot_commit import (
     VocabularyDeleteCancellations,
     slots_with_a_close_in_flight,
@@ -730,6 +731,9 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
     tid = request.match_info["id"]
     if not _tag_by_id(state, tid):
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+    # A chat brought back after the strip would keep the id.
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
 
     async with _tags_write_lock(state):
         # Re-check under lock — another concurrent delete may have won.

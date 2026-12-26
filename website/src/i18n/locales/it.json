@@ -16969,6 +16969,7 @@
         "update_check_image_release_notes": "Note di rilascio",
         "update_error_install_unknown": "Si è verificato un errore durante l'installazione dell'aggiornamento.",
         "update_error_gateway_still_running": "Il gateway in background che {{productName}} ha avviato in precedenza sta ancora usando i file che questo aggiornamento sostituisce. Per installare l'aggiornamento, chiudi {{productName}}, esegui il comando qui sotto nel Terminale, quindi riapri {{productName}}. Il comando arresta solo quel gateway in background; le tue chat e impostazioni vengono conservate.",
+        "update_error_disk_space": "Libera almeno 2 GB di spazio su disco, poi riprova.",
         "update_error_integrity": "Il download non ha superato il controllo di integrità ed è stato scartato.",
         "update_error_misconfigured": "Questa build non può controllare gli aggiornamenti. Reinstalla per risolvere.",
         "update_error_no_release": "Non è ancora stato pubblicato alcun aggiornamento per questo canale.",

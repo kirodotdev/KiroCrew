@@ -5,8 +5,8 @@ included, for as long as it takes to walk every long-lived tracked object. Two
 things make them frequent and long on a busy gateway:
 
 * Most of the long-lived heap is built during warm-up and then never dies, yet
-  each full pass walks it again. The boot freeze in ``service_boot.run`` happens at
-  socket bind, so what the gateway builds after it (restored tabs, channel
+  each full pass walks it again. The boot freeze (``saved_chats_barrier.py``) happens
+  once the saved chats are back, so what the gateway builds after it (channel
   conversations, warm caches) is not frozen.
 * CPython runs a full pass whenever the objects promoted since the last one reach
   a quarter of the long-lived total, so objects that live for seconds or minutes

@@ -415,7 +415,7 @@ class TestToolBloatFixesMountAndGrant:
             mcpServers = {"bar": {"command": "kirocrew-not-installed-yet"}}
 
         # An app named `npm`, installed and switched ON, declaring only `bar`.
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "npm"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["npm"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: True)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: _Manifest())
 
@@ -463,7 +463,7 @@ class TestToolBloatFixesMountAndGrant:
         class _Manifest:
             mcpServers = {"@playwright/mcp": {"command": "kirocrew-not-installed-yet"}}
 
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "npm"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["npm"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: False)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: _Manifest())
 
@@ -514,7 +514,7 @@ class TestToolBloatFixesMountAndGrant:
         )
 
         # Installed, switched OFF, and its manifest unreadable.
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "ghost"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["ghost"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: False)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: None)
 
@@ -559,7 +559,7 @@ class TestToolBloatFixesMountAndGrant:
         (kiro_dir / "kirocrew.json").write_text(json.dumps(existing))
 
         # An unrelated app, installed and enabled, whose manifest will not read.
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "unrelated"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["unrelated"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: True)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: None)
 
@@ -613,7 +613,7 @@ class TestToolBloatFixesMountAndGrant:
         class _Manifest:
             mcpServers = {"@playwright/mcp": {"command": "kirocrew-not-installed-yet"}}
 
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "npm"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["npm"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: False)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: _Manifest())
 
@@ -669,7 +669,7 @@ class TestToolBloatFixesMountAndGrant:
 
         # Installed and switched ON, declaring the base that `playwright-mcp-2`
         # only resembles.
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "npm"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["npm"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: True)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: _Manifest())
 
@@ -717,7 +717,7 @@ class TestToolBloatFixesMountAndGrant:
         class _OffManifest:
             mcpServers = {"@x/y": {"command": "kirocrew-not-installed-yet"}}
 
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "on"}, {"name": "off"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["on", "off"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: name == "on")
         monkeypatch.setattr(
             apps_manager,
@@ -774,9 +774,7 @@ class TestToolBloatFixesMountAndGrant:
 
         # Both apps alias `x/y` to the base `x-y`. `alpha` is OFF, `beta` is ON,
         # and `beta` is read LAST so a last-writer map would answer "on".
-        monkeypatch.setattr(
-            apps_manager, "list_apps", lambda: [{"name": "alpha"}, {"name": "beta"}]
-        )
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["alpha", "beta"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: name == "beta")
         monkeypatch.setattr(
             apps_manager, "get_app_manifest", lambda name: _Alpha() if name == "alpha" else _Beta()
@@ -831,7 +829,7 @@ class TestToolBloatFixesMountAndGrant:
         class _Manifest:
             mcpServers = {"@playwright/mcp": {"command": "kirocrew-not-installed-yet"}}
 
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "npm"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["npm"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: False)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: _Manifest())
 
@@ -849,10 +847,10 @@ class TestToolBloatFixesMountAndGrant:
         # The base really is the switched-off app's, so its grant still goes.
         assert "@playwright-mcp" not in config["allowedTools"]
 
-    def test_an_app_record_list_apps_skipped_is_not_read_as_absent(
+    def test_an_app_record_the_listing_skipped_is_not_read_as_absent(
         self, tmp_path: Path, monkeypatch
     ):
-        """`list_apps` drops an unreadable installed record silently, which is not "no such app".
+        """The app listing drops an unreadable installed record silently, which is not "no such app".
 
         A record file on disk under a name the list does not carry signals a missing claim.
         """
@@ -868,14 +866,14 @@ class TestToolBloatFixesMountAndGrant:
         }
         (kiro_dir / "kirocrew.json").write_text(json.dumps(existing))
 
-        # On disk with its record file present, but absent from what list_apps
-        # returned: exactly the shape a failed per-app record read leaves.
+        # On disk with its record file present, but absent from the names
+        # the listing returned: exactly the shape a failed per-app record read leaves.
         fake_apps = tmp_path / "fake_apps"
         (fake_apps / "skipped").mkdir(parents=True)
         (fake_apps / "skipped" / apps_manager.INSTALLED_META_FILENAME).write_text("{corrupt")
 
         monkeypatch.setattr(apps_manager, "apps_dir", lambda: fake_apps)
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: [])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: False)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: None)
 
@@ -944,7 +942,7 @@ class TestToolBloatFixesMountAndGrant:
         class _Manifest:
             mcpServers = {"srv": {"command": "x"}}
 
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "murky"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["murky"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: None)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: _Manifest())
         monkeypatch.setattr(apps_manager, "apps_dir", lambda: Path("/nonexistent-apps-root"))
@@ -981,7 +979,7 @@ class TestToolBloatFixesMountAndGrant:
             mcpServers = {"gated/claimed": {"command": "kirocrew-not-installed-yet"}}
 
         # A switched-off app whose alias for `gated/claimed` is exactly `gated-claimed`.
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "gated"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["gated"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: False)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: _Manifest())
 
@@ -1065,7 +1063,7 @@ class TestToolBloatFixesMountAndGrant:
 
         # A switched-off app claims BOTH names exactly, via aliases of `shared/name`
         # and `orphan/name`. Only one of them is still declared by a source.
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "shared"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["shared"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: False)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: _Manifest())
 
@@ -1106,7 +1104,7 @@ class TestToolBloatFixesMountAndGrant:
         }
         (kiro_dir / "kirocrew.json").write_text(json.dumps(existing))
 
-        monkeypatch.setattr(apps_manager, "list_apps", lambda: [{"name": "ghost"}])
+        monkeypatch.setattr(apps_manager, "installed_app_names", lambda: ["ghost"])
         monkeypatch.setattr(apps_manager, "app_enabled_state", lambda name: True)
         monkeypatch.setattr(apps_manager, "get_app_manifest", lambda name: None)
 

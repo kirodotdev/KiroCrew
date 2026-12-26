@@ -260,6 +260,8 @@ def _own_stored_pictures(
     run it off the loop.
     """
     path = log._path(key)
+    # A chain file this missed would lose its pictures, so no saved tab id decides it.
+    log._read_projection.forget_saved_tab_ids()
     sources = [log._path(k) for k in {source_key, *log.chained_keys(source_key)}]
     source_dirs = [attachments_dir(p.parent, p.stem) for p in sources]
     with log._locked(key):

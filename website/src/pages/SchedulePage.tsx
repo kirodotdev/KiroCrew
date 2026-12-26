@@ -7,6 +7,8 @@ import { useImeGuard } from '../hooks/useImeGuard'
 import Clickable from '../components/Clickable'
 import { List, CalendarDays, CalendarClock, Plus, ClipboardList, ChevronRight, Globe, History, Trash2, FolderPlus, MoreHorizontal, Pencil, Folder, LayoutGrid, GitPullRequestArrow, Download, KeyRound, Info, X, Loader2, Clock, FileCode2, SquareTerminal } from 'lucide-react'
 import { api, type MemberRosterRow } from '../api/client'
+import { asFrontRead, frontUntilRead } from '../api/readGate'
+import { cronJobsQuery } from '../api/cronJobsQuery'
 import { membersRosterQuery } from '../api/membersQuery'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useArmedDelete } from '../hooks/useArmedDelete'
@@ -421,7 +423,8 @@ export default function SchedulePage() {
   const queryClient = useQueryClient()
   const { data: cronFolders = [], isError: foldersFailed, error: foldersError } = useQuery({
     queryKey: ['cronFolders'],
-    queryFn: async () => ((await api.cronFolders()) as CronFolder[]) || [],
+    // Fronted with the jobs' first read (`load`), or the rows would be drawn flat and then regrouped.
+    queryFn: async ctx => ((await frontUntilRead(ctx, () => api.cronFolders())) as CronFolder[]) || [],
   })
   const refreshFolders = useCallback(
     () => queryClient.invalidateQueries({ queryKey: ['cronFolders'] }),
@@ -470,9 +473,12 @@ export default function SchedulePage() {
       // before the successful response would let the ?job= effect consume the
       // deep link against the stale list.
       // Jobs are primary -- folders failure must not break the page.
-      const d = await api.crons()
+      // A person waits on the first read, so it goes to the front of the read line. It joins the
+      // one the rail has in flight for the same list; every later load is a read of its own.
+      const fresh: CronJob[] = seq === 1
+        ? await asFrontRead(() => queryClient.fetchQuery({ ...cronJobsQuery, staleTime: 0, retry: false }))
+        : (await api.crons()).jobs || []
       if (seq !== loadSeq.current) return // stale response
-      const fresh: CronJob[] = d.jobs || []
       setLoadError(null)
       setJobs(fresh)
       setSelected(prev => prev ? fresh.find((j: CronJob) => j.id === prev.id) ?? null : null)
@@ -489,7 +495,7 @@ export default function SchedulePage() {
     } finally {
       if (seq === loadSeq.current) setLoading(false)
     }
-  }, [])
+  }, [queryClient])
   useEffect(() => { load() }, [load])
 
   // Auto-reload when the cron caches go stale: a 'crons' or 'cron_history'

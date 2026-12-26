@@ -91,6 +91,11 @@ from kiro_crew.dashboard.recent_candidates import (  # noqa: F401
     recent_candidates,
     recent_session_wanted,
 )
+from kiro_crew.dashboard.restore_files import (  # noqa: F401
+    FolderNotAnswering,
+    NoAnswer,
+    RestoreFiles,
+)
 from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     committed_filtered_note_ids,
     drop_committed_restored_notes,
@@ -764,12 +769,16 @@ from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import (  # noqa
     EAGER_WINDOW_RESTORES,
     LAZY_TAIL_ROWS,
     TAIL_TEXT_BOUND,
+    _BeingDeleted,
     _bounded_text,
     _carry_unread_slot_keys,
     _display_tail,
+    _judge_deleted_tabs,
     _kept_past_budget,
+    _listed_sessions,
     _loop_slot_keys,
     _may_restore_as_row,
+    _note_unread,
     _open_slot_restore_plan,
     _open_slot_transcript_key,
     _over_restore_budget,
@@ -779,10 +788,13 @@ from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import (  # noqa
     _recover_mcp_app_claims_async,
     _report_restore_budget,
     _report_restore_with_no_seed,
+    _restore_one_tab,
     _restore_open_slots_steps,
     _restore_queue,
+    _restore_recent_session,
     _restore_recent_sessions_steps,
     _short_scalar,
+    _TabRun,
     _window_can_wait,
     restore_open_slots,
     restore_open_slots_async,
@@ -881,6 +893,7 @@ from kiro_crew.dashboard.slot_persistence.metadata_values import (  # noqa: E402
     fork_point_text,
 )
 from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,F401
+    RestoreReads,
     _build_kiro_model_map,
     _deletion_during_read,
     _is_app_owned_channel_row,

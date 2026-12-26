@@ -1,4 +1,4 @@
-"""APPLY runs before any route is registered (matrix row 2), and STAGE after the listener."""
+"""APPLY runs before any route is registered (matrix row 2), and STAGE after the start's passes."""
 
 from __future__ import annotations
 
@@ -25,9 +25,8 @@ _AFTER_APPLY = (
     "register_builtin_apps",
     "_warm_builtin_app_names",
     "_warm_materialized_agents",
-    "_start_app_backends",
-    "_kick_default_app_installs",
-    "_kick_builtin_adoption_staging",
+    "_settle_apps",
+    "_run_start_passes",
 )
 
 
@@ -64,9 +63,10 @@ def test_apply_is_awaited_not_kicked():
     assert len(awaited) == 1
 
 
-def test_staging_is_kicked_after_the_listener_serves():
-    lines = _call_lines(server.start_dashboard)
-    assert min(lines["_kick_builtin_adoption_staging"]) > min(lines["_kick_default_app_installs"])
+def test_staging_is_kicked_after_the_passes_of_the_start():
+    assert "_start_beside_tabs" in _call_lines(server._run_start_passes)
+    lines = _call_lines(server._start_beside_tabs)
+    assert min(lines["_kick_app_start"]) < min(lines["_kick_builtin_adoption_staging"])
 
 
 @pytest.mark.asyncio

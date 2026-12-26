@@ -1178,6 +1178,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         app_lifecycle_lock,
     )
     from kiro_crew.apps.teardown import (  # noqa: F401
+        run_on_disable,
         teardown_app_runtime,
     )
     from kiro_crew.config.loader import (  # noqa: F401

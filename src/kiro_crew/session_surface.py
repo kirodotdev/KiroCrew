@@ -48,6 +48,17 @@ def set_dashboard_surfaced(
     _dashboard_tabs = frozenset((tabs or {}).items())
 
 
+def add_dashboard_surfaced(session_key: str, tab: str) -> None:
+    """Publish one more open tab, *tab*, on a session no published tab shows yet.
+
+    For a bulk opener, which would otherwise publish the whole set once per tab. It
+    still calls :func:`set_dashboard_surfaced` when it is done.
+    """
+    global _dashboard_surfaced, _dashboard_tabs
+    _dashboard_surfaced = _dashboard_surfaced | {session_key}
+    _dashboard_tabs = _dashboard_tabs | {(session_key, tab)}
+
+
 def has_dashboard_surface(session_key: str) -> bool:
     """True when *session_key* is displayed in an open dashboard tab.
 

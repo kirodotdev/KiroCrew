@@ -377,8 +377,10 @@ async def test_api_only_gateway_forwards_existing_context_builder(monkeypatch, f
         _boot_kiro_service=None,
         conv_log=None,
         _schedule_memory_preparation=lambda: None,
+        _agent_specs_ready=AsyncMock(),
         _no_crons=True,
         _approval_mode=flag,
+        _hold_starting_server=None,
     )
     await GatewayOrchestrator._init_api_server(host)
     assert start.await_args.kwargs["context_builder"] is builder

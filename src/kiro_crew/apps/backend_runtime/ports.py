@@ -31,6 +31,7 @@ from kiro_crew.apps.backend_runtime.tracking import (
     _lock,
     _processes,
     _spawn_publication_owner,
+    _spawn_withdrawn,
 )
 from kiro_crew.apps.manager import get_app_manifest
 from kiro_crew.platform_compat_ancestry import process_ancestry
@@ -131,9 +132,17 @@ def _attributed_spawn(app_name: str, start: Any) -> Any:
     The child is recorded before any attribution lookup can run, so a call it makes
     while starting is already its app's. Exited children are pruned on each spawn,
     so a restart releases the handles of the backends it replaced.
+
+    On Windows the child is also tied to this process's life first of all, so a gateway
+    that is killed, or exits with stops unfinished, leaves none of it running. POSIX has
+    the stop sweep and the next start's stale-reap.
     """
+    # Deferred: a module-level name here would become a backend facade export.
+    from kiro_crew.windows_lifetime_job import end_with_this_process
+
     with _spawn_attribution_lock:
         proc = start()
+        end_with_this_process(proc)
         # Nothing has polled the child yet, so its pid is its own even if it exited.
         start_id = platform_compat.get_process_start_id(proc.pid) if proc.pid > 0 else None
         with _lock:
@@ -147,25 +156,60 @@ def _attributed_spawn(app_name: str, start: Any) -> Any:
 
 
 class PortUnavailableError(RuntimeError):
-    """A fixed manifest port is already reserved by a different app."""
+    """A backend has no port to start on: another app holds its fixed one, or none is free."""
 
 
 def _find_free_port() -> int:
     """Find a free TCP port in the app range.
 
+    A port nothing used lately comes first. On POSIX a port that only closed connections
+    still hold (``TIME_WAIT``, up to a minute after its last server ended) comes next: a
+    plain bind is refused there, but not one that asks for address reuse, as app servers
+    do. Without it, two quick restarts with many apps leave none free. Windows never asks
+    for it: a plain bind takes such a port there, and ``SO_REUSEADDR`` would also take
+    one that a live server listens on.
+
     Callers that go on to SPAWN must use ``_reserve_free_port`` instead: this
     function only probes, so two concurrent callers can be handed the same port.
+
+    Raises:
+        PortUnavailableError: every port in the range is in use. Its text is for the person.
     """
-    for port in range(_MIN_PORT, _MAX_PORT):
-        if port in _allocated_ports.values():
-            continue
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.bind(("127.0.0.1", port))
+    taken = set(_allocated_ports.values())
+    ports = [port for port in range(_MIN_PORT, _MAX_PORT) if port not in taken]
+    for reuse in (False, True):
+        for port in ports:
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    if reuse and platform_compat.IS_POSIX:
+                        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    s.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            # macOS lets a reusing bind in beside a server that listens on every address.
+            if not (reuse and _port_is_listening(port)):
                 return port
-        except OSError:
-            continue
-    raise RuntimeError(f"No free ports in range {_MIN_PORT}-{_MAX_PORT}")
+    raise PortUnavailableError(
+        f"all {_MAX_PORT - _MIN_PORT} ports for app backends ({_MIN_PORT} to {_MAX_PORT - 1}) "
+        "are in use. Turn off an app you do not use, then turn this one off and on again."
+    )
+
+
+def port_shortage(app_name: str) -> str | None:
+    """Why *app_name*'s backend finds no free port now, for the person. None when it finds one.
+
+    ``start_app_backend`` logs the shortage and returns None, as it does for an app with
+    no backend, so whoever answers a person asks here for the reason.
+    """
+    manifest = get_app_manifest(app_name)
+    if manifest is None or not manifest.backend.entryPoint or manifest.backend.port != "auto":
+        return None
+    try:
+        with _lock:
+            _find_free_port()
+    except PortUnavailableError as exc:
+        return str(exc)
+    return None
 
 
 def _survived_spawn(proc: Any, port: int | None = None) -> bool:
@@ -200,6 +244,9 @@ def _survived_spawn(proc: Any, port: int | None = None) -> bool:
     loopback connect and is not run on every poll: the deadline below stays honest
     about wall-clock rather than adding the probe's cost to each interval, which
     would otherwise make the failure path take LONGER than that budget.
+
+    A withdrawn spawn (``_spawn_withdrawn``) stops waiting at the next poll: its caller
+    ends the child instead of publishing it, whatever the child is doing.
     """
 
     can_check_owner = port is not None and platform_compat.listening_pid_tool_available()
@@ -208,6 +255,8 @@ def _survived_spawn(proc: Any, port: int | None = None) -> bool:
         time.sleep(_SPAWN_SURVIVAL_INTERVAL)
         if proc.poll() is not None:
             return False
+        if _spawn_withdrawn():
+            return True
         if (
             can_check_owner
             # Cheap gate first: no listener at all means there is nothing to

@@ -486,6 +486,64 @@ describe("installNavigateReady", () => {
   });
 });
 
+describe("installNavigateReady for a page that is ahead of its gateway", () => {
+  /** A page whose gateway serves it once `settle(true)`, and is given up with `settle(false)`. */
+  function early() {
+    let settle;
+    let waiting = new Promise((resolve) => {
+      settle = async (served) => { waiting = undefined; resolve(served); await new Promise(setImmediate); };
+    });
+    const app = new EventEmitter();
+    const ipcMain = new EventEmitter();
+    const dashboard = new EventEmitter();
+    const { fn, calls } = fakeDeliver();
+    const handler = createDeepLinkHandler({ deliver: fn });
+    installNavigateReady({
+      app, ipcMain, handler, isDashboardContents: (c) => c === dashboard, whenGatewayServes: () => waiting,
+    });
+    app.emit("web-contents-created", {}, dashboard);
+    handler.handleUrl("kirocrew://members");
+    return {
+      handler,
+      calls,
+      settle,
+      ack: () => ipcMain.emit("navigate-ready", { sender: dashboard }),
+      navigates: () => dashboard.emit("did-start-navigation", {}, "http://localhost:5476/", false, true),
+    };
+  }
+
+  it("gives it a held link once its gateway serves", async () => {
+    const page = early();
+    page.ack();
+    await new Promise(setImmediate);
+    assert.deepEqual(page.calls, []);
+    await page.settle(true);
+    assert.deepEqual(page.calls, ["/members"]);
+  });
+
+  it("keeps the link for the next page when this one is given up", async () => {
+    const page = early();
+    page.ack();
+    await page.settle(false);
+    assert.deepEqual([page.calls, page.handler.pending()], [[], "/members"]);
+    page.navigates();
+    page.ack();
+    await new Promise(setImmediate);
+    assert.deepEqual(page.calls, ["/members"]);
+  });
+
+  it("does not count the ack of a document that was replaced while it waited", async () => {
+    const page = early();
+    page.ack();
+    page.navigates();
+    await page.settle(true);
+    assert.deepEqual(page.calls, []);
+    page.ack();
+    await new Promise(setImmediate);
+    assert.deepEqual(page.calls, ["/members"]);
+  });
+});
+
 describe("installDeepLinks", () => {
   function fakeApp({ registerResult = true, throws = false } = {}) {
     const app = new EventEmitter();
@@ -632,6 +690,14 @@ describe("main.js wiring", () => {
       main,
       /app\.on\("second-instance", \(_event, argv\) => \{[\s\S]*?deepLinks\.handleArgv\(argv\)\) return;[\s\S]*?windows\?\.showMainWindow\(\{ focus: true \}\)/,
     );
+  });
+
+  it("holds an early page's ack and its desktop calls until its gateway serves it", () => {
+    const order = ["installNavigateReady({\n", "whenGatewayServes: () => earlyPage?.whenSettled(),", "createIpcRegistrar({\n"]
+      .map((needle) => main.indexOf(needle));
+    order.push(main.indexOf("whenGatewayServes: () => earlyPage?.whenSettled(),", order[2]));
+    assert.ok(order[0] > -1);
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
   });
 
   it("reads the launching argv once, right after installing the handler and the ack wiring", () => {

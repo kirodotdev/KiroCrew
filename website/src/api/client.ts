@@ -19,6 +19,7 @@ import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnrea
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { isNotSignedIn, noteNotSignedIn } from './signInState'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
+import { writeWhileSessionLoads } from './sessionLoading'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
   STALE_OWNER_SESSION_CODE,
@@ -1607,11 +1608,12 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
     sent.at = Date.now()
     return isRead ? sendResendable(input, init, send) : init === undefined ? send(input) : send(input, init)
   }
-  // A read takes its turn among the reads that are out, so they cannot hold every
-  // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
+  // A read takes its turn among the reads that are out, so they cannot hold every connection to the
+  // gateway; a write goes straight out, re-sent if the tunnel edge throttled it or its chat was loading.
   const request = isRead
     ? gatedRead(input, init?.signal, start)
-    : retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal })
+    : writeWhileSessionLoads({ method, url: input, signal: init?.signal },
+      () => retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal }))
   return request.then(async (r) => {
     if (!sent.held) await noteTransportResponse(input, r, sent.at, sentIn, isRead).catch(() => {})
     return isRead ? keepIfRefused(input, r, generation) : r

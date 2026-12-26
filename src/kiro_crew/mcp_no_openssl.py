@@ -1,8 +1,7 @@
 """Keep OpenSSL out of the stdio MCP servers that never speak TLS.
 
-Every Kiro Crew process imports ``asyncio`` (the package's ``__init__``), and
-``asyncio`` imports ``ssl``; ``hashlib`` imports ``_hashlib``. Both map
-``libcrypto`` and ``libssl``, and an OpenSSL-backed process holds about 4.6 MB
+Every Kiro Crew process imports ``asyncio``, and ``asyncio`` imports ``ssl``;
+``hashlib`` imports ``_hashlib``. Both map ``libcrypto`` and ``libssl``, and an OpenSSL-backed process holds about 4.6 MB
 more RSS than one without (``ssl``'s CA store and OpenSSL's own heap), once per
 server, in every chat.
 
@@ -44,7 +43,7 @@ take that server out of :data:`SERVERS` then. A policy file created while such a
 server runs is read by its next start. ``test_mcp_no_openssl`` holds both.
 
 Standard library only (``os``, ``sys``, ``json``, ``importlib.util``, and ``kiro_crew.edition``):
-it runs from the package's ``__init__``, before ``asyncio``.
+it runs from the package's ``__init__``, before anything imports ``asyncio``.
 """
 
 import os

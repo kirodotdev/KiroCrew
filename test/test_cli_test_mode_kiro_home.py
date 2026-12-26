@@ -7,13 +7,13 @@ created were written into the real ``~/.kiro/mates/agents`` and its owner record
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
-from pathlib import Path
 
 import pytest
 
 from conftest import forget_env_at_teardown
-from kiro_crew import cli, cli_gateway_boot, seed
+from kiro_crew import cli, cli_gateway_boot, gateway_entry, seed
 from kiro_crew.config import paths as paths_mod
 
 
@@ -85,7 +85,6 @@ def test_the_facade_and_the_owner_hold_one_object():
     assert cli._isolate_test_mode_kiro_home is cli_gateway_boot._isolate_test_mode_kiro_home
 
 
-def test_main_isolates_the_kiro_home_before_the_platform_boot():
-    source = Path(cli.__file__).read_text(encoding="utf-8")
-    isolate = source.index("_isolate_test_mode_kiro_home(args)")
-    assert isolate < source.index("# ── Platform context boot")
+def test_a_gateway_start_isolates_the_kiro_home_before_the_platform_boot():
+    source = inspect.getsource(gateway_entry.start)
+    assert source.index("_isolate_test_mode_kiro_home(args)") < source.index("boot_platform(")

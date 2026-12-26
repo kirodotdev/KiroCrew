@@ -15,6 +15,7 @@ from pathlib import Path
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_materialization import auto_approve, mcp_aliases, mcp_sources
+from kiro_crew.build_reuse import drop_if_moved
 from kiro_crew.config import config_dir
 from kiro_crew.mcp_cleanup import prune_dangling_tool_refs
 from kiro_crew.mcp_utils import mcp_server_alias
@@ -112,6 +113,8 @@ def write_default_spec(
     app_owned_at_start: dict[str, bool],
 ) -> None:
     """Write the default spec: the locked app re-merge, the final reconcile, the commit."""
+    # The caller waited for the spec lock to get here, so its kept answers may be old.
+    drop_if_moved()
     kirocrew_mcp = sources.kirocrew
     shared_mcp = sources.kiro_global
     extra_shared_mcp = sources.provider_global

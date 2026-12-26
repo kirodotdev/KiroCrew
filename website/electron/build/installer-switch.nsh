@@ -1,0 +1,956 @@
+; How this installer replaces an installed version: unpack the new one beside it,
+; then swap the two by renaming, then start the app. The old version stays whole
+; and usable until the swap, so nothing before the swap has to be undone, and the
+; previous version's uninstaller is not run.
+;
+; Both live inside $INSTDIR, in folders named .0 to .9. A run makes its own
+; (KiroFreshFolder) and never writes to one it finds there. What a switch
+; replaced is deleted afterwards: by this installer, or, when it has just started
+; the app, by the app (runtime/update/win-prepare.js, which also starts --prepare).
+;
+;   --prepare /D=ROOT  unpack beside the running per-user install at ROOT and quit.
+;   --updated          the app's updater, after a quit. It switches to a version that
+;                      lies unpacked already (KiroFindPrepared). No other run does: a
+;                      headless update or a double click unpacks its own archive, and
+;                      so does an all-users install, whose folder is closed to the
+;                      person who would have prepared it.
+;
+; An app that a person opens while an update unpacks is not ended (KiroLeave).
+;
+; Exit codes: 0 done, 2 not done, 3 --prepare at a folder that is not the
+; registered per-user install, 5 not enough disk space. After 2 and 5 the version
+; that was there is still there.
+;
+; The functions sit in customHeader because a function is compiled where it
+; stands, and installer.nsh is included before the template's defines and plugins.
+
+!ifndef BUILD_UNINSTALLER
+; The longest $INSTDIR for which every packed file still fits below $INSTDIR\.0:
+; 259 usable characters less "\.0\" and the 174 that
+; packaging/check_windows_path_budget.py allows a packed path.
+!define KIRO_MAX_ROOT 81
+; The free megabytes a new version needs beside the old one: the unpacked tree, its
+; archive (a third of it) and 50.
+!define /math KIRO_TREE_MB ${APP_64_UNPACKED_SIZE} / 768
+!define /math KIRO_NEED_MB ${KIRO_TREE_MB} + 50
+; The gateway and its helpers run this one.
+!define KIRO_PYTHON "resources\backend-dist\kirocrew-backend\python.exe"
+Var KiroNew       ; the folder with the complete new version, "" when there is none
+Var KiroOld       ; the folder the replaced version moves to
+Var KiroWhy       ; why there is no new version ("space", "path" or "files"), or the file that blocked the switch
+Var KiroHas       ; free megabytes at the last look
+Var KiroFiles
+Var KiroFlush     ; 1: KiroCount also has each file written to the disk (KiroNote)
+Var KiroFrom
+Var KiroTo
+Var KiroInside
+Var KiroBlocked
+Var KiroStarted   ; when this installer was started (KiroNoteStart)
+Var KiroOpened    ; 1: at the last look the app itself ran, started after this installer: a person opened it
+Var KiroReopen    ; 1: the app starts at the end. A restart was asked for, or this installer ended an app a person had just opened
+!endif
+
+!macro KiroProgramFunctions UN
+; Count the programs that run from a folder, this program not included. Push the
+; folder and 0 (count) or 1 (end them too), Pop the count.
+Function ${UN}KiroPrograms
+  Exch $R1
+  Exch
+  Exch $R0
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  Push $R9
+  Push $0
+  Push $1
+  Push $2
+  ; Windows names a running program by its real path, so follow a folder link on the way to ours.
+  StrCpy $R3 $R0
+  System::Call 'kernel32::CreateFileW(w R0, i 0, i 7, p 0, i 3, i 0x02000000, p 0)p.R2'
+  ${If} $R2 <> -1
+    System::Call 'kernel32::GetFinalPathNameByHandleW(p R2, w.R3, i ${NSIS_MAX_STRLEN}, i 0)'
+    System::Call 'kernel32::CloseHandle(p R2)'
+    StrCpy $R3 $R3 "" 4
+  ${EndIf}
+  ; An administrator sees and reaches other users' programs only with this privilege; for anyone else the call does nothing.
+  System::Call 'advapi32::OpenProcessToken(p -1, i 0x28, *p .R4)'
+  System::Call '*(i 1, i 0, i 0, i 2)p.R5'
+  IntOp $R6 $R5 + 4
+  System::Call 'advapi32::LookupPrivilegeValueW(p 0, w "SeDebugPrivilege", p R6)'
+  System::Call 'advapi32::AdjustTokenPrivileges(p R4, i 0, p R5, i 0, p 0, p 0)'
+  System::Free $R5
+  System::Call 'kernel32::CloseHandle(p R4)'
+  StrCpy $R9 0
+  !ifndef BUILD_UNINSTALLER
+    StrCpy $KiroOpened 0
+  !endif
+  System::Call 'kernel32::GetCurrentProcessId()i.R8'
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0)p.R2'
+  System::Call '*(i 556, &v552)p.R4'
+  System::Call 'kernel32::Process32FirstW(p R2, p R4)i.R5'
+  ${DoWhile} $R5 <> 0
+    System::Call '*$R4(i, i, i.R6)'
+    System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i R6)p.R7'
+    ${If} $R7 <> 0
+      StrCpy $0 ""
+      System::Call 'kernel32::QueryFullProcessImageNameW(p R7, i 0, w.r0, *i ${NSIS_MAX_STRLEN})'
+      System::Call 'kernel32::GetProcessTimes(p R7, *l .r2, *l .r1, *l .r1, *l .r1)'
+      ; One that has been ended can stay on the list for seconds. 259: it still runs.
+      System::Call 'kernel32::GetExitCodeProcess(p R7, *i .r1)'
+      ${If} $1 <> 259
+        StrCpy $0 ""
+      ${EndIf}
+      System::Call 'kernel32::CloseHandle(p R7)'
+      StrLen $1 "$R0\"
+      StrCpy $1 "$0\" $1
+      ${If} $1 != "$R0\"
+        StrLen $1 "$R3\"
+        StrCpy $1 "$0\" $1
+      ${EndIf}
+      ${If} $R6 <> $R8
+        ${If} $1 == "$R0\"
+        ${OrIf} $1 == "$R3\"
+          IntOp $R9 $R9 + 1
+          !ifndef BUILD_UNINSTALLER
+            System::Int64Op $2 > $KiroStarted
+            Pop $2
+            ${If} $2 = 1
+              ${If} $0 == "$R0\${APP_EXECUTABLE_FILENAME}"
+              ${OrIf} $0 == "$R3\${APP_EXECUTABLE_FILENAME}"
+                StrCpy $KiroOpened 1
+              ${EndIf}
+            ${EndIf}
+          !endif
+          ${If} $R1 = 1
+            System::Call 'kernel32::OpenProcess(i 1, i 0, i R6)p.R7'
+            System::Call 'kernel32::TerminateProcess(p R7, i 1)'
+            System::Call 'kernel32::CloseHandle(p R7)'
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    System::Call 'kernel32::Process32NextW(p R2, p R4)i.R5'
+  ${Loop}
+  System::Free $R4
+  System::Call 'kernel32::CloseHandle(p R2)'
+  !ifndef BUILD_UNINSTALLER
+    ${If} $R1 = 1
+    ${AndIf} $R9 <> 0
+      Push "ended $R9 programs"
+      Call KiroSay
+    ${EndIf}
+  !endif
+  StrCpy $R0 $R9
+  Pop $2
+  Pop $1
+  Pop $0
+  Pop $R9
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Exch $R0
+  Exch
+  Pop $R1
+FunctionEnd
+
+; Push how many looks, 150 ms apart, to give what runs from $INSTDIR to end by
+; itself; what is left then is ended. Pop how many that were. Outside an update,
+; wait up to 7 s for them to be gone and pop how many still are not: an update goes
+; on at once, because a program that runs does not block the renames.
+Function ${UN}KiroEndPrograms
+  Exch $R0
+  Push $R1
+  ${Do}
+    Push $INSTDIR
+    ${If} $R0 > 0
+      Push 0
+    ${Else}
+      Push 1
+    ${EndIf}
+    Call ${UN}KiroPrograms
+    Pop $R1
+    ${If} $R1 = 0
+    ${OrIf} $R0 < -50
+      ${ExitDo}
+    ${EndIf}
+    ${If} $R0 <= 0
+    ${AndIf} ${isUpdated}
+      ${ExitDo}
+    ${EndIf}
+    IntOp $R0 $R0 - 1
+    Sleep 100
+  ${Loop}
+  StrCpy $R0 $R1
+  Pop $R1
+  Exch $R0
+FunctionEnd
+
+; Nothing of the app runs any more afterwards: a person is asked first, a silent run
+; is not. An update asks nothing and gives the programs 3 s to end by themselves; only
+; the uninstaller comes here in one, started by an installer from before this file.
+Function ${UN}KiroCloseApp
+  Push $0
+  ${If} ${isUpdated}
+    Push 20
+    Call ${UN}KiroEndPrograms
+    Pop $0
+  ${Else}
+    Push $INSTDIR
+    Push 0
+    Call ${UN}KiroPrograms
+    Pop $0
+    ${If} $0 <> 0
+      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK close
+      Quit
+      close:
+      Push 0
+      Call ${UN}KiroEndPrograms
+      Pop $0
+      ${If} $0 <> 0
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY close
+        Quit
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $0
+FunctionEnd
+!macroend
+
+; The first of our steps in the install section, before a program is ended. An update
+; ends nothing yet: what runs from the install does not hinder the unpacking.
+!macro KiroBeginInstall
+  Call KiroSettleInstallDir
+  StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  ${If} $KiroVisibleUpdate != 1
+    Call KiroCloseApp
+  ${EndIf}
+!macroend
+
+!macro customCheckAppRunning
+  !ifdef BUILD_UNINSTALLER
+    Call un.KiroCloseApp
+  !else
+    !insertmacro KiroBeginInstall
+  !endif
+!macroend
+
+!macro customHeader
+  !ifdef BUILD_UNINSTALLER
+    !insertmacro KiroProgramFunctions "un."
+  !else
+    ; The app starts --prepare only on a file that carries this mark: an installer
+    ; from before it would open its wizard instead.
+    VIAddVersionKey /LANG=1033 "KiroPrepare" "1"
+    !insertmacro KiroProgramFunctions ""
+    !insertmacro KiroSwitchFunctions
+  !endif
+!macroend
+
+!macro KiroMoveAll FROM TO
+  StrCpy $KiroFrom "${FROM}"
+  StrCpy $KiroTo "${TO}"
+  Call KiroMoveAll
+!macroend
+
+; The same renames the other way, for up to 30 s. Only a program that opened one of
+; these files in this very second can block them; $KiroBlocked then names the file.
+!macro KiroMoveBack FROM TO
+  StrCpy $1 0
+  ${Do}
+    !insertmacro KiroMoveAll "${FROM}" "${TO}"
+    ${If} $KiroBlocked == ""
+    ${OrIf} $1 >= 120
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    Sleep 250
+  ${Loop}
+!macroend
+
+!macro KiroSwitchFunctions
+; One line per step, for the case that an update did not come in. An install for all
+; users writes none: it runs with administrator rights, and the person's own folder
+; is one that programs without them can fill with links.
+Function KiroSay
+  Exch $0
+  Push $1
+  Push $2
+  ${If} $installMode != "all"
+  ${AndIfNot} ${UAC_IsInnerInstance}
+    ReadEnvStr $1 LOCALAPPDATA
+    CreateDirectory "$1\${APP_PACKAGE_NAME}-updater"
+    FileOpen $2 "$1\${APP_PACKAGE_NAME}-updater\install.log" a
+    FileSeek $2 0 END
+    System::Call 'kernel32::GetTickCount()i.r1'
+    FileWriteUTF16LE $2 "$1 ${VERSION} $0$\r$\n"
+    FileClose $2
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; When the person quit the app, for KiroPrograms. An install for all users unpacks in a
+; second, elevated process, which starts only when somebody has agreed to that; the app
+; can have been opened meanwhile. So there the first process counts, its parent.
+Function KiroNoteStart
+  Push $0
+  Push $1
+  StrCpy $1 -1
+  ${If} ${UAC_IsInnerInstance}
+    System::Call '*(p 0, p 0, p 0, p 0, p 0, p 0)p.r0'
+    System::Call 'ntdll::NtQueryInformationProcess(p -1, i 0, p r0, i 24, p 0)'
+    System::Call '*$0(p, p, p, p, p, p.r1)'
+    System::Free $0
+    System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r1)p.r1'
+  ${EndIf}
+  System::Call 'kernel32::GetProcessTimes(p r1, *l .s, *l .r0, *l .r0, *l .r0)'
+  Pop $KiroStarted
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Delete a folder of ours. Its programs go first: one that still runs cannot be
+; deleted, and then the rest of what it runs from stays as well. Of a folder link
+; (0x400) only the link goes, and nothing of what it leads to.
+Function KiroRemove
+  Exch $0
+  Push $1
+  System::Call 'kernel32::GetFileAttributesW(w r0)i.r1'
+  IntOp $1 $1 & 0x400
+  ${If} $1 <> 0
+    RMDir "$0"
+    Pop $1
+    Pop $0
+    Return
+  ${EndIf}
+  Delete "$0\${APP_EXECUTABLE_FILENAME}"
+  Delete "$0\${KIRO_PYTHON}"
+  ${IfNot} ${FileExists} "$0\${APP_EXECUTABLE_FILENAME}"
+  ${AndIfNot} ${FileExists} "$0\${KIRO_PYTHON}"
+    ; rd does the same with the links further down, and \\?\ lifts the path limit.
+    nsExec::Exec '"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$0"'
+    Pop $1
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Delete every folder of ours in $INSTDIR (.0x: one the app had begun to delete).
+Function KiroSweep
+  Push $0
+  ${For} $0 0 9
+    ${If} ${FileExists} "$INSTDIR\.$0\*.*"
+      Push "$INSTDIR\.$0"
+      Call KiroRemove
+    ${EndIf}
+    ${If} ${FileExists} "$INSTDIR\.$0x\*.*"
+      Push "$INSTDIR\.$0x"
+      Call KiroRemove
+    ${EndIf}
+  ${Next}
+  Pop $0
+FunctionEnd
+
+; Pop a new empty folder inside $INSTDIR, "" when none could be made.
+Function KiroFreshFolder
+  Push $R0
+  Push $R1
+  ${For} $R1 0 9
+    System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR\.$R1", p 0)i.R0'
+    ${If} $R0 <> 0
+      StrCpy $R0 "$INSTDIR\.$R1"
+      ${ExitFor}
+    ${EndIf}
+    StrCpy $R0 ""
+  ${Next}
+  Pop $R1
+  Exch $R0
+FunctionEnd
+
+; Add the files below a folder to $KiroFiles. Names only, unless $KiroFlush is set:
+; then Windows also writes out what it still holds of each file, without a wait for the
+; disk's own cache (2: FLUSH_FLAGS_NO_SYNC), which KiroNote empties once at the end.
+Function KiroCount
+  Exch $R0
+  Push $R1
+  Push $R2
+  FindFirst $R1 $R2 "$R0\*.*"
+  ${DoWhile} $R2 != ""
+    ${If} ${FileExists} "$R0\$R2\*.*"
+      ${If} $R2 != "."
+      ${AndIf} $R2 != ".."
+        Push "$R0\$R2"
+        Call KiroCount
+      ${EndIf}
+    ${Else}
+      IntOp $KiroFiles $KiroFiles + 1
+      ${If} $KiroFlush = 1
+        StrCpy $R2 "$R0\$R2"
+        System::Call 'kernel32::CreateFileW(w R2, i 0x40000000, i 7, p 0, i 3, i 0, p 0)p.R2'
+        System::Call 'ntdll::NtFlushBuffersFileEx(p R2, i 2, p 0, i 0, *l R1)'
+        System::Call 'kernel32::CloseHandle(p R2)'
+      ${EndIf}
+    ${EndIf}
+    FindNext $R1 $R2
+  ${Loop}
+  FindClose $R1
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; Set $KiroHas to the free megabytes of the install's disk, and $KiroWhy to "space"
+; when that is too little for the new version beside the old one.
+Function KiroCheckSpace
+  Push $0
+  StrCpy $KiroWhy ""
+  System::Call 'kernel32::GetDiskFreeSpaceExW(w "$INSTDIR", *l .s, p 0, p 0)i.r0'
+  Pop $KiroHas
+  ${If} $0 = 0
+    StrCpy $KiroHas ${KIRO_NEED_MB} ; no such folder, and unpacking into it says so
+  ${Else}
+    System::Int64Op $KiroHas / 1048576
+    Pop $KiroHas
+  ${EndIf}
+  ${If} $KiroHas < ${KIRO_NEED_MB}
+    StrCpy $KiroWhy "space"
+  ${EndIf}
+  Pop $0
+FunctionEnd
+
+; Unpack the new version, its uninstaller included, into a folder of its own.
+; Sets $KiroNew, or $KiroWhy when it did not work.
+Function KiroUnpack
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $KiroNew ""
+  InitPluginsDir
+  CreateDirectory "$INSTDIR"
+  Call KiroCheckSpace
+  ${If} $KiroWhy == "space"
+    ; What earlier runs left here goes first, and the last update's installer, which
+    ; only makes the next download smaller.
+    Call KiroSweep
+    ${If} $installMode != "all"
+      ReadEnvStr $2 LOCALAPPDATA
+      Delete "$2\${APP_INSTALLER_STORE_FILE}"
+    ${EndIf}
+    Call KiroCheckSpace
+  ${EndIf}
+  StrLen $2 "$INSTDIR"
+  ${If} $2 > ${KIRO_MAX_ROOT}
+    StrCpy $KiroWhy "path"
+  ${ElseIf} $KiroWhy == ""
+    StrCpy $KiroWhy "files"
+    Call KiroFreshFolder
+    Pop $2
+    ${If} $2 != ""
+      Push "unpacking into $2"
+      Call KiroSay
+      ClearErrors
+      SetOverwrite try
+      SetCompress off
+      ; Not in $TEMP: whatever ends this run, the archive goes with its folder, and
+      ; with administrator rights nothing comes from where the person can write.
+      File "/oname=$2\app-64.7z" "${APP_64}"
+      !ifdef COMPRESS
+        SetCompress "${COMPRESS}"
+      !endif
+      SetOverwrite on
+      ; The working folder also keeps anyone else from deleting this one.
+      SetOutPath "$2"
+      Nsis7z::Extract "$2\app-64.7z"
+      ; The unpacker reports no error. A disk that is full now, before the archive
+      ; goes, may have cut the last files short.
+      Call KiroCheckSpace
+      StrCpy $KiroWhy "files"
+      Delete "$2\app-64.7z"
+      ${If} ${FileExists} "$2\app-64.7z"
+        Sleep 2000 ; a virus scanner reads it still
+        Delete "$2\app-64.7z"
+      ${EndIf}
+      File "/oname=$2\${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
+      SetOutPath "$TEMP"
+      ; Count what arrived. payload-files.js wrote the number of packed files; one in
+      ; a thousand may be missing (a virus scanner took it).
+      StrCpy $KiroFiles 0
+      Push "$2"
+      Call KiroCount
+      ClearErrors
+      FileOpen $0 "$2\resources\payload-files.txt" r
+      FileRead $0 $1
+      FileClose $0
+      IntOp $0 $1 / 1000
+      IntOp $0 $1 - $0
+      Push "unpacked $KiroFiles files of $1, $KiroHas MB free"
+      Call KiroSay
+      ${If} $KiroHas <= 20
+        StrCpy $KiroWhy "space"
+      ${ElseIf} $1 > 0
+      ${AndIf} $KiroFiles >= $0
+      ${AndIf} ${FileExists} "$2\${APP_EXECUTABLE_FILENAME}"
+      ${AndIf} ${FileExists} "$2\resources\app.asar"
+        StrCpy $KiroNew "$2"
+        StrCpy $KiroWhy ""
+      ${EndIf}
+      ${If} $KiroNew == ""
+        Push "$2"
+        Call KiroRemove
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Wait until no other run of this kind unpacks beside the install, at most 5 minutes,
+; and keep the others waiting until this one ends.
+Function KiroTakeTurn
+  Push $0
+  Push $1
+  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "${APP_GUID}-prepare")p.r1 ?e'
+  Pop $0
+  ${If} $0 = 183
+    System::Call 'kernel32::WaitForSingleObject(p r1, i 300000)'
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; Note where the new version lies, for the update that a later quit starts. The note
+; outlives a restart of Windows and a power cut, so everything it names is written to the
+; disk first. Windows does that by itself within about half a minute; here it takes 8 s
+; in which nobody waits. An update that switches at once after unpacking does without:
+; the person waits for it, and a power cut in that half minute costs a run of Setup.
+Function KiroNote
+  Push $0
+  StrCpy $KiroFiles 0
+  StrCpy $KiroFlush 1
+  Push "$KiroNew"
+  Call KiroCount
+  StrCpy $KiroFlush 0
+  System::Call 'kernel32::CreateFileW(w "$KiroNew\resources\payload-files.txt", i 0x40000000, i 7, p 0, i 3, i 0, p 0)p.r0'
+  System::Call 'kernel32::FlushFileBuffers(p r0)'
+  System::Call 'kernel32::CloseHandle(p r0)'
+  WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Folder "$KiroNew"
+  WriteRegDWORD HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Files $KiroFiles
+  WriteRegStr HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Build "${APP_64_HASH}"
+  Pop $0
+FunctionEnd
+
+; Set $KiroNew when a version that KiroNote noted is this build and still complete.
+Function KiroFindPrepared
+  Push $0
+  Push $1
+  StrCpy $KiroNew ""
+  ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Build
+  ${If} $installMode != "all"
+  ${AndIf} $1 == "${APP_64_HASH}"
+    ReadRegStr $1 HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Folder
+    StrCpy $0 $1 -1
+    ${If} $0 == "$INSTDIR\."
+      StrCpy $KiroFiles 0
+      Push "$1"
+      Call KiroCount
+      ReadRegDWORD $0 HKCU "${INSTALL_REGISTRY_KEY}\Prepared" Files
+      ${If} $0 > 0
+      ${AndIf} $KiroFiles >= $0
+        StrCpy $KiroNew $1
+      ${Else}
+        Push "not complete: $1 has $KiroFiles files of $0"
+        Call KiroSay
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; --prepare.
+Function KiroPrepare
+  SetSilent silent
+  SetRegView 64
+  Call KiroTakeTurn
+  SetErrorLevel 3
+  ${If} ${FileExists} "$INSTDIR\${KIRO_MANAGED_MARKER}"
+    Quit
+  ${EndIf}
+  ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $0 == ""
+  ${OrIf} $0 != $INSTDIR
+  ${OrIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ; Looked at for an all-users install too, so that its app can say it while it runs.
+    Call KiroCheckSpace
+    ${If} $KiroWhy == "space"
+      SetErrorLevel 5
+    ${EndIf}
+    Quit
+  ${EndIf}
+  ; The app may have been closed without a quit after an earlier preparation: Windows
+  ; was shut down. What that one left serves again.
+  Call KiroFindPrepared
+  ${If} $KiroNew == ""
+    Call KiroSweep
+    Call KiroUnpack
+    ${If} $KiroNew == ""
+      Push "not prepared: $KiroWhy"
+      Call KiroSay
+      SetErrorLevel 2
+      ${If} $KiroWhy == "space"
+        SetErrorLevel 5
+      ${EndIf}
+      Quit
+    ${EndIf}
+    Call KiroNote
+  ${EndIf}
+  Push "prepared: $KiroNew"
+  Call KiroSay
+  ; Defender looks at a file when a program first uses it, and remembers the
+  ; answer across the renames. So let the new version's own programs open now what
+  ; its first start needs, instead of having that start wait 3 s for it. Neither
+  ; line starts the app: the first runs an empty script, the second reads the
+  ; list of files a gateway start reads (kiro_crew/boot_prefetch.py).
+  System::Call 'kernel32::SetEnvironmentVariableW(w "ELECTRON_RUN_AS_NODE", w "1")'
+  nsExec::Exec /TIMEOUT=60000 '"$KiroNew\${APP_EXECUTABLE_FILENAME}" -e 1'
+  Pop $0
+  ; Its note that the crash handler of the app that started this is gone: the person has quit.
+  Delete "$KiroNew\debug.log"
+  nsExec::Exec /TIMEOUT=60000 '"$KiroNew\${KIRO_PYTHON}" -I -B -c "from kiro_crew.boot_prefetch import read_all; read_all()"'
+  Pop $0
+  Push "opened what the first start needs: $0"
+  Call KiroSay
+  SetErrorLevel 0
+  Quit
+FunctionEnd
+
+; Move $KiroFrom$R0 to $KiroTo$R0 by renaming it. A folder in which something is
+; open cannot be renamed: with $KiroInside set, what is in it moves and the folder
+; itself stays. $KiroBlocked names what could not move.
+; 0x410: only a folder of the install itself, not a link to one somewhere else.
+Function KiroMoveEntry
+  Exch $R0
+  Push $R1
+  Push $R2
+  ${If} ${FileExists} "$KiroTo$R0"
+    StrCpy $R2 1
+  ${Else}
+    StrCpy $R2 $KiroInside
+    ClearErrors
+    Rename "$KiroFrom$R0" "$KiroTo$R0"
+    ${IfNot} ${Errors}
+      Goto moved
+    ${EndIf}
+  ${EndIf}
+  System::Call 'kernel32::GetFileAttributesW(w "$KiroFrom$R0")i.R1'
+  IntOp $R1 $R1 & 0x410
+  ${If} $R2 = 0
+  ${OrIf} $R1 <> 0x10
+    StrCpy $KiroBlocked "$KiroFrom$R0"
+    Goto moved
+  ${EndIf}
+  CreateDirectory "$KiroTo$R0"
+  FindFirst $R1 $R2 "$KiroFrom$R0\*.*"
+  ${DoWhile} $R2 != ""
+    ${If} $R2 != "."
+    ${AndIf} $R2 != ".."
+      Push "$R0\$R2"
+      Call KiroMoveEntry
+      ${If} $KiroBlocked != ""
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+    FindNext $R1 $R2
+  ${Loop}
+  FindClose $R1
+  RMDir "$KiroFrom$R0"
+  moved:
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+; Everything in $KiroFrom except our own folders. What an open file can block goes
+; first, while nothing else has moved.
+Function KiroMoveAll
+  Push $R1
+  Push $R2
+  Push $R3
+  StrCpy $KiroBlocked ""
+  ${If} ${FileExists} "$KiroFrom\resources\*.*"
+    Push "\resources"
+    Call KiroMoveEntry
+  ${EndIf}
+  FindFirst $R1 $R2 "$KiroFrom\*.*"
+  ${DoWhile} $R2 != ""
+    ${If} $KiroBlocked != ""
+      ${ExitDo}
+    ${EndIf}
+    StrCpy $R3 $R2 1
+    ${If} $R3 != "."
+      Push "\$R2"
+      Call KiroMoveEntry
+    ${EndIf}
+    FindNext $R1 $R2
+  ${Loop}
+  FindClose $R1
+  Pop $R3
+  Pop $R2
+  Pop $R1
+FunctionEnd
+
+; The install goes to $KiroOld and $KiroNew becomes the install. When anything is
+; in the way, everything goes back at once and the next try comes 500 ms later,
+; so the old version is whole while this waits. The error flag says that 10 s of
+; tries were not enough; $KiroWhy then names the file.
+Function KiroSwitch
+  Push $0
+  Push $1
+  Call KiroFreshFolder
+  Pop $KiroOld
+  StrCpy $KiroInside 0
+  StrCpy $KiroWhy "$INSTDIR"
+  ${For} $0 1 20
+    ${If} $KiroOld == ""
+      ${ExitFor}
+    ${EndIf}
+    ${If} $0 = 3
+      StrCpy $KiroInside 1
+    ${EndIf}
+    !insertmacro KiroMoveAll "$INSTDIR" "$KiroOld"
+    StrCpy $KiroWhy $KiroBlocked
+    ${If} $KiroBlocked == ""
+      !insertmacro KiroMoveAll "$KiroNew" "$INSTDIR"
+      ${If} $KiroBlocked == ""
+        Push "switched at try $0"
+        Call KiroSay
+        RMDir "$KiroNew"
+        ClearErrors
+        Goto switched
+      ${EndIf}
+      StrCpy $KiroWhy $KiroBlocked
+      !insertmacro KiroMoveBack "$INSTDIR" "$KiroNew"
+    ${Else}
+      StrCpy $KiroBlocked ""
+    ${EndIf}
+    ${If} $KiroBlocked == ""
+      !insertmacro KiroMoveBack "$KiroOld" "$INSTDIR"
+    ${EndIf}
+    ${If} $KiroBlocked != ""
+      ; Not even the way back is free, so both versions are spread over two folders.
+      ; $KiroWhy = $KiroBlocked tells KiroNotInstalled.
+      StrCpy $KiroWhy $KiroBlocked
+      Push "$KiroNew"
+      Call KiroRemove
+      StrCpy $KiroNew ""
+      ${ExitFor}
+    ${EndIf}
+    Sleep 500
+  ${Next}
+  RMDir "$KiroOld"
+  SetErrors
+  switched:
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; The end of an update, without a finish page; the exit code is set. The app comes
+; back when a restart was asked for, or when this run ended one that a person had just
+; opened. It then deletes what is left over once its start is over (win-prepare.js). It cannot
+; do that below Program Files, and nothing else can when it does not start.
+Function KiroEndUpdate
+  HideWindow
+  ${If} $KiroReopen == 1
+    Call StartApp
+    ${If} $installMode != "all"
+      Quit
+    ${EndIf}
+    Sleep 20000 ; the app starts first
+  ${EndIf}
+  Call KiroSweep
+  Quit
+FunctionEnd
+
+; A person opened the app while this update unpacked, and may work in it by now. It is
+; not ended: the new version stays where it is, and the next quit's update only
+; switches to it. One for all users unpacks again then (KiroFindPrepared).
+Function KiroLeave
+  Push "not installed: the app was opened again"
+  Call KiroSay
+  SetErrorLevel 2
+  ${If} $installMode == "all"
+    StrCpy $KiroReopen 0
+    Call KiroEndUpdate
+  ${EndIf}
+  HideWindow
+  Call KiroNote
+  Quit
+FunctionEnd
+
+; The new version is not in and the old one is in place. An update that shows its
+; window says why, for half a minute at most, because the night's restart waits for
+; it; for one without a window the app says that it did not install. Anyone else may
+; try again: returns for that.
+Function KiroNotInstalled
+  Push "not installed: $KiroWhy"
+  Call KiroSay
+  ${If} $KiroBlocked != ""
+  ${AndIf} $KiroWhy == $KiroBlocked
+    ; Stuck half way. Unpack once more: the files that were in the way stay behind in
+    ; their folders, so they do not stop the next switch.
+    Return
+  ${EndIf}
+  StrCpy $0 2
+  ${If} $KiroWhy == "space"
+    StrCpy $0 5
+    StrCpy $1 "$(^SpaceRequired)${KIRO_NEED_MB} MB$\r$\n$(^SpaceAvailable)$KiroHas MB"
+  ${ElseIf} $KiroWhy == "path"
+    StrCpy $1 "$(KiroPathTooLong)$\r$\n$INSTDIR"
+  ${ElseIf} $KiroWhy == "files"
+    StrCpy $1 "$(^CantWrite)$INSTDIR"
+  ${Else}
+    StrCpy $1 "$(^CantWrite)$KiroWhy"
+  ${EndIf}
+  ${If} $KiroVisibleUpdate == 1
+    ${IfNot} ${Silent}
+      ; 0x50030: OK, an exclamation mark, in front of every other window.
+      StrCpy $1 "$(KiroNotUpdated)$\r$\n$\r$\n$1"
+      System::Call 'user32::MessageBoxTimeoutW(p $HWNDPARENT, w r1, w "$(^SetupCaption)", i 0x50030, i 0, i 30000)'
+    ${EndIf}
+    SetErrorLevel $0
+    ${If} $KiroBlocked == ""
+      Call KiroEndUpdate
+    ${EndIf}
+    ; Stuck half way, and no second new version either. Start and delete nothing:
+    ; the next run of an installer puts a whole version in place.
+    Quit
+  ${EndIf}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$1" /SD IDCANCEL IDRETRY again
+  ${If} $KiroBlocked == ""
+    Call KiroSweep
+    RMDir "$INSTDIR"
+  ${EndIf}
+  SetErrorLevel $0
+  Quit
+  again:
+FunctionEnd
+!macroend
+
+; In .onInit before the one-installer mutex: a preparation is not an install, and
+; the installer a quit starts must not find itself locked out by it (it waits for it:
+; KiroTakeTurn).
+!macro preInit
+  !ifndef BUILD_UNINSTALLER
+    ${StdUtils.TestParameter} $0 "prepare"
+    ${If} $0 == "true"
+      Call KiroPrepare
+    ${EndIf}
+  !endif
+!macroend
+
+; Replaces the template's "run the old uninstaller, then install the files".
+!macro customReplaceInstall
+  ; The template runs customCheckAppRunning only in the process a person started,
+  ; never in the elevated one.
+  ${If} ${UAC_IsInnerInstance}
+    !insertmacro KiroBeginInstall
+  ${EndIf}
+  ; The scope, and with it the folder, can have changed since .onInit looked.
+  StrCpy $0 $KiroNew -1
+  ${If} $0 != "$INSTDIR\."
+  ${OrIf} $installMode == "all"
+    StrCpy $KiroNew ""
+  ${EndIf}
+  KiroReplace:
+  ${If} $KiroNew != ""
+    ; The app has just quit, and gets 3 s to end. One that a person opens in these
+    ; seconds comes back as the new version.
+    Push 20
+    Call KiroEndPrograms
+    Pop $0
+    ${If} $KiroOpened = 1
+      StrCpy $KiroReopen 1
+    ${EndIf}
+  ${Else}
+    ${If} $KiroVisibleUpdate == 1
+    ${AndIf} $installMode != "all"
+      ; The app may still have been preparing this version when the person quit.
+      Call KiroTakeTurn
+      Call KiroFindPrepared
+    ${EndIf}
+    ${If} $KiroNew == ""
+      Call KiroUnpack
+    ${EndIf}
+    ${If} $KiroNew != ""
+      ${If} $KiroVisibleUpdate == 1
+        Push $INSTDIR
+        Push 0
+        Call KiroPrograms
+        Pop $0
+        ${If} $KiroOpened = 1
+        ${AndIf} $KiroBlocked == ""
+          Call KiroLeave
+        ${EndIf}
+        Push 0
+        Call KiroEndPrograms
+        Pop $0
+      ${Else}
+        ; Asked again, for what was opened since the first time.
+        Call KiroCloseApp
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  ${If} $KiroNew == ""
+    SetErrors
+  ${Else}
+    Call KiroSwitch
+  ${EndIf}
+  ${If} ${Errors}
+    Call KiroNotInstalled
+    Goto KiroReplace
+  ${EndIf}
+  SetOutPath $INSTDIR
+  DeleteRegKey HKCU "${INSTALL_REGISTRY_KEY}\Prepared"
+  ; The next update's differential download reads this installer from the app's
+  ; cache. The app's own download gets a second name there: it cannot be moved, a
+  ; running installer holds its file open. A file a person started is copied,
+  ; because the installers from before this one write into the file they find there.
+  ReadEnvStr $0 LOCALAPPDATA
+  StrCpy $1 0
+  ${If} $installMode != "all"
+  ${AndIf} $EXEDIR == "$0\${APP_PACKAGE_NAME}-updater\pending"
+    Delete "$0\${APP_INSTALLER_STORE_FILE}"
+    System::Call 'kernel32::CreateHardLinkW(w "$0\${APP_INSTALLER_STORE_FILE}", w "$EXEPATH", p 0)i.r1'
+  ${EndIf}
+  ${If} $1 = 0
+    !insertmacro copyFile "$EXEPATH" "$0\${APP_INSTALLER_STORE_FILE}"
+  ${EndIf}
+  ClearErrors
+  ; An all-users install takes the place of a per-user one. An update removes nothing.
+  ${If} $installMode == "all"
+  ${AndIf} $KiroVisibleUpdate != 1
+    ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    StrLen $1 "$0\"
+    StrCpy $1 "$INSTDIR\" $1
+    ${If} $1 == "$0\"
+      ; Its uninstaller deletes its whole folder, and this install lies in that one.
+      DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY}"
+      DeleteRegKey HKCU "${INSTALL_REGISTRY_KEY}"
+    ${Else}
+      !insertmacro uninstallOldVersion HKEY_CURRENT_USER
+      !insertmacro handleUninstallResult HKEY_CURRENT_USER
+    ${EndIf}
+  ${EndIf}
+!macroend

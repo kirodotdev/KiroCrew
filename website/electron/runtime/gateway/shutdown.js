@@ -93,17 +93,20 @@ function createShutdown({
   // that flag, while the child this app spawned is still live, and awaits both.
   let stopInFlight = null;
   let restartSent = false;
+  // The data home at the moment of the call: the gateway publishes its listener
+  // entries there.
+  const currentHome = () => path.dirname(secretCandidates({ env: processObj.env, path })[0]);
   async function stopGatewayGracefully(options = {}) {
     if (stopInFlight) {
       if (options.userStop && getGatewayOwnership() === "spawned") {
-        markUserStop({ kirocrewHome: path.dirname(secretCandidates()[0]), fsMod: fs, pathMod: path });
+        markUserStop({ kirocrewHome: currentHome(), fsMod: fs, pathMod: path });
       }
       const gateway = getGatewayProcess();
       if (options.restart && !restartSent && gateway && gateway.exitCode === null) {
         restartSent = true;
         const told = postShutdown({
           backendUrl: BACKEND_URL,
-          kirocrewHome: path.dirname(secretCandidates()[0]),
+          kirocrewHome: currentHome(),
           httpMod: http,
           fsMod: fs,
           pathMod: path,
@@ -118,30 +121,31 @@ function createShutdown({
     return stopInFlight;
   }
 
-  async function stopGatewayOnce({ timeoutMs = 15000, userStop = false, restart = false } = {}) {
+  async function stopGatewayOnce({
+    timeoutMs = 15000, userStop = false, restart = false, onAccepted = () => {},
+  } = {}) {
     const gateway = getGatewayProcess();
     if (!gateway || gateway.exitCode !== null) {
       // The gateway this app spawned is already gone (a crash not yet relaunched,
       // its child cleared): a Quit is still a stop the user chose, so its next boot
       // ends the grants. An adopted or remote gateway is not this Quit's to end.
       if (userStop && getGatewayOwnership() === "spawned") {
-        markUserStop({ kirocrewHome: path.dirname(secretCandidates()[0]), fsMod: fs, pathMod: path });
+        markUserStop({ kirocrewHome: currentHome(), fsMod: fs, pathMod: path });
       }
       setGatewayProcess(null);
       setSpawnedExecutablePaths([]);
       return;
     }
     glog("Stopping gateway gracefully...");
-    // Resolve the home at call time: the gateway publishes its listener entries
-    // there. postShutdown sends only the entry for the listener BACKEND_URL
-    // dials, never the home-wide `.local_secret`.
-    const currentHome = path.dirname(secretCandidates()[0]);
+    // postShutdown sends only the entry for the listener BACKEND_URL dials,
+    // never the home-wide `.local_secret`.
     await stopGatewayProcessGracefully(gateway, {
       backendUrl: BACKEND_URL,
-      kirocrewHome: currentHome,
+      kirocrewHome: currentHome(),
       timeoutMs,
       userStop,
       restart,
+      onAccepted,
       // 3s PowerShell + 2s WMIC + 5s taskkill fits inside this stop's own hard
       // deadline, 18s (timeoutMs, 15s by default, plus the 3s safety net in
       // gateway-stop.js). The tree sweep is awaited because taskkill can emit
@@ -199,7 +203,7 @@ function createShutdown({
     // listener BACKEND_URL dials, never the home-wide `.local_secret`.
     let accepted = await postShutdown({
       backendUrl: BACKEND_URL,
-      kirocrewHome: path.dirname(secretCandidates()[0]),
+      kirocrewHome: currentHome(),
       httpMod: http,
       fsMod: fs,
       pathMod: path,

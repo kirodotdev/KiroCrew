@@ -25,6 +25,7 @@ from kiro_crew.dashboard import crew_api_grant_requests as grant_requests
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.routes import crew_api
 from kiro_crew.dashboard.routes import local_authorization as oauth_routes
+from kiro_crew.members import MEMBER_NAME_MAX_CHARS
 
 CONTRACT = json.loads(
     (Path(__file__).parent / "fixtures" / "crew_api_owner_openapi.json").read_text(encoding="utf-8")
@@ -930,7 +931,7 @@ async def test_a_denial_reads_no_roster_and_gives_no_bot(client, monkeypatch):
     "given",
     [
         ["sco\x1bt"],
-        ["x" * (la.MEMBER_NAME_MAX_CHARS + 1)],
+        ["x" * (MEMBER_NAME_MAX_CHARS + 1)],
         [str(i) for i in range(TEAM_MEMBERS_MAX + 1)],
     ],
 )

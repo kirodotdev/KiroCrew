@@ -163,13 +163,23 @@ custom-rules:
       - "src/kiro_crew/dashboard/file_api/**/*.py"
       - "src/kiro_crew/dashboard/agent_admin/**/*.py"
       - "src/kiro_crew/cli.py"
+      - "src/kiro_crew/cli_gateway_arguments.py"
       - "src/kiro_crew/cli_gateway_boot.py"
       - "src/kiro_crew/cli_jail.py"
       - "src/kiro_crew/cli_knowledge.py"
       - "src/kiro_crew/cli_logging.py"
       - "src/kiro_crew/cli_parser_*.py"
+      - "src/kiro_crew/cli_prologue.py"
       - "src/kiro_crew/cli_server.py"
       - "src/kiro_crew/cli_server_*.py"
+      - "src/kiro_crew/gateway_early_start.py"
+      - "src/kiro_crew/gateway_entry.py"
+      - "src/kiro_crew/gateway_imports.py"
+      - "src/kiro_crew/signing_key_preflight.py"
+      - "src/kiro_crew/staged_start.py"
+      - "src/kiro_crew/dashboard/first_stage*.py"
+      - "src/kiro_crew/dashboard/page_files.py"
+      - "src/kiro_crew/dashboard/start_announcement.py"
       - "src/kiro_crew/dashboard/routes/**/*.py"
       - "src/kiro_crew/deploy/handlers.py"
       - "src/kiro_crew/deploy/handlers_*.py"
@@ -190,8 +200,13 @@ custom-rules:
         `await site.start()` on its reserved `SockSite`
       - any `_init_*()`, `setup_*_routes()`, `register()` / `register_all()` /
         `register_routes()` route registrar reached from those
-      - `cli.py`'s gateway command before `asyncio.run()`, and
+      - `cli.py`'s gateway command before `asyncio.run()`: `cli.main()` up to
+        `gateway_entry.start()`, `gateway_entry.start()` up to `asyncio.run()`, and
         `cli_server._gateway()` up to `run_gateway()`
+      - `FirstStage.begin()`, `FirstStage.open_chats()` and what they answer before
+        the takeover: a plain start serves the page, the session list and the open
+        chat from there, ahead of all of the above, so an import or a read added to
+        `first_stage.py` or `first_stage_chat.py` delays them for everybody
 
       Reject a diff that puts any of these on that path:
 

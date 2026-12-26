@@ -93,6 +93,7 @@ from integration.conftest import booted_gateway
 
 from kiro_crew.history import _safe_key
 from kiro_crew.subagent_persistence import _subagents_dir
+from kiro_crew.testing.wait import async_wait_until
 
 _PLANTED_RUN_ID = "restart-hydration-run"
 _BEACON_RUN_ID = "restart-hydration-beacon"
@@ -285,6 +286,14 @@ async def _subscribe_subagents_until(gw, *, until_done_id: str) -> dict[str, dic
     return done
 
 
+async def _seeded_slot_is_back(gw, boot: str) -> None:
+    """The gateway answers before every saved chat is back; this one comes in its turn."""
+    await async_wait_until(
+        lambda: gw.state.get_slot(_SEEDED_SLOT) is not None,
+        describe=lambda: f"the slot was not seeded on the {boot} boot",
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_persisted_run_replays_after_its_slot_is_seeded_on_a_restart(
     integration_home, monkeypatch
@@ -320,12 +329,9 @@ async def test_a_persisted_run_replays_after_its_slot_is_seeded_on_a_restart(
         # First boot already seeded the slot from the planted files; the restart
         # is the measured cold-start -- its restore seeds the slot again before
         # the replay below.
-        assert gw.state.get_slot(_SEEDED_SLOT) is not None, "first boot did not seed the slot"
+        await _seeded_slot_is_back(gw, "first")
         await gw.restart()
-        assert gw.state.get_slot(_SEEDED_SLOT) is not None, (
-            "restore_open_slots did not rehydrate the slot on the replacement boot, "
-            "so the replay below could never find it"
-        )
+        await _seeded_slot_is_back(gw, "replacement")
         done = await _subscribe_subagents_until(gw, until_done_id=_PLANTED_RUN_ID)
 
     data = done[_PLANTED_RUN_ID]["data"]
@@ -392,7 +398,7 @@ async def test_a_persisted_run_whose_slot_is_absent_is_withheld_on_a_restart(
 
     async with booted_gateway(integration_home) as gw:
         await gw.restart()
-        assert gw.state.get_slot(_SEEDED_SLOT) is not None, "the control slot was not seeded"
+        await _seeded_slot_is_back(gw, "replacement")
         assert gw.state.get_slot(_UNSEEDED_SLOT) is None, "the run's own slot should be absent"
         done = await _subscribe_subagents_until(gw, until_done_id=_BEACON_RUN_ID)
 

@@ -252,6 +252,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         name = await chat_names.usable(state, name, request.get("app", ""), own=True)
         if not name:
             return chat_names.refuse("chat_slot_create", request.get("app", ""))
+    # Both name an open chat this one is made from, which a start may still bring back.
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
+
+    loading = await hold_for_chats(request, nest_parent, body.get("project_from_slot"))
+    if loading is not None:
+        return loading
     # An app's page opening a person's chat it declares (`permissions.chatLaunch`):
     # held to that declaration before anything else is read.
     if "app_launch" in body:

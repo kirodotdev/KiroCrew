@@ -15,7 +15,6 @@ Asserted here rather than assumed:
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -24,6 +23,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from node_vm_child import require_node
 
 from kiro_crew.apps import app_frame as af
 from kiro_crew.apps import message_action_grants as mag
@@ -430,9 +430,7 @@ console.log(JSON.stringify({
 
 
 def test_the_runtime_numbers_each_click_and_settles_each_offer() -> None:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     out = subprocess.run(
         [
             node,

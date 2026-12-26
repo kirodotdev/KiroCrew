@@ -12,7 +12,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 
 import { clearSlotWriteFailure, reportSlotWriteFailure } from '../components/slotWriteFailure'
 import { setAgentSwitchNotice } from '../store/chatSlice'
@@ -77,7 +77,7 @@ describe('nothing sets a silenced in-place error except through the helper', () 
     // file, so a `.ts` match is prose about the prop rather than a render.
     const found = sources
       .filter(p => p.endsWith('.tsx') && readFileSync(p, 'utf8').includes('announce={false}'))
-      .map(p => relative(SRC, p))
+      .map(p => relative(SRC, p).split(sep).join('/'))
       .sort()
     // A new consumer must be added here deliberately, and must report through
     // reportSlotWriteFailure. Silencing a notice with no floating twin would

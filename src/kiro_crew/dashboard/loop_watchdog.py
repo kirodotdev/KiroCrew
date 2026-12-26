@@ -151,6 +151,11 @@ while :meth:`LoopStallWatchdog.default_executor_live` answers ``True``: a
 no-op probe that has waited :data:`EXECUTOR_STALL_SECS` withholds the beat,
 and the stages above take it from there.
 
+**An app that starts is not a wedge.**  An app's ``on_startup`` runs on the loop, and one
+that blocks it, on a server that does not answer yet, say, would end the gateway at every
+start.  So the exit comes :data:`APP_START_GRACE_SECS` later while an app's hooks are being
+loaded at a gateway start (:meth:`LoopStallWatchdog.while_an_app_starts`).
+
 The class is deliberately split so the decision logic (:meth:`check`) is a
 pure, synchronous step that can be driven from tests with injected clocks
 and a dump callback, and the alarm arm/cancel calls are injectable too — so
@@ -169,7 +174,7 @@ import sys
 import threading
 import time
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from kiro_crew.dashboard.crash_dump_store import (
     FAULTHANDLER_MAX_FRAMES,
@@ -525,6 +530,11 @@ def disarm_inherited_alarm() -> bool:
     return arm_process_alarm(0.0)
 
 
+#: How much later the exit comes while an app's hooks are loaded at a gateway start. Under
+#: the five minutes the desktop app's liveness probe waits for the deadline in the header.
+APP_START_GRACE_SECS: float = 240.0
+
+
 class LoopStallWatchdog:
     """Detects a wedged asyncio loop and captures the frozen stacks.
 
@@ -645,6 +655,9 @@ class LoopStallWatchdog:
         reasons: Callable[[dict[str, typing.Any]], object] | None = None,
     ) -> None:
         self._stall_after = stall_after
+        # The budget as configured, and the one in force (:meth:`while_an_app_starts`).
+        self._budget = exit_after
+        self._apps_starting = 0
         self._exit_after = exit_after
         self._poll_interval = poll_interval
         self._now = now
@@ -809,6 +822,22 @@ class LoopStallWatchdog:
                 self._rearm_alarm(self._exit_after + HOST_STALL_GRACE_MAX_SECS)
             else:
                 self._rearm_alarm(self._exit_after + self._backstop_slack)
+
+    @contextlib.contextmanager
+    def while_an_app_starts(self) -> Iterator[None]:
+        """Move the exit :data:`APP_START_GRACE_SECS` later for the body. Loop thread only."""
+        self._count_app_start(1)
+        try:
+            yield
+        finally:
+            self._count_app_start(-1)
+
+    def _count_app_start(self, change: int) -> None:
+        self._apps_starting += change
+        if self._budget is not None:
+            self._exit_after = self._budget + (APP_START_GRACE_SECS if self._apps_starting else 0)
+            # The alarm, and the daemon thread's own exit, are measured from a beat.
+            self.beat()
 
     def default_executor_live(self, loop: asyncio.AbstractEventLoop) -> bool:
         """Probe *loop*'s default executor; ``False`` once a probe has waited too long.

@@ -17,9 +17,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts import slots_diff
-from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG, SLOT_PATCH_WS_FLAG
+from kiro_crew.dashboard.websocket_hub import (
+    SLOT_DIFF_ADDED_WS_FLAG,
+    SLOT_DIFF_WS_FLAG,
+    SLOT_PATCH_WS_FLAG,
+)
 
 _ENVELOPE_SKIP = ("type", "data", "slotsSeq")
 
@@ -27,9 +32,10 @@ _ENVELOPE_SKIP = ("type", "data", "slotsSeq")
 class _WS(dict):
     """A socket double: the flag mapping ``api_ws`` writes, plus what it was sent."""
 
-    def __init__(self, *, diff: bool, patch: bool = True) -> None:
+    def __init__(self, *, diff: bool, patch: bool = True, added: bool = False) -> None:
         super().__init__({"_is_dashboard_user": True, SLOT_PATCH_WS_FLAG: patch})
         self[SLOT_DIFF_WS_FLAG] = diff
+        self[SLOT_DIFF_ADDED_WS_FLAG] = added
         self.closed = False
         self.sent: list[dict[str, Any]] = []
 
@@ -71,8 +77,14 @@ class _Client:
             delta = changed.pop(row["key"], None)
             rows.append(row if delta is None else delta["row"])
         assert not changed, "a delta named a row the client does not hold"
+        held = {row["key"] for row in rows}
+        for row in data.get("added", ()):
+            assert row["key"] not in held, "a delta added a row the client holds"
+            rows.append(row["row"])
         self.rows = rows
         self.envelope = {**self.envelope, **data["envelope"]}
+        for field in data.get("envelopeGone", ()):
+            del self.envelope[field]
         self.seq = data["seq"]
 
 
@@ -451,23 +463,93 @@ def _base(keys: list[str], envelope: dict[str, str]) -> slots_diff.DiffBase:
     )
 
 
-def test_delta_full_frame_reasons() -> None:
+def _rows(*keys: str) -> list[str]:
+    return [_text({"key": k}) for k in keys]
+
+
+def test_only_a_move_or_a_row_before_the_end_needs_a_full_frame() -> None:
     env = {"yolo": "false"}
     base = _base(["a", "b", "c"], env)
-    texts = [_text({"key": k}) for k in ("a", "b", "c")]
-    reordered = [_text({"key": k}) for k in ("b", "a", "c")]
-    assert slots_diff._delta(base, ["b", "a", "c"], reordered, env) == "rows_added_or_moved"
-    added = texts + [_text({"key": "d"})]
-    assert slots_diff._delta(base, ["a", "b", "c", "d"], added, env) == "rows_added_or_moved"
-    assert (
-        slots_diff._delta(base, ["a", "b", "c"], texts, {**env, "slotsHeldKeys": "[]"})
-        == "envelope_keys"
+    assert slots_diff._delta(base, ["b", "a", "c"], _rows("b", "a", "c"), env) is None
+    assert slots_diff._delta(base, ["a", "z", "b"], _rows("a", "z", "b"), env) is None
+    assert slots_diff._delta(base, ["a", "d", "d"], _rows("a", "d", "d"), env) is None
+
+
+def test_a_delta_names_every_kind_of_change() -> None:
+    base = _base(["a", "b", "c"], {"yolo": "false", "slotsPartial": "true"})
+    changed = _text({"key": "c", "x": 1})
+    delta = slots_diff._delta(
+        base,
+        ["a", "c", "e", "d"],
+        [*_rows("a"), changed, *_rows("e", "d")],
+        {"yolo": "true", "tagsGeneration": "4"},
     )
-    rows, removed, moved = slots_diff._delta(  # type: ignore[misc]
-        base, ["a", "c"], [texts[0], _text({"key": "c", "x": 1})], {"yolo": "true"}
-    )
-    assert rows == [("c", _text({"key": "c", "x": 1}))]
-    assert removed == ["b"] and moved == [("yolo", "true")]
+    assert delta is not None
+    assert (delta.rows, delta.removed) == ([("c", changed)], ["b"])
+    assert [key for key, _ in delta.added] == ["e", "d"]
+    assert delta.envelope == [("yolo", "true"), ("tagsGeneration", "4")]
+    assert delta.envelope_gone == ["slotsPartial"]
+
+
+@pytest.mark.parametrize(
+    ("keys", "envelope", "reason"),
+    [
+        (("a",), {"yolo": "true"}, None),
+        (("a", "b"), {"yolo": "false"}, "rows_added_or_moved"),
+        (("a",), {"yolo": "false", "slotsHeldKeys": "[]"}, "envelope_keys"),
+        (("a",), {}, "envelope_keys"),
+    ],
+    ids=["value", "added", "field appeared", "field gone"],
+)
+def test_what_a_socket_with_the_first_form_alone_cannot_take(
+    keys: tuple[str, ...], envelope: dict[str, str], reason: str | None
+) -> None:
+    delta = slots_diff._delta(_base(["a"], {"yolo": "false"}), list(keys), _rows(*keys), envelope)
+    assert delta is not None and delta.reason_against_first_form() == reason
+
+
+def test_a_restore_reaches_the_newer_form_as_deltas_alone(
+    state: DashboardState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Batches of chats at the end of the list, then the partial label going away."""
+    # Only the pushes below: a new chat's own one would reach the sockets between them.
+    monkeypatch.setattr(state, "push_slots_update", lambda **_kw: None)
+    _seed(state)
+    state.begin_slot_list_rebuild()
+    newer = _connect(state, _WS(diff=True, added=True), owner=True)
+    first = _connect(state, _WS(diff=True), owner=True)
+    legacy = _connect(state, _WS(diff=False, patch=False), owner=True)
+    sockets = [newer, first, legacy]
+    clients = {id(ws): _Client() for ws in (newer, first)}
+
+    def push() -> dict[str, Any]:
+        _flush(state, sockets)
+        full = _only_slot_frame(legacy)
+        for ws in (newer, first):
+            client = clients[id(ws)]
+            client.apply(_only_slot_frame(ws))
+            assert _text(client.rows) == _text(full["data"])
+            assert client.envelope == {k: v for k, v in full.items() if k not in _ENVELOPE_SKIP}
+        return _only_slot_frame(newer)
+
+    assert push()["type"] == "slots"
+    # More than the list held: each row still crosses to the socket once.
+    batch = [f"chat-{n}" for n in range(20)]
+    for key in batch:
+        with owed_tabs.building(state, key):
+            state.get_or_create_slot(key).append("user", "restored", "msg")
+    grown = push()
+    assert grown["type"] == "slots_diff"
+    assert [row["key"] for row in grown["data"]["added"]] == batch
+    assert grown["data"]["rows"] == []
+    state.slot_list_rebuilding = False
+    state._slot_list_hold_channels = False
+    done = push()
+    assert done["type"] == "slots_diff"
+    assert done["data"]["envelopeGone"] == ["slotsPartial", "slotsHoldChannels", "slotsRestoring"]
+    assert "added" not in done["data"]
+    # The first form took the full list both times.
+    assert _only_slot_frame(first)["type"] == "slots"
 
 
 @pytest.mark.parametrize("flip", ["held_keys", "rebuilding"])

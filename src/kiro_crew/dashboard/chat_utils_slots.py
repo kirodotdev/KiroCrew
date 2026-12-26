@@ -39,7 +39,9 @@ from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.sel import sel
 from kiro_crew.session_surface import (
+    add_dashboard_surfaced,
     cron_tab_name,
+    dashboard_surfaced_keys,
     dashboard_tab_name,
     has_dashboard_surface,
     set_dashboard_surfaced,
@@ -923,3 +925,22 @@ def _sync_dashboard_slots(state: "DashboardState") -> None:
         push_listing_refresh()
     if lost:
         _owe_listing_refresh(state)
+
+
+def _publish_new_slot(state: "DashboardState", slot: _ChatSlot) -> None:
+    """Publish *slot*, just put in the slot table, to the readers of the open-slot set.
+
+    While a startup restore runs, only this slot's key is added:
+    :func:`_sync_dashboard_slots` reads every open slot, so one call per restored tab
+    grows with the square of the tabs. The restore ends with one full sync, which also
+    sends the listing refresh this leaves owed: ``_published_slot_keys`` does not hold
+    the key yet, so that sync counts it as gained.
+    """
+    if getattr(state, "restoring_open_slots", False) is True:
+        key = effective_session_key(slot)
+        # A session another tab shows already needs every slot to pick its tab.
+        if key not in dashboard_surfaced_keys():
+            state.sessions.add_active_dashboard_slot(key)
+            add_dashboard_surfaced(key, slot.key)
+            return
+    _sync_dashboard_slots(state)

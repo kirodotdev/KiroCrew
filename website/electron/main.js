@@ -52,7 +52,7 @@ const { STORE_FILE_MODE, tightenStoreFileMode } = require("./store-file-mode");
 const { resolveHome } = require("./home-dir");
 const { gatewayFetch } = require("./gateway-socket");
 const { internalSecretFor } = require("./local-token");
-const { classifyGatewayReadiness, identityFamily } = require("./instance-guard");
+const { classifyFirstLoadReadiness, identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
 const { describeLostLock } = require("./singleton-lock");
 const { startLinuxDesktopIntegration } = require("./linux-desktop-integration");
@@ -277,6 +277,10 @@ function resolvePort() {
     log: glog,
   });
 }
+
+// How long the main window may wait for the gateway to be looked for and spawned.
+// With nothing on the port that takes about 40 ms, and the window about 70 ms more.
+const SPAWN_BEFORE_WINDOW_MS = 80;
 
 const PORT = resolvePort();
 const BACKEND_URL = "http://localhost:" + PORT;
@@ -592,6 +596,7 @@ if (!app.requestSingleInstanceLock()) {
       navigateReady: () => { deepLinks.navigateReady(); windows?.closeHideNavigation.navigateReady(); },
       navigationStarted: () => { deepLinks.navigationStarted(); windows?.closeHideNavigation.navigationStarted(); },
     },
+    whenGatewayServes: () => earlyPage?.whenSettled(),
     isDashboardContents: (contents) => Boolean(contents) && contents === mainDashboardContents(),
   });
   // On Windows and Linux the URL that launched THIS instance is in its own
@@ -608,6 +613,7 @@ if (!app.requestSingleInstanceLock()) {
     // Before the main window exists the show reaches nothing, so the window
     // owner notes it and builds that window shown (an Ask launch included).
     installSplash.raise();
+    if (quitHold.reopen(argv)) return;
     if (deepLinks && deepLinks.handleArgv(argv)) return;
     windows?.noteShowRequest();
     windows?.showMainWindow({ focus: true });
@@ -618,6 +624,7 @@ if (!app.requestSingleInstanceLock()) {
   // window owner keeps for that window; once it exists this does nothing.
   app.on("activate", () => installSplash.raise());
   app.on("activate", () => windows?.noteShowRequest());
+  app.on("activate", () => quitHold.reopen());
 }
 
 // Factories are created at module load, before any renderer can change settings.
@@ -643,7 +650,6 @@ const gateway = createGatewaySupervisor({
   nativeTheme,
   dialog,
   shell,
-  ipcMain,
   port: PORT,
   backendUrl: BACKEND_URL,
   home: KIROCREW_HOME,
@@ -684,6 +690,16 @@ const gateway = createGatewaySupervisor({
 });
 // No borrowed session cookie goes to a `localhost` port the gateway reports as shared.
 setSharedPortCheck((url) => gateway.loopbackNameUncovered(url));
+
+// The last part of a quit: this process, without a window, until the gateway it started
+// has its stop. The tray icon goes when that wait starts: nothing behind it works then.
+const quitHold = createQuitHold({
+  app,
+  isRelaunching,
+  osEnding: () => osSessionEnding,
+  onHold: () => windows?.getTray()?.destroy(),
+  log: glog,
+});
 
 // Windows shutdown, restart and sign-out emit `session-end` on the main window
 // and never `before-quit`, so the quit's stop below would never reach the
@@ -783,6 +799,10 @@ const petContentProtection = createPetContentProtection({
   log: glog,
 });
 
+// The dashboard page of an everyday launch, started beside the gateway. macOS only,
+// where its odd launches were tried; docs/build/desktop-app.md says what it is worth.
+let earlyPage = null;
+
 const ipcRegistrar = createIpcRegistrar({
   electron,
   store,
@@ -802,6 +822,8 @@ const ipcRegistrar = createIpcRegistrar({
   cookieHeader: sessionCookieHeader,
   petContentProtection,
   isOsSessionEnding: () => osSessionEnding,
+  // A page that started beside the gateway asks before that gateway holds its port.
+  whenGatewayServes: () => earlyPage?.whenSettled(),
   installSplash,
 });
 
@@ -1163,6 +1185,21 @@ app.whenReady().then(async () => {
   // gateway or the main window start. See runtime/update/install-retry.js.
   if (await retryInstallAtStart(startupGatewayProbe) === "relaunching") return;
 
+  if (process.platform === "darwin") {
+    earlyPage = gateway.earlyPageFor({
+      WebContentsView: electron.WebContentsView,
+      session: session.defaultSession,
+      ipcMain,
+      version: app.isPackaged ? app.getVersion() : "",
+    });
+  }
+
+  // The gateway is looked for and spawned before the window is built, because
+  // building it holds this process for longer than both take. The wait is capped:
+  // a gateway that is already there can end in a dialog, which needs the window.
+  const gatewayStart = gateway.start();
+  await Promise.race([gatewayStart, new Promise((resolve) => setTimeout(resolve, SPAWN_BEFORE_WINDOW_MS))]);
+
   windows.syncTray();
   // A launch for the Ask app's `kirocrew://ask` builds the dashboard window
   // hidden and connects it without a reveal: the person asked for the panel,
@@ -1172,6 +1209,12 @@ app.whenReady().then(async () => {
   // so the window owner builds it shown then (noteShowRequest).
   const askLaunch = deepLinks?.askLaunch() === true;
   const mainWindow = windows.createMainWindow({ show: !askLaunch });
+  // The splash loads while the gateway starts, so the window is not blank
+  // meanwhile. Neither waits for the other; the connect below does. When this
+  // app starts the gateway, the page itself starts beside it, under the splash.
+  const early = earlyPage?.start(mainWindow, { spawned: !askLaunch && gateway.getGatewayOwnership() === "spawned" })
+    ? earlyPage : undefined;
+  const splash = early ? Promise.resolve() : gateway.paintLoadingScreen(mainWindow);
   // Opening it is a Dock click or a reopen, so on this launch that shows it
   // from here on, during the boot below too; every other launch's window is
   // already showing, and its handler keeps the late spot at the end.
@@ -1250,13 +1293,15 @@ app.whenReady().then(async () => {
   ipcRegistrar.bindGlobalHotkey();
   ipcRegistrar.registerUpdater();
 
-  await gateway.start();
+  await gatewayStart;
   // After an upgrade, drop the old build's cached copies once the gateway
   // answers and before the dashboard first loads, so it loads once. A clear
-  // marks a first or upgraded launch, whose gateway can answer before it can
-  // serve the dashboard, so that one load also waits while it is starting.
+  // marks a first or upgraded launch, whose gateway can answer before a page can
+  // sign in, so that one load also waits until a page can show the saved chats.
   await gateway.connect(mainWindow, BACKEND_URL, {
     hidden: askLaunch,
+    splash,
+    early,
     beforeNavigate: async () => {
       const cleared = await clearCacheOnUpgrade({
         session: session.defaultSession,
@@ -1267,9 +1312,10 @@ app.whenReady().then(async () => {
         log: glog,
       });
       if (!cleared) return;
+      early?.abandon("the page's caches were cleared");
       const { readiness, waitedMs } = await waitWhileGatewayStarts({
         readiness: () => fetch(BACKEND_URL + "/api/ready", { signal: AbortSignal.timeout(2000) })
-          .then(async (response) => classifyGatewayReadiness(response.status, await response.json().catch(() => null)))
+          .then(async (response) => classifyFirstLoadReadiness(response.status, await response.json().catch(() => null)))
           .catch(() => "unknown"),
       });
       glog(`first load: gateway ${readiness} after ${waitedMs} ms`);
@@ -1372,27 +1418,7 @@ app.whenReady().then(async () => {
   }
 });
 
-// The teardown runs once, on the first quit; `quitStop` is the gateway stop it
-// started, which the hold registered below waits for.
-let quitTeardownStarted = false;
-let quitStop;
 app.on("before-quit", () => {
-  if (quitTeardownStarted) {
-    // A restart asked for while the quit is held: keep the windows still open for
-    // the next launch, and tell the stop already running that the app comes back.
-    if (isRelaunching()) {
-      try {
-        windows.connectionWindows.rememberOnQuit(true);
-      } catch {
-        // Best effort during quit.
-      }
-      if (sessionEndStop.claimQuitStop()) {
-        void gateway.stopOnQuit({ restart: true });
-      }
-    }
-    return;
-  }
-  quitTeardownStarted = true;
   isQuitting = true;
   shellBundleWatch.stop();
   // Flush the final metrics window before gateway teardown begins.
@@ -1429,23 +1455,20 @@ app.on("before-quit", () => {
   // next start even when the app comes back on the same build. A Windows session
   // end that already stopped the gateway owns that stop: no second one here.
   if (sessionEndStop.claimQuitStop()) {
-    quitStop = gateway.stopOnQuit({
+    quitHold.until(gateway.stopOnQuit({
       userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
       restart: isRelaunching(),
-    });
+    }));
   }
 });
-// The quit waits for the gateway's graceful stop, or on Windows the app's exit
-// kills the gateway mid-shutdown and orphans its children (quit-hold.js). The OS
-// ending the session is not held: on macOS a prevented quit cancels the shutdown.
-app.on("before-quit", createQuitHold({ app, log: glog, isUnheldQuit: () => quittingForUpdate || osSessionEnding, teardown: () => quitStop }));
 
 // Release only the shell's own accelerators: the summon hotkey and the desktop
 // agent's. Mochi owns and removes its own shortcuts on the before-quit path above.
-app.on("will-quit", () => {
+app.on("will-quit", (event) => {
   ipcRegistrar.unregisterGlobalHotkey();
   desktopAgent?.dispose();
   permissionGuide?.dispose();
+  quitHold.onWillQuit(event);
 });
 
 app.on("window-all-closed", () => {

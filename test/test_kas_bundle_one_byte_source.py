@@ -22,6 +22,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from node_vm_child import require_node
 
 from kiro_crew.acp import kas_bundle
 from kiro_crew.acp.kas_pin import KAS_PIN_ENGINE_RELEASE
@@ -82,8 +83,6 @@ _UNSAFE_SHAPES = {
     "wide char after an odd backslash": "module.exports=/\\•/;\n",
     "astral char": "module.exports='😀';\n",
 }
-
-_NODE = shutil.which("node")
 
 
 def _source(tmp_path: Path, text: str, mode: int = 0o755) -> Path:
@@ -249,15 +248,15 @@ def test_a_failed_rename_keeps_the_original_and_no_temp_file(tmp_path, monkeypat
     assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["acp-server.js"]
 
 
-@pytest.mark.skipif(_NODE is None, reason="no node on this host")
 def test_each_engine_regex_matches_the_same_inputs(tmp_path, monkeypatch):
+    node = require_node()
     text = _engine_like()
     _pin(monkeypatch, text)
     old = _source(tmp_path, text)
     new = tmp_path / "new" / "acp-server.js"
     new.parent.mkdir()
     shutil.copy2(old, new)
-    assert kas_bundle._store_source_one_byte(new, Path(_NODE)) is True
+    assert kas_bundle._store_source_one_byte(new, Path(node)) is True
 
     probe = (
         "const [a,b]=process.argv.slice(1).map(p=>require(p));"
@@ -268,7 +267,7 @@ def test_each_engine_regex_matches_the_same_inputs(tmp_path, monkeypatch):
         "JSON.stringify(run(r))===JSON.stringify(run(b[i])),run(r).some(x=>!x.startsWith('null'))])))"
     )
     done = subprocess.run(
-        [_NODE, "-e", probe, str(old), str(new)],
+        [node, "-e", probe, str(old), str(new)],
         capture_output=True,
         text=True,
         encoding="utf-8",

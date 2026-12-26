@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
+import { frontUntilRead } from '../api/readGate'
 import { i18nT } from '../i18n/t'
 import { useAppDispatch } from '../store'
 import { setAgentSwitchNotice } from '../store/chatSlice'
@@ -19,7 +20,8 @@ import { errMessage } from '../utils/thunkError'
 export function useArtifactFolders(): { folders: ArtifactFolder[]; isLoading: boolean } {
   const { data, isLoading } = useQuery<{ folders: ArtifactFolder[] }>({
     queryKey: ['artifact-folders'],
-    queryFn: () => api.artifactFolders(),
+    // Fronted with the library's list, or the cards would be drawn flat and then regrouped.
+    queryFn: ctx => frontUntilRead(ctx, () => api.artifactFolders()),
   })
   return { folders: data?.folders ?? [], isLoading }
 }

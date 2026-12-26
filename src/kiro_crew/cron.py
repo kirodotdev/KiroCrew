@@ -700,6 +700,8 @@ class CronService:
         # job in the folder its manifest names on install. None during gateway
         # startup and in processes that do not own ``cron_folders.json``.
         self.folder_creator: Callable[[str], Awaitable[tuple[str, str | None]]] | None = None
+        # What starts the app that owns a job, before its run begins (set_app_starter).
+        self._app_starter: Callable[[str], Awaitable[bool] | None] | None = None
         # The gateway's failure alert for a run its deadline ended (set_timeout_alert),
         # and the alerts in flight: the loop keeps only weak references to tasks.
         self._timeout_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
@@ -842,6 +844,7 @@ class CronService:
     run_trigger = _run_registry.run_trigger
     run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
+    set_app_starter = _run_registry.set_app_starter
     set_timeout_alert = _run_registry.set_timeout_alert
     set_changed_script_alert = _run_registry.set_changed_script_alert
     set_run_ending_alert = _run_registry.set_run_ending_alert
@@ -856,6 +859,7 @@ class CronService:
     _tick_scan_locked = _wake_timer._tick_scan_locked
     _on_timer = _wake_timer._on_timer
     # Running one job: ``kiro_crew.cron_service.service.run_execution``.
+    _once_its_app_is_up = _run_execution._once_its_app_is_up
     _run_job_isolated = _run_execution._run_job_isolated
     _execute_with_timeout = _run_execution._execute_with_timeout
     _alert_timeout = _run_execution._alert_timeout

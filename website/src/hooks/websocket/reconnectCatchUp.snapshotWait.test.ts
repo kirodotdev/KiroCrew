@@ -1,7 +1,8 @@
 /** The reconnect catch-up window ends on the new socket's connect snapshot; the
  *  slot list is read over HTTP only for an empty snapshot or none at all. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import type { AppDispatch } from '../../store'
+import { store, type AppDispatch } from '../../store'
+import { sseSlotsRestoring } from '../../store/dashboardSlice'
 import { createReconnectSnapshotWait, RECONNECT_SNAPSHOT_WAIT_MS } from './reconnectCatchUp'
 
 vi.mock('../../store/dashboardSlice', async (importOriginal) => {
@@ -119,6 +120,18 @@ describe('createReconnectSnapshotWait', () => {
     expect(reconnectingRef.current).toBe(false)
     vi.advanceTimersByTime(RECONNECT_SNAPSHOT_WAIT_MS)
     expect(requestList).not.toHaveBeenCalled()
+  })
+
+  it('an empty list of a gateway that is still restoring its chats is not the first list yet', () => {
+    const { dispatch, wait } = harness()
+    wait.armFirst()
+    store.dispatch(sseSlotsRestoring([0, 3]))
+    wait.onSlots([])
+    expect(dispatch).not.toHaveBeenCalled()
+    // None came back: this one is confirmed.
+    store.dispatch(sseSlotsRestoring(null))
+    wait.onSlots([])
+    expect(dispatch).toHaveBeenCalledTimes(1)
   })
 
   it.each([['a list', 'onSlots'], ['a close', 'disarm']] as const)('%s ends the wait of a first connect', (_name, end) => {

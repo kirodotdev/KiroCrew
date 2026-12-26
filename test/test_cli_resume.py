@@ -355,6 +355,40 @@ def test_a_failed_resume_exits_1(stop_record, monkeypatch, fails):
     assert exc.value.code == 1
 
 
+_STILL_LOADING = RuntimeError(
+    'POST /x: HTTP 409 {"error": "Session is still loading", "code": "session_loading"}'
+)
+
+
+@pytest.mark.parametrize("sessions", [(), ("s1",)], ids=["the last stop", "named"])
+def test_a_press_is_asked_again_while_the_chats_come_back(
+    stop_record, monkeypatch, capsys, sessions
+):
+    monkeypatch.setattr(restart_resume, "read_last_stop", lambda: ["s1"])
+    gateway = _gateway(monkeypatch, answer={"ok": True, "total": 1}, fails=_STILL_LOADING)
+    monkeypatch.setattr(
+        cli_resume, "_sleep", lambda _s: setattr(gateway, "fails", None)  # they are back
+    )
+
+    cli_resume.resume_cmd(_args(*sessions))
+
+    assert len(gateway.pressed) == 2
+    assert gateway.pressed[0] == gateway.pressed[1]
+    assert capsys.readouterr().out.startswith("✅")
+
+
+def test_a_press_gives_up_when_the_chats_never_come_back(stop_record, monkeypatch, capsys):
+    monkeypatch.setattr(restart_resume, "read_last_stop", lambda: ["s1"])
+    gateway = _gateway(monkeypatch, fails=_STILL_LOADING)
+
+    with pytest.raises(SystemExit) as exc:
+        cli_resume.resume_cmd(_args())
+
+    assert exc.value.code == 1
+    assert len(gateway.pressed) * cli_resume._SIGN_IN_POLL_SECS >= cli_resume._LOADING_WAIT_SECS
+    assert "Session is still loading" in capsys.readouterr().err
+
+
 def test_session_ids_and_all_together_are_refused(stop_record, monkeypatch):
     gateway = _gateway(monkeypatch)
 

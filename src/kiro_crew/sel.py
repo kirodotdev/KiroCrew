@@ -376,6 +376,9 @@ class SecurityEventLog:
         # Read after the tip, it would already count that record while the tip
         # does not, and the first append would chain off a stale hash.
         self._live_seen: tuple[int, int, int] | None = self._live_identity()
+        # The log as this instance's last append left it (``sel_append._end_identity``):
+        # its last byte is then the newline that append wrote. ``None`` before the first.
+        self._own_end: tuple[int, int, int, int] | None = None
         try:
             self._last_hash = self._read_last_hash()
         except OSError:

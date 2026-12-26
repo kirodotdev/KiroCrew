@@ -1256,22 +1256,19 @@ Two Windows details do not generalise from the other platforms:
   Windows arch is a second entry inside that one file, never a second feed, and
   it also has to contend with `Provider.findFile()` disambiguating entries by
   matching `process.arch` against the URL path.
-- **Windows updates are visible but non-interactive.** `quitAndInstall` passes
-  `isSilent=false`. On a plain quit `autoRunAppAfterInstall` is false (see
-  "Updates install on the user's quit" below), so the installer does not start
-  the app again; on a quit that is a restart (Restart now, a scheduled overnight
-  restart) it is true, and the installer brings the app back. The assisted installer
-  (`nsis.oneClick: false`) uses update-only hooks in `installer.nsh` to skip the
-  Welcome, install-mode, and Finish decisions, leaving only the native
-  extraction page and its real progress visible. At completion it exits
-  successfully, running the locked electron-builder `StartApp` contract only
-  when the update was started with `--force-run`. The same
-  hooks call `SetSilent normal` for `/S --updated`, so a client released before
-  this behavior change also gets visible progress on its first upgrade into it.
-  The downloaded installer owns this UI contract: a downgrade or channel
-  switch-back to an installer that predates these hooks shows that release's
-  legacy assisted wizard instead, so operators and users must retain the
-  install scope detected by that wizard.
+- **A Windows update is unpacked before the quit and switched in by it.** After
+  `update-downloaded` the feed lane has the verified installer unpack the new version
+  beside the running one (`runtime/update/win-prepare.js`, `--prepare`) and reports
+  `downloaded` when that is done. The quit then runs it with `--updated /S`: two
+  renames, no window. Every other Windows update goes through `quitAndInstall` with
+  `isSilent=false`: an all-users install, whose folder the app may not write, an
+  installer that does not carry the `KiroPrepare` mark, or a preparation that failed.
+  `build/installer.nsh` then skips the Welcome, install-mode and Finish pages, shows
+  the unpacking and ends by itself. The app comes back only after a quit that is a
+  restart (`--force-run`; `autoRunAppAfterInstall` decides it, see "Updates install on
+  the user's quit" below). `/S --updated` from a released app also gets the visible form.
+  The downloaded installer owns this contract: one from before it, after a downgrade
+  or a channel switch-back, shows its own older flow.
 
 `SUPPORTED_PLATFORMS` is necessary but not sufficient: a channel can lack a
 desktop publish lane entirely, which is what `KNOWN_CHANNELS` and
@@ -1371,10 +1368,9 @@ window runs that night and names none. A managed `checkCommand` that honours `KI
 makes no remote lookup for these looks; one that ignores it runs its full check,
 and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
-password, so it installs on the person's quit. On Windows the NSIS installer
-asks nothing but shows its own progress window for the update (an update's `/S`
-is turned back into that visible mode by `build/installer.nsh`), an accepted
-known limit.
+password, so it installs on the person's quit. On Windows a prepared update shows
+no window at night; any other shows the installer's progress window and asks
+nothing, an accepted known limit.
 Otherwise a downloaded update lands on the user's own next quit. `autoInstallOnAppQuit` stays false on every
 platform — on macOS that flag stages eagerly, which arms ShipIt to swap the
 bundle on ANY exit (including exits that skip the gateway teardown) and cannot
@@ -1484,8 +1480,8 @@ nothing to re-download.
 **The desktop updater raises no notification and no dialog.** A found update, a
 download, a staged build ready to install, a canceled or skipped install and a
 Windows session end are written to the update log and shown in Settings → About
-only (decision 2026-12-08, updates never pop up). The installer window Windows'
-NSIS installer draws while it swaps is the installer's, not an app prompt.
+only (decision 2026-12-08, updates never pop up). The progress window of an
+unprepared Windows update is the installer's, not an app prompt.
 
 **The desktop app and the gateway read one switch.** The app has no update
 preference of its own: it reads the gateway's `overnight_update`. Which gateways

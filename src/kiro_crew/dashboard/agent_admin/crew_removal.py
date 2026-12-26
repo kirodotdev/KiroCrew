@@ -816,6 +816,11 @@ async def api_kirocrew_agent_delete(request: web.Request) -> web.Response:
     denied = await _require_owner(request, "agent.delete")
     if denied is not None:
         return denied
+    # Its open chats and their workers are closed with it.
+    from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
+
+    if (held := await hold_for_every_chat(request)) is not None:
+        return held
     name = agent_route_name(request)
     if name is None:
         return invalid_agent_name_response()

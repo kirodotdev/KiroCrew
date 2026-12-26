@@ -797,7 +797,7 @@ class TestCreateAndDeletePinTheDirectory:
         assert (tmp_path / ".kiro" / "prompts" / "byname.md").read_text() == "B"
 
     def test_the_named_fallback_publishes_a_correct_prompt(
-        self, tmp_path, mock_sel, force_named_fallback
+        self, tmp_path, mock_sel, force_named_fallback, umask_022
     ):
         """The path taken where the mount has no O_TMPFILE still creates cleanly."""
         resp = asyncio.run(

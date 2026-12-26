@@ -10,7 +10,6 @@ the dashboard boot schedules the pass once ready, never awaiting it.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import inspect
 import logging
@@ -331,24 +330,12 @@ def test_a_recorded_chat_waiting_on_an_approval_is_refused_and_cleared(
 
 
 def test_the_dashboard_boot_schedules_the_resume_once_ready_and_never_awaits_it():
-    """Off the boot path: one call after ``state.ready`` is set, not awaited."""
+    """Off the boot path: one call behind ``state.ready`` and the last chat, not awaited."""
     from kiro_crew.dashboard import server
 
-    tree = ast.parse(inspect.getsource(server.start_dashboard))
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "schedule_resume_after_restart"
-    ]
-    ready = [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Attribute) and t.attr == "ready" for t in node.targets)
-    ]
-    awaited = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Await)}
-    assert len(calls) == 1 and ready
-    assert calls[0].lineno > max(ready)
-    assert id(calls[0]) not in awaited
+    after = inspect.getsource(server._start_after_tabs)
+    assert after.count("schedule_resume_after_restart(state)") == 1
+    # A plain function awaits nothing.
+    assert not inspect.iscoroutinefunction(server._start_after_tabs)
+    start = inspect.getsource(server.start_dashboard)
+    assert start.index("state.ready = True") < start.index("_start_after_tabs")

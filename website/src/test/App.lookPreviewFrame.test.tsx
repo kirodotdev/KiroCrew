@@ -12,7 +12,7 @@
  * DOES open, so the assertion is not vacuous.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 
 const themeState = {
@@ -58,6 +58,10 @@ vi.mock('../pages/KiroCrewAgentsPage', () => ({ default: () => null }))
 import { renderWithProviders } from './helpers'
 import App from '../App'
 import { api } from '../api/client'
+import { store } from '../store'
+import { selectSlotListComplete, selectSlotListLoading, sseConnected } from '../store/dashboardSlice'
+import { showPreviewList } from '../store/shortList'
+import { LOOK_PREVIEW_SLOT_KEY } from '../utils/lookPreviewFixtures'
 
 beforeEach(() => {
   localStorage.clear()
@@ -75,6 +79,23 @@ describe('App inside the look-preview frame', () => {
     await screen.findByTestId('chat-page')
     expect(screen.queryAllByRole('dialog')).toHaveLength(0)
     expect(screen.queryByText('Pick your look')).toBeNull()
+  })
+
+  it('shows the demo session at once, on the page and once its socket is open, and nothing loads', async () => {
+    frame.on = true
+    const before = store.getState().dashboard
+    expect(before.slots).toEqual([])
+    renderWithProviders(<App />, { route: '/chat', store })
+    const shown = () => {
+      const state = store.getState()
+      return [state.dashboard.slots.map(s => s.key), selectSlotListLoading(state)]
+    }
+    expect(shown()).toEqual([[LOOK_PREVIEW_SLOT_KEY], false])
+    // The gateway's own list never comes in here: its first frame puts the demo back.
+    act(() => { store.dispatch(sseConnected()) })
+    act(() => { showPreviewList(store.dispatch) })
+    expect(shown()).toEqual([[LOOK_PREVIEW_SLOT_KEY], false])
+    expect(selectSlotListComplete(store.getState())).toBe(true)
   })
 
   it('outside the frame the same boot opens the first-run chapter (the control)', async () => {

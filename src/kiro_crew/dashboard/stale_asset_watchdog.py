@@ -3,7 +3,7 @@
 When an update prunes kirocrew, the running gateway's install directory is
 pruned: the process keeps running but its static assets are gone. The gateway
 then serves the fallback page (see ``DASHBOARD_HTML_NOT_FOUND_MARKER`` in
-``handlers/core.py``) and rejects freshly minted tokens (signing key mismatch).
+``page_files.py``) and rejects freshly minted tokens (signing key mismatch).
 
 This watchdog runs inside the gateway itself and catches the problem at the
 source. It does NOT exit the gateway: a running gateway is never restarted by
@@ -27,7 +27,7 @@ default. It only arms itself if assets are present at startup: a dev/source
 install that never built its frontend is not told anything (the watchdog
 detects "assets vanished", not "assets never existed").
 
-The presence check mirrors ``handlers/core.py:index()``'s serve criterion
+The presence check mirrors ``page_files.py:index()``'s serve criterion
 exactly (``dist/index.html`` is a file, there is no ``dashboard.html``
 fallback), so a partial-prune state where an empty ``dist/`` directory node
 remains cannot mask a genuine vanish.
@@ -123,7 +123,7 @@ class _ShutdownSignal(Protocol):
 def assets_present() -> bool:
     """Return True if the dashboard can serve a real page (not the fallback).
 
-    Mirrors the criterion used by ``handlers/core.py:index()``: the React
+    Mirrors the criterion used by ``page_files.py:index()``: the React
     bundle's ``dist/index.html`` must be present (there is no ``dashboard.html``
     fallback). Checking ``_DIST_INDEX.is_file()``
     (not ``_DIST_DIR.is_dir()``) is critical: an empty ``dist/`` directory node
