@@ -215,6 +215,7 @@ async def _pcm_via_ffmpeg(
             proc = await _create_ffmpeg_subprocess(
                 ffmpeg_bin,
                 "-y",
+                "-nostdin",
                 *demux_args,
                 "-i",
                 audio_path,

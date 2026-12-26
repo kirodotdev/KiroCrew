@@ -45,7 +45,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from kirocrew_channel_kit import files as kit_files
 from kirocrew_channel_kit.guard import Guard, Keys, Posting
 from kirocrew_channel_kit.harness import (
-    add_harness_tools,
+    add_set_posting,
+    events_extension,
     fill_schemas,
     json_env,
     log,
@@ -57,6 +58,7 @@ from kirocrew_channel_kit.inbox import Inbox
 from kirocrew_channel_kit.posture import PostureGate
 from kirocrew_channel_kit.push_queue import PushQueue
 from kirocrew_channel_wecom import store as media_store
+from kirocrew_channel_wecom.events import InboxSource
 
 #: The ``channels`` member this server is, whatever its entry is called.
 CHANNEL_MEMBER = "wecom"
@@ -232,7 +234,7 @@ def client_log() -> None:
 
 def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]:
     """The server for *env*. *secret* is what this process handed the host
-    (``owner.host_secret``, empty for none): it vouches for a poll answer under it."""
+    (``owner.host_secret``, empty for none): it vouches for each events answer under it."""
     from kiro_crew.wecom.client import (
         CHAT_TYPE_SINGLE,
         WECOM_MAX_REPLY_BYTES,
@@ -661,6 +663,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         ),
         lifespan=lifespan,
         middleware=[Guard(keys, schemas, posting)],
+        # The account each event names is the AI bot's Bot ID.
+        extensions=[events_extension(InboxSource(inbox, bot_id), keys, secret)],
     )
 
     async def push(conversation: str, text: str) -> None:
@@ -764,7 +768,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         log("file_download", size=got["size"])
         return {**got, "file_id": file_id}
 
-    add_harness_tools(mcp, keys, inbox, posting, secret, lambda: bot_id)
+    add_set_posting(mcp, keys, posting)
     fill_schemas(mcp, schemas)
     return mcp
 

@@ -24,6 +24,7 @@ from kirocrew_channel_wecom import server as wecom_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_wecom import BOT_ID, SECRET, FakeWeCom, encrypt_media, text_body  # noqa: E402
+from wecom_events import poll  # noqa: E402
 
 MODEL = SimpleNamespace(headers={"authorization": "Bearer act"})
 HARNESS = SimpleNamespace(headers={"authorization": "Bearer ev"})
@@ -48,7 +49,7 @@ async def _tool(mcp: Any, name: str, ctx: Any, **args: Any) -> Any:
 
 async def _pending(mcp: Any) -> list[dict[str, Any]]:
     """What the host would read from cursor 0, without acking anything past it."""
-    page = await _tool(mcp, "events_poll", HARNESS, cursor="0", timeoutMs=0)
+    page = await poll(mcp, HARNESS, "0")
     return page["events"]
 
 
@@ -287,9 +288,9 @@ def test_an_unreadable_inbox_holds_the_start_and_is_never_written_over(
                 assert fake.subscribes == 0 and await _pending(mcp) == []
                 assert inbox.read_text(encoding="utf-8") == damage
                 inbox.write_text(json.dumps({"fetched": 50}), encoding="utf-8")
-                event = await _one_dm(fake, mcp, "m1")
+                await _one_dm(fake, mcp, "m1")
                 # Numbered above what the inbox saved: the host's cursor hides none.
-                assert int(event["cursor"]) > 50
+                assert int((await poll(mcp, HARNESS, "0"))["cursor"]) > 50
         finally:
             await fake.stop()
 
@@ -315,6 +316,29 @@ def test_a_dm_with_no_msgid_is_named_by_its_request_id(tmp_path: Path) -> None:
                         break
                     await anyio.sleep(0.05)
                 assert [e["data"]["message_id"] for e in events] == [f"req-{rid}"]
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
+def test_the_queue_is_served_as_events_to_the_events_key_only(tmp_path: Path) -> None:
+    from mcp.shared.exceptions import MCPError
+
+    state = tmp_path / "servers" / "wecom-momo"
+
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(state, fake.url))
+            async with mcp.settings.lifespan(mcp):
+                event = await _one_dm(fake, mcp, "m1")
+                # The account each event names is the AI bot, outside its payload.
+                assert event["_meta"]["io.kirocrew/workspace"] == BOT_ID
+                with pytest.raises(MCPError):
+                    await poll(mcp, MODEL, "0")
+                assert "events_poll" not in {t.name for t in mcp._tool_manager.list_tools()}
         finally:
             await fake.stop()
 

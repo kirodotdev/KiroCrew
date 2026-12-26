@@ -19,128 +19,16 @@ MAC of this process's start (``kirocrew_channel_kit.events``' *sign*).
 
 from __future__ import annotations
 
-import calendar
-import time
-from typing import Any
+from kirocrew_channel_kit import inbox_events
+from kirocrew_channel_kit.inbox_events import LIVE_META, MESSAGE, STOP, WORKSPACE_META
 
-import anyio
-
-from kirocrew_channel_kit.events import NO_ARGUMENTS, payload_schema
-from kirocrew_channel_kit.inbox import Inbox
-
-MESSAGE = "message.received"
-STOP = "message.stop"
-LIVE_META = "io.kirocrew/live"
-WORKSPACE_META = "io.kirocrew/workspace"
-_TS = "%Y-%m-%dT%H:%M:%SZ"
-
-#: The string fields every event carries (``Inbox._event``).
-_FIELDS = (
-    "channel_type",
-    "account",
-    "user_id",
-    "user_name",
-    "conversation_id",
-    "channel_name",
-    "thread_id",
-    "message_id",
-    "text",
-    "files",
-    "is_mention",
-    "kind",
-    "action_id",
-    "value",
-    "person_origin",
-    "sender_is_bot",
-    "raw_ts",
-)
+__all__ = ["LIVE_META", "MESSAGE", "STOP", "WORKSPACE_META", "InboxSource"]
 
 
-def _payload() -> dict[str, Any]:
-    schema = payload_schema(_FIELDS)
-    # The record's version, the one field that is not a string.
-    schema["properties"]["schema"] = {"type": "integer"}
-    return schema
+class InboxSource(inbox_events.InboxSource):
+    """The Slack server's queue, in Slack's words."""
 
-
-def _ts(event: dict[str, Any]) -> float:
-    """An event's time (its UTC ``timestamp``), 0 when it has none."""
-    try:
-        return float(calendar.timegm(time.strptime(str(event.get("timestamp")), _TS)))
-    except (ValueError, OverflowError):
-        return 0.0
-
-
-class InboxSource:
-    """:class:`~kirocrew_channel_kit.events.Source` over the Slack server's :class:`Inbox`."""
-
-    def __init__(self, inbox: Inbox, workspace: str) -> None:
-        self.inbox = inbox
-        self.workspace = workspace
-
-    def event_types(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "name": MESSAGE,
-                "title": "Message received",
-                "description": "A Slack message, reaction, button click, Stop press or session "
-                "rename from someone this bot hears; data.kind tells them apart. What Kiro "
-                "Crew's channel host subscribes to.",
-                "inputSchema": NO_ARGUMENTS,
-                "payloadSchema": _payload(),
-            },
-            {
-                "name": STOP,
-                "title": "Stop pressed",
-                "description": "Stop presses after the cursor sent, from people this bot hears. "
-                "Acks nothing: Kiro Crew asks it while a message waits for the running turn.",
-                "delivery": ["poll"],
-                "inputSchema": NO_ARGUMENTS,
-                "payloadSchema": _payload(),
-            },
-        ]
-
-    def known(self, name: str) -> bool:
-        return name in (MESSAGE, STOP)
-
-    def ack(self, bot: str, name: str, cursor: int) -> None:
-        if name == MESSAGE:
-            self.inbox.ack(bot, cursor)
-
-    def start(self, bot: str, name: str, cursor: int, oldest_ts: float | None) -> tuple[int, bool]:
-        if name == STOP:
-            # Never moved (the side query acks nothing); truncated when an ack has
-            # already taken presses after *cursor* out of the queue.
-            return cursor, cursor < self.inbox.acked.get(bot, 0)
-        begin = max(cursor, self.inbox.acked.get(bot, 0), self.inbox.overflowed)
-        if oldest_ts is not None:
-            for event in self.inbox.events:
-                if _ts(event) >= oldest_ts:
-                    break
-                begin = max(begin, int(event["cursor"]))
-        return begin, begin > cursor
-
-    def head(self) -> int:
-        return self.inbox.fetched
-
-    def page(self, bot: str, name: str, after: int, limit: int) -> tuple[list[dict[str, Any]], int]:
-        if name == STOP:
-            stops = self.inbox.stops(bot, after)[:limit]
-            # The page position is the last Stop's, never an ack.
-            last = int(stops[-1]["cursor"]) if stops else after
-            return [{**e, "name": STOP} for e in stops], last
-        return self.inbox.visible(bot, after, limit)
-
-    def meta(self, bot: str, event: dict[str, Any]) -> dict[str, Any]:
-        # Asked of the queue's own object: a copy is never live (``Inbox.is_live``).
-        # A Stop press is never marked live, on either event type.
-        live = (
-            event.get("name") == MESSAGE
-            and event["data"].get("kind") != "stop"
-            and self.inbox.is_live(event)
-        )
-        return {LIVE_META: live, WORKSPACE_META: self.workspace}
-
-    async def wait(self, timeout: float) -> None:
-        with anyio.move_on_after(timeout):
-            await self.inbox.changed.wait()
+    RECEIVED = (
+        "A Slack message, reaction, button click, Stop press or session rename from someone "
+        "this bot hears; data.kind tells them apart. What Kiro Crew's channel host subscribes to."
+    )

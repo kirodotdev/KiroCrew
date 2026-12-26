@@ -1,11 +1,10 @@
 """The events shim: plain code that reads one channel server's events for one bot.
 
 It plays the part a harness plays once it speaks MCP Events. With the bot's events
-key it either streams the server's SEP-3415 ``events/stream`` (a server that speaks
-the Events extension: ``settings.speaks_events``) or long-polls its ``events_poll``
-tool (the Rust Slack build until it moves: the ``events/poll`` shape,
-``{name, cursor, timeoutMs}`` in, ``{events, cursor, hasMore, nextPollMs}`` out),
-and hands each new event to ``deliver``. No model runs here.
+key it streams the server's SEP-3415 ``events/stream`` (every Kiro Crew channel
+server speaks the Events extension) and hands each new event to ``deliver``. No
+model runs here. :class:`SpecEventsShim`, the auto events shim, reads any MCP
+server's ``events/poll`` the same way.
 
 Nothing is lost on a restart of either side:
 
@@ -16,7 +15,7 @@ Nothing is lost on a restart of either side:
   drops it if this process already delivered it.
 
 A ``deliver`` that answers False (the session cannot take it now) stops the
-batch: the cursor stays before that event and the next poll returns it again.
+batch: the cursor stays before that event and the next open returns it again.
 """
 
 from __future__ import annotations
@@ -40,7 +39,6 @@ from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
-POLL_TIMEOUT_MS = 20_000
 #: Wait after a failed poll or a refused delivery; doubles to the cap.
 RETRY_FIRST_SECS = 0.5
 RETRY_CAP_SECS = 30.0
@@ -58,8 +56,8 @@ HEARTBEAT_MS = 15_000
 #: The fields of a pushed event the shim keeps (``_meta`` is the stream's own).
 _OCCURRENCE = ("eventId", "name", "timestamp", "data", "cursor")
 #: What a server says in a stream frame's or a poll result's ``_meta``
-#: (``kirocrew_channel_kit.events``, ``kirocrew_channel_slack.events``). Believed only
-#: under the MAC, and only while the start that made it runs (``_vouched``).
+#: (``kirocrew_channel_kit.events``, ``kirocrew_channel_kit.inbox_events``). Believed only
+#: under the MAC, and only while the start that made it runs (:meth:`EventsShim._stream`).
 NONCE_META = "io.kirocrew/nonce"
 MAC_META = "io.kirocrew/mac"
 READ_META = "io.kirocrew/read"
@@ -78,20 +76,6 @@ Deliver = Callable[[dict[str, Any]], Awaitable[bool | str]]
 SECRET_BYTES = 32
 
 
-def answer_mac(secret: bytes, nonce: str, answer: Mapping[str, Any]) -> str:
-    """The MAC a server puts beside a poll answer (``mac``), which the shim checks.
-
-    Over the poll's nonce and the whole answer but ``mac`` itself: every event
-    record, the ``live`` list, the workspace and the cursor. Both sides build the
-    same text from it: once through JSON, then keys sorted, no spaces, ASCII only.
-    ``ValueError`` or ``TypeError`` for an answer JSON cannot carry.
-    """
-    body = {k: v for k, v in answer.items() if k != "mac"}
-    plain = json.loads(json.dumps(body, allow_nan=False))
-    text = json.dumps([nonce, plain], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hmac.new(secret, text.encode("ascii"), hashlib.sha256).hexdigest()
-
-
 def frame_mac(secret: bytes, nonce: str, n: int, method: str, params: Mapping[str, Any]) -> str:
     """The MAC a server puts in an events answer's ``_meta`` (:data:`MAC_META`).
 
@@ -99,8 +83,8 @@ def frame_mac(secret: bytes, nonce: str, n: int, method: str, params: Mapping[st
     number in its stream, from 1), the method and the whole params or result, of whose
     ``_meta`` only the server's own ``io.kirocrew/`` keys but the MAC itself (the SDK
     adds its own envelope keys after the server signed). So a frame from another
-    stream, a replayed or reordered one, or one whose record changed fails. Built as
-    :func:`answer_mac` builds its text.
+    stream, a replayed or reordered one, or one whose record changed fails. Built once through JSON, then keys sorted, no
+    spaces, ASCII only, so both sides build the same text.
     """
     meta = {
         k: v
@@ -229,23 +213,21 @@ class EventsShim:
         cursors: CursorStore,
         deliver: Deliver,
         *,
-        timeout_ms: int = POLL_TIMEOUT_MS,
         proof: Callable[[], tuple[int, bytes]] = lambda: (0, b""),
         turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
-        push: bool = False,
+        push: bool = True,
         stops: bool = True,
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
-        self.cursors, self.deliver, self.timeout_ms = cursors, deliver, timeout_ms
+        self.cursors, self.deliver = cursors, deliver
         #: The running server's start number, and the secret that start handed the
-        #: host (empty for none): see ``_vouched``.
+        #: host (empty for none): see :meth:`_stream`.
         self.proof = proof
         #: The turn the bot's session runs now, or None: see ``_wait_held``.
         self.turn = turn
         #: The event ``run`` polls for.
         self.event_name = _EVENT_NAME
-        #: The server speaks the Events extension (``ServerSpec.push_events``): ``run``
-        #: streams ``events/stream``. Otherwise it calls the ``events_poll`` tool.
+        #: ``run`` streams ``events/stream``; :class:`SpecEventsShim` polls instead.
         self.push = push
         #: The server offers the Stop side query (``message.stop``): every Slack
         #: server does; Bot messaging, which has no Stop button, does not.
@@ -285,16 +267,13 @@ class EventsShim:
         # stays put, so nothing before the held message is acked.
         after = self.cursor
         for _ in range(STOP_PAGES_MAX):
-            if self.push:
-                # Its own event type, by poll only; the server acks nothing for it.
-                # Nothing here is believed, so no nonce: a Stop is never the owner's.
-                out = await client.request(
-                    "events/poll", {"name": STOP_QUERY, "arguments": {}, "cursor": after}, 30
-                )
-            else:
-                out = await self._poll(client, STOP_QUERY, after, 0)
+            # Its own event type, by poll only; the server acks nothing for it.
+            # Nothing here is believed, so no nonce: a Stop is never the owner's.
+            out = await client.request(
+                "events/poll", {"name": STOP_QUERY, "arguments": {}, "cursor": after}, 30
+            )
             for event in out.get("events") or []:
-                if not valid_event(event, cursor=not self.push):
+                if not valid_event(event, cursor=False):
                     continue
                 # A Stop is never the owner's message, and names no workspace.
                 event["data"]["live"], event["vouched"] = "false", None
@@ -316,41 +295,15 @@ class EventsShim:
                 return
             after = nxt
 
-    def _vouched(
-        self, out: dict[str, Any], start: int, secret: bytes, nonce: str
-    ) -> Callable[[], bool] | None:
-        """A call that asks whether the server that vouched for *out* still runs, or None.
-
-        The server of start *start* vouches for an answer with a MAC under the secret
-        it handed the host, over this poll's own nonce and the whole answer
-        (:func:`answer_mac`). Whatever else answers on that port holds no such
-        secret, a MAC for another poll names another nonce, and a changed record is
-        another answer. None without a secret, a nonce or that MAC.
-
-        The call answers whether *start* is still the server's running start: what a
-        server said counts only for a message taken before the host has seen it exit
-        or be replaced.
-        """
-        given = out.get("mac")
-        if not secret or not nonce or not isinstance(given, str):
-            return None
-        try:
-            expected = answer_mac(secret, nonce, out).encode("ascii")
-            if not hmac.compare_digest(given.encode("utf-8"), expected):
-                return None
-        except (TypeError, ValueError):
-            return None
-        return lambda: self.proof()[0] == start
-
     async def _take(self, out: dict[str, Any], keep_page: bool = False) -> bool:
         """Deliver one page; True when every event in it was taken.
 
         *keep_page*: *out* is part of a stream's page (:meth:`_stream` starts each),
         so a message delivered on an earlier frame of it still counts.
 
-        ``out["vouched"]`` is :meth:`_vouched`'s call for this page, set by
-        :meth:`_poll_vouched` and :meth:`_stream` only; a page without one (JSON
-        carries no call) is believed in nothing it says of itself.
+        ``out["vouched"]`` asks whether the server start that vouched for this page
+        still runs, set by :meth:`_stream` only, under the MAC; a page without one
+        (JSON carries no call) is believed in nothing it says of itself.
         """
         if not keep_page:
             self._page_delivered = False
@@ -437,33 +390,9 @@ class EventsShim:
         """The connection ``run`` polls on, as an async context manager."""
         return McpHttpClient(self.url(), self.key)
 
-    async def _poll(self, client: Any, name: str, cursor: str, timeout_ms: int) -> dict[str, Any]:
-        """One ``events_poll`` page (the SEP-3415 ``events/poll`` shape, as a tool)."""
-        return await client.call_tool(
-            "events_poll",
-            {"name": name, "cursor": cursor, "timeoutMs": timeout_ms},
-            timeout=timeout_ms / 1000 + 30,
-        )
-
-    async def _poll_vouched(self, client: Any, start: int, secret: bytes) -> dict[str, Any]:
-        """One page of messages from a server that handed the host *secret*.
-
-        The poll carries a nonce of its own, so no other poll's answer passes for
-        this one, and the page comes back with ``vouched`` set (:meth:`_vouched`).
-        """
-        nonce = secrets.token_hex(16)
-        out = await client.call_tool(
-            "events_poll",
-            {
-                "name": self.event_name,
-                "cursor": self.cursor,
-                "timeoutMs": self.timeout_ms,
-                "nonce": nonce,
-            },
-            timeout=self.timeout_ms / 1000 + 30,
-        )
-        out["vouched"] = self._vouched(out, start, secret, nonce)
-        return out
+    async def _poll(self, client: Any, name: str, cursor: str) -> dict[str, Any]:
+        """One page on the poll path (:class:`SpecEventsShim`'s ``events/poll``)."""
+        raise NotImplementedError
 
     async def _save_cursor(self) -> None:
         await asyncio.to_thread(self.cursors.save, self.bot, self.cursor)
@@ -558,25 +487,16 @@ class EventsShim:
                 async with self._connect() as client:
                     push = self.push
                     while True:
-                        # Read before the poll: the answer is checked against the
-                        # start that was running when it was asked for.
-                        start, secret = self.proof()
+                        newest = next(reversed(self._seen), None)
                         if push:
-                            newest = next(reversed(self._seen), None)
                             ended = await self._stream(client)
                             if ended is None:
                                 # Closed before a frame: not a page end, so wait.
                                 await asyncio.sleep(RETRY_FIRST_SECS)
                                 continue
                             taken = ended
-                        elif secret:
-                            out = await self._poll_vouched(client, start, secret)
                         else:
-                            out = await self._poll(
-                                client, self.event_name, self.cursor, self.timeout_ms
-                            )
-                        if not push:
-                            newest = next(reversed(self._seen), None)
+                            out = await self._poll(client, self.event_name, self.cursor)
                             async with self.taking:
                                 taken = await self._take(out)
                         if not taken:
@@ -669,7 +589,7 @@ class SpecEventsShim(EventsShim):
         *,
         turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
-        super().__init__(server, bot, lambda: "", "", cursors, deliver, turn=turn)
+        super().__init__(server, bot, lambda: "", "", cursors, deliver, turn=turn, push=False)
         self._open = connect
         self.event_name = name
         self.arguments = arguments
@@ -695,7 +615,7 @@ class SpecEventsShim(EventsShim):
     async def _answer_held_stops(self, client: Any) -> None:
         return None
 
-    async def _poll(self, client: Any, name: str, cursor: str, timeout_ms: int) -> dict[str, Any]:
+    async def _poll(self, client: Any, name: str, cursor: str) -> dict[str, Any]:
         if self._held is not None:
             return self._held
         if self._wait:

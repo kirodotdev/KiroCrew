@@ -1,7 +1,7 @@
 """The WeCom server's state table, one row per case, end to end through the host.
 
 Each row runs the real WeCom server against the fake WeCom on loopback, and hands
-what the server's ``events_poll`` gives to the host's own delivery gate
+what the server's ``events/poll`` gives to the host's own delivery gate
 (``boot.start_channel_host``'s ``deliver``), as the events shim does once it has
 checked the server's MAC. So a row shows what reaches the Bot's chat, and whether
 its turn follows the chat's grants, not only what the server queued. The rows are
@@ -33,6 +33,7 @@ from kirocrew_channel_wecom import store as media_store
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_wecom import BOT_ID, SECRET, FakeWeCom, encrypt_media, text_body  # noqa: E402
+from wecom_events import poll  # noqa: E402
 
 MODEL = SimpleNamespace(headers={"authorization": "Bearer act"})
 HARNESS = SimpleNamespace(headers={"authorization": "Bearer ev"})
@@ -124,7 +125,7 @@ class Run:
         return await self.mcp._tool_manager.get_tool(name).fn(ctx, **args)
 
     async def poll(self, wait_ms: int = 0) -> list[dict[str, Any]]:
-        page = await self.tool("events_poll", HARNESS, cursor=self.cursor, timeoutMs=wait_ms)
+        page = await poll(self.mcp, HARNESS, self.cursor, wait_ms / 1000)
         self.cursor = page["cursor"]
         return page["events"]
 

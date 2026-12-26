@@ -1,8 +1,8 @@
 """The parts of a channel server only Kiro Crew calls, the same for every chat app.
 
-``events_poll`` is the events shim's queue read for a server that does not speak
-the Events extension, ``set_posting`` its grant switch; both answer the harness
-key only. :func:`fill_schemas` hands the
+``set_posting`` is the events shim's grant switch, and :func:`events_extension`
+serves the queue to it (the SEP-3415 Events extension); both answer the harness key
+only. :func:`fill_schemas` hands the
 :class:`~kirocrew_channel_kit.guard.Guard` each tool's audience and arguments.
 """
 
@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import stat
 import sys
 import time
@@ -21,13 +20,16 @@ from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from kirocrew_channel_kit.guard import AUDIENCE, AUDIENCE_HARNESS, AUDIENCE_MODEL, Keys, Posting
-from kirocrew_channel_kit.inbox import MAX_TIMEOUT_MS, PAGE, Inbox
+from kirocrew_channel_kit.events import ChannelEvents, Source
+from kirocrew_channel_kit.guard import (
+    AUDIENCE,
+    AUDIENCE_HARNESS,
+    AUDIENCE_MODEL,
+    Keys,
+    Posting,
+    request_headers,
+)
 
-#: The events shim's side query while a message is held: Stop presses only.
-STOP_QUERY = "message.stop"
-#: A poll's nonce as the host's shim makes it.
-_NONCE = re.compile(r"[0-9a-f]{32}")
 #: The time on every line of the server's log, in UTC.
 _LOG_TIME = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -87,57 +89,26 @@ def model_bot(keys: Keys, ctx: Context) -> str:
     return who[0]
 
 
-def add_harness_tools(
-    mcp: MCPServer[Any],
-    keys: Keys,
-    inbox: Inbox,
-    posting: Posting,
-    secret: bytes,
-    workspace: Callable[[], str],
-) -> None:
-    """Register ``events_poll`` and ``set_posting`` on *mcp*.
+def events_extension(source: Source, keys: Keys, secret: bytes) -> ChannelEvents:
+    """The Events extension over *source*, for a bot's events key only.
 
-    *secret* is what this process handed the host (``owner.host_secret``, empty
-    for none): it vouches for a poll answer under it. *workspace* names the
-    account the platform signed in to, as the poll answer carries it.
+    *secret* is what this process handed the host (``owner.host_secret``, empty for
+    none): each answer is signed under it, and the host believes the queue's
+    ``live`` and ``workspace`` marks only then.
     """
-    add_set_posting(mcp, keys, posting)
 
-    @mcp.tool(
-        name="events_poll",
-        meta={AUDIENCE: AUDIENCE_HARNESS},
-        description="Kiro Crew's events shim only (SEP-3415 events/poll shape): new messages after cursor.",
-    )
-    async def events_poll(
-        ctx: Context,
-        name: str = "message.received",
-        cursor: str = "0",
-        timeoutMs: int = 30_000,
-        nonce: str = "",
-    ) -> dict[str, Any]:
-        who = keys.lookup(ctx.headers)
-        if who is None or who[1] != AUDIENCE_HARNESS:
-            raise ToolError("events_poll is for Kiro Crew's events shim, not for the model")
-        if name == STOP_QUERY:
-            # The shim's side query while a message is held: Stop presses only, no
-            # ack, no wait, and the cursor it sent comes back unchanged.
-            evs = inbox.stops(who[0], int(cursor or 0))
-            # The cursor is the side query's own page position, never an ack.
-            last = evs[-1]["cursor"] if evs else str(cursor)
-            return {"events": evs, "cursor": last, "hasMore": len(evs) == PAGE, "nextPollMs": 0}
-        if name != "message.received":
-            raise ToolError(f"no event {name!r}")
-        wait = max(0, min(int(timeoutMs), MAX_TIMEOUT_MS)) / 1000
-        page = await inbox.poll(who[0], int(cursor or 0), wait)
-        answer = {**page, "workspace": workspace()}
-        if secret and _NONCE.fullmatch(nonce):
-            # The host believes ``live`` and ``workspace`` only with this: a MAC
-            # under the secret this process handed it, over the poll's own nonce
-            # and the whole answer, every event record included.
-            from kiro_crew.channel_host.shim import answer_mac
+    def events_bot(ctx: Any) -> str | None:
+        who = keys.lookup(request_headers(ctx))
+        return who[0] if who is not None and who[1] == AUDIENCE_HARNESS else None
 
-            answer["mac"] = answer_mac(secret, nonce, answer)
-        return answer
+    if not secret:
+        return ChannelEvents(source, events_bot, None)
+    from kiro_crew.channel_host.shim import frame_mac
+
+    def sign(nonce: str, n: int, method: str, params: dict[str, Any]) -> str:
+        return frame_mac(secret, nonce, n, method, params)
+
+    return ChannelEvents(source, events_bot, sign)
 
 
 def add_set_posting(mcp: MCPServer[Any], keys: Keys, posting: Posting) -> None:

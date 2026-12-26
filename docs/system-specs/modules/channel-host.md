@@ -8,7 +8,7 @@ A channel server is a process that serves one chat app account over MCP. It runs
 as its own process, never inside the gateway or the core MCP server, and imports
 nothing from `kiro_crew`. The host below is generic and names no chat app. What a server must do is the contract on this page: the
 `CHANNEL_*` environment the host sets, the per-key tool list, and the SEP-3415 Events
-extension (`events/*`; the Rust Slack build serves the `events_poll` tool until it moves).
+extension for the events key.
 
 ## The channel kit (`kirocrew_channel_kit`)
 
@@ -20,10 +20,14 @@ exit with the host), `posture.py` (`PostureGate`) and `files.py` (`gated_read`,
 the rows and line a message lists its files with, the `received/` folder writes,
 `work_dirs`, `file_gate`, `write_received`). The Slack server's own upload and
 download stay in `kirocrew_channel_slack/files.py`. `harness.py` holds what only
-Kiro Crew calls: `events_poll` and `set_posting` (`add_harness_tools`), the
+Kiro Crew calls: `set_posting` (`add_set_posting`) and the Events extension for
+the bot's events key (`events_extension`, signed under the host secret), the
 Guard's schema fill, the model-caller check, the server's JSON log line, the
 owner-only env file read and the text scrub. `push_queue.py` is the inbox's
-`fetch` for a chat app that pushes over a socket (WeCom). A top-level package
+`fetch` for a chat app that pushes over a socket (WeCom). `inbox_events.py`
+serves an `Inbox` as the Events source (`message.received`, `message.stop`); each
+server subclasses it for its own descriptions (`kirocrew_channel_slack/events.py`,
+`kirocrew_channel_wecom/events.py`). A top-level package
 beside the servers; like them it imports nothing from `kiro_crew` at import time.
 Bot messaging keeps its own `guard.py` and `posture.py` for now.
 
@@ -260,7 +264,16 @@ message waits at most 1.5 s; `util::display_name`
 strips control and format characters and `[]()<>:#@` and backtick, collapses
 whitespace and cuts at 64 characters, with no NFKC fold), the
 mention-only backfill rule, the state-directory lock, the exit with its host and
-the `O_NOFOLLOW` state files. Its `markdown.rs` posts a bot's text as the Python
+the `O_NOFOLLOW` state files. It speaks the SEP-3415 Events extension as the
+Python server does (`events.rs`, on rmcp's own handler: a request on the
+2026-07-28 era is served on its own one-shot transport, so the notifications its
+`on_custom_request` sends go out on that request's SSE response; no route of its
+own): `server/discover` and `events/*` for the events key only, `message.received`
+by poll and push, `message.stop` by poll only (`Unsupported`, -32026, for a stream),
+the same ack, page, 20 s and `truncated` rules, and `io.kirocrew/read` on each
+streamed event. It hands the host no secret, so it ignores the nonce, sends no MAC,
+and marks every occurrence `_meta["io.kirocrew/live"] = false`: no message it brings
+is proven live. Its `markdown.rs` posts a bot's text as the Python
 server's `markdown.py` does: one `markdown` block with its mrkdwn reading as the
 `text` fallback, cut between paragraphs, fences and tables past 12,000 characters,
 `format: "mrkdwn"` for classic text, and a refused block sent again as text; every
@@ -276,7 +289,8 @@ process. Measured on a fake Slack after one scrubbed post: the Rust server about
 server; on real Slack the Python server also runs a posture gate (about 48 MB), so
 a bot there costs about 54 MB on the Rust build against about 125 MB.
 `channel-slack-rs.yml` checks the crate's format, lint and tests on every change to
-it, and runs `e2e_fake_slack.py` and `e2e_files.py` against the built binary (they
+it, and runs `e2e_fake_slack.py`, `e2e_files.py` and `e2e_events.py` (the Events
+answers off the wire, checked against the pinned schema) against the built binary (they
 run it when `SERVER_COMMAND` holds its argv as a JSON list) on every change to
 either server, the channel host or those scripts.
 
@@ -449,8 +463,8 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   `connect --builtin` to read its key file there, so a `channel_servers.servers`
   entry named `bot-messaging` shares nothing with it.
 - **Events.** The server speaks the SEP-3415 Events extension itself
-  (`kirocrew_channel_kit/events.py`, served from `events.py`), with no `events_poll`
-  tool: `server/discover` advertises `io.modelcontextprotocol/events` to a bot's
+  (`kirocrew_channel_kit/events.py`, served from `events.py`), with no events tool:
+  `server/discover` advertises `io.modelcontextprotocol/events` to a bot's
   events key only, and `events/*` from any other key (the model's action key, a UI
   key, none) is refused `Forbidden` (-32024), so a harness with its own MCP events
   and the auto events shim, which reach the server through the facade's action key,
@@ -888,7 +902,7 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
   path from it, so a received file can be sent back through the gate.
 
 The Python Slack server speaks the SEP-3415 Events extension through the kit's helper
-(`kirocrew_channel_slack/events.py`), with no `events_poll` tool, offered to the bot's
+(`kirocrew_channel_slack/events.py`), with no events tool, offered to the bot's
 events key only, which the host holds and the bot never sees (`kirocrew_channel_kit.guard`
 refuses `events/*` from any other key with `Forbidden` and takes the extension out of its
 `server/discover`). `events/list` names `message.received` (`delivery: ["poll", "push"]`,
@@ -899,9 +913,9 @@ presses after the cursor sent, which acks nothing. Each occurrence's `_meta` car
 press) and `io.kirocrew/workspace`,
 outside `payloadSchema`, and each stream event `io.kirocrew/read` (which of the stream's
 reads of the queue brought it). `truncated` is true when the start moved past the cursor
-sent: the bot's ack floor, the queue's 10,000 cap (`Inbox.overflowed`) or `maxAgeMs`. The
-Rust build's `events_poll` is marked `_meta["io.kirocrew/audience"] = "harness"` and is
-listed and callable only with the events key. A `tools/call` naming an argument the tool does not declare is
+sent: the bot's ack floor, the queue's 10,000 cap (`Inbox.overflowed`) or `maxAgeMs`. On the Slack servers, `set_posting` is marked
+`_meta["io.kirocrew/audience"] = "harness"` and is listed and callable only with the
+events key. A `tools/call` naming an argument the tool does not declare is
 refused with the list of arguments it takes; the SDK would otherwise drop the
 argument and run the call.
 
@@ -1000,11 +1014,7 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   where it may post, and like the rest of the entry it is read at start. On a
   server several entries share, each conversation goes to one bot instead
   (`ServerSpec.takes`; see One connection per chat app below).
-- **Shim.** `channel_host/shim.py`, one per (server, bot). For a server that speaks
-  the extension (`settings.speaks_events`: Bot messaging's `ServerSpec.push_events`,
-  and a `-m kirocrew_channel_slack` command unless that module execs the bundled Rust
-  build for the entry's environment, `__main__.bundled_binary`; read from what the
-  host starts, never probed) it
+- **Shim.** `channel_host/shim.py`, one per (server, bot). It
   opens `events/stream` for `message.received` on the `MODERN_PROTOCOL` era
   (`mcp_http.McpHttpClient.stream`, with `Mcp-Method` and `Mcp-Name`) and takes
   each pushed event as it comes; a heartbeat's cursor is saved only after every
@@ -1019,11 +1029,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the turn it was pressed for: a press answered while a message was held is recorded
   in `<data home>/channel-host/cursors/<server>.stops.json` (the newest 200 per bot),
   so a shim that replaces this one does not answer it again, and when the main stream
-  meets it again the cursor is saved past it. Only Kiro Crew's own servers are supported: the Rust
-  Slack build keeps the tool path below until it moves to the extension, and that
-  change deletes it and every `events_poll` left. On the tool path it
-  long-polls `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
-  nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
+  meets it again the cursor is saved past it. Only Kiro Crew's own servers are supported, and every one of
+  them speaks the extension (Bot messaging, the Python Slack server and its Rust
+  build), so the host has no tool path and no fallback, and never probes. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after
   the session took the event, and drops a re-delivered `eventId`. A gateway
   restart resumes from that cursor. When a harness speaks MCP Events the shim is
@@ -1095,16 +1103,8 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
     to such a reader. A server that fails either `prctl`, a short or long write,
     an end left open, another platform, and the Rust build (the descriptor is
     closed before the `exec`) leave the start without a secret.
-  - **MAC.** A poll to a server that handed over a secret carries a fresh
-    32-hex `nonce` (`EventsShim._poll_vouched`). The server answers
-    `mac = HMAC-SHA256(secret, text)` (`shim.answer_mac`), where `text` is the
-    JSON of `[nonce, answer without mac]`: every event record, the `live` list,
-    the `workspace` and the cursor, passed once through JSON, keys sorted, no
-    spaces, ASCII. The shim builds the same text from the answer it parsed and
-    compares in constant time (`EventsShim._vouched`). Whatever else answers on
-    the server's port holds no secret; a MAC for another poll names another
-    nonce; a changed record is another text. On a stream the nonce rides in the
-    request's `params._meta["io.kirocrew/nonce"]` and every notification carries
+  - **MAC.** A stream opened to a server that handed over a secret carries a
+    fresh 32-hex nonce in the request's `params._meta["io.kirocrew/nonce"]` and every notification carries
     `_meta["io.kirocrew/mac"]` = `shim.frame_mac(secret, nonce, n, method, params)`:
     the JSON of `[nonce, n, method, params]`, where `n` counts the stream's
     notifications from 1 and `params` keeps of its `_meta` only the server's own
@@ -1372,7 +1372,7 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   on Crew's own bundle route, the relay extract's otherwise, so its wakes do not wait
   for a first turn. A bundle not installed yet waits for the first turn. A harness with
   native events still needs each server to serve the real `events/*` methods;
-  one that offers only the `events_poll` tool gets no native wakes.
+  one that offers its events only as a tool gets no native wakes.
 - **Server** (`auto_detect.probe_server_events`, cached per entry, whole launch
   included; a failed probe is retried after 5 min, an answered one after 10 min, so a server upgraded in place is asked again; a failed probe says nothing about the
   server, so a shim already polling the same launch keeps running). The server is started once
@@ -1580,8 +1580,9 @@ it keeps; the time lives in cron instead of the inbox store.
   all of it and nothing more (the reserved `__` keys aside), and acts on the same one. Each calls `POST /api/automation`
   (`dashboard/handlers/automation.py`) for the attested calling session, only during a turn
   of an open chat. The chat is never an argument. A chat has at most 20 schedules of 2,000
-  characters each; a time once is 15 seconds to 365 days ahead. Credentials and links that
-  carry data out are redacted from the text before it is signed and stored.
+  characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
+  arguments of `schedule` in the tool, and the route checks them again. Credentials and links
+  that carry data out are redacted from the text before it is signed and stored.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are
@@ -1609,6 +1610,8 @@ it keeps; the time lives in cron instead of the inbox store.
   says which. It comes after the running turn, never steered, and only to its conversation.
   While the tab is closed it waits, with one bell note, and is dropped once another
   conversation has the transcript's name, or a day after its time when the transcript is gone.
+  The line it comes with is a header: a channel message, an MCP event or a wake-up whose text
+  repeats its words loses the bracket before them (`deliver._unheadered`).
 
 **Rights.** When a turn sets a schedule, the gateway signs a grant for it
 (`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and whether

@@ -428,9 +428,12 @@ async def api_suggestions(request: web.Request) -> web.Response:
     cache = get_suggestions_cache(state)
     force = request.query.get("force") == "1"
     # A set generated for another UI language is stale whatever its age.
-    language_changed = bool(cache.generated_at) and (
-        cache.language != await asyncio.to_thread(_ui_language)
-    )
+    current = await asyncio.to_thread(_ui_language)
+    language_changed = bool(cache.generated_at) and cache.language != current
+    # A first or forced generation is waited for below, and the language can
+    # change during that wait: then it is read again for the answer. A cached set
+    # is answered with no wait, before the refresh it starts can replace it.
+    waits = force or cache.generated_at == 0
 
     if force:
         try:
@@ -452,12 +455,20 @@ async def api_suggestions(request: web.Request) -> web.Response:
     else:
         await maybe_refresh(state, cache, language_changed=language_changed)
 
+    if waits:
+        current = await asyncio.to_thread(_ui_language)
+    changed = bool(cache.generated_at) and cache.language != current
     return web.json_response(
         {
             "suggestions": cache.suggestions,
             "generated_at": cache.generated_at,
+            # The tag the set was written for ("" when none was set); a set that
+            # was never written is for the language set now. The first-run cards
+            # hold back a set written for another language than their page's.
+            "language": cache.language if cache.generated_at else current,
+            "language_changed": changed,
             "stale": (
-                language_changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
+                changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
                 if cache.generated_at
                 else True
             ),

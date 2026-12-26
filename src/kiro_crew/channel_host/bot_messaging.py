@@ -248,8 +248,8 @@ def _sender_text(text: str) -> str:
     Scrubbed whoever sent it (credentials, exfiltration URLs): a Bot can post with
     its own key past the facade's scrub, and a stored sender name proves nothing.
     Then the structure, not one spelling: the ``[`` of anything that reads as
-    ``[Channel message`` or ``[MCP event`` once folded (:func:`deliver._unheadered`)
-    is rewritten, and every line after the first is indented, so a sender's text
+    ``[Channel message``, ``[MCP event`` or a wake-up's line once folded
+    (:func:`deliver._unheadered`) is rewritten, and every line after the first is indented, so a sender's text
     never starts a line of the turn. The rest of the text is delivered as written.
     """
     from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
@@ -380,7 +380,7 @@ def server_spec(python: str, sessions: dict[str, str]) -> ServerSpec:
         {"PYTHONPATH": str(root)} if root is not None else {},
         "default",
         tuple(bot_spec(s, sessions[s]) for s in sorted(sessions)),
-        push_events=True,
+        stops=False,
     )
 
 

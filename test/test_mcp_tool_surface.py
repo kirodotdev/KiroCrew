@@ -351,6 +351,21 @@ class TestDescribeSurfaceChange:
 # --- what the backend records -----------------------------------------------
 
 
+class TestStaleToolNames:
+    def test_gone_and_moved_tools_are_stale_and_added_ones_are_not(self) -> None:
+        from kiro_crew.mcp_gateway.tool_surface import stale_tool_names
+
+        old = {"keep": "a", "moved": "b", "gone": "c"}
+        new = {"keep": "a", "moved": "B", "added": "d"}
+        assert stale_tool_names(old, new) == frozenset({"moved", "gone"})
+
+    def test_no_anchor_or_an_unreadable_replacement_names_nothing(self) -> None:
+        from kiro_crew.mcp_gateway.tool_surface import stale_tool_names
+
+        assert stale_tool_names(None, {"a": "x"}) == frozenset()
+        assert stale_tool_names({"a": "x"}, None) == frozenset()
+
+
 class TestServedToolSurfaceRecording:
     @pytest.mark.asyncio
     async def test_a_model_facing_listing_is_recorded_under_its_own_stub(self) -> None:
@@ -400,6 +415,66 @@ class TestServedToolSurfaceRecording:
         await backend.detach_stub("stub-1")
 
         assert backend.served_tool_surface("stub-1") is None
+
+    @pytest.mark.asyncio
+    async def test_a_fresh_listing_lifts_the_stale_tool_refusal(self) -> None:
+        """After a replacement moved a tool, a call to it is refused only until
+        the session re-reads the list: the answer it reads then is built against
+        what the server publishes now. A page that more pages follow does not
+        lift it, since the client has not read the whole list yet."""
+        backend = _make_backend()
+        backend.mark_stale_tools("stub-1", {"read": "old"}, {"read": "new"})
+        call = {"id": 9, "method": "tools/call", "params": {"name": "read"}}
+        assert "read" in backend.stale_tool_refusal("stub-1", call)
+        # Another session's stale set is its own.
+        assert backend.stale_tool_refusal("stub-2", call) == ""
+
+        await backend._maybe_intercept_ui_result(
+            _PendingRequest(stub_uuid="stub-1", original_id=7, method="tools/list"),
+            {"id": 7, "result": {"tools": [_tool("read", _SCHEMA)], "nextCursor": "p2"}},
+        )
+        assert "read" in backend.stale_tool_refusal("stub-1", call)
+
+        await backend._maybe_intercept_ui_result(
+            _PendingRequest(
+                stub_uuid="stub-1", original_id=8, method="tools/list", list_paginated=True
+            ),
+            {"id": 8, "result": _listing(_tool("read", _SCHEMA))},
+        )
+        # The last page of a continuation: the client may still hold earlier
+        # pages from the replaced process.
+        assert "read" in backend.stale_tool_refusal("stub-1", call)
+
+        await backend._maybe_intercept_ui_result(
+            _PendingRequest(stub_uuid="stub-1", original_id=9, method="tools/list"),
+            {"id": 9, "result": {}},
+        )
+        # A complete answer with no readable tools gave the session no schema:
+        # the refusal stays.
+        assert "read" in backend.stale_tool_refusal("stub-1", call)
+
+        cancelled = _PendingRequest(stub_uuid="stub-1", original_id=11, method="tools/list")
+        cancelled.cancelled = True
+        await backend._maybe_intercept_ui_result(
+            cancelled, {"id": 11, "result": _listing(_tool("read", _SCHEMA))}
+        )
+        # A late reply to a listing the client abandoned lifts nothing.
+        assert "read" in backend.stale_tool_refusal("stub-1", call)
+
+        await backend._maybe_intercept_ui_result(
+            _PendingRequest(stub_uuid="stub-1", original_id=10, method="tools/list"),
+            {"id": 10, "result": _listing(_tool("read", _SCHEMA))},
+        )
+        assert backend.stale_tool_refusal("stub-1", call) == ""
+
+    @pytest.mark.asyncio
+    async def test_detaching_a_stub_drops_its_stale_tools(self) -> None:
+        backend = _make_backend()
+        backend.mark_stale_tools("stub-1", {"read": "old"}, {})
+
+        await backend.detach_stub("stub-1")
+
+        assert backend._stale_tools == {}
 
     @pytest.mark.asyncio
     async def test_the_anchor_is_the_model_visible_set(self) -> None:
