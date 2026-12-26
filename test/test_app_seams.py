@@ -405,6 +405,17 @@ def adopted_tree(unloaded_registry, monkeypatch, tmp_path):
         del sys.modules[key]  # flake-ok: only the namespace this fixture's own load created
 
 
+def _adopted_load_error():
+    """What ``register_adopted_seams`` raised for the fixture tree, or ``None``."""
+    from kiro_crew.apps import adopted_seams
+
+    try:
+        adopted_seams.register_adopted_seams("fixture-app", seams)
+    except BaseException as exc:  # noqa: BLE001 - the test reads whatever left the loader
+        return exc
+    return None
+
+
 def _first_lookup(seam):
     """The provider the first lookup answers, and the ``SystemExit`` that left it, if any."""
     try:
@@ -576,6 +587,61 @@ class TestAnAdoptedTreeWhoseWheelCopyIsGone:
         found, escaped = _first_lookup("fixture_seam")
         assert escaped is None, "the exit left the one-time load"
         assert found.answer() == "from the adopted tree"
+
+    def test_an_exit_is_logged_by_type_alone_and_without_its_cause(self, adopted_tree, tmp_path):
+        body = "import sys\nsys.exit('first line\\rforged line')\n"
+        (tmp_path / "fixture-app" / "backend" / "seams.py").write_text(body, encoding="utf-8")
+        error = _adopted_load_error()
+        assert isinstance(error, ImportError), repr(error)
+        assert str(error) == "the seam providers of 'fixture-app' failed to load: SystemExit"
+        assert error.__cause__ is None
+        assert error.__suppress_context__
+
+    def test_a_decode_error_is_logged_without_the_bytes_it_read(self, adopted_tree, tmp_path):
+        body = "data = b'\\xff\\xfe secret-token'.decode('utf-8')\n"
+        (tmp_path / "fixture-app" / "backend" / "seams.py").write_text(body, encoding="utf-8")
+        error = _adopted_load_error()
+        assert isinstance(error, ImportError), repr(error)
+        assert (
+            str(error) == "the seam providers of 'fixture-app' failed to load: UnicodeDecodeError"
+        )
+        assert isinstance(error.__cause__, UnicodeDecodeError)
+
+    def test_a_hook_that_fails_on_a_missing_file_is_a_failed_load(self, adopted_tree, tmp_path):
+        from kiro_crew.apps import adopted_seams
+
+        body = "from . import helper\n\nopen(__file__ + '.absent').read()\n"
+        (tmp_path / "fixture-app" / "backend" / "seams.py").write_text(body, encoding="utf-8")
+        error = _adopted_load_error()
+        assert isinstance(error, ImportError), repr(error)
+        assert isinstance(error.__cause__, FileNotFoundError)
+        leftover = [
+            k for k in sys.modules if k.startswith(adopted_seams.namespace_root("fixture-app"))
+        ]
+        assert leftover == []
+
+    def test_the_module_snapshot_reads_a_copy_of_sys_modules(self, monkeypatch):
+        import types
+
+        from kiro_crew.apps import module_loader
+
+        fired: list[int] = []
+
+        class _Churn(str):
+            def startswith(self, *args):
+                if not fired:
+                    fired.append(1)
+                    monkeypatch.setitem(sys.modules, "churn_added_by_probe", types.ModuleType("x"))
+                return False
+
+        monkeypatch.setitem(sys.modules, _Churn("churn_probe"), types.ModuleType("churn_probe"))
+        error = None
+        try:
+            module_loader._app_module_snapshot("probe-app")
+        except RuntimeError as exc:
+            error = exc
+        assert fired, "the probe never ran"
+        assert error is None, "the snapshot walked sys.modules while another thread changed it"
 
     def test_a_shipped_copy_is_never_loaded_from_its_tree(self, adopted_tree, tmp_path):
         root = tmp_path / "builtins"

@@ -203,13 +203,14 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
         return []
     from kiro_crew.apps.module_loader import _app_module_snapshot, _rollback_app_modules
 
+    try:
+        _hook_file(tree, registry.ADOPTED_SEAMS_HOOK.partition(":")[0])
+    except FileNotFoundError:
+        return []
     before = _app_module_snapshot(_loader_app_name(name))
     registered = dict(registry._builtin_providers)
     try:
-        try:
-            register = _load_hook(name, tree, registry.ADOPTED_SEAMS_HOOK)
-        except FileNotFoundError:
-            return []
+        register = _load_hook(name, tree, registry.ADOPTED_SEAMS_HOOK)
         answer = (
             register(OwnIdRegistry(name, registry)) if _takes_registry(register) else register()
         )
@@ -220,7 +221,11 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
         # unless a provider it registered first still imports from them at call time.
         if registry._builtin_providers == registered:
             _rollback_app_modules(_loader_app_name(name), before)
-        raise ImportError(f"the seam providers of {name!r} failed to load: {ascii(exc)}") from exc
+        # The message names the exception type only: its arguments can hold the
+        # bytes a decode read or an exit's own text. An exit carries no cause,
+        # since the traceback would print that text as the hook wrote it.
+        error = ImportError(f"the seam providers of {name!r} failed to load: {type(exc).__name__}")
+        raise error from (None if isinstance(exc, SystemExit) else exc)
     problems = (
         [p for p in answer if isinstance(p, str)] if isinstance(answer, (list, tuple)) else []
     )
