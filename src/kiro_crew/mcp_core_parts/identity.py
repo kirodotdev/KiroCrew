@@ -354,6 +354,7 @@ REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
         # table-built server's strict checks route through.
         "mcp_tools/table.py",
         "mcp_tools/workflows.py",
+        "remote_turn.py",
     }
 )
 

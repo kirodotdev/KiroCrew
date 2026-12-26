@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import remote_turn
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.config.paths import config_dir
@@ -520,6 +521,9 @@ async def resume_after_restart(state: DashboardState) -> None:
         # started): the planned restart's chats, then the stop's (the desktop app's
         # overnight install stops the gateway, which writes that one).
         ordered += [name for name in cut_by_update if name not in set(ordered)]
+        # Never recorded (:func:`cut_slots`), but sandboxed code can write the record: a
+        # remote credential's turn starts by a request alone, which checks the credential.
+        ordered = [name for name in ordered if not remote_turn.is_turn(name)]
         names = frozenset(ordered)
         if not names:
             return

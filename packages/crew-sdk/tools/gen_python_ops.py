@@ -198,7 +198,13 @@ def emit(doc: dict, models: set[str], is_async: bool = False) -> str:
                     if body_name and f"{body_name}Input" in models:
                         body_name = f"{body_name}Input"
                     body_model = _model(body_name, models, where)
-                    args.append(f"body: {body_model} | dict[str, Any]")
+                    # A union body also takes each member's own model.
+                    members = [
+                        _model(_ref_name(one), models, where)
+                        for one in _deref(doc, content[media]["schema"]).get("oneOf", [])
+                    ]
+                    accepts = " | ".join([body_model, *members])
+                    args.append(f"body: {accepts} | dict[str, Any]")
                 body_arg, body_kind = "body", kinds[media]
 
             ok: list[str] = []

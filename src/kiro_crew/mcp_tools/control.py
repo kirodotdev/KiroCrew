@@ -383,7 +383,8 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
     from kiro_crew.execution_context import capture_session_execution, execution_from_record
 
     # Capture the exact parent once. Unidentified legacy Global callers retain
-    # their existing explicit Global behavior; identified callers cannot lose
+    # their existing explicit Global behavior (``remote_turn.unidentified_refusal``
+    # has refused those it must by here); identified callers cannot lose
     # their member or retention policy while registering future work.
     caller, _ = mcp_core.require_strict_session_key("Error: hook caller is not identified")
     try:

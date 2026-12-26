@@ -7796,7 +7796,10 @@ declared (the per-row `can_stub` on the MCP Servers page says so too).
 
 `register_hook` resolves through `require_strict_session_key`. Member hooks
 capture their originating execution record before provider allocation; Global
-hooks retain their existing no-conversation behavior. Hook context and display
+hooks retain their existing no-conversation behavior, except that a caller that
+names no session is refused while the gateway holds a record of an `owner_remote`
+grant, or does not say whether it does (`remote_turn.unidentified_refusal`, for
+every tool in `LEAVES_WORK`). Hook context and display
 labels do not retarget that record. Direct and pooled member MCP use the same
 ordinary transport contract.
 

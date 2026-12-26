@@ -1547,6 +1547,7 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Caller session cannot be identified | 403 | An unidentifiable caller makes the self-target guard blind |
 | Caller is an unattended session (`workflow-*`) | 403 | A `workflow-<run_id>` slot exists only once its originating tab is gone, so there is no owning session to fence it to. **Exception:** a cron slot (`cron-*` caller key) is admitted and fenced by creator ownership instead — see "Cron callers" below |
 | Caller is itself incognito, temporary, or app-scoped | 403 | Caller-side isolation — the direction the target-side checks cannot see |
+| Caller runs a turn of the owner's remote credential (`remote_turn.is_turn`) | 403 | `remote_credential_caller`. A worker it opened and a peer it drove would run on in their own mode after a revoke. See "Remote owner credential" in [dashboard-token-auth](dashboard-token-auth.md) |
 | Caller is an APP-owned cron (`created_by` starts `app:`), a cron whose job cannot be found, or a cron whose authoring session is no longer open and was not recorded as a person's tab under its current `session_key` | 403 | `app_owned_cron_caller` / `cron_owner_unverifiable`. A cron tab is minted without `app=`, so the `_app` check above cannot see an app's own scheduled job; ownership is read from the JOB instead, and an unverifiable owner fails closed — see "Cron callers" below |
 | Caller is channel-linked (`linked_session_key` set) | 403 | The exfiltration direction: a linked caller's conversation IS a channel thread, so a read would hand a private dashboard transcript to that channel's readers. `CHANNEL_AGENT_BLOCKED_TOOLS` keys on the agent identity; a linked slot is a second route to the same surface. **Two exceptions:** a `cron:<job_id>` link, which names the job's own run transcript and republishes to nobody; and a 1:1 DM whose only human is the configured owner (`owner_dm_refusal` answering `""`) — see "Owner-DM channel callers" below |
 | Caller's own session is no longer open | 403 | Nothing to attribute the operation to |
@@ -2395,7 +2396,7 @@ target answers `target_not_found` (404) when it does not exist and the refusal (
 when it does, so a caller allowed to touch nothing could enumerate the user's
 session keys and titles by the shape of the error. The unattended prefix gate is
 already on that side of the resolution for the same reason. The pre-existing
-caller-side block below the resolution (`app_scoped_caller`, `ephemeral_caller`,
+caller-side block below the resolution (`app_scoped_caller`, `remote_credential_caller`, `ephemeral_caller`,
 `linked_session_caller`, `mirrored_caller`) has the same shape and is left as it is
 here: moving those changes refusal precedence for callers that exist today.
 

@@ -68,6 +68,11 @@ Three credential kinds appear in the contract:
 | The user's own credential | The user (a first-party sign-in) | Everything, including the Owner tier |
 | Embed credential | The user, bound to one conversation, short-lived | One thing only: answer approvals in that conversation (see [Approvals](#6-approvals)) |
 
+Accepted amendment, 2026-12-22, a fourth kind: the owner's **remote credential**
+(`owner_remote`), for a program of the owner's own on another machine. It reaches a fixed
+list of routes by scope through the entry port, and nothing else; see
+[Remote owner credential](#remote-owner-credential).
+
 A delegated credential has two issuers, and both put the same claims in the token:
 
 1. The Kiro authorization service, for an app that reaches the user's Kiro Crew from another
@@ -102,7 +107,9 @@ Rules:
 4. **Internal never enters the SDK** and is not documented as a contract.
 5. **The Owner tier is for the owner only.** A dashboard session that is not the owner's, such as a
    Shared Crew teammate's, gets 403 `owner_only` like a delegated credential does
-   ([Q5](#open-questions)).
+   ([Q5](#open-questions)). Accepted, 2026-12-22: the owner's
+   [remote credential](#remote-owner-credential) is not a sign-in of the owner. It is let in on
+   the routes its scopes list and gets 403 `owner_only` on every other.
 6. **A refusal on an Owner route is 403 `owner_only`, not 404.** The `/v1` route table is a public
    document, so a 404 would hide nothing and would only make "no permission" read as "wrong path".
 7. **Every Owner endpoint is under `/v1/crew/owner/`**, so the path alone tells the tier. A resource
@@ -619,7 +626,9 @@ values ACP gives it. The fields are added under `crew`; no field changes its mea
    cannot settle is replaced by a mark and never sent.
 3. A call that was denied, cancelled or interrupted keeps the last status the engine gave it. When the
    gateway itself ended the turn, `crew.stop_reason` is null.
-4. Only the machine owner gets these fields. `POST /v1/responses` and the routes an app credential
+4. Only the machine owner gets these fields. A
+   [remote owner credential](#remote-owner-credential) with `approvals:answer` gets those of the
+   Owner approval too (accepted amendment, 2026-12-22). `POST /v1/responses` and the routes an app credential
    can call do not have them, and an app reads the feature `tool_call_details` of
    `GET /v1/crew/capabilities` as `false`.
 5. A call has the same id in the stream, in the items and on its approval. When two calls of one turn
@@ -687,11 +696,11 @@ concurrency or wake limit was hit).
 | 400 | `invalid_request_error` | `model_unavailable`, `model_switch_refused` | Proposed, 2026-12-23: on `PATCH /v1/crew/chats/{chat_id}`, the chat's agent engine does not serve the language model in `llm`, or refused it |
 | 400 | `invalid_request_error` | `invalid_scope` | Owner tier only: the `scopes` of an approval on `POST /v1/crew/owner/grant-requests/{request_id}/decision` are empty, repeat a scope, or name a scope the app did not ask for |
 | 401 | `authentication_error` | `invalid_token` | Missing credential, or a bad signature or expiry. Refresh the token and retry once |
-| 401 | `authentication_error` | `token_revoked`, `third_party_disabled` | The grant was revoked, or the user turned off third-party access |
+| 401 | `authentication_error` | `token_revoked`, `third_party_disabled` | The grant was revoked, or the user turned off third-party access. Accepted, 2026-12-22: also the grant of a [remote owner credential](#remote-owner-credential) that was paused, renewed or ended while the request was read; the next request gets its own code |
 | 401 | `authentication_error` | `stale_session_reauth` | Owner tier only: this first-party session signed in before an owner was configured; sign in again |
 | 403 | `permission_error` | `entitlement_required` | The app lacks the entitlement this capability needs; the body's `entitlement` names it. Checked before the scope |
-| 403 | `permission_error` | `insufficient_scope` | Missing scope. The user can grant it on the consent page |
-| 403 | `permission_error` | `owner_only` | A delegated, embed or local app credential called an Owner endpoint, or a Public endpoint currently restricted to the owner (`POST /v1/responses`). A valid credential refused by the app API allowlist gets this permission error too, without a `WWW-Authenticate` challenge |
+| 403 | `permission_error` | `insufficient_scope` | Missing scope. The user can grant it on the consent page. Accepted, 2026-12-22: also a Bot field or a Bot a [remote owner credential](#remote-owner-credential) may not change, which no scope gives it |
+| 403 | `permission_error` | `owner_only` | A delegated, embed or local app credential called an Owner endpoint, or a Public endpoint currently restricted to the owner (`POST /v1/responses`). A valid credential refused by the app API allowlist gets this permission error too, without a `WWW-Authenticate` challenge. Accepted, 2026-12-22: also a [remote owner credential](#remote-owner-credential) on a route outside its list |
 | 403 | `permission_error` | `approval_requires_first_party` | A delegated credential tried to answer an approval |
 | 403 | `permission_error` | `tool_not_registered` | A tool in the request is not in the grant's manifest |
 | 403 | `permission_error` | `command_refused` | Amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111: on `POST /v1/crew/github/commands/{command_id}`, the installed App may not run this command now; the body's `reason` says which check refused it |
@@ -753,6 +762,7 @@ client turns the retry off or handles them itself:
 
 1. 409 `response_in_progress`: wait for the turn to end (`turn.completed` on the event stream).
 2. 403 `grant_paused`: the user has to resume the grant. `GET /v1/crew/grant` gives the reason.
+   Accepted amendment, 2026-12-22: a [remote owner credential](#remote-owner-credential) may not read it.
 3. 429 `quota_exhausted`: `Retry-After` can be hours; wait for it, not for the SDK's own backoff.
 
 Two results are not HTTP errors:
@@ -801,7 +811,9 @@ headers. Its 429 has `Retry-After`, and `limit` says which limit was reached: `b
 Request limit (amendment, 2026-12-18, proposed). One grant may make at most 600 requests in any 60
 seconds across the routes that serve a delegated credential, `POST /v1/crew/bots/{bot_id}/wake`
 left out (it keeps its own limits above). A request is counted once, when it is let in; a refused
-request and the owner's own requests are not counted. Past it the request is `429 rate_limited`
+request and the owner's own requests are not counted. Accepted amendment, 2026-12-22: for a remote
+owner credential every request let in is counted, on an Owner route too ("Remote owner
+credential", item 9). Past it the request is `429 rate_limited`
 with `Retry-After` and `retry_after`: the seconds until fewer than the grant's number of counted
 requests are under 60 seconds old. The counts are kept in memory, so a restart clears them.
 `GET /v1/crew/capabilities` reports the number to a delegated credential as
@@ -1260,6 +1272,9 @@ Who can reach what through it:
 2. `Authorization: Bearer` only, verified by the same code as on the gateway's own port. A
    cookie or a query token is not a credential there, and a request with no bearer is 401.
 3. No Owner route (`/v1/crew/owner/*`): 403. Approvals and grants are answered on the machine.
+   Accepted, 2026-12-22: except the routes listed for a
+   [remote owner credential](#remote-owner-credential), to that credential alone. Grants stay on
+   the machine.
 4. An app token from local authorization is 401 on any other route, because that token is
    honoured only on a request made directly from this machine.
 5. The proxy must send a `Host` that names loopback, else 400. A request that carries a header
@@ -1281,6 +1296,80 @@ The setting is changed in the config file or with `kirocrew config set`. The set
 `PATCH /api/config/kirocrew`, does not change it.
 
 The Kiro relay is a separate path with its own rules and is outside this amendment.
+
+#### Remote owner credential
+
+Accepted amendment, 2026-12-25: accepted 2026-12-25 by Ray (https://github.com/kirodotdev/KiroCrew/pull/57195#issuecomment-8045944177) and Bolin (https://github.com/kirodotdev/KiroCrew/pull/57195#issuecomment-8080285507). The owner's own automation may run on another
+machine and manage a gateway that has no dashboard. Today it can run turns through the entry
+port and answer nothing, because every Owner route is 403 there.
+
+1. **What it is.** A grant of kind `owner_remote`: a name, a list of scopes and an end (30 days
+   when left out, at most 90). It is the owner's own, is never given to an app, and no app can
+   ask for one.
+2. **Who makes one.** The host owner, on the gateway's own machine only
+   (`POST /v1/crew/owner/grants` from a direct local request, or
+   `kirocrew grants create-remote` in a terminal). It cannot make, extend or change a grant.
+3. **How it is used.** Its secret is shown once and kept as a digest. The program trades it at
+   `POST /v1/crew/token` for a 5-minute token, which is honoured on the entry port only.
+4. **What it reaches.** The routes below, by scope. Any other route, one added later included,
+   is 403 `owner_only`: every route of the owner's chats is one, so it opens no chat with
+   `POST /v1/crew/chats`. A listed route whose scope it lacks is 403 `insufficient_scope`.
+
+   | Scope | Routes |
+   |---|---|
+   | `responses:write` | `POST /v1/responses`; `GET /v1/responses/{response_id}`, its `input_items` and its `cancel`, for its own turns; `GET /v1/models` |
+   | `approvals:answer` | `GET /v1/crew/owner/approvals`, `GET /v1/crew/owner/approvals/{approval_id}`, `POST /v1/crew/owner/approvals/{approval_id}/decision` |
+   | `bots:manage` | `GET`, `PUT`, `PATCH` and `DELETE /v1/crew/owner/bots/{slug}` |
+   | `owner:read` | `GET /v1/crew/owner/bots`, `GET /v1/crew/owner/bots/{slug}` and its `goals`, `GET /v1/crew/info` |
+
+   For this credential the table replaces the scopes that
+   [The Public endpoints](#31-the-public-endpoints) names for the same routes.
+
+5. **Bots.** It sets `display_name`, `description`, `model` and `approval_mode` alone, and
+   `approval_mode` only to `normal`, which a create must name. Any other field is 403. It changes
+   and deletes only the Bots it made, which carry its grant id in `source` on
+   `GET /v1/crew/owner/bots/{slug}`; the roster shows them as `package`.
+6. **Renewal.** The host owner renews it on the gateway's own machine
+   (`POST /v1/crew/owner/grants/{grant_id}/renew`, or `kirocrew grants renew-remote`). It keeps
+   its id, name and scopes, so its Bots and turns stay its own, and gets a new secret and a new
+   end. The old secret and the tokens made with it are refused from the next request; a running
+   turn goes on. An expired grant can be renewed, a revoked one cannot.
+7. **Its end.** A revoke, a pause or the grant's own end refuses the next request, a token
+   already given included, and stops its running turns. No Crew work of theirs goes on after
+   them; a shell command that was allowed can do what the owner's shell can.
+8. **The record.** Every use writes an audit row that names the grant, its name and the route.
+9. **What it may do is written when it is made.** Its scopes and the table of 4 say it, and no
+   route repeats it: `GET /v1/crew/capabilities` is 403 `owner_only`. It reads the version from
+   `GET /v1/crew/info`. Its limits are 600 requests in any 60 seconds, or fewer when the owner
+   lowers the number, and 102,400 bytes (100 KB) for the prompt of one turn, with `instructions`
+   and the conversation's earlier turns counted. It uploads no file, so an `input_file` part is 422 `capability_unavailable`.
+
+A turn it starts runs as a turn of the owner and follows the owner's Trust and YOLO as every
+other session of the owner's does. It opens in the Bot's approval mode, which is `trust` when none
+is set. With neither Trust nor YOLO on, a call that reaches Kiro Crew's approval step waits for an
+answer. A command of the class held for a person asks on every call, and only the dashboard can
+allow it. The credential itself cannot turn on Trust or YOLO, change a Bot to a mode other than
+`normal`, or save an answer for later calls. As in the owner's own turns, a tool the agent's
+configuration lets the engine run by itself and a tool a hook approves run without asking.
+
+The risk the owner takes: while YOLO is on, whoever holds this credential can have nearly every
+tool used without asking, and on a Bot in `trust` every ordinary tool. `responses:write` alone is
+enough. That can include running commands and reading files, so what the Bot can read may leave
+the machine. Give a credential the fewest scopes and the shortest time that do, and revoke it when
+it is no longer used. The command that makes a credential says so before the owner confirms.
+Such a turn cannot start a Crew sub-agent, a workflow or a task, cannot create or control other
+sessions, and cannot schedule work for later: each would go on after a revoke.
+A call that tries is answered `remote_credential_caller`. What the engine itself starts
+for the turn ends with it.
+A credential that holds both `responses:write` and `approvals:answer` can allow the tools
+of its own turns. `approvals:answer` also answers the start of a sub-agent or a workflow in the
+owner's own chats, once a dashboard or Slack could show it; with neither, the start is refused. What
+it let start goes on after a revoke. The command that makes one says so. Give both to a program that runs with nobody
+at the gateway. Without `approvals:answer` only the owner can answer: the turn waits at most
+`agent.tool_approval_timeout_secs` (600 seconds when unset, less when the turn has less time left),
+then the tool is declined, the approval reads `expired` and the turn goes on without the tool. When
+the turn has too little time left to wait at all, the tool is declined at once and no approval is
+listed.
 
 ### 9. Versioning and compatibility
 
@@ -1327,7 +1416,8 @@ own, so one app's backend faces many versions at once. The client side therefore
 
 1. A client probes features and does not compare version numbers. After connecting it calls
    `GET /v1/crew/capabilities` and decides from `features` and `agents`. `api_version.current` is
-   for display and troubleshooting.
+   for display and troubleshooting. Accepted amendment, 2026-12-22: a remote owner credential is
+   refused there; what it may do is written when it is made, and it reads the version from `GET /v1/crew/info`.
 2. Using a feature the server lacks returns 422 `capability_unavailable` (the endpoint exists but
    this Kiro Crew cannot do it) or 404 `not_found` (this version has no such endpoint). Neither is
    retried.

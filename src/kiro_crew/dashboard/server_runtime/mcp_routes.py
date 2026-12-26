@@ -289,6 +289,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
     )
+    # Asked by the tool servers before a call that names no session starts work
+    # (``remote_turn.unidentified_refusal``): one boolean. Strict internal.
+    app.router.add_get(
+        "/api/crew-api/remote-credential-record",
+        _deferred("crew_api_remote_record", "api_crew_api_remote_credential_record"),
+    )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
