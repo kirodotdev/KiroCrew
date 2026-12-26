@@ -192,6 +192,57 @@ class TestMemoryRing:
         assert "000000" in on_disk and "000001" not in on_disk
 
 
+class TestFeedbackRing:
+    @pytest.mark.asyncio
+    async def test_a_note_delivered_during_an_answer_write_is_trimmed_once_it_lands(
+        self, home, smart, monkeypatch
+    ):
+        """An answer is a keyed write: the ring is held past the cap while its rows are
+        written, and trimmed back to the cap once memory agrees."""
+        import threading
+
+        from kiro_crew.dashboard.state_parts.dashboard_services import _notifications_for
+
+        smart(True)
+        state = _state()
+        state._notification_log = [_row(index, "held") for index in range(CAP)]
+        target = state._notification_log[10]
+        target.update(kind="agent", source="system", channel="system.member", learn_bot="builder")
+        coordinator = _notifications_for(state)
+        rewrite = coordinator._rewrite_all
+        writing, finish = threading.Event(), threading.Event()
+
+        def _slow(rows):
+            writing.set()
+            assert finish.wait(30)
+            return rewrite(rows)
+
+        monkeypatch.setattr(coordinator, "_rewrite_all", _slow)
+        answer = asyncio.create_task(coordinator.set_feedback(state, target["ts"], "later"))
+        try:
+            await async_wait_until(writing.is_set)
+            state._deliver_note(
+                {"ts": "900000", "kind": "cron", "title": "after", "source": "system"}
+            )
+            assert len(state._notification_log) == CAP + 1
+        finally:
+            finish.set()
+        assert await answer is True
+        await asyncio.to_thread(settle_notification_writes)
+
+        stored = [
+            json.loads(line)
+            for line in dashboard_state._notifications_path()
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+        assert len(state._notification_log) == CAP
+        assert state._notification_log[-1]["ts"] == "900000"
+        assert target["feedback"] == "later"
+        assert next(note for note in stored if note["ts"] == target["ts"])["feedback"] == "later"
+
+
 class TestFile:
     @staticmethod
     def _write(home, rows: list[dict[str, Any]]) -> None:

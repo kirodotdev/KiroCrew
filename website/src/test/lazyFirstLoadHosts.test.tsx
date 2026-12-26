@@ -2,7 +2,8 @@
  * The side panel, AppHost and SessionControlHost load with their first mount
  * (LazySidePanel, LazyAppHost, LazySessionControlHost). Until the chunk lands
  * each shows a stand-in in the place and at the size of what it replaces, and
- * then renders the real component with the same props.
+ * then renders the real component with the same props. The bell's note feedback
+ * parts (LazyNoteFeedback) show nothing until their chunk lands.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
@@ -19,13 +20,20 @@ vi.mock('../components/AppHost', () => ({
 vi.mock('../components/SessionControlHost', () => ({
   default: ({ control }: { control: { label: string } }) => <div data-testid="session-control" data-label={control.label} />,
 }))
+vi.mock('../components/notifications/NoteFeedback', () => ({
+  NoteFeedbackRow: ({ n, className }: { n: { ts: string }; className?: string }) => <div data-testid="note-feedback-row" data-ts={n.ts} className={className} />,
+  NoteRuleTag: ({ n }: { n: { ts: string } }) => <div data-testid="note-rule-tag" data-ts={n.ts} />,
+  NoteFeedbackReadError: ({ tagged }: { tagged?: boolean }) => <div data-testid="note-feedback-read-error" data-tagged={String(tagged)} />,
+}))
 
 import LazySidePanel from '../pages/chat/LazySidePanel'
 import LazyAppHost from '../components/LazyAppHost'
 import { SettingRef as LazySettingRef } from '../components/settingRef/LazySettingRef'
 import LazySessionControlHost from '../components/LazySessionControlHost'
+import { NoteFeedbackReadError, NoteFeedbackRow, NoteRuleTag } from '../components/notifications/LazyNoteFeedback'
 import type { AppHostProps } from '../components/AppHost'
 import type { SessionControlHostProps } from '../components/SessionControlHost'
+import type { Notification } from '../types'
 
 afterEach(cleanup)
 
@@ -103,5 +111,29 @@ describe('LazySettingRef', () => {
     expect(screen.getByText('dashboard.browser_local_origins').tagName).toBe('CODE')
     // Waits across LazySettingRef's lazyRetry import of SettingRef.
     expect((await screen.findByTestId('setting-ref', {}, { timeout: 5000 })).dataset.key).toBe('dashboard.browser_local_origins')
+  })
+})
+
+describe('LazyNoteFeedback', () => {
+  it('renders the answer row with the same props once its chunk lands', async () => {
+    const n = { ts: '2026-12-17T00:00:00+00:00' } as unknown as Notification
+    render(<NoteFeedbackRow n={n} className="mt-4" />)
+    // Waits across LazyNoteFeedback's lazyRetry import of NoteFeedback.
+    const row = await screen.findByTestId('note-feedback-row', {}, { timeout: 5000 })
+    expect(row.dataset.ts).toBe(n.ts)
+    expect(row.className).toBe('mt-4')
+  })
+
+  // One part per test: parts rendered together here can resolve to the
+  // unmocked module.
+  it('renders the rule tag with the same props once its chunk lands', async () => {
+    const n = { ts: '2026-12-17T00:00:00+00:00' } as unknown as Notification
+    render(<NoteRuleTag n={n} />)
+    expect((await screen.findByTestId('note-rule-tag', {}, { timeout: 5000 })).dataset.ts).toBe(n.ts)
+  })
+
+  it('renders the read-failure notice with the same props once its chunk lands', async () => {
+    render(<NoteFeedbackReadError tagged />)
+    expect((await screen.findByTestId('note-feedback-read-error', {}, { timeout: 5000 })).dataset.tagged).toBe('true')
   })
 })

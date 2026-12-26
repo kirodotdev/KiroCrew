@@ -48,6 +48,7 @@ from kiro_crew.keepalive_route import serve_keepalive_route
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging import turn_ceiling
+from kiro_crew.notifications.bot_rules import BotNoteRules
 from kiro_crew.notifications.bridge import BridgeDispatcher, composite_sink
 from kiro_crew.notifications.bridge_actions import BridgeActionRegistry
 from kiro_crew.notifications.bus import NotificationBus
@@ -192,6 +193,7 @@ class DashboardState:
     notification_channel_settings: ChannelSettings
     notification_dnd: DoNotDisturb
     inbox_dismissed: InboxDismissed
+    notification_bot_rules: BotNoteRules
     resource_pressure_notifier: ResourcePressureNotifier
     repeated_failures_notifier: RepeatedFailuresNotifier
     file_indexes: FileIndexRegistry
@@ -728,6 +730,9 @@ class DashboardState:
         self.notification_dnd = DoNotDisturb()
         # Waits the person took off the Smart notification inbox without answering.
         self.inbox_dismissed = InboxDismissed()
+        # The learned rules from answers on Bots' notes, applied at the same sink.
+        # Read later, in a worker (notification_coordinator.load_rules_soon).
+        self.notification_bot_rules = BotNoteRules(load=False)
         # Resource-pressure producer: samples host posture (driven from the
         # event-loop heartbeat) and pushes episode-deduped notes to
         # system.resources. State-owned like the bus/limiter/settings so its
@@ -1434,6 +1439,7 @@ class DashboardState:
     clear_notifications = _dashboard_services.clear_notifications
     clear_visible_notifications = _dashboard_services.clear_visible_notifications
     acknowledge_visible_notifications = _dashboard_services.acknowledge_visible_notifications
+    set_notification_feedback = _dashboard_services.set_notification_feedback
     ensure_context_snapshots_loaded = _dashboard_services.ensure_context_snapshots_loaded
     context_snapshot_for = _dashboard_services.context_snapshot_for
     _persist_context_snapshots = _dashboard_services._persist_context_snapshots
