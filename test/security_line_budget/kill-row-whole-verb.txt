@@ -1,0 +1,2 @@
++11
+The self-protection-kill row reads its verb only as a whole command name (a comment says why), and its prior spelling joins the legacy pin aliases so a governance policy that pinned the row keeps pinning it.
