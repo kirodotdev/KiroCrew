@@ -6434,6 +6434,11 @@ corrupt existing document as described above.
   leaves `null` out and `nullable` says it instead
 - An out-of-range number → clamped (see "Security-Bounded Config Clamp")
 
+### The `path` field
+
+`PATCH /api/config/kirocrew` takes one dotted key as a string. Any other JSON type is a 400
+`path must be a string` (`invalid_field_type`), with nothing written.
+
 ### Editable choices (`enum`)
 
 `PATCH /api/config/kirocrew` accepts an `enum` entry of `_EDITABLE_CONFIG` when the value equals
