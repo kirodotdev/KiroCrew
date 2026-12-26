@@ -202,6 +202,22 @@ async def _close_cut_turn(client: Any, what: str) -> None:
             return
 
 
+async def _close_turn_stream(stream: Any, what: str) -> None:
+    """Close the stream of a turn the caller stopped reading.
+
+    The read loop leaves a turn's stream at its completion or on an error. The generators
+    under it release what they hold (a provider's turn lock, a permit) when they are closed,
+    and a stream that is only dropped waits for the interpreter to finalize it. A failed
+    close is logged and does not change the call's outcome.
+    """
+    if stream is None:
+        return
+    try:
+        await stream.aclose()
+    except Exception:
+        logger.debug("closing a background turn's stream failed task=%s", what, exc_info=True)
+
+
 async def _refuse_while_memory_critical(what: str) -> None:
     """Raise instead of starting background helper work while host memory is critical.
 
@@ -276,6 +292,10 @@ async def run_bg_oneliner(
     SEL-logged as ``denied`` (``backend-security-controls``), under
     ``sel_source`` or the default ``"bg_oneliner"``.
 
+    The turn's stream is closed before the session is destroyed: the read loop
+    stops at the completion, and a stream left open holds the provider's turn
+    until the interpreter finalizes it.
+
     ``crew_log_kind`` and ``crew_log_session_key`` are BOTH required to write to
     that session's crew log. Most callers (a tip, a folder icon, a cron label)
     are shared work, so the default writes nothing rather than charge whichever
@@ -320,8 +340,12 @@ async def run_bg_oneliner(
     # TurnUsage.duration_ms, so this local measurement is the only duration a
     # background row can carry, and every other dispatch surface supplies one.
     turn_started = time.monotonic()
+    # The stream of the turn in flight. The read loop stops at the turn's completion and
+    # never reads past it, so the teardown closes the stream.
+    turn_stream: Any = None
 
     async def _drive(model_to_use: str | None) -> str:
+        nonlocal turn_stream
         text = ""
         refusal = RefusalHopText()
         output_bytes = 0
@@ -366,7 +390,8 @@ async def run_bg_oneliner(
         prompt_kwargs: dict[str, Any] = {"allow_image": False}
         if prompt_gate is not None:
             prompt_kwargs["prompt_gate"] = prompt_gate
-        async for event in session.prompt(strip_image_refs(prompt), **prompt_kwargs):
+        turn_stream = session.prompt(strip_image_refs(prompt), **prompt_kwargs)
+        async for event in turn_stream:
             text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
                 if max_output_bytes is not None:
@@ -527,6 +552,13 @@ async def run_bg_oneliner(
             if completed:
                 record_interaction_event(session, sel_session_key, "background", usage=turn_usage)
         finally:
+            # Once the turn is accounted for, and before destroy(): what the turn's
+            # stream holds is released here, not when a dropped generator is
+            # finalized. A cancel during this close is raised below too.
+            try:
+                await _close_turn_stream(turn_stream, sel_source)
+            except asyncio.CancelledError as exc:
+                close_cancelled = exc
             await session.destroy()
             # A provider-backed handle appended this turn to the ONE shared ``_bg``
             # conversation and ``destroy()`` only released its semaphore; without
