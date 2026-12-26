@@ -110,6 +110,17 @@ def conversation_in(inbox: str) -> Conversation | None:
     return Conversation(*names) if all(name and isinstance(name, str) for name in names) else None
 
 
+def governance_refusal(chat: Conversation, job: CronJob | None = None) -> str | None:
+    """Why policy or profile forbids *chat* to schedule, by the ``capabilities.cron`` gate
+    ``cron_add`` runs, judged for the chat's own session; at a fire (*job*) also the gate a
+    cron job's fire runs. None when allowed. Blocking: it reads the profiles."""
+    from kiro_crew.dashboard.chat_utils_slots import session_key_for
+    from kiro_crew.mcp_cron import _vet_cron_capability_governance, vet_job_at_fire_time
+
+    refused = _vet_cron_capability_governance(session_key_for(chat.tab))
+    return refused or (vet_job_at_fire_time(job) if job is not None else None)
+
+
 def utc(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -205,7 +216,16 @@ class ChatWakes:
                     self._port = inbox_worker._open(self._entry)
         return self._port
 
-    async def start(self) -> None:
+    async def start(self, *, lazy: bool = False) -> None:
+        """Start the engine and the readers. With *lazy* and nothing stored yet, start
+        nothing: the first :meth:`schedule` does it, so an unused feature makes no file."""
+        from kiro_crew.scheduling import default_store
+
+        if lazy and not await asyncio.to_thread(default_store.has_local_state):
+            return
+        await self._start_engine()
+
+    async def _start_engine(self) -> None:
         from kiro_crew.cron import CronService
 
         directory = store_dir()
@@ -276,6 +296,12 @@ class ChatWakes:
         chat = conversation_in(job.target_session_key)
         if chat is None:
             job.last_status, job.last_error = "error", "this schedule names no chat"
+            return None
+        refused = await asyncio.to_thread(governance_refusal, chat, job)
+        if refused:
+            # A cron job's fire-time denial: a repeating one waits for its next time, a one-shot parks.
+            job.clear_carried_result()
+            job.last_status, job.last_error, job.fire_time_denied = "error", refused, True
             return None
         follows = await asyncio.to_thread(
             wake_rights.grant_follows,
@@ -547,7 +573,25 @@ class ChatWakes:
         from kiro_crew.cron_service.schedule import compute_next_run_ts
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-        if self.cron is None or self._stopping:
+        if self._stopping:
+            raise Fault("unavailable")
+        refused = await asyncio.to_thread(governance_refusal, chat)
+        if refused:
+            raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
+        if self.cron is None:
+            async with self._lock:
+                if self.cron is None:
+                    try:
+                        await self._start_engine()
+                    except OSError as exc:
+                        # Nothing was stored, so the answer is a clear no, not an unclear one.
+                        logger.warning("chat wakes: the store cannot be made: %s", exc.strerror)
+                        raise ValueError(
+                            "this computer cannot keep schedules now (its data folder "
+                            "cannot be written). Nothing was set."
+                        ) from exc
+        cron = self.cron
+        if cron is None:
             raise Fault("unavailable")
         # The store may be a service of somebody else.
         safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
@@ -560,7 +604,6 @@ class ChatWakes:
             if len(self._jobs_of(chat)) >= WAKES_MAX:
                 raise ValueError(f"This chat has {WAKES_MAX} schedules already. Cancel one first.")
             at_ts = when.get("at_ts")
-            cron = self.cron
             # Built, signed and saved in one write, so no runnable job is ever on disk
             # without its grant (as ``add_job_async`` saves its own fields).
             job = cron._build_job(
@@ -589,7 +632,7 @@ class ChatWakes:
         from kiro_crew.cron_service.schedule import compute_next_run_ts, format_schedule
 
         if self.cron is None:
-            raise Fault("unavailable")
+            return []  # Nothing was ever scheduled here.
         jobs = self._jobs_of(chat)
 
         def rows() -> list[dict[str, Any]]:
@@ -611,7 +654,7 @@ class ChatWakes:
         """Whether *job_id* was a schedule of *chat*, and is gone now. An event its last fire
         sent still comes once."""
         if self.cron is None:
-            raise Fault("unavailable")
+            return False
         if job_id not in {job.id for job in self._jobs_of(chat)}:
             return False
         return await self.cron.remove_job_async(job_id, actor="agent", source="schedule tool")
@@ -699,9 +742,10 @@ def _entry_problem(entry: object) -> str:
     return ""
 
 
-async def start_chat_wakes(orch: Any, entry: dict[str, Any]) -> None:
+async def start_chat_wakes(orch: Any, entry: dict[str, Any], *, lazy: bool = False) -> None:
     """Start *orch*'s schedules and their readers, and let its chats set them. A setting that
-    is wrong, or a start that fails, switches schedules off and nothing else."""
+    is wrong, or a start that fails, switches schedules off and nothing else. *lazy* is for
+    the default local store: nothing starts until something was scheduled."""
     problem = entry_error(entry)
     if problem:
         # The reason only, never the value: it may hold a URL or a secret reference.
@@ -715,7 +759,7 @@ async def start_chat_wakes(orch: Any, entry: dict[str, Any]) -> None:
         logger.warning("chat wakes: could not start; schedules are off until a restart")
         return
     try:
-        await wakes.start()
+        await (wakes.start(lazy=True) if lazy else wakes.start())
     except Exception as exc:  # noqa: BLE001 - one feature must not stop the gateway's start
         # The kind only: a message may quote the setting.
         logger.warning(

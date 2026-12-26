@@ -453,11 +453,14 @@ async def _start_channel_transports(
         from kiro_crew.channel_host.inbox_worker import start_inboxes
 
         start_inboxes(self, self._cfg.channel_servers.inboxes)
-    # The schedules a chat sets for itself (``channel_servers.wakes``): the same.
-    if self._cfg.channel_servers.wakes:
+    # The schedules a chat sets for itself: on for everyone, on a local file made at the
+    # first schedule unless ``channel_servers.wakes`` names another inbox.
+    from kiro_crew.scheduling.default_store import effective_entry, is_default
+
+    if (wake_entry := effective_entry(self._cfg.channel_servers.wakes)) is not None:
         from kiro_crew.scheduling.chat_wakes import start_chat_wakes
 
-        await start_chat_wakes(self, self._cfg.channel_servers.wakes)
+        await start_chat_wakes(self, wake_entry, lazy=is_default(wake_entry))
     # Webhook messages kept across a restart (``channel_servers.webhook_inbox``, off by
     # default): with it off, nothing is imported.
     if self._cfg.channel_servers.webhook_inbox:

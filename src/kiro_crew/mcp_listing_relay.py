@@ -154,6 +154,7 @@ _LISTING_IMPORTS = (
     "remote_dispatch.py",
     "resource_status.py",
     "scheduling/chat_wakes.py",
+    "scheduling/default_store.py",
     "security/__init__.py",
     "sel.py",
     "session_directive.py",

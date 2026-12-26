@@ -1,0 +1,139 @@
+"""A chat's schedules obey the ``capabilities.cron`` gate ``cron_add`` and a cron fire obey.
+
+Refused when set, and again at each fire, by an operator's policy or by the profile of the
+chat's surface. The ceiling and the profiles are real (``_install`` and the profiles folder
+``_isolate`` makes); the chat is a recorder, as in ``test_schedules_on_by_default.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from governance_chokepoints_helpers import _isolate  # noqa: F401
+from governance_chokepoints_helpers import _install
+
+from kiro_crew.channel_host import inbox_worker
+from kiro_crew.platform import governance_profiles as gp
+from kiro_crew.scheduling import chat_wakes, default_store
+from kiro_crew.scheduling.chat_wakes import Conversation
+from kiro_crew.testing.wait import default_timeout
+
+CHAT = Conversation("tab-1", "dashboard_tab-1", "2026-12-26T00:00:00")
+ENTRY = default_store.DEFAULT_ENTRY
+_OPEN: dict[str, Any] = {"version": 1, "boot": {"fail_closed": True}}
+_CRON_OFF: dict[str, Any] = {**_OPEN, "capabilities": {"cron": {"enabled": False}}}
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr("kiro_crew.dashboard.token_secret.get_persisted_secret", lambda: b"k" * 32)
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    monkeypatch.delenv(default_store.OFF_ENV, raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def taken(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    seen: list[str] = []
+
+    async def receive(orch: Any, name: str, key: str, audited: Any, message: Any, **kw: Any):
+        seen.append(message.delivery_id)
+        return None
+
+    monkeypatch.setattr(inbox_worker, "_receive", receive)
+    return seen
+
+
+def _profile(surface: str) -> None:
+    body = {
+        "name": f"no-cron-{surface}",
+        "bind": {"type": "surface", "id": surface},
+        "capabilities": {"cron": {"enabled": False}},
+    }
+    (gp._PROFILES_DIR / f"{surface}.json").write_text(json.dumps(body))
+    gp.reset_store()
+
+
+async def _started() -> Any:
+    orch = SimpleNamespace(
+        dashboard_state=SimpleNamespace(get_slot=lambda _key: None, notify=lambda *a, **k: None)
+    )
+    await chat_wakes.start_chat_wakes(orch, dict(ENTRY), lazy=True)
+    return orch._wakes
+
+
+@pytest.mark.asyncio
+async def test_a_policy_that_forbids_cron_refuses_a_schedule(home: Path, taken: list[str]) -> None:
+    _install(_CRON_OFF)
+    wakes = await _started()
+    try:
+        with pytest.raises(ValueError, match="governance policy"):
+            await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+        # Refused before anything is made.
+        assert wakes.cron is None and not (home / "channel-host").exists()
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_chat_profile_that_forbids_cron_refuses_a_schedule(
+    home: Path, taken: list[str]
+) -> None:
+    _install(_OPEN)
+    _profile("dashboard")
+    wakes = await _started()
+    try:
+        with pytest.raises(ValueError, match="governance policy"):
+            await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+        assert wakes.cron is None
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_cron_profile_refuses_the_fire_as_it_refuses_a_cron_job(
+    home: Path, taken: list[str]
+) -> None:
+    """A profile on the cron surface lets the chat set it, and stops each fire, as for a job
+    of ``cron_add``."""
+    _install(_OPEN)
+    _profile("cron")
+    wakes = await _started()
+    try:
+        made = await wakes.schedule(CHAT, "check", {"at_ts": time.time() + 600}, follows=True)
+        job = wakes.cron.get_job(made["id"])
+        await asyncio.wait_for(wakes._fire(job), default_timeout())
+        assert taken == [] and job.fire_time_denied is True
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_policy_that_changes_while_a_schedule_waits_holds_it_then_lets_it_go(
+    home: Path, taken: list[str]
+) -> None:
+    _install(_OPEN)
+    wakes = await _started()
+    try:
+        made = await wakes.schedule(
+            CHAT, "check", {"cron_expr": "0 9 * * *", "timezone": "UTC"}, follows=True
+        )
+        job = wakes.cron.get_job(made["id"])
+        _install(_CRON_OFF)
+        await asyncio.wait_for(wakes._fire(job), default_timeout())
+        assert taken == []
+        assert job.fire_time_denied is True and "governance" in (job.last_error or "")
+        # Kept: the next fire after the policy opens again wakes the chat.
+        assert [row["id"] for row in await wakes.list(CHAT)] == [made["id"]]
+        _install(_OPEN)
+        job.fire_time_denied = False  # the engine resets it at the start of each run
+        await asyncio.wait_for(wakes._fire(job), default_timeout())
+        assert len(taken) == 1
+    finally:
+        await wakes.stop()
