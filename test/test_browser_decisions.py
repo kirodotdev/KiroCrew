@@ -21,6 +21,7 @@ replaced by a recording fake.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 import struct
@@ -335,22 +336,28 @@ def _local_preset(seam, monkeypatch, preset_id: str) -> local_models.LocalModel:
     return preset
 
 
-@pytest.mark.parametrize(
-    "preset_id,asked", [("plumb-4b", False), ("strands-decider-2b", False), ("laya", True)]
-)
+@pytest.mark.parametrize("preset_id", ["plumb-4b", "strands-decider-2b", "laya"])
 def test_a_local_model_slower_than_the_text_wait_is_not_asked_to_pick_or_check(
-    seam, tmp_path, monkeypatch, preset_id, asked
+    seam, tmp_path, monkeypatch, preset_id
 ):
-    """Plumb-4B and Strands Decider 2B typically answer after the 500 ms a pick or a
-    check waits: the op takes a timeout's path at once, with no request. Laya fits."""
+    """Every local preset typically answers after the 500 ms a pick or a check waits:
+    the op takes a timeout's path at once, with no request."""
     _local_preset(seam, monkeypatch, preset_id)
     for args in ({"ref": "e1"}, {"target": "red kettle add"}):
         expected, expected_calls = _baseline("click", args, tmp_path)
         page, sent = FakePage(), len(seam.provider.calls)
         result = _run("click", args, _ctx(page, tmp=tmp_path))
-        assert (len(seam.provider.calls) > sent) is asked
-        if not asked:
-            assert result == expected and page.calls == expected_calls
+        assert len(seam.provider.calls) == sent
+        assert result == expected and page.calls == expected_calls
+
+
+def test_a_local_model_within_the_text_wait_is_asked_to_pick_or_check(seam, tmp_path, monkeypatch):
+    preset = _local_preset(seam, monkeypatch, "laya")
+    monkeypatch.setitem(local_models._BY_ID, "laya", dataclasses.replace(preset, p50_secs=0.3))
+    for args in ({"ref": "e1"}, {"target": "red kettle add"}):
+        sent = len(seam.provider.calls)
+        _run("click", args, _ctx(FakePage(), tmp=tmp_path))
+        assert len(seam.provider.calls) > sent
 
 
 @pytest.mark.parametrize("preset_id", ["plumb-4b", "strands-decider-2b", "laya"])
