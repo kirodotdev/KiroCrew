@@ -5916,7 +5916,8 @@
         "servers": {},
         "auto_event_subscriptions": {},
         "auto_event_sessions": [],
-        "inboxes": {}
+        "inboxes": {},
+        "wakes": {}
       }
     },
     {
@@ -6032,6 +6033,35 @@
       "label": "*",
       "help": "",
       "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.wakes",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": true,
+      "tags": [],
+      "label": "Wakes",
+      "help": "Where the wake-ups a chat schedules for itself wait until it takes them: {path, account} for a local file, or {url, token} for an inbox service. token is a secret://NAME reference to a Settings -> Secrets entry, never a value. Empty (the default) turns the schedule, list, cancel and wake_me tools off. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.wakes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
     },

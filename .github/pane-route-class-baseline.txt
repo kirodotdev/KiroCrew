@@ -415,6 +415,7 @@ POST /api/apps/{name}/kiro/{operation}
 POST /api/apps/{name}/token
 POST /api/ask-question
 POST /api/auth/logout
+POST /api/automation
 POST /api/autonudge
 POST /api/autonudge/{loop_id}/fire
 POST /api/aws-access
