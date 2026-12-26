@@ -102,6 +102,7 @@ _PRIVATE_KEYS = frozenset(
         "dismissed",
         "finished_at",
         "context",
+        "applied_by",
     }
 )
 

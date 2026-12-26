@@ -2,9 +2,10 @@
 
 When a shared backend dies mid-call the stub keeps its transport: a fresh backend
 is admitted like any other spawn, primed with the captured ``initialize`` and
-re-bound -- but adopted only when what it publishes still supports every call the
-session could be holding, and only for the owner the respawn was captured for
-(``docs/system-specs/modules/mcp-gateway-backend-replacement.md``).
+re-bound, and only for the owner the respawn was captured for. When what it
+publishes drops or changes a tool the session holds, it is still adopted: the
+session is told to re-read the tool list, and a call to a moved tool is refused
+until it does (``docs/system-specs/modules/mcp-gateway-backend-replacement.md``).
 """
 
 from __future__ import annotations
@@ -376,25 +377,33 @@ async def _respawn_backend_for_stub_unrecorded(
         # refusing then would turn a recovery this path already performs today
         # into a failure on no evidence. ``old_surface`` was captured above,
         # before the detach that prunes it.
+        #
+        # A replacement whose tools MOVED (a tool gone or its schema changed) is
+        # still adopted: the tools that did not move are served on it, the
+        # moved ones are refused per call until the session reads the list
+        # again, and the session is told to (see the adoption below). Only a
+        # replacement that cannot be read, or an owner retargeted mid-respawn,
+        # is refused: then nothing says which held call is still valid.
+        published: Optional[tool_surface.ToolSurface] = None
         if old_surface is not None:
-            drift = tool_surface.describe_surface_change(
-                old_surface,
-                await new_backend.probe_tool_surface(
-                    # Re-decided against the REPLACEMENT: ``caller`` arrives
-                    # tokenless, and a fresh process that failed the
-                    # control-plane check must not read the token the dead
-                    # one was entitled to.
-                    caller=_caller_for_backend(new_backend, caller, conn),
-                    tenant_nonce=(conn.tenant_nonce if conn is not None else ""),
-                ),
+            published = await new_backend.probe_tool_surface(
+                # Re-decided against the REPLACEMENT: ``caller`` arrives
+                # tokenless, and a fresh process that failed the control-plane
+                # check must not read the token the dead one was entitled to.
+                caller=_caller_for_backend(new_backend, caller, conn),
+                tenant_nonce=(conn.tenant_nonce if conn is not None else ""),
+            )
+            refusal = (
+                tool_surface.describe_surface_change(old_surface, published)
+                if published is None
+                else ""
             ) or _rekey_refusal_reason(conn, captured_key)
-            if drift:
+            if refusal:
                 # The fresh backend is deliberately left in the pool. Its tool
-                # set is wrong only for a session holding the OLD declaration;
-                # a session that starts after this reads the new one correctly
-                # and legitimately, so tearing it down would punish every
-                # future session for this one's frozen view.
-                _refuse_replacement(stub_uuid, pool_key, captured_key, drift)
+                # set is unknown only for a session holding the OLD declaration;
+                # a session that starts after this reads it directly, so tearing
+                # it down would punish every future session for this one's view.
+                _refuse_replacement(stub_uuid, pool_key, captured_key, refusal)
         new_inbox = await new_backend.attach_stub(stub_uuid, agent=old_agent)
         if replay_uris and conn is not None:
             # Rekey race: a ``claim`` frame can retarget this connection's
@@ -473,6 +482,29 @@ async def _respawn_backend_for_stub_unrecorded(
         # Set after the ownership re-check above, so a refused adoption never
         # seeds a surface onto a backend the stub is not going to use.
         new_backend.carry_served_tool_surface(stub_uuid, old_surface)
+    moved = ""
+    if old_surface is not None and published is not None and published != old_surface:
+        # The client re-reads ``tools/list`` on this notification, so it also
+        # learns of a tool the replacement only added, and that fresh listing
+        # lifts any per-call refusal recorded below. Queued before the writer
+        # task starts. A full inbox drops it: a refusal then stays, which is the
+        # safe side.
+        try:
+            new_inbox.put_nowait(b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n')
+        except asyncio.QueueFull:
+            logger.warning(
+                "transparent respawn: stub=%s inbox full, "
+                "notifications/tools/list_changed not sent",
+                stub_uuid,
+            )
+        if new_backend.mark_stale_tools(stub_uuid, old_surface, published):
+            moved = tool_surface.describe_surface_change(old_surface, published)
+            logger.warning(
+                "transparent respawn: stub=%s adopted a replacement whose tool set "
+                "changed (%s); calls to those tools are refused until it re-lists",
+                stub_uuid,
+                moved,
+            )
     new_writer_task = asyncio.create_task(
         facade._drain_inbox_to_stub(new_inbox, writer, stub_uuid),
         name=f"mcp-gateway-stub-writer-{stub_uuid[:8]}",
@@ -499,9 +531,14 @@ async def _respawn_backend_for_stub_unrecorded(
         pool_key.human_readable(),
         "allowed",
         (
-            f"tool set verified: {len(old_surface)} tool(s) unchanged"
-            if old_surface is not None
-            else "tool set not verified: this stub was served no listing"
+            f"tool set changed ({moved}); calls to those tools are refused until "
+            f"the session reads the tool list again"
+            if moved
+            else (
+                f"tool set verified: {len(old_surface)} tool(s) unchanged"
+                if old_surface is not None
+                else "tool set not verified: this stub was served no listing"
+            )
         ),
     )
     return new_backend, new_inbox, new_writer_task

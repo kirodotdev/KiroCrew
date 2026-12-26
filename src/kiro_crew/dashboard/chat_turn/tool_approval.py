@@ -13,6 +13,7 @@ from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, open_construct_
 from kiro_crew.dashboard.crew_api_unattended import gate_fails_closed
 from kiro_crew.dashboard.deny_override import (
     DenyOverrideOffer,
+    as_it_came,
     client_accepts_deny_waivers,
     override_offer_scoped,
     slot_deny_waivers,
@@ -851,6 +852,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             # than an opaque "(blocked)" (or, on the claude provider,
             # a cryptic "Tool use aborted" with no explanation).
             _deny_reason = (tool_result.reason or "blocked").strip()
+            if event.stated_input:
+                # The rule read the command, so the call goes on as that command: its card,
+                # its record and the owner's yes are those of any shell call.
+                event.judge_as_stated_command()
+                _child_lf_warning = ""
+                turn._child_lf_warning = _child_lf_warning
             _deny_title = _redact_display_text(event.title)
             _deny_msg, _ = redact_exfiltration_urls(_deny_reason)
             _deny_msg, _ = redact_credentials(_deny_msg)
@@ -1801,6 +1808,7 @@ async def _rejudge_overridden_call(
     refuses.
     """
     slot = turn.slot
+    event = as_it_came(event)
     builder = turn.state.context_builder
     if builder is None:
         # No gate to judge it again: the first refusal stands.

@@ -58,6 +58,7 @@ from kiro_crew import member_goals
 from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.control_chars import _named_dropped
+from kiro_crew.dashboard.crew_api_owner_remote import admitted
 from kiro_crew.dashboard.external_turns import (
     EXTERNAL_TURN_CODE,
     EXTERNAL_TURN_ERROR,
@@ -266,7 +267,7 @@ async def api_member_goals_get(request: web.Request) -> web.Response:
     An app token gets its own trimmed view instead (``members_app.app_bot_goals``,
     behind ``permissions.bots: read`` and the owner's ticked Bots), or a 404.
     """
-    if request.get("app", ""):
+    if request.get("app", "") and admitted(request) is None:
         from kiro_crew.dashboard.handlers.members import app_bot_goals
 
         return await app_bot_goals(request)

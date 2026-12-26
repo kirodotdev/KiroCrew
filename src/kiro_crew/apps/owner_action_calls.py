@@ -20,7 +20,9 @@ calling the same route by a marker only core can set:
   request that reached it from outside.
 
 A disabled app is never called (``app_not_enabled``); an app with neither a registered
-route nor a reachable backend answers ``app_route_unavailable``.
+route nor a reachable backend answers ``app_route_unavailable``. An app that took the
+``perform`` call and did not answer it in time, or raised, answers ``outcome_unknown``: it may still do
+the action, so nobody is told that it was not done.
 """
 
 from __future__ import annotations
@@ -29,6 +31,9 @@ import asyncio
 import json
 import logging
 from typing import Any
+
+from kiro_crew.apps.route_registry import ROUTE_FAILED
+from kiro_crew.change_card_owner_action import OUTCOME_UNKNOWN
 
 logger = logging.getLogger(__name__)
 
@@ -83,9 +88,18 @@ def is_owner_action_call(request: Any) -> bool:
     return isinstance(request, OwnerActionCall) and request.get(OWNER_ACTION_CALL_KEY) is True
 
 
-def _parse(status: int, raw: bytes) -> Answer:
-    """The app's answer; one over the cap is refused, on both paths."""
+def _performs(payload: dict[str, Any]) -> bool:
+    """Whether *payload* asks the app to do the action, and not only for its facts."""
+    body = payload.get("owner_action")
+    return isinstance(body, dict) and body.get("phase") == "perform"
+
+
+def _parse(status: int, raw: bytes, *, performed: bool = False) -> Answer:
+    """The app's answer; facts over the cap are refused, on both paths. For an action that
+    was *performed* only the answer's text is dropped: it was done."""
     if len(raw) > _MAX_ANSWER_BYTES:
+        if performed and 200 <= status < 300:
+            return status, {"truncated": True}
         return 502, {"code": APP_ANSWER_TOO_LARGE, "error": "the app answered too much"}
     try:
         body = json.loads(raw.decode("utf-8")) if raw else {}
@@ -107,7 +121,14 @@ async def _in_gateway(registry: Any, app: str, route: str, payload: dict[str, An
         # A route that answers by raising (``HTTPConflict``) answers like one that returns.
         response = exc
     raw = getattr(response, "body", b"") or b""
-    return _parse(int(response.status), raw if isinstance(raw, bytes) else b"")
+    performed = _performs(payload)
+    status, body = _parse(
+        int(response.status), raw if isinstance(raw, bytes) else b"", performed=performed
+    )
+    if performed and body.get("code") == ROUTE_FAILED:
+        # Core's own answer for a handler that raised, which may be after the action.
+        return 504, {"code": OUTCOME_UNKNOWN, "error": "the app failed while it did this"}
+    return status, body
 
 
 async def _read_capped(stream: Any) -> bytes:
@@ -157,9 +178,14 @@ async def _to_backend(app: str, route: str, payload: dict[str, Any]) -> Answer:
             async with session.post(
                 url, data=body, headers=headers, timeout=timeout, allow_redirects=False
             ) as resp:
-                return _parse(resp.status, await _read_capped(resp.content))
+                return _parse(
+                    resp.status, await _read_capped(resp.content), performed=_performs(payload)
+                )
     except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
         logger.info("owner action call to %s failed: %s", app, type(exc).__name__)
+        if _performs(payload) and not isinstance(exc, aiohttp.ClientConnectorError):
+            # The app has the call and may still do it.
+            return 504, {"code": OUTCOME_UNKNOWN, "error": "the app did not answer in time"}
         return 502, {"code": APP_ROUTE_UNAVAILABLE, "error": "the app did not answer"}
 
 

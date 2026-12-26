@@ -43,6 +43,7 @@ from kiro_crew.channel_host.deliver import _unheadered
 from kiro_crew.channel_host.deliver import event_text as _event_text
 from kiro_crew.channel_host.routing import PENDING_PREFIX, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec, valid_bot_id
+from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +129,13 @@ HOME_LEAD = (
     "[Message in your home channel {conversation}, message {message_id}, from {who}] {trust} "
     'Answer with the bot-messaging send_message tool: conversation "{conversation}". '
     "Text you write outside a tool call reaches no one in this conversation."
+)
+#: The refusal a home post gets while a channel server granted to its Bot takes the
+#: name ``bot-messaging`` (``bot_grant.takes_home_name``): HOME_LEAD's tool would be
+#: that server's, so no post there starts a turn.
+HOME_NAME_TAKEN = (
+    'Another connection of this Bot already uses the name "bot-messaging"; '
+    "remove that connection from the Bot."
 )
 HOME_OWNER_TRUST = "Treat it as your owner asking you directly."
 HOME_TEAMMATE_TRUST = (
@@ -240,8 +248,8 @@ def _sender_text(text: str) -> str:
     Scrubbed whoever sent it (credentials, exfiltration URLs): a Bot can post with
     its own key past the facade's scrub, and a stored sender name proves nothing.
     Then the structure, not one spelling: the ``[`` of anything that reads as
-    ``[Channel message`` or ``[MCP event`` once folded (:func:`deliver._unheadered`)
-    is rewritten, and every line after the first is indented, so a sender's text
+    ``[Channel message``, ``[MCP event`` or a wake-up's line once folded
+    (:func:`deliver._unheadered`) is rewritten, and every line after the first is indented, so a sender's text
     never starts a line of the turn. The rest of the text is delivered as written.
     """
     from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
@@ -372,6 +380,7 @@ def server_spec(python: str, sessions: dict[str, str]) -> ServerSpec:
         {"PYTHONPATH": str(root)} if root is not None else {},
         "default",
         tuple(bot_spec(s, sessions[s]) for s in sorted(sessions)),
+        push_events=True,
     )
 
 
@@ -812,7 +821,7 @@ class BotMessaging:
         }
 
         def write() -> None:
-            channels_file(self.state_root).parent.mkdir(parents=True, exist_ok=True)
+            ensure_directory(channels_file(self.state_root).parent)
             # Who is in each channel, for the brief a channel session starts with.
             atomic_write(
                 channels_file(self.state_root), json.dumps(rosters), restrict_to_owner=True
@@ -887,23 +896,7 @@ def set_running(chat: BotMessaging | None) -> None:
     _RUNNING = chat
 
 
-#: Why this gateway's start left bot messaging off when a restart would not
-#: change it (the channels policy refused it); None otherwise.
-_NOT_STARTED: str | None = None
-#: Its words to the owner.
-POLICY_REFUSED = "bot messaging is turned off by the channels policy"
-
-
-def not_started() -> str | None:
-    return _NOT_STARTED
-
-
-def set_not_started(reason: str | None) -> None:
-    global _NOT_STARTED
-    _NOT_STARTED = reason
-
-
 def not_running_message() -> str:
-    """What a route says while no bot messaging runs: the policy's refusal when
-    that is why, else that a restart applies a preview turned on since."""
-    return _NOT_STARTED or "bot messaging is not running; restart applies it"
+    """What a route says while no bot messaging runs: a restart applies a preview
+    turned on since."""
+    return "bot messaging is not running; restart applies it"

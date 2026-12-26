@@ -401,6 +401,16 @@ class Gateway:
         )
         return grant_id
 
+    def remote_grant(self) -> str:
+        """The id of a credential the owner made for a program on another machine."""
+        terms = {"kind": "owner_remote", "client_name": "Runner", "scopes": ["owner:read"]}
+        made = self._must(
+            self._owner_call("POST", "/v1/crew/owner/grants", terms),
+            201,
+            "POST /v1/crew/owner/grants",
+        )
+        return str(json.loads(made.body)["grant"]["id"])
+
     def kept_response(self) -> str:
         """The id of a turn the owner ran, which the gateway keeps to be read back."""
         ran = self._must(

@@ -71,7 +71,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import cached_property
 from types import MappingProxyType
@@ -267,6 +267,8 @@ class Ask:
         #: The agent the session runs, when the caller knows it: a session key
         #: with no execution record (a task-runner step) names its Bot this way.
         self.agent = agent
+        #: Whether a rule refused the call at some point (:attr:`shown`).
+        self.denied = False
         #: The deny-rule keys a deny pass waived for this call (:attr:`Policy.deny_pass`):
         #: the gate's second judgement and the wire's approval carry them.
         self.deny_waivers: frozenset[str] = frozenset()
@@ -294,6 +296,18 @@ class Ask:
     @property
     def request_id(self) -> Any:
         return self.event.request_id
+
+    @property
+    def shown(self) -> Any:
+        """The event as a card and the records name it: a codex read that a rule refused, as
+        the command it states (``AcpEvent.judge_as_stated_command``). What decides about the
+        call reads :attr:`event`."""
+        stated = getattr(self.event, "stated_input", "")
+        if not (self.denied and isinstance(stated, str) and stated):
+            return self.event
+        event = replace(self.event)
+        event.judge_as_stated_command()
+        return event
 
     @cached_property
     def low_fidelity(self) -> bool:
@@ -622,7 +636,7 @@ async def _ask_person(ask: Ask, policy: Policy, responder: Responder, held: list
         answer = await _ask_late(
             ask,
             policy,
-            _asked_for("card", *sorted(held)),
+            asked_for("card", *sorted(held)),
             lambda: responder.ask(ask),
             lambda said: said.approved and not said.by_host,
         )
@@ -633,7 +647,7 @@ async def _ask_person(ask: Ask, policy: Policy, responder: Responder, held: list
     return await _refuse(ask, policy, Refusal.person(responder.name))
 
 
-def _asked_for(*parts: str) -> str:
+def asked_for(*parts: str) -> str:
     """What a card asks for beside its call, as a fixed-size key no other *parts* share."""
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
@@ -693,7 +707,7 @@ async def _pass_rule(ask: Ask, policy: Policy, refusal: Refusal) -> frozenset[st
         return own[0]
 
     tier = str(refusal.meta.get("rule_id", "") or "")
-    kind = _asked_for("rule", tier, refusal.reason)
+    kind = asked_for("rule", tier, refusal.reason)
     said = await _ask_late(ask, policy, kind, _asked, lambda one: bool(one) and one.by_person)
     if not own:
         from kiro_crew.dashboard.child_deny_override import offered_key
@@ -996,6 +1010,7 @@ class HookGate:
         waivers = {"deny_waivers": ask.deny_waivers} if ask.deny_waivers else {}
         result = self._consult(ask.event, **waivers)
         if result.action == TOOL_DENY:
+            ask.denied = True
             meta = {"rule_id": result.tier} if result.tier else EMPTY
             return Refusal.host("hook_deny", result.reason or "", DENY_CAUSE_POLICY, meta)
         if result.action != TOOL_AUTO_APPROVE:
@@ -1321,8 +1336,8 @@ class SubagentRows:
         return {
             "session_key": ask.session_key,
             "source": self.source,
-            "tool_name": ask.event.title,
-            "tool_kind": ask.event.tool_kind,
+            "tool_name": ask.shown.title,
+            "tool_kind": ask.shown.tool_kind,
             "outcome": "denied" if error else "rejected",
             "request_id": ask.request_id,
             "error": error,
@@ -1359,8 +1374,8 @@ class SubagentRows:
         return {
             "session_key": ask.session_key,
             "source": self.source,
-            "tool_name": ask.event.title,
-            "tool_kind": ask.event.tool_kind,
+            "tool_name": ask.shown.title,
+            "tool_kind": ask.shown.tool_kind,
             "outcome": outcome,
             "request_id": ask.request_id,
             "metadata": metadata,
@@ -1378,6 +1393,7 @@ _TASKRUNNER_REFUSALS: Mapping[str, tuple[str, str, str]] = MappingProxyType(
         "context_overflow": ("rejected", "", "context_overflow"),
         "responder": ("rejected", "", ""),
         "approval_expired": ("rejected", "", "approval_expired"),
+        "approval_deferred": ("rejected", "", "approval_deferred"),
         "headless": ("rejected", "", "headless_no_authorization"),
     }
 )
@@ -1413,8 +1429,8 @@ class TaskrunnerRows:
             "session_key": ask.session_key,
             "agent": self.agent,
             "source": self.source,
-            "tool_name": ask.event.title,
-            "tool_kind": ask.event.tool_kind,
+            "tool_name": ask.shown.title,
+            "tool_kind": ask.shown.tool_kind,
             "outcome": outcome,
             "request_id": ask.request_id,
         }
@@ -1431,8 +1447,8 @@ class TaskrunnerRows:
             "session_key": ask.session_key,
             "agent": self.agent,
             "source": self.source,
-            "tool_name": ask.event.title,
-            "tool_kind": ask.event.tool_kind,
+            "tool_name": ask.shown.title,
+            "tool_kind": ask.shown.tool_kind,
             "outcome": "approved" if sent else OUTCOME_REJECTED_TRANSPORT_FLOOR,
             "request_id": ask.request_id,
             "metadata": {

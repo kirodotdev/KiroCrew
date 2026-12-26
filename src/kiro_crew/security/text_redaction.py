@@ -253,8 +253,14 @@ def _complete_token_match_crossing(
 
 
 def _batch_spans(buf: str) -> list[tuple[int, int]]:
-    """The spans the batch credential plan replaces in ``buf``, in text order."""
-    spans, _warnings, _rules = _submodule("redaction")._credential_redaction_plan(buf)
+    """The spans the batch credential plan replaces in ``buf``, in text order, read as the
+    stream reads its window (:meth:`StreamRedactor._redact_window`) at any length."""
+    redaction = _submodule("redaction")
+    suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
+    try:
+        spans, _warnings, _rules = redaction._credential_redaction_plan(buf)
+    finally:
+        redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
     return [(start, end) for start, end, _tag in spans]
 
 
@@ -838,8 +844,12 @@ class StreamRedactor:
     def flush(self) -> str:
         """Redact and return the buffered remainder; clears the buffer."""
         # What a dropped unit's continuation still holds is a stretch read past after it
-        # (``compat.discard_run``), which no chunk went on from.
-        if self._discarding or (self._engine_tail and not self._buf):
+        # (``compat.discard_run``), which no chunk went on from, or the end of the JSON
+        # string a held value's drop drops (``model.HELD_TAILS``), which goes with it.
+        held_drops = _submodule("redaction_structured.model").HELD_TAILS
+        if self._discarding or (
+            self._engine_tail and (not self._buf or self._engine_tail in held_drops)
+        ):
             self._buf = ""
             self._discarding = False
             self._discard_kind = None

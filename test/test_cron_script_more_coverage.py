@@ -876,7 +876,7 @@ class TestMcpToolClientClose:
         client.close()
 
         assert client._proc.kill_calls == 1
-        assert client._proc.waits == [5, None]
+        assert client._proc.waits == [5, 10]
 
     def test_terminate_failure_is_swallowed(self, mcp_spawn):
         client = self._client(mcp_spawn, terminate_exc=RuntimeError("already reaped"))

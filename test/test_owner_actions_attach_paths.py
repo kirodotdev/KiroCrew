@@ -96,6 +96,90 @@ async def test_both_paths_say_nothing_was_made_on_a_host_never_reached(
     assert status == 200 and answer["left_behind"] == ha.NOTHING_MADE
 
 
+@pytest.mark.parametrize("path", ["page", "card"])
+@pytest.mark.asyncio
+async def test_both_paths_attach_for_the_install_they_looked_at(
+    world, path, monkeypatch  # noqa: F811
+) -> None:
+    """The command line can install the app anew without the lock of this process."""
+    from kiro_crew.owner_actions import kinds_hosts
+
+    install = {"now": "one"}
+    monkeypatch.setattr(ha, "current_install", lambda _app: install["now"])
+
+    def _offered() -> bool:
+        install["now"] = "two"
+        return True
+
+    monkeypatch.setattr(kinds_hosts, "attach_lane_offered", _offered)
+    body = _attach_body(acknowledged=True)
+    if path == "page":
+        status, answer = await _call(world, "owner", "POST", routes.ATTACHED_PATH, body)
+    else:
+        body.pop("page_app")
+        status, answer = await _by_card(world, "host.attach", body)
+    assert status == 400 and answer["code"] == ha.UNKNOWN_APP
+    assert world.state.cloud_launch_store.list() == []
+
+
+@pytest.mark.parametrize("end", ["detached", "uninstalled"])
+@pytest.mark.parametrize("path", ["page", "card"])
+@pytest.mark.asyncio
+async def test_a_machine_detached_while_it_is_checked_is_no_success(
+    world, path, end, monkeypatch  # noqa: F811
+) -> None:
+    """An uninstall only asks for the detach; the sweep does it later."""
+
+    async def detached_meanwhile(job: Any) -> dict:
+        if end == "detached":
+            await ha.detach(world.state, job)
+        else:
+            ha.ask_to_detach(world.state.cloud_launch_store, APP)
+        return {"ok": True, "reached": True}
+
+    monkeypatch.setattr(ha, "preflight", detached_meanwhile)
+    body = _attach_body(acknowledged=True)
+    if path == "page":
+        status, answer = await _call(world, "owner", "POST", routes.ATTACHED_PATH, body)
+    else:
+        body.pop("page_app")
+        status, answer = await _by_card(world, "host.attach", body)
+    assert status == 409 and answer["code"] == "unknown_host"
+
+
+@pytest.mark.asyncio
+async def test_a_yes_is_for_the_install_that_the_question_named(world) -> None:  # noqa: F811
+    body = _attach_body(acknowledged=True)
+    body.pop("page_app")
+    for which in ("install", "asking_install"):
+        status, answer = await _by_card(world, "host.attach", {**body, which: "an-earlier-one"})
+        assert status == 400 and answer["code"] == ha.UNKNOWN_APP
+        assert world.state.cloud_launch_store.list() == []
+    status, answer = await _by_card(world, "host.attach", {**body, "install": f"one-{APP}"})
+    assert status == 201, answer
+    (job,) = world.state.cloud_launch_store.list()
+    assert job.attach["install"] == job.attach["asked_install"] == f"one-{APP}"
+
+
+@pytest.mark.parametrize("path", ["page", "card"])
+@pytest.mark.asyncio
+async def test_a_machine_of_an_earlier_install_is_detached_and_not_checked(
+    world, path, monkeypatch  # noqa: F811
+) -> None:
+    status, answer = await _call(
+        world, "owner", "POST", routes.ATTACHED_PATH, _attach_body(acknowledged=True)
+    )
+    job_id = answer["job_id"]
+    monkeypatch.setattr(ha, "current_install", lambda _app: "two")
+    for kind, wanted in (("check", 404), ("detach", 200)):
+        if path == "page":
+            where = f"{routes.ATTACHED_PATH}/{job_id}/{kind}"
+            status, answer = await _call(world, "owner", "POST", where, {"app": APP})
+        else:
+            status, answer = await _by_card(world, f"host.{kind}", {"app": APP, "job_id": job_id})
+        assert status == wanted, answer
+
+
 def test_the_cards_line_names_the_host_by_its_default_name() -> None:
     from kiro_crew.owner_actions.request_kinds import _line_attach
 

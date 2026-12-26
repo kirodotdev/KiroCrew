@@ -331,6 +331,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.knowledge.kiroignore import MAX_RULES  # noqa: F401
     from kiro_crew.knowledge.llm_pool import DEFAULT_EXTRACTION_EFFORT  # noqa: F401
     from kiro_crew.knowledge.llm_pool import LLMPool  # noqa: F401
+    from kiro_crew.knowledge.partial_index import partial_documents  # noqa: F401
+    from kiro_crew.knowledge.partial_index import partial_sources  # noqa: F401
     from kiro_crew.knowledge.readers import FileReader  # noqa: F401
     from kiro_crew.knowledge.retrieval import HybridRetriever  # noqa: F401
     from kiro_crew.knowledge.retrieval import vector_leg  # noqa: F401
@@ -354,6 +356,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401
+    from kiro_crew.shared_crew.teammate_access import REQ_UNSCANNED_SOURCE_ONLY  # noqa: F401
+    from kiro_crew.shared_crew.teammate_access import source_awaits_first_scan  # noqa: F401
     from kiro_crew.validation import clamp_query_offset  # noqa: F401
     from kiro_crew.zip_vet import ZipInventoryRejected  # noqa: F401
     from kiro_crew.zip_vet import vet_zip_inventory  # noqa: F401

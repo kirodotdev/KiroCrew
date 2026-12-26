@@ -556,6 +556,26 @@ def test_reader_keeps_a_browser_get_beside_a_transport_call(tmp_path: Path) -> N
     assert {("GET", "/api/x"), ("GET", "/api/y/x1")} <= calls, sorted(calls)
 
 
+def test_reader_keeps_a_builder_an_importer_hands_to_a_non_transport_call(
+    tmp_path: Path,
+) -> None:
+    """A builder a transport call consumes is still a GET when a file importing
+    it hands its result to another call (``openTab(exportUrl(id))``)."""
+    from pane_spa_call_sites import spa_call_sites
+
+    (tmp_path / "client.ts").write_text(
+        "export const exportUrl = (id: string) => `/api/exports/${encodeURIComponent(id)}`\n"
+        "post(exportUrl(id), {})\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "View.tsx").write_text(
+        "import {\n  exportUrl,\n} from './client'\nopenTab( exportUrl(item.id))\n",
+        encoding="utf-8",
+    )
+    calls = spa_call_sites(tmp_path)
+    assert {("POST", "/api/exports/x1"), ("GET", "/api/exports/x1")} <= calls, sorted(calls)
+
+
 def test_spa_resolution_gaps_fail_closed_and_reject_stale_exceptions() -> None:
     samples = {("GET", "/api/ok"), ("GET", "/api/missing")}
     locations = {

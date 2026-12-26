@@ -37,6 +37,17 @@ _TAG_RE = re.compile(
     "|".join(re.escape(t) for t in sorted(CREDENTIAL_REDACTION_TAGS, key=len, reverse=True))
 )
 
+_TAGS = tuple(CREDENTIAL_REDACTION_TAGS)
+
+#: The quote of a JSON level (``"``, ``\"``, ``\\\"``) at the start of a text.
+_QUOTE_RE = re.compile(r'\\*"')
+
+#: A whole JSON literal or number (by JSON's grammar). The read writes such a value it
+#: hides as a JSON string, its tag in the quote of the value's JSON level
+#: (``redaction_structured.engine._member_scalar``), so the stored text has no quote
+#: where the masked one has two.
+_JSON_SCALAR = r"true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+
 #: A JSON path: dict keys, list indexes, and ``("id", <id>)`` for a list item that
 #: carries a unique string ``id`` (a canvas node or edge), so a shape keeps its
 #: path when others are added, removed or restacked.
@@ -98,22 +109,74 @@ def _leaves(doc: Any, path: _Path = ()) -> dict[_Path, str]:
     return out
 
 
+def _read_quote(text: str, start: int, end: int) -> str:
+    """The quote around the tag at ``text[start:end]``, the same one on each side, or ``""``.
+    A quote that another tag is right beside is the text's: the read writes quotes only
+    around a bare JSON scalar, and such a value is never beside another one."""
+    after = _QUOTE_RE.match(text, end)
+    quote = after.group() if after else ""
+    if not quote or not text.endswith(quote, 0, start):
+        return ""
+    if _TAG_RE.match(text, end + len(quote)) or text.endswith(_TAGS, 0, start - len(quote)):
+        return ""
+    return quote
+
+
+def _runs(text: str, quoted: list[bool]) -> list[str]:
+    """The text before, between and after the placeholders of *text*.
+
+    A placeholder is a tag, and the k-th one takes the quotes around it too when
+    ``quoted[k]``: the read wrote them (:func:`_hidden_values`).
+    """
+    out, at = [], 0
+    for k, m in enumerate(_TAG_RE.finditer(text)):
+        start, end = m.span()
+        quote = _read_quote(text, start, end) if k < len(quoted) and quoted[k] else ""
+        out.append(text[at : start - len(quote)])
+        at = end + len(quote)
+    out.append(text[at:])
+    return out
+
+
 def _hidden_values(masked: str, original: str) -> list[tuple[int, str, str]] | None:
-    """``(offset in masked, tag, value)`` for each placeholder in *masked*, or None.
+    """``(offset in masked, placeholder, value)`` for each placeholder in *masked*, or None.
 
     The masked leaf is the original with each credential value replaced by its
-    tag, so the literal runs between tags pin each value. shortcut: a literal run
+    tag, so the literal runs between tags pin each value. A tag in the quote of its
+    JSON level is a hidden string's own quotes where the stored text has them there,
+    and otherwise quotes the read wrote around a whole JSON literal or number; then
+    the placeholder is the tag with those quotes, so the value goes back bare.
+    shortcut: a literal run
     that also occurs inside a value can move the split by that run, so the value's
     edges can be misattributed when the page edits text next to a placeholder;
     upgrade to the redaction plan's own spans if that shows up.
     """
-    tags = list(_TAG_RE.finditer(masked))
-    literals = _TAG_RE.split(masked)
-    pattern = "(.*?)".join(re.escape(lit) for lit in literals)
-    found = re.fullmatch(pattern, original, re.DOTALL)
+    tags, pattern, at = [], [], 0
+    for m in _TAG_RE.finditer(masked):
+        quote = _read_quote(masked, *m.span())
+        start, end = m.start() - len(quote), m.end() + len(quote)
+        pattern.append(re.escape(masked[at:start]))
+        q = re.escape(quote)
+        pattern.append(f"{q}(.*?){q}|({_JSON_SCALAR})" if quote else "(.*?)()")
+        pattern[-1] = f"(?:{pattern[-1]})"
+        tags.append((m, start, end))
+        at = end
+    pattern.append(re.escape(masked[at:]))
+    found = re.fullmatch("".join(pattern), original, re.DOTALL)
     if found is None:
         return None
-    return [(m.start(), m.group(), v) for m, v in zip(tags, found.groups())]
+    out = []
+    for (m, start, end), own, bare in zip(tags, found.groups()[::2], found.groups()[1::2]):
+        if own is not None:
+            out.append((m.start(), m.group(), own))
+        else:
+            out.append((start, masked[start:end], bare))
+    return out
+
+
+def _read_quoted(hidden: list[tuple[int, str, str]]) -> list[bool]:
+    """For each hidden value, whether its placeholder carries the quotes the read wrote."""
+    return [_TAG_RE.fullmatch(placeholder) is None for _o, placeholder, _v in hidden]
 
 
 def _restore_leaf(
@@ -131,9 +194,10 @@ def _restore_leaf(
     hidden = _hidden_values(masked, original)
     if hidden is None:
         raise MaskedMergeError("the stored text does not match its masked copy")
-    runs, now = _TAG_RE.split(masked), _TAG_RE.split(incoming)
+    quoted = _read_quoted(hidden)
+    runs, now = _runs(masked, quoted), _runs(incoming, quoted)
     if len(now) != len(runs) or now[1:-1] != runs[1:-1]:
-        return _restore_beside_typed(masked, [v for _o, _t, v in hidden], incoming, read_filter)
+        return _restore_beside_typed(masked, hidden, incoming, read_filter)
     out = [now[0]]
     for (_offset, _tag, value), run in zip(hidden, now[1:]):
         out.extend((value, run))
@@ -141,7 +205,10 @@ def _restore_leaf(
 
 
 def _restore_beside_typed(
-    masked: str, values: list[str], incoming: str, read_filter: Callable[[str], str]
+    masked: str,
+    hidden: list[tuple[int, str, str]],
+    incoming: str,
+    read_filter: Callable[[str], str],
 ) -> str:
     """*incoming* when the page also holds a credential it typed, kept as typed.
 
@@ -154,13 +221,18 @@ def _restore_beside_typed(
     place the run after it occurs, so a credential containing that run can split
     early; the final mask-equality check then refuses the save.
     """
-    runs, shown = _TAG_RE.split(masked), _TAG_RE.split(read_filter(incoming))
+    quoted = _read_quoted(hidden)
+    runs, shown = _runs(masked, quoted), _runs(read_filter(incoming), quoted)
     if len(shown) != len(runs) or shown[1:-1] != runs[1:-1] or not incoming.startswith(shown[0]):
         raise MaskedMergeError(_UNBACKED, CODE_EDITED)
     out, pos = [shown[0]], len(shown[0])
-    for i, (value, run) in enumerate(zip(values, shown[1:])):
-        placeholder = _TAG_RE.match(incoming, pos)
-        if placeholder:
+    values = [v for _o, _p, v in hidden]
+    for i, ((_offset, spelled, value), run) in enumerate(zip(hidden, shown[1:])):
+        placeholder = _TAG_RE.match(incoming, pos) if not quoted[i] else None
+        if quoted[i] and incoming.startswith(spelled, pos):
+            out.append(value)
+            pos += len(spelled)
+        elif placeholder:
             out.append(value)
             pos = placeholder.end()
         else:

@@ -17,7 +17,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_agent_name_response
 from kiro_crew.dashboard.chat_utils import drained_to_thread
-from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
+from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read, shown_bot_file
 from kiro_crew.dashboard.handlers._shared import (
     enumerate_skill_catalog,
     require_owner_dashboard_request,
@@ -270,6 +270,19 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
             # the entry instead of re-deriving the shape rule client-side.
             return web.json_response(
                 {"error": exc.code, "code": exc.code, "ref": exc.ref}, status=exc.status
+            )
+        detail = getattr(exc, "detail", "")
+        if detail:
+            # The file's field the refusal is about (``mcpServers.x.autoApprove``),
+            # a key name and never a value, and where a Bot's file is, so the
+            # pane says what to fix and where.
+            if where := await shown_bot_file(name):
+                return web.json_response(
+                    {"error": exc.code, "code": exc.code, "detail": detail, "file": where},
+                    status=exc.status,
+                )
+            return web.json_response(
+                {"error": exc.code, "code": exc.code, "detail": detail}, status=exc.status
             )
         return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)
     except TimeoutError:

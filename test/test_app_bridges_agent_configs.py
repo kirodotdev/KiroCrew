@@ -269,11 +269,7 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
 
         register_builtin_apps()
         packaged = _get_builtins_dir()
-        # Driven from the packaged DIRS, keyed by each manifest's own name. The
-        # registry keys by app name (`dev-fleet`) while the package dir uses
-        # underscores (`dev_fleet`), so reading names off `iterdir()`
-        # conflated the two: the assertion only held for a builtin needing no
-        # normalising, and which one came first was filesystem order.
+        # Driven from the packaged DIRS, keyed by each manifest's own name.
         checked = []
         for d in sorted(packaged.iterdir()):
             manifest = d / "app.json"
@@ -288,10 +284,24 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
             checked.append(name)
 
         assert checked, "no registered packaged builtins found — test would be vacuous"
-        # The hyphenated case is the one that regressed silently; pin it so a
-        # future refactor cannot drop the normalisation while every
-        # underscore-free builtin still passes.
-        assert any("-" in n for n in checked), f"expected a hyphenated builtin, got {checked}"
+
+    def test_resource_root_for_a_hyphenated_builtin_is_its_underscored_package(
+        self, app_env, monkeypatch, tmp_path
+    ):
+        """The registry keys by app name (`my-app`) while the package dir uses
+        underscores (`my_app`). No shipped app has such a name, so one is planted."""
+        from kiro_crew.apps import execution
+        from kiro_crew.apps.bridges import _app_resource_root
+
+        shipped = (tmp_path / "shipped").resolve()
+        (shipped / "my_app").mkdir(parents=True)
+        (shipped / "my_app" / "app.json").write_text('{"name": "my-app"}', encoding="utf-8")
+        monkeypatch.setattr(execution, "_BUILTINS_DIR", shipped)
+        execution.invalidate_shipped_builtin_apps()
+        try:
+            assert _app_resource_root("my-app") == shipped / "my_app"
+        finally:
+            execution.invalidate_shipped_builtin_apps()
 
 
 class TestNeutralizeEntryShape:

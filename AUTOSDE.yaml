@@ -679,6 +679,35 @@ custom-rules:
           #59580). Put the pin into the child itself (its script, its env or
           a file it reads) (testing-conventions § What the host lends the
           suite, a fixture's patch does not reach a child process).
+      28. A test listener (`socket.listen(n)` on an `AF_UNIX` or TCP socket
+          that the test never `accept()`s) with a backlog smaller than the
+          number of connects the code under test makes while it is open.
+          A full backlog is `EAGAIN` on Linux and `ECONNREFUSED` on macOS,
+          so a probe that counts the first is green on Linux and red on
+          every macOS shard (#59552's `_Listening` in
+          `test_connected_computers_cov_protected.py` used `listen(1)`, and
+          the second probe in `test_a_runtime_bus_socket_is_enough` raised
+          "no session bus", six pull requests, run 51897699644). Give the
+          listener a backlog above the probe count, or accept each connect
+          (testing-conventions § What the host lends the suite, a socket
+          nobody accepts on fills up).
+      29. A real loopback port that stands in for "nothing listens" (a socket
+          bound and never `listen()`ed, or a port picked, closed and handed
+          on) in a test whose code under test reads a connect refusal
+          differently from a timeout or another transport error.
+          Linux refuses a bound, non-listening port at once; macOS drops the
+          SYN and the connect waits for its timeout, so the test is green on
+          Linux and red on every macOS shard (#59487's `no_gateway` in
+          `test_browser_lost_reply.py`: `browser` read the timeout as "the
+          outcome is unknown" instead of "is Kiro Crew running?", six cases,
+          Nightly run 51906845058). A freed port can be taken by another
+          xdist worker (D9). Raise the refusal at the seam the code calls
+          (`urllib.error.URLError(ConnectionRefusedError())` from the patched
+          opener), as the test injects its timeout. Do not flag a held port
+          where a timeout gives the same verdict as a refusal (a short
+          "is it up" probe) (testing-conventions § What the host lends the
+          suite, a port that is bound but not listening is refused only on
+          Linux).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -2313,6 +2342,48 @@ custom-rules:
       line deleted because its route gained an entry or was removed; a diff
       that touches these files and adds or re-paths no route.
 
+  - id: teammate-security-rules-live-in-one-table
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/shared_crew/**/*.py"
+      - "src/kiro_crew/dashboard/**/*.py"
+      - "src/kiro_crew/**/routes*.py"
+      - "website/src/**/*.ts"
+      - "website/src/**/*.tsx"
+    rule: |
+      On a Shared Crew a teammate has the owner's rights. The exceptions are
+      the rows of `OWNER_RULES` in
+      `src/kiro_crew/shared_crew/teammate_rules.py`, each for one of two
+      reasons: SECURITY (a security setting: who reaches the Crew, what an
+      agent may do, credentials, the code or account the host runs with,
+      exporting or importing the whole Crew) or IRREVERSIBLE (it destroys
+      something of the owner's that nothing here can restore). The gate
+      applies the table to every request. How a feature adds a permission:
+      docs/system-specs/modules/shared-crew.md, "Adding a feature that needs
+      a permission".
+
+      - FLAG a new check that refuses a teammate, or a new list of
+        owner-only paths or keys, written in a handler, a middleware or a
+        page instead of a row in the table.
+      - FLAG a new row that fits neither reason. A change that can be undone
+        or set up again is a teammate's too.
+      - FLAG a new route or config key that is a security setting, or that
+        destroys the owner's work for good, when no row covers it. Name the
+        route and the reason. Check aliases and the `/v1/crew` path of an
+        action that already has a row.
+      - FLAG a removed or narrowed row when the pull request does not say why
+        the action is no longer a security setting or can now be restored.
+      - FLAG a dashboard control for an action in the table that a teammate
+        can press and is then refused. It reads `useOwnerOnlyAction` or sits
+        in `<OwnerOnly>`.
+
+      Allowed (do NOT flag): a `held_in` row's own handler refusing a
+      teammate; the paths `kiro_relay.limits` refuses every remote caller;
+      whose turn it is and what that turn may do (the
+      `yolo-and-trust-stay-unbound` rule); a check that existed before the
+      diff and that the diff does not widen. Do NOT ask for a row on an
+      action because it is important or costs money.
+
   - id: a-wheel-install-job-pins-its-python
     blocking: false
     file-patterns:
@@ -2440,6 +2511,8 @@ custom-rules:
       - FLAG a change that lets a later round block on a new item in code the
         author did not change since the last review, outside the dangerous
         classes in `is_dangerous`.
+      - FLAG a change that raises `ROUND_LIMIT`, or that lets an ordinary item
+        block after it while the author is changing the item's file.
       - FLAG a change that moves this decision from the script into a prompt.
         A prompt asks; only the script keeps the list from growing.
       - FLAG a change that closes an open item because a comment says `fixed`,
@@ -2449,6 +2522,9 @@ custom-rules:
       - FLAG a change that runs a Design or First Principles model again after
         a pass while the goal is the same and the change since the judged head
         is within `stay_limit`, or that measures that change from the last push.
+      - FLAG a change that releases a fenced finding without an adjudicator
+        `FLAG` naming it and a footer that adds up, or that releases one on a
+        fork pull request.
       - FLAG a change that carries a `BLOCK` to a later push, or that makes a
         maintainer state one Design or First Principles decision again while
         the goal and `stay_limit` still hold.
@@ -2458,6 +2534,27 @@ custom-rules:
 
       Allowed (do NOT flag): a missing or unreadable memory line leading to a
       full first review; the fallback for a base commit without the scripts.
+  - id: reviews-read-recorded-decisions-from-the-base
+    blocking: true
+    file-patterns:
+      - ".github/scripts/project_memory.py"
+      - ".github/scripts/review-round.sh"
+      - ".github/review-prompts/project-memory.md"
+      - ".github/workflows/*review*.yml"
+    rule: |
+      `project_memory.py` picks the recorded decisions and running projects near
+      a change, and the GPT finder and its adjudicator get them. See
+      "Project memory" in docs/ci/ci-and-reviews.md.
+
+      - FLAG a change that takes a record, the script or the guide from the pull
+        request instead of the base commit. A pull request that can write its
+        own record can switch off the finding against it.
+      - FLAG a change that lets a record settle a finding the adjudication
+        fence withholds (security, a crash, data loss, a removed guard).
+      - FLAG a change that shows a `draft` as a decision, or an entry that a
+        newer one names on its `Supersedes:` line without that newer one, in the
+        list or in the RFC status list of First Principles (`--linked`).
+      - FLAG a change that makes a review fail because the list is missing.
   - id: an-agent-record-quotes-the-persons-permission
     blocking: true
     file-patterns:

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -136,11 +137,14 @@ async def _still_watched(
     return app, sites, hooked, watching
 
 
-async def _run_watch_recipes(ctx: Any, app: str, watching: tuple[Any, ...]) -> None:
-    """Run each watch recipe whose first click's element is shown now."""
+async def _run_watch_recipes(
+    ctx: Any, app: str, watching: tuple[Any, ...], page_used: Callable[[], None]
+) -> None:
+    """Run each watch recipe whose first click's element is shown now, after *page_used*."""
     for recipe in watching:
         if not await recipes.first_target_shown(ctx, recipe):
             continue
+        page_used()
         # Every started run writes its row, also one a browser failure or the tick's
         # timeout cuts short after a click already landed.
         outcome, error = "error", "interrupted"
@@ -166,7 +170,7 @@ async def _recipes_tick(state: Any, hub: Any, key: str, supervisor: Any, app: st
         return
     ctx = await browser_media.own_tab_context(hub, key, supervisor, sites)
     if ctx is not None:
-        await _run_watch_recipes(ctx, app, watching)
+        await _run_watch_recipes(ctx, app, watching, lambda: hub.page_used(key))
 
 
 async def _read(hub: Any, key: str, supervisor: Any, sites: tuple[str, ...]) -> dict[str, Any]:

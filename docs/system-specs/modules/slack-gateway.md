@@ -227,6 +227,7 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 |------|---------|
 | `slack/__init__.py` | Package (no eager imports to avoid aiohttp at import time) |
 | `slack/client.py` | `SlackClientOps` ABC + `RealSlackClient` (slack-sdk wrapper) |
+| `slack/sent_log.py` | The local record of every post the app makes (channel, ts, thread, sender; no text) and `kirocrew slack-posts` |
 | `slack/agent_sessions/` | Slack agent sessions behind `slack.agent_sessions`: `status.py` drives `agents.sessions.setStatus` / `rename` from the existing status calls, `session_events.py` handles the native Stop (`agent_session_stopped`) and user renames (`agent_session_title_changed`), `fence.py` keeps a natively stopped turn from posting. See [Agent sessions](#agent-sessions-slackagent_sessions) |
 | `slack/files.py` | Slack adapter over shared attachment ingestion — authenticated downloads, inlineable images/text/documents, and byte-identical opaque files with local path + metadata; caller-owned cleanup and SEL audit. A reply's extracted images go to `upload_file` as the validated bytes, never a path, so the SDK opens no file on the event loop |
 | `slack/format.py` | Markdown → Slack mrkdwn conversion (headings, links, strike, tables, mermaid, ANSI strip, truncation). `render_for_slack` is the one way text reaches Slack: `strip_ansi` → redact → pre-split → convert → redact → display-settle → redact → split, with each converted block, split piece and truncation settled under the Slack mrkdwn reading. `markdown_table_parts` is the Markdown form of a reply that holds a table, for a caller that posts `markdown` blocks: the display pass, then `chunk_for_transport`, and no parts at all for a reply the redactor changes in the text render, the display pass or the cut (`slack/no_stream_reply.py::post_reply_text` posts them). Nothing forces a sender to use `render_for_slack` yet: `test/test_slack_post_message_call_sites.py` pins each module's count of direct `.post_message(` calls to a baseline with a reason per module, so a new direct send path fails the build. Also the one untrusted-content fence for forwarded Slack content, used by native forwards (`events._route_message`) and the Forward to Agent shortcut: `assemble_forward_message` redacts every third-party value of a `ForwardedMessage` (body, provenance, file names and permalinks), fences it with one metadata line per file, and keeps the owner's note before and the shortcut comment after the fence; `_neutralize_fence_markers` is the fence-marker neutralizer both use. Files are described by name, type, size and permalink only, never content: at most 20 per fence, each field cut to 300 characters, the rest counted in one omitted line |
@@ -1419,8 +1420,9 @@ line); the default WARNING drops them.
 
 After the stops, the in-place restart awaits `pre_exec_stops.drain_queued_writes()`,
 the drain the exit path runs before its `os._exit` and the owner's `/kirocrew
-restart` before its `hard_exit`: the session's log, queued trace spans and the
-member event log, each bounded and off the loop, which the exec would otherwise
+restart` before its `hard_exit`: the session's log, queued trace spans, the
+member event log and the Slack post record (`slack.sent_log.drain_for_shutdown`,
+2 s), each bounded and off the loop, which the exec would otherwise
 drop with the `atexit` handlers it skips. Then it drains the queued audit events with
 `sel.flush_audit_queue_before_hard_exit()`, as those two do. Right before the exec it awaits
 `cli.flush_log_queue_before_exec()`, which waits (2 s, off the loop) until every
@@ -1515,7 +1517,7 @@ Not covered here:
 
 1. First Ctrl+C sets `shutdown_event` → graceful shutdown begins (10s deadline). SIGTERM does the same, and so does SIGHUP (a closed terminal, a killed tmux session) while its disposition is the default; the ignore a gateway started under `nohup` inherits is kept, so such a gateway stays up. Neither is a Ctrl+C the user chose: no user-stop mark. On Windows the loop takes no signal handlers, so SIGINT and SIGTERM are installed with `signal.signal`; there SIGTERM comes only from the gateway itself (the account-change stop).
 2. A repeat SIGTERM or SIGHUP during that shutdown is ignored, and the first such repeat is logged (`Repeat SIGTERM ignored` or `Repeat SIGHUP ignored`): a service manager can send two SIGTERMs in one stop, a shell hands a hangup on to its jobs and the kernel sends another once that shell has exited, and the shutdown and the manager's stop timeout already bound it. Only SIGINT force-exits.
-3. Second Ctrl+C force-exits: `_on_signal` cancels any apply in flight, claims the exit (`_force_exit_claimed`) and returns, handing the rest to one non-daemon `kc-force-exit` thread. That thread drains the SEL audit queue (`flush_audit_queue`), reaps orphaned sessions, drains the session's log, queued trace spans and the member event log (`pre_exec_stops.drain_queued_writes_blocking()`, the graceful exit's three drains for a thread that cannot await), drains SEL again for whatever was audited meanwhile, drains the `gateway.log` tail, then calls `platform_compat.hard_exit(0)`. Off the loop because the drains block, on a dedicated thread because a second Ctrl-C is the escape from a shutdown stuck on wedged pool work, and not a daemon so interpreter shutdown joins it rather than killing it mid-drain. A repeat signal while it drains starts nothing. A daemon timer hard-exits at `_FORCE_EXIT_DEADLINE_SECS` (30 s, past the sum of the drains' own bounds) in case a step overruns. Once the exit is claimed, `_shutdown_and_exit` parks on a never-resolving future before each of its own SEL drain, gateway.log drain and `os._exit`, so the graceful exit the first signal started neither stops the log listener under the force thread's SEL drain, nor exits over its tail, nor unwinds `run()` into interpreter shutdown
+3. Second Ctrl+C force-exits: `_on_signal` cancels any apply in flight, claims the exit (`_force_exit_claimed`) and returns, handing the rest to one non-daemon `kc-force-exit` thread. That thread drains the SEL audit queue (`flush_audit_queue`), reaps orphaned sessions, drains the session's log, queued trace spans, the member event log and the Slack post record (`pre_exec_stops.drain_queued_writes_blocking()`, the graceful exit's drains for a thread that cannot await), drains SEL again for whatever was audited meanwhile, drains the `gateway.log` tail, then calls `platform_compat.hard_exit(0)`. Off the loop because the drains block, on a dedicated thread because a second Ctrl-C is the escape from a shutdown stuck on wedged pool work, and not a daemon so interpreter shutdown joins it rather than killing it mid-drain. A repeat signal while it drains starts nothing. A daemon timer hard-exits at `_FORCE_EXIT_DEADLINE_SECS` (30 s, past the sum of the drains' own bounds) in case a step overruns. Once the exit is claimed, `_shutdown_and_exit` parks on a never-resolving future before each of its own SEL drain, gateway.log drain and `os._exit`, so the graceful exit the first signal started neither stops the log listener under the force thread's SEL drain, nor exits over its tail, nor unwinds `run()` into interpreter shutdown
 4. `_shutdown()` cancels every managed-venv apply in flight (see "Automatic apply on a managed-venv install") and **stops the update coordinator** (see "Stopping an in-flight update installer"), then **disarms the loop-stall watchdog** (`dashboard_state._loop_watchdog.stop()` + cancels `_loop_heartbeat`), then saves active chat slots, cancels handler tasks without awaiting them, and closes AutoNudge admission. AutoNudge cancels every timer, dormant or mid-callback, so a channel turn in flight is cut, and its cancellation unwind is awaited by the drain before teardown moves on. It non-cancellably drains every mutation, completion-accounting transaction and post-delivery bookkeeping section that entered before closure, including a dashboard callback outside the timer-task tree, before `_stop_services_and_sessions()` first gathers the cancelled handlers and then begins cron/heartbeat and session/channel teardown. The closed AutoNudge service remains published throughout that teardown, including the dashboard runner cleanup, so a slot close landing in the window reaches closed admission and fails loudly instead of skipping retirement. `_stop_services_and_sessions()` withdraws the singleton and disposes its crew-log subscriptions only after the dashboard, sessions, channels, subagent store, and memory startup have closed. Then it awaits one best-effort prune of this data home's unused skill views off the loop (`prune_skill_view_aliases_at_stop`, see [acp-client](acp-client.md) for what it can leave behind), skipped in test mode, so a home stopped and then deleted does not leave the views its runtimes ran on in the shared agents directory. Last, it awaits the MCP broker stop (`_stop_mcp_broker_for_exit`), which it started as its own task before the session closes and which runs beside them and the steps after them, because the stop's own bound is longer than `GRACEFUL_SHUTDOWN_SECS`; the wait is shielded, so a graceful-bound cut ends the teardown but not the broker stop. The normal path and the interrupted path's owned `gateway-shutdown-teardown` task use that same boundary, and `get_instance()` is `None` once a completed gateway shutdown returns. A handler that keeps running after admission closes receives the expected 503 shutdown refusal at its next mutation write. An approval hold or release that handler signals after closure is dropped at DEBUG instead, because those hooks are fire-and-forget. Session storage therefore cannot close ahead of an accepted accounting fsync; a late callback that never entered before closure is refused. A Slack nudge turn whose provider already returned holds one such section from that return through its completion report, usage row, session release, thread post and replay save (`_fire_slack_nudge`, opened through the service's public `AutoNudgeService.drain_section()`, so the channel layer imports no AutoNudge owner), so a stop landing there drains the reply instead of cutting it; the provider wait itself stays cancellable. `_shutdown()` runs the drain as its own task and cancels it after one `PERSISTENCE_DRAIN_GRACE_SECS` window, or sooner when less than one window would remain of `GRACEFUL_SHUTDOWN_SECS` once the drain's post-cancellation window closes. A cut it makes is not an interruption: `_stop_services_and_sessions()` then runs inline under the graceful bound, so a wedged write holds shutdown for at most twice that window instead of starving the teardown. That cut is not durability either: after the teardown, even one the graceful bound cancels, `_shutdown()` calls the service's public `AutoNudgeService.settle_admitted_writes()`, which waits on every admitted mutation and executor write still in flight, re-snapshotting each pass, until `_shutdown()`'s graceful deadline, so the hard exit after `_shutdown()` returns cannot abandon a write the drain stopped waiting on while the graceful budget still has time. At that deadline, or when the graceful bound cancels the teardown or the wait first, it logs the pending count at WARNING and lets shutdown end; the write keeps running on its thread and the store write is atomic. A cancellation that reaches `_shutdown()` during the drain is remembered: the remaining teardown runs as a separate owned task, and `_shutdown()` waits only for what remains of `GRACEFUL_SHUTDOWN_SECS`, measured from its own start. At that deadline -- already passed when the cancellation was the graceful bound itself -- it cancels the owned task without awaiting it, so a teardown step that swallows cancellation cannot extend the waiter; `_shutdown()` then raises a fresh `asyncio.CancelledError()`. The drain's `PERSISTENCE_DRAIN_GRACE_SECS` window is therefore the only wait `_shutdown()` grants past the graceful budget, and it comes out of `SIGNAL_MARGIN_SECS`. Because the owned task is not awaited after the cut, a cancellation-absorbing step in the default gateway can keep the remaining teardown running in the background, racing the exit path's orphan sweep; with `--no-crons`, the ordinary cooperative path instead skips the later steps after the cut. The watchdog MUST be disarmed before `close_all()`/`cancel_all()` because that teardown deliberately kills every kiro-cli child — the same `os.waitpid` reaping burst the watchdog guards against — and a slow teardown would otherwise let the armed stall alarm (`setitimer(ITIMER_REAL)` with faulthandler's `SIGALRM` handler) end the process mid-shutdown (a clean quit would look like a crash). The watchdog's own `on_cleanup` hook fires too late (inside `AppRunner.cleanup()`, gathered concurrently with the reaping).
 5. The gateway clears its port-keyed run marker in both dashboard and API-only
    modes, then `cleanup_orphaned_sessions()` kills any kiro-cli PIDs tracked in
@@ -1860,6 +1862,39 @@ or it is not waiting for an answer.
 Testable interface for the Slack Web API. `slack/client.py` owns the method list
 (posting, updating and deleting messages, reactions, pins, `upload_file`,
 `open_dm`, `views_*`, streaming, the `fetch_*` readers, `download_file`, …).
+
+**Record of the app's own posts (`slack/sent_log.py`).** Each post Slack accepts
+through `RealSlackClient` (`post_message`, `post_blocks`, `start_stream`, and
+`upload_file`, whose answer carries a file id instead of a ts), or through the
+relay door a Bot's channel server posts by (`channel_host/slack_relay.py`:
+`chat.postMessage`, `chat.startStream`, sender
+`bot:<server>`), appends one row to
+`<data home>/slack-posts/posts-YYYYMMDD.jsonl` (UTC day-files, folder 0700, files
+0600 through `platform_log_append.append_line`, 4 MiB per day, deleted after 30
+days), off the event loop. A row is `time`, `kind`, `channel`, `ts`, `thread_ts`,
+`sender` and, for an upload, `file`; never the message text. `channel` is the
+conversation Slack's answer names (a post addressed to a user id records its DM),
+and rows reach the file in the order Slack accepted them. The sender is the one
+the caller named with `sent_log.posted_by` (the `/api/send-message` Slack leg and
+the Slack `file_send` leg name the `X-Session-Key` session only when the transport
+attests it, a script cron's `cron:<job id>` included, a run key recorded as its job;
+an unattested key or a body field names nobody), else the cron run the post
+is made in (`cron_service.claims.RUN_CLAIM`), else `slack-turn` inside a Slack
+turn's `TurnScope`, else empty. A refused post, a post the Stop fence drops, an
+edit, a delete and an ephemeral message write no row. Writing the row never fails
+the post, and the post does not wait for it: the row is queued on the log's own
+thread (at most `MAX_PENDING_WRITES`, 256, held; past that a row is dropped with a
+warning), so no await sits between Slack accepting a post and its caller getting the ts.
+`kirocrew slack-posts` lists the rows (see [cli](cli.md)),
+reading through the same pinned folder descriptor the sweep uses with no-follow opens,
+so a link under a day-file's name is skipped and a linked folder is an error. The
+reader treats the files as untrusted: it opens non-blocking and reads only a single-link
+regular file, at most `MAX_FILE_BYTES` of it (naming a longer one on stderr), splits on
+`\n` only, skips a line that does not parse (a too-deep one included), and keeps only
+the known fields, each a string capped at the writer's length, dropping a row with no
+ts and no file. It reads one day-file at a time and holds at most `MAX_LISTED_ROWS`
+(100,000) rows, the newest, naming a cut on stderr. Every table cell goes through `safe_terminal_line`, and `--json` is
+ASCII-escaped.
 
 ## Per-Channel Activation Modes
 
@@ -2278,6 +2313,9 @@ A channel-neutral dispatch path that replaces the native `handle_message` stream
    `SlackApprovalDecider` records `last_deny_cause = approval_timeout` on
    expiry and the channel-neutral `TurnDriver` steers it before `reject_tool`
    (see the messaging spec's approval ladder).
+   On the transport path the turn goes on after 30 s and the card outlives that
+   window (messaging spec, *Cards that outlive the wait*); the native path waits
+   the window out.
 
 ### Claim-winner invariant (timeout arm ↔ `handle_interaction`)
 
@@ -2594,7 +2632,12 @@ stall cron, heartbeat, task-runner, or AutoNudge turns.
 - When `is_background`, both the Slack `wait_for(pending.future, ...)` and
   `DashboardState.request_approval(..., is_background=True)` use
   `DashboardState._BACKGROUND_APPROVAL_TIMEOUT_SECS` and then **deny** on expiry —
-  letting the turn proceed/fail rather than hang. `test/test_dashboard_approval_denials.py::TestBackgroundApprovalDenyFast` pins the bounded background window and the unchanged interactive window.
+  letting the turn proceed/fail rather than hang.
+  A scheduled job's or a task step's card that its run goes on without stays open longer:
+  both windows are `late_approvals.card_secs(_BACKGROUND_APPROVAL_TIMEOUT_SECS)`, which is the
+  run's own window for such a card (`LateApprovals`' `window`:
+  [learn-cron-dashboard](learn-cron-dashboard.md), [taskrunner](taskrunner.md)) and the
+  background window for every other. `test/test_dashboard_approval_denials.py::TestBackgroundApprovalDenyFast` pins the bounded background window and the unchanged interactive window.
 - The Slack and dashboard windows reference `DashboardState._BACKGROUND_APPROVAL_TIMEOUT_SECS`
   / `DashboardState._APPROVAL_TIMEOUT` as the single source of truth.
 

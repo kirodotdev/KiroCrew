@@ -69,6 +69,7 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
+from kiro_crew.dashboard.crew_api_owner_remote import REMOTE_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, JUDGE_AGAIN_KEY, LAST_CHECK_KEY
 from kiro_crew.sel import sel
 
@@ -422,8 +423,9 @@ async def keep_first(request: web.Request, result_id: str | None = None) -> None
 
 
 def _caller(request: web.Request) -> str:
-    """Whose keys the request's are: its grant for an app credential, else its person."""
-    credential = request.get(CREDENTIAL_KEY)
+    """Whose keys the request's are: its grant for an app credential or the owner's
+    ``owner_remote`` one, else its person."""
+    credential = request.get(CREDENTIAL_KEY) or request.get(REMOTE_KEY)
     if credential is not None:
         # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string -- an internal key, hashed before use, never a response body
         return f"grant:{credential.grant_id}"

@@ -391,6 +391,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.apps.execution import (  # noqa: F401
         APP_NAME_RE,
         app_execution_denied,
+        exempt_from_admission,
         repository_bound_grant_denied,
         shipped_builtin_app_root,
     )

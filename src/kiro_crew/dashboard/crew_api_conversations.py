@@ -93,6 +93,7 @@ from kiro_crew.dashboard.crew_api_instance_events import (
     gateway_instance_log,
 )
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_owner_remote import REMOTE_KEY
 from kiro_crew.dashboard.crew_api_response_records import (
     NAMESPACE,
     RETENTION_LOCK,
@@ -171,8 +172,9 @@ OWNER: Final = Caller(None)
 
 
 def caller_of(request: web.Request) -> Caller:
-    """Whose records the request reaches: its app credential's grant, else the owner's."""
-    credential = request.get(CREDENTIAL_KEY)
+    """Whose records the request reaches: its app credential's grant or its ``owner_remote``
+    grant, else the owner's."""
+    credential = request.get(CREDENTIAL_KEY) or request.get(REMOTE_KEY)
     return OWNER if credential is None else Caller(credential.grant_id)
 
 

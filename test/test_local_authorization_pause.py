@@ -270,6 +270,107 @@ def test_a_pause_is_pending_in_memory_while_its_record_replaces_the_file(store, 
     assert store.in_memory_stop(grant_id) == la.STOP_WRITTEN
 
 
+def _stop(store: la.LocalAuthorization, grant_id: str, how: str) -> None:
+    if how == "revoke":
+        store.revoke_grant(grant_id, caller=SUBJECT)
+    else:
+        _pause(store, grant_id)
+
+
+@pytest.mark.parametrize("fails", ["audit", "write"])
+@pytest.mark.parametrize("how", ["revoke", "pause"])
+def test_a_stop_that_was_not_written_stops_nothing(store, clock, audit, monkeypatch, how, fails):
+    tokens = _tokens(store, clock)
+    with monkeypatch.context() as patch:
+        if fails == "audit":
+            patch.setattr(audit.log_api_access, "side_effect", OSError("the log is full"))
+        else:
+            patch.setattr(la, "atomic_write", Mock(side_effect=OSError("the disk is full")))
+        with pytest.raises(OSError):
+            _stop(store, tokens["grant_id"], how)
+    assert store.grant(tokens["grant_id"])["status"] == "active"
+    credential = store.verify(tokens["access_token"])
+    assert credential is not None and credential.paused is False
+    assert store.stopped_in_memory(tokens["grant_id"]) is False
+
+
+@pytest.mark.parametrize("how", ["revoke", "pause"])
+def test_a_stop_is_seen_in_memory_from_its_write_on(store, clock, monkeypatch, how):
+    tokens = _tokens(store, clock)
+    seen: list[bool] = []
+    write = la.atomic_write
+
+    def _written(*args, **kwargs):
+        seen.append(store.stopped_in_memory(tokens["grant_id"]))
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(la, "atomic_write", _written)
+    _stop(store, tokens["grant_id"], how)
+    assert seen == [True]
+    assert store.stopped_in_memory(tokens["grant_id"]) is True
+
+
+@pytest.mark.parametrize("how", ["revoke", "pause"])
+def test_a_stop_whose_record_was_replaced_stays_when_the_sync_fails(store, clock, monkeypatch, how):
+    tokens = _tokens(store, clock)
+    monkeypatch.setattr(la, "fsync_dir", Mock(side_effect=OSError("the disk is full")))
+    with pytest.raises(OSError):
+        _stop(store, tokens["grant_id"], how)
+    assert store.stopped_in_memory(tokens["grant_id"]) is True
+
+
+def test_a_grant_the_record_dropped_stays_stopped_and_is_not_kept_in_memory(store, clock):
+    gone = [_tokens(store, clock)["grant_id"] for _ in range(3)]
+    for grant_id in gone:
+        store.revoke_grant(grant_id, caller=SUBJECT)
+    clock.now = max(_record(store)["grants"][gid]["expires_at"] for gid in gone) + 1
+    for _ in range(2):  # the first write drops them, the next has them in no record
+        kept = _tokens(store, clock)["grant_id"]
+    assert not set(gone) & set(_record(store)["grants"])
+    assert all(store.stopped_in_memory(grant_id) for grant_id in gone)
+    assert store.stopped_in_memory(kept) is False
+    assert la._WORKING[str(store._path)][0] <= set(_record(store)["grants"])
+
+
+def test_a_grant_another_process_wrote_works_once_the_record_is_read(store, clock):
+    """The CLI writes the record too, from a process of its own."""
+    kept = _tokens(store, clock)["grant_id"]
+    record = _record(store)
+    record["grants"]["grt_madebythecli0001"] = dict(record["grants"][kept])
+    record["grants"][kept]["status"] = "paused"
+    store._path.write_text(json.dumps(record), encoding="utf-8")
+    assert store.works_now("grt_madebythecli0001")
+    assert store.stopped_in_memory("grt_madebythecli0001") is False
+    assert store.stopped_in_memory(kept) is True
+    record["grants"]["grt_damaged00000001"] = {"status": "active"}
+    record["grants"]["grt_damaged00000002"] = 7
+    store._path.write_text(json.dumps(record), encoding="utf-8")
+    assert store.works_now("grt_madebythecli0001")
+    assert store.stopped_in_memory("grt_damaged00000001") is True
+    store._path.unlink()
+    assert store.works_now("grt_madebythecli0001") is False
+    assert store.stopped_in_memory("grt_madebythecli0001") is True
+
+
+def test_a_grant_is_stopped_until_its_resume_is_written(store, clock, monkeypatch):
+    tokens = _tokens(store, clock)
+    _pause(store, tokens["grant_id"])
+    seen: list[bool] = []
+
+    def _failed(*_args, **_kwargs):
+        seen.append(store.stopped_in_memory(tokens["grant_id"]))
+        raise OSError("the disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(la, "atomic_write", _failed)
+        with pytest.raises(OSError):
+            store.resume(tokens["grant_id"], caller=SUBJECT)
+    assert seen == [True]
+    assert store.stopped_in_memory(tokens["grant_id"]) is True
+    store.resume(tokens["grant_id"], caller=SUBJECT)
+    assert store.stopped_in_memory(tokens["grant_id"]) is False
+
+
 def test_an_owner_change_needs_a_subject(store, clock):
     tokens = _tokens(store, clock)
     with pytest.raises(ValueError):

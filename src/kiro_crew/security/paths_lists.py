@@ -300,7 +300,7 @@ _CREW_SECRET_LEAVES: list[str] = [
     # inode would be an unmasked path to the bytes the gateway executes. Only the
     # gateway process writes here.
     "live-target-staging",
-    # The AWS Control builtin's app data directory. ``backup.json`` in here holds
+    # The AWS Control app's data directory. ``backup.json`` in here holds
     # ``nightly``, the bit that AUTHORIZES the app's startup loop to upload the
     # gateway's memory and workspace to S3 unattended, so a prompt-injected agent
     # that could write it would schedule an owner-billed export the owner never
@@ -331,8 +331,8 @@ _CREW_SECRET_LEAVES: list[str] = [
     # Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`).
     "file-diff-cache",
     "file-snapshots",
-    # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
-    # above until a later change confirms no host still holds data under it.
+    # The staging leaf releases 0.1.2 to 0.1.8 of the AWS Control app stage under, fenced
+    # exactly as above.
     "aws-control-staging",
     # Kiro Space store sign-ins, one folder per added store. Only the gateway and the
     # CLI child it runs open them; an agent that could write one could swap in another

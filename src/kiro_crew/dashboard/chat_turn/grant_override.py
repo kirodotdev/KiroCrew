@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool
 from kiro_crew.dashboard.deny_override import (
     DenyOverrideOffer,
+    as_it_came,
     override_offer_scoped,
     slot_takes_chat_mode,
 )
@@ -111,8 +112,9 @@ async def _answer_override_by_grant(
         await _refuse_overridden_call(turn, event, reason, why="deny_override_still_denied")
         return _Flow.CONTINUE
     try:
+        sent = as_it_came(event)
         validated_tool = _validate_tool_name(
-            event.title, is_shell=event.is_shell, canonical_name=event.tool_name
+            sent.title, is_shell=sent.is_shell, canonical_name=event.tool_name
         )
     except ValueError as e:
         await _reject_invalid_tool(

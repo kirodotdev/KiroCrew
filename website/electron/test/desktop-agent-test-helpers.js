@@ -160,6 +160,7 @@ function fakeBrowserWindowClass() {
       if (was) this.emit("hide");
     }
     isVisible() { return this.visible; }
+    isFocused() { return this.focused; }
     isDestroyed() { return this.destroyed; }
     destroy() {
       if (this.destroyed) return;
@@ -363,6 +364,8 @@ function harness({
   const menuBar = { tray: fakeTray() };
   const images = fakeNativeImage();
   let frontReads = 0;
+  /** Bundles the shell opened, to bring their app to the front. */
+  const opened = [];
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
   const state = { ownership, listener, micStatus, askAnswer, preview, token: "minted-token", probe: null };
@@ -454,6 +457,9 @@ function harness({
     hasTray: () => menuBar.tray !== null,
     openAskApp,
     hasAskApp,
+    openPath: async (target) => { opened.push(target); return ""; },
+    appBehind: async () => (state.behind ? { bundle: state.behind } : null),
+    runs: async () => (await state.behindRuns) !== false,
     frontApp: () => {
       frontReads += 1;
       return frontApp();
@@ -488,6 +494,9 @@ function harness({
     globalShortcut,
     reservations,
     asks,
+    opened,
+    /** Electron's app tells *name*. */
+    appSays: (name) => { for (const one of appListeners) if (one.name === name) one.fn({}); },
     state,
     dashboard,
     eventFor,

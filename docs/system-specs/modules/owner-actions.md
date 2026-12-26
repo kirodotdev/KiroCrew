@@ -56,7 +56,29 @@ Every outcome is `{"state", "kind", "request_id"?, "via"?, "code"?, "error"?, "r
 `owner_no_answer`, `owner_absent`, `refused`. `asked` and `owner_no_answer` carry the
 request id. A secret kind's `result` is `{"saved": bool}` and nothing else.
 
-The request registry keeps at most 256 requests; when it is full, the oldest goes first.
+`approved` says that the yes was given and the end is not known, never that nothing was
+done. With no code the action outlasted the tool's wait and goes on: a yes no person gave
+(a grant, the chat's mode, a read with no question) runs beside the request for at most
+the tool's remaining time (`requests._act`), and a press that is being acted on when the
+wait ends is not `owner_no_answer`. With `outcome_unknown` it may or may not have been
+done: an app's route took the `perform` call and did not answer it in time, or the action
+raised (an app's `perform` handler included), whoever said yes and wherever. An app's own error answer still counts as not done:
+only no answer is unknown. A card is then settled for review (`partial`, no Retry), and its
+summary says to check. An answer over the size cap to an action that was done stays `done`
+(`{"truncated": true}`). A relay whose post got no answer says `owner_no_answer` with a
+sentence that both the question and the action are not known.
+
+The same question asked again in a chat while its card is open or being acted on is that
+card's: the second proposal is refused as any repeat is, which draws the waiting card again
+at the end of the chat, and every tool that asked waits on the one answer
+(`requests.ask_owner`, `CardCarrier.standing`). The two compare without the request id, as
+JSON (`change_cards._proposal`). One question has one card that can act: the step that adds a
+new card for it closes the older failed one, whose Retry would do the action a second time
+(`CardStore.propose`); when the new card cannot be saved, the older one is put back. A card being applied is never closed,
+and stays the question's card past its expiry.
+
+The request registry keeps at most 256 requests; when it is full, the oldest goes first. One
+whose yes is being acted on is not dropped, for its age or for the cap.
 
 The `owner_action.request` audit row's outcome is what was decided: `granted` for `done`
 and `approved`, `denied` for `declined` and `refused`, and `no_decision` for
@@ -159,7 +181,8 @@ kind read again.
 The owner may answer after the tool stopped waiting, until the question expires. Core
 resolves the facts again and acts only when they equal what the owner saw (`facts_changed`
 otherwise, with a fresh card in the same chat; with that card posted the refusal tells the
-tool a new question is in the chat and not to ask again). The asking chat learns the outcome without
+tool a new question is in the chat and not to ask again). A press that was refused leaves
+the question open, as its card's Retry says, unless a fresh card asks it. The asking chat learns the outcome without
 a status tool: a card's result reaches its next turn through the card store's results
 block; a channel's yes leaves a notice row and queues the line (`notes.leave`,
 `[Owner action] ...`). The arguments and facts never hold a credential (step 3 refuses
@@ -270,7 +293,8 @@ and `for_app` whole, never clipped.
 its tools attached for another app, attached or since detached:
 `{"hosts": [{"job_id", "for_app", "destination", "label", "state", "detached_at"}]}`,
 `state` `attached` or `detached`. It reads `attach["asked_by"]`, which the attach writes
-from the asking tool's app as core resolved it; a page's own `page_app` claim never lists a
+from the asking tool's app as core resolved it, and `attach["asked_install"]`, so an app
+installed later under the name is told of none of its predecessor's; a page's own `page_app` claim never lists a
 host, and neither does another app's attach. The same `=/api/hosts/attached` entry allows
 it, or the kind in the app's `ownerActions`.
 

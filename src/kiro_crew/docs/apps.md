@@ -2,12 +2,12 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Two apps ship inside the Kiro Crew package (AWS Control and
-Workflows), and both are **off until you turn them on**. The App Store is where you turn them on, and where you
-install apps that did not ship with your build.
+backend process. One app ships inside the Kiro Crew package (Workflows), and it is **off
+until you turn it on**. Every other app, such as AWS Control, comes from the App Store:
+you install it there, and turn it on and off there.
 
-If you just want to look around: **sidebar → Apps**. Everything shipped is already
-on disk, so a shipped app needs **Enable**, not Install. An app with a page of its
+If you just want to look around: **sidebar → Apps**. The shipped app is already
+on disk, so it needs **Enable**, not Install. An app with a page of its
 own takes a sidebar entry the moment it is enabled.
 
 ## The App Store
@@ -75,19 +75,13 @@ Each line below is drawn from the app's own manifest description.
 |---|---|
 | **Workflows** (`workflows`) | Author, run and watch multi-phase agent runs written from a plain-language goal. See [workflows.md](workflows.md). |
 
-### Your cloud
-
-| App | What it does |
-|---|---|
-| **AWS Control** (`aws-control`) | Your cloud accounts in plain language, plus an S3-backed cloud drive with time-boxed share links. |
-
 No app that ships in the package needs the Kiro Crew **desktop app**. Workflows is
 deliberately hidden from Discover and Library while disabled; reach it through the
 features that use it, or enable it from the CLI.
 
 ## Where an app's pages live
 
-A shipped app's page is at the route its manifest declares — AWS Control's is `/aws-control` —
+A shipped app's page is at the route its manifest declares — Workflows' is `/workflows` —
 and an app you installed yourself is hosted at `/apps/:name`. Either way the sidebar
 entry is created for you; you do not need to know the route.
 
@@ -211,7 +205,8 @@ uninstalled it stays uninstalled.
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
 Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
-Files, Issue Radar, Ops Mission Control and Dev Fleet no longer ship one. Mochi's desktop pet, chat panel and their
+Files, Issue Radar, Ops Mission Control, Dev Fleet, Auto-Improvement and AWS Control no
+longer ship one. Mochi's desktop pet, chat panel and their
 windows, and Crew Companion's windows, are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
@@ -224,9 +219,9 @@ without the app until it can fetch.
 
 ```bash
 kirocrew app list                      # installed apps
-kirocrew app info aws-control          # one app's details
-kirocrew app enable aws-control
-kirocrew app disable aws-control
+kirocrew app info workflows            # one app's details
+kirocrew app enable workflows
+kirocrew app disable workflows
 kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data

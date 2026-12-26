@@ -105,6 +105,10 @@ SLOT_ROUTE_POLICIES: dict[tuple[str, str], tuple[SlotRoutePolicy, str]] = {
         "approving or denying a pending tool request is what permissions.sessionApproval "
         "grants on a local user session",
     ),
+    ("POST", "/api/chat/slots/{slot}/start-now"): (
+        SlotRoutePolicy.HANDLER,
+        "Start now is the machine owner's alone: the handler refuses every app alike",
+    ),
     ("POST", "/api/chat/slots/{slot}/resume"): (
         SlotRoutePolicy.HANDLER,
         "resume opens a persisted transcript that usually has no live slot; "
@@ -877,8 +881,8 @@ async def load_routed_slot_window(request: web.Request) -> None:
     something reads them, and almost every handler under ``/api/chat/slots/``
     reads them: opening the tab, forking, regenerating, rewinding, editing the
     queue, exporting. Awaiting the load here, once for the whole family, keeps
-    each of those first reads off the event loop. Closing the tab is the one
-    route that does not read a row, so it does not pay for a load.
+    each of those first reads off the event loop. Closing the tab and Start now
+    read no row, so they do not pay for a load.
     """
     resource = request.match_info.route.resource
     canonical = resource.canonical if resource is not None else ""
@@ -886,6 +890,8 @@ async def load_routed_slot_window(request: web.Request) -> None:
     if param is None:
         return
     if request.method == "DELETE" and canonical == f"/api/chat/slots/{{{param}}}":
+        return
+    if canonical == f"/api/chat/slots/{{{param}}}/start-now":
         return
     if (
         request.method == "GET"
@@ -912,6 +918,10 @@ async def slot_ownership_middleware(request: web.Request, handler: Handler) -> w
     """
     denied = await slot_route_denial(request)
     if denied is not None:
+        # Imported here: ``routes_admission`` reaches the gateway's admission service.
+        from kiro_crew.shared_crew.routes_admission import record_checkpoint_refusal
+
+        record_checkpoint_refusal(request)
         return denied
     await load_routed_slot_window(request)
     return await handler(request)

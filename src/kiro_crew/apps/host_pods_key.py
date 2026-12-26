@@ -319,7 +319,7 @@ async def _send(state: Any, job_id: str, name: str, transport: Any, answer: dict
     if not (_RUN_RE.match(run) and _PUBLIC_RE.match(public)):
         return
     job = await _fresh(state, job_id)
-    if job is None or job.removed_at:
+    if job is None or job.removed_at or job.removal_requested_at:
         return
     if not (await asyncio.to_thread(carry, job)).send:
         _audit(job, "hosts.pod.key", "denied", resources, "not_carried")
@@ -328,7 +328,12 @@ async def _send(state: Any, job_id: str, name: str, transport: Any, answer: dict
     # then either sees this host or wins the read below. The host serializes the
     # key verb with removal, which also closes this particular wait.
     job = await _note(state, job_id, {"key_sent_at": time.time()})
-    if job is None or job.removed_at or _facts(job).get("key_remove_pending"):
+    if (
+        job is None
+        or job.removed_at
+        or job.removal_requested_at
+        or _facts(job).get("key_remove_pending")
+    ):
         return
     key = await asyncio.to_thread(pod_key_seam.pod_key_to_send)
     if not key:
