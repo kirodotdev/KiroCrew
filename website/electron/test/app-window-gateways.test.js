@@ -15,6 +15,7 @@ const {
   isLiveGateway,
   memoryStore,
   publicGateway,
+  tunnelOrigin,
 } = require("../app-window-gateways");
 
 const LIVE = { id: "crew", name: "Box", ssh_host: "h.example", local_port: 7778, status: { state: "connected" } };
@@ -77,12 +78,34 @@ test("a connected crew with the app on is the target", async () => {
   });
   assert.deepStrictEqual(await r.resolve("pets", "crew", WINDOWS), {
     instanceId: "crew",
-    baseUrl: "http://localhost:7778",
+    baseUrl: "http://127.0.0.1:7778",
     token: "rt",
     capabilities: ["gatewayChoice"],
   });
   assert.deepStrictEqual(hostCalls, [["GET", "/api/instances"], ["POST", CONNECT]]);
-  assert.deepStrictEqual(remoteCalls, ["http://localhost:7778/api/apps?token=rt"]);
+  assert.deepStrictEqual(remoteCalls, ["http://127.0.0.1:7778/api/apps?token=rt"]);
+});
+
+test("a crew's token goes only to 127.0.0.1, never to a name that can resolve to ::1", async () => {
+  const { r, remoteCalls } = resolver({
+    host: { "/api/instances": listed([LIVE]), [CONNECT]: connected },
+    remote: { status: 200, body: { apps: [petsRow(WINDOWS, granted(["gatewayChoice"]))] } },
+  });
+  const target = await r.resolve("pets", "crew", WINDOWS);
+  await r.list("pets", WINDOWS);
+  for (const url of [target.baseUrl, ...remoteCalls]) {
+    assert.strictEqual(new URL(url).hostname, "127.0.0.1", url);
+  }
+  assert.strictEqual(tunnelOrigin(7778), "http://127.0.0.1:7778");
+  // A target held from before on `localhost` is not the tunnel's origin: re-resolve.
+  const old = { instanceId: "crew", baseUrl: "http://localhost:7778", token: "rt" };
+  assert.deepStrictEqual(await r.confirm(old), { known: true, ok: false });
+});
+
+test("the pet window dials a remote crew on the tunnel's origin only", () => {
+  const src = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "mochi", "index.js"), "utf8");
+  assert.ok(!/localhost:\$\{/.test(src), "mochi/index.js builds no localhost:<port> URL");
+  assert.ok(src.includes("tunnelOrigin(conn.localPort)") && src.includes("${tunnelOrigin(localPort)}/api/apps"));
 });
 
 test("a crew's target carries what the app declares AND approved there, nothing else", async () => {
@@ -211,7 +234,7 @@ test("listing opens no tunnel and shows a page no host name, port or credential"
 });
 
 test("confirm: a held crew is still itself only while core shows it connected on the same port", async () => {
-  const held = { instanceId: "crew", baseUrl: "http://localhost:7778", token: "rt" };
+  const held = { instanceId: "crew", baseUrl: "http://127.0.0.1:7778", token: "rt" };
   const on = (instances) => resolver({ host: { "/api/instances": listed(instances) }, remote: { status: 200, body: [] } }).r;
   assert.deepStrictEqual(await on([LIVE]).confirm(held), { known: true, ok: true });
   // Disconnected, its port now another crew's, moved to another port, or gone: a definite no.

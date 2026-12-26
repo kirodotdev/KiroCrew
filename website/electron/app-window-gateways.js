@@ -74,6 +74,19 @@ function memoryStore() {
   return { get: (k) => map.get(k), set: (k, v) => map.set(k, v) };
 }
 
+/**
+ * The origin a remote crew's tunnel answers on: the literal IPv4 loopback.
+ *
+ * Core's forward listens on 127.0.0.1 only (the IPv4 address family). The name
+ * `localhost` can resolve to ::1 first (Windows, Node's resolver order), and a
+ * different listener holding the same port on ::1 would then be dialed ahead of
+ * the tunnel and handed the crew's token. The dashboard cookie is named per port
+ * (`mc_token_<port>`), so it stays apart from this shell's own gateway cookie.
+ */
+function tunnelOrigin(port) {
+  return `http://127.0.0.1:${Number(port)}`;
+}
+
 /** Whether core reports this crew's tunnel up with a port to reach it on. */
 function isLiveGateway(inst) {
   const port = inst ? Number(inst.local_port) : 0;
@@ -155,7 +168,7 @@ function createGatewayResolver(deps) {
     if (typeof fetchImpl !== "function") return unknown;
     let body;
     try {
-      const res = await fetchImpl(`http://localhost:${localPort}/api/apps?token=${encodeURIComponent(token)}`, {
+      const res = await fetchImpl(`${tunnelOrigin(localPort)}/api/apps?token=${encodeURIComponent(token)}`, {
         redirect: "manual",
         signal: AbortSignal.timeout(REMOTE_PROBE_TIMEOUT_MS),
       });
@@ -194,10 +207,9 @@ function createGatewayResolver(deps) {
     const there = await appEnabledOn(app, conn.localPort, conn.token, windowIds);
     if (there.state === "unknown") return { keep: true };
     if (there.state === "disabled") return self;
-    // localhost, as every gateway origin in this shell, so per-port cookies stay apart.
     return {
       instanceId: choice,
-      baseUrl: `http://localhost:${conn.localPort}`,
+      baseUrl: tunnelOrigin(conn.localPort),
       token: conn.token,
       capabilities: there.capabilities,
     };
@@ -248,7 +260,7 @@ function createGatewayResolver(deps) {
     const listed = await listInstances();
     if (!listed.known) return { known: false };
     const inst = listed.instances.find((i) => i.id === target.instanceId);
-    const ok = isLiveGateway(inst) && `http://localhost:${Number(inst.local_port)}` === target.baseUrl;
+    const ok = isLiveGateway(inst) && tunnelOrigin(inst.local_port) === target.baseUrl;
     return { known: true, ok };
   }
 
@@ -268,4 +280,5 @@ module.exports = {
   memoryStore,
   normalizeChoice,
   publicGateway,
+  tunnelOrigin,
 };
