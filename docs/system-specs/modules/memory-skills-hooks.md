@@ -8716,6 +8716,15 @@ dot folders left by a killed start or a failed removal stay until someone delete
 discovery skips dot folders; the crew packaging plan walks them, and lists a leftover that has
 a `SKILL.md` as one more excluded candidate.
 
+**A deploy skill keeps its Context-budget switch across starts.** The switch lives only in the
+installed `SKILL.md`. When it is off, `_register_core_skills` lists the packaged files, then
+writes each over the installed one with `atomic_write`, `SKILL.md` first with the switch carried
+in. Nothing is removed or moved, so a file the package dropped stays until the switch is on again.
+The folder is held open from its marker check to the last write, and links in it are refused. The
+start and the dashboard toggle share one lock file in the skills folder; a start that cannot take
+it changes nothing. When it cannot, or the switch cannot be read or carried, or a write fails, a
+start warns and the next one tries again; a restore raises.
+
 **The Context-budget switch survives updates.** `inject_on_trigger: false` is the
 one user-mutable setting on a built-in skill, written into the installed
 `SKILL.md` by `set_inject_on_trigger`. A packaged `SKILL.md` never carries it, so
