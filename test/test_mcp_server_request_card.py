@@ -1708,8 +1708,8 @@ def test_remove_unshares_a_gone_server_and_restarts_chats(env, tmp_path, monkeyp
         json.dumps({"mcp_gateway": {"enabled": True, "stub_servers": ["weather"]}}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(loader, "config_path", lambda: config)
-    monkeypatch.setattr(mcp_mod, "_local_overlay_section", lambda: {})
+    # The data home, so the background history line's config write takes the lock too.
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     _write_store(env, {"weather": dict(ENTRY)})
     env["sharing"] = {"sharing_on": True, "shared": True, "cwd_use": "not_used"}
     env["real_stub"] = True

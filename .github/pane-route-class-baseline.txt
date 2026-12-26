@@ -415,6 +415,7 @@ POST /api/apps/{name}/kiro/{operation}
 POST /api/apps/{name}/token
 POST /api/ask-question
 POST /api/auth/logout
+POST /api/automation
 POST /api/autonudge
 POST /api/autonudge/{loop_id}/fire
 POST /api/aws-access
@@ -437,6 +438,7 @@ POST /api/chat/slots/{slot}/merge-back/draft
 POST /api/chat/slots/{slot}/question/answer
 POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
+POST /api/chat/slots/{slot}/start-now
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
 POST /api/cloud/launch/{id}/forget

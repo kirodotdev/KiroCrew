@@ -909,14 +909,14 @@ class AdmissionService:
             self._promotions.add(task)
             task.add_done_callback(self._promotions.discard)
 
-    async def _promote(self, work_id: str) -> None:
+    async def _promote(self, work_id: str, extra: dict[str, Any] | None = None) -> None:
         live = self._live.get(work_id)
         if live is None or self._store is None:
             return
         if live.work.state is not S.QUEUED:
             live.admitted.set()
             return
-        if self._clock() >= live.ticket.expires_at and not live.ticket.waits():
+        if live.ticket.lapsed(self._clock()):
             await self._end(live, S.EXPIRED, reason=ReasonCode.QUEUE_EXPIRED)
             return
         try:
@@ -924,6 +924,7 @@ class AdmissionService:
                 live.work,
                 S.ADMITTED,
                 deadline_at=self._deadline_for(live.ticket.work_class, self._clock()),
+                extra=extra,
             )
         except (StaleRevision, InvalidTransition):
             current = await self._store.get(work_id)
@@ -1529,6 +1530,7 @@ class AdmissionService:
         if work.state in _link.HELD_ON_RESTART:
             work = await self._store.advance(work, S.RECONCILING, extra=detail_started)
         # RECONCILING: holds capacity until proven stopped.
+        ticket.forced = work.extra.get("forced") is True
         self._scheduler.hold(ticket)
         live = _Live(work=work, ticket=ticket, request=request, awaiting_proof=True)
         live.root_work_id = str(work.extra.get("root_work_id") or "")

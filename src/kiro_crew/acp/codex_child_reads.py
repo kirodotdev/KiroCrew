@@ -60,6 +60,20 @@ _CACHE_KEYWORDS = (
 )
 
 
+def titled_as_started_read(tool_call: dict[str, Any]) -> bool:
+    """Whether the request asks for one read, search or listing that already started, and for
+    nothing more: a network or extra-permission ask has a title or a content of its own."""
+    title = tool_call.get("title")
+    more = ("url", "additionalPermissions")
+    raw = tool_call.get("rawInput")
+    return (
+        not tool_call.get("content")
+        and isinstance(title, str)
+        and _STARTED_READ_TITLE.fullmatch(title) is not None
+        and not (isinstance(raw, dict) and any(raw.get(key) for key in more))
+    )
+
+
 def codex_read_command_candidate(
     *,
     harness_backend: str,
@@ -87,7 +101,6 @@ def codex_read_command_candidate(
     command approval to a client that is not an AIR client.
     """
     is_codex = harness_backend == ACP_BACKEND_CODEX
-    title = tool_call.get("title")
     if (
         not is_codex
         or envelope_present
@@ -96,9 +109,7 @@ def codex_read_command_candidate(
         or cached_params is not None
         or harness_tool_name != _CODEX_EXEC_COMMAND
         or mcp_server_name
-        or tool_call.get("content")
-        or not isinstance(title, str)
-        or not _STARTED_READ_TITLE.fullmatch(title)
+        or not titled_as_started_read(tool_call)
     ):
         return None
     raw = tool_call.get("rawInput")
@@ -124,7 +135,8 @@ def rebuild_as_unknown_command(
     command. That frame, with the request's own ``{command, cwd}`` and toolCallId,
     is read by Crew's own parser into FRESH caches -- the handle's caches are not
     touched -- and a copy of the request titled with the command is built from them
-    with every other keyword unchanged. No field is set by hand.
+    with every other keyword unchanged. No field is set by hand but the script of a command
+    that the adapter quoted whole, which can only refuse (``AcpEvent.stated_commands``).
 
     shortcut: the parser also notes the call's start for the tool-call metrics; that
     is a no-op for an id the real read frame already opened, except after the open
@@ -168,4 +180,7 @@ def rebuild_as_unknown_command(
     rebuilt, recorded = build_permission_event(rebuilt_msg, **{**build_kwargs, **fresh})
     if rebuilt is None:
         return None
+    if event.stated_command != command:
+        # The adapter quoted the whole script: what refuses a call reads the script too.
+        rebuilt.stated_commands, rebuilt.stated_input = event.stated_commands, event.stated_input
     return rebuilt, recorded
