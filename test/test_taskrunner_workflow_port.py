@@ -110,14 +110,14 @@ async def test_each_terminal_status_reaches_the_service_as_its_own_call(
     service = _Service()
     runner = _runner(tmp_path, service)
     await runner._workflow_finalize(_run(tmp_path, status, error=error))
-    assert service.calls == [expected]
+    assert [c for c in service.calls if c[0] != "status"] == [expected]
 
 
 @pytest.mark.asyncio
 async def test_a_status_with_no_terminal_meaning_publishes_nothing(tmp_path: Path) -> None:
     service = _Service()
     await _runner(tmp_path, service)._workflow_finalize(_run(tmp_path, "running"))
-    assert service.calls == []
+    assert [c for c in service.calls if c[0] != "status"] == []
 
 
 @pytest.mark.asyncio
@@ -134,6 +134,7 @@ async def test_a_failed_publication_is_logged_and_never_fails_the_run(
         await runner._workflow_delete_link(run)
     messages = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.taskrunner"]
     assert messages == [
+        "TaskRunner workflow publication failed to save the run name",
         "TaskRunner workflow publication failed to finalize",
         "TaskRunner workflow plan publication failed",
         "TaskRunner workflow publication failed to bind",

@@ -15,13 +15,15 @@ Instance fields read: ``_run_session_keys``.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew.execution_context import ExecutionContext
 from kiro_crew.task_models import Project
 from kiro_crew.task_planner import plan_to_yaml
 from kiro_crew.taskrunner_log import logger
-from kiro_crew.workflow_memory import TaskSnapshotError
+from kiro_crew.workflow_memory import TaskSnapshotError, read_task_registry
+from kiro_crew.workflows.registry import _await_owned
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
@@ -67,6 +69,8 @@ class WorkflowRunPublisher(Protocol):
         source_format: str = "",
         clear_definition: bool = False,
     ) -> bool: ...
+
+    async def set_name(self, run_id: str, name: str) -> bool: ...
 
     async def step(
         self,
@@ -263,16 +267,70 @@ async def _workflow_rebind(self: TaskRunner, run: Project) -> None:
             ):
                 return
             await service.rebind(run.workflow_run_id, task, task_id=run.task_id)
+        else:
+            await _workflow_publish_name(self, run, service)
         await service.phase(run.workflow_run_id, "Execution")
     except Exception:
         logger.warning("TaskRunner workflow publication failed to bind", exc_info=True)
+
+
+def _committed_name(runner: TaskRunner, run: Project) -> tuple[str, int]:
+    """The run's name in the newest written runs file and that snapshot's sequence, read
+    under the write lock; a run the file never holds (cron, non-persistent) has its own."""
+    with runner._persist_lock:
+        version = runner._persist_written
+        try:
+            rows = json.loads(read_task_registry(runner._runs_path()))
+        except (OSError, ValueError):
+            rows = []
+    for row in rows:  # the rows this runner wrote, a list of objects
+        if row.get("task_id") == run.task_id:
+            return str(row.get("name") or ""), version
+    context = run.execution_context
+    kept = run.source != "cron" and not (context and context.memory_mode != "persistent")
+    return ("" if kept else run.name), version
+
+
+async def _workflow_publish_name(runner: TaskRunner, run: Project, service: Any) -> None:
+    """Give the record the name the runs file holds; a checkpoint runs only on a mismatch."""
+    saved = True
+    try:
+        held = (service.status(run.workflow_run_id) or {}).get("name")
+        on_file = (await asyncio.to_thread(_committed_name, runner, run))[0]
+        if held == run.name and on_file in ("", held):
+            return  # the record, the project and the runs file agree: nothing to write
+        for _round in range(3):
+            try:
+                await runner._apersist_runs()
+            except TaskSnapshotError:
+                saved = False  # the file keeps the name it had, and that one is published
+            name, version = await asyncio.to_thread(_committed_name, runner, run)
+            record = service.status(run.workflow_run_id)
+            if not name or not record or record.get("name", name) == name:
+                break
+            published = await service.set_name(run.workflow_run_id, name)
+            saved = published and saved
+            if not published or runner._persist_written == version:
+                break
+        else:
+            # shortcut: 3 raced rounds keep a name the file held; loop if renames get faster
+            saved = False
+    except Exception:
+        saved = False
+    if not saved:
+        logger.warning("TaskRunner workflow publication failed to save the run name")
 
 
 async def _workflow_finalize(self: TaskRunner, run: Project) -> None:
     service = self._workflow_service
     if service is None or not run.workflow_run_id:
         return
+    cancelled = False
     try:
+        try:
+            await _await_owned(asyncio.create_task(_workflow_publish_name(self, run, service)))
+        except asyncio.CancelledError:
+            cancelled = True  # the name and terminal publications still run, then the cancel
         result = {"task_id": run.task_id, "status": run.status}
         if run.status == "completed":
             await service.finish(run.workflow_run_id, result)
@@ -286,6 +344,8 @@ async def _workflow_finalize(self: TaskRunner, run: Project) -> None:
             )
     except Exception:
         logger.warning("TaskRunner workflow publication failed to finalize", exc_info=True)
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 async def _workflow_delete_link(self: TaskRunner, run: Project) -> None:
