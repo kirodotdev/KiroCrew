@@ -45,6 +45,7 @@ _WHY = {
     "set this one after some have come.",
     "too_many_chats": "Wakes wait in 1,000 chats already. Try again when some have come.",
     "invalid": "The name of this chat is too long for the store of wakes. Nothing was set.",
+    "no_key": "This Kiro Crew has no saved key to sign a wake with. Nothing was set.",
     "full": "The store for wakes is full. Nothing was set.",
 }
 

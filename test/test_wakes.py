@@ -480,6 +480,11 @@ async def test_a_wake_of_a_closed_tab_waits_and_holds_no_other_tab_up(night: Nig
     night.later(11)
     await async_wait_until(lambda: len(night.turns) == 1 and bool(night.notes))
     assert night.ran_in == [("case", True)]
+    # What this gateway did not set rings no bell.
+    night.notes.clear()
+    row = Message("d", "crew", {"id": "x", "type": "t", "data": {"text": "x"}}, night.now)
+    left = await night.wakes._receive(closed, row, audited={})
+    assert left is not None and night.notes == []
     # Another chat has the tab's name now.
     tab.linked_session_key = ""
     night.state._slots["workflow-run"] = tab
@@ -728,6 +733,15 @@ async def test_nothing_the_store_made_up_reaches_the_tool(night: Night) -> None:
     assert not await night.wakes.cancel(night.who, "x")
     assert await night.wakes.cancel(night.who, ids[0])
     assert [row["wake_id"] for row in (await night.wakes.list(night.who))[0]] == [ids[1]]
+
+
+@pytest.mark.asyncio
+async def test_no_wake_is_set_while_nothing_can_sign_it(night: Night) -> None:
+    """The list would not show it, and it could not be cancelled."""
+    night.patch.setattr(wake_rights, "_key", lambda: None)
+    with pytest.raises(Fault, match="no_key"):
+        await night.wakes.set(night.who, "go on", night.now + 10, follows=False)
+    assert night.left() == [] and "no_key" in route._WHY
 
 
 @pytest.mark.asyncio

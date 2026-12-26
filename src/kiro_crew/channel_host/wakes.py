@@ -251,7 +251,7 @@ class Wakes:
         if await asyncio.to_thread(_is_gone, state, chat, late):
             logger.info("wakes: %s is gone, so its wake %r is dropped", chat, message.delivery_id)
             return None
-        if self._told.get(chat) != message.delivery_id:
+        if signed is not None and self._told.get(chat) != message.delivery_id:
             self._told[chat] = message.delivery_id
             state.notify(
                 "agent",
@@ -284,6 +284,8 @@ class Wakes:
             # The store may be a service of somebody else.
             safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
             event = wake_rights.wake_event(chat.inbox, event_id, at, safe, follows=follows)
+            if "mac" not in event["data"]:
+                raise Fault("no_key")
             try:
                 port.send(address=address, event=event, at=at)
             except Fault as exc:
