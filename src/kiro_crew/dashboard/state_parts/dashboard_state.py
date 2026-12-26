@@ -199,6 +199,7 @@ class DashboardState:
     _folders_lock: LoopBoundLock
     _folders_generation: int
     _tags_generation: int
+    _badge_skip_committed: tuple[int, object, frozenset[str]] | None = None
     #: Set lazily by ``push_lineage_patch``.
     _lineage_sent: dict[str, _LineageSent]
 

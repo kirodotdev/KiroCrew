@@ -14,7 +14,7 @@ import { isChatPageSurface } from '../utils/channelOrigin'
 import { slotListHoldTest } from '../utils/slotListHold'
 import { crewModeEnabled } from '../lib/crewMode'
 import { closeWatchReducer, isCloseWatchAction } from './dashboard/closeWatch'
-import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
+import { MANUAL_UNREAD, _relayUnreadToParent, badgeSkipTest, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
 import type { DashboardState } from './dashboard/state'
 
 /** A dashboard socket that the Kiro relay ended for a reason a reconnect cannot
@@ -1864,12 +1864,13 @@ function countUnreadByMode(
   // A Crew Mode crew member is no row of the person's lists (its root's Crew
   // panel lists it), so its unread entry is kept for that panel but not counted.
   const crewMembers = crewMemberKeys(slots)
+  const badgeSkipped = badgeSkipTest(slots, crewMembers)
   // The chat surface ('') counts every slot the chat page renders, legacy
   // Autopilot slots included (see `isChatPageSurface`).
   const isChatSurface = mode === ''
   let count = 0
   for (const k of unread) {
-    if (isHeldOrphan(k) || crewMembers.has(k)) continue
+    if (isHeldOrphan(k) || crewMembers.has(k) || badgeSkipped(k)) continue
     const sk = surfaceByKey.get(k) ?? ''
     if (isChatSurface ? isChatPageSurface(sk) : sk === mode) count++
   }

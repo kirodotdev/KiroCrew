@@ -418,6 +418,7 @@ export interface ChatSlot extends TurnIdentityFields {
    *  The person's session lists leave it out unless it is the open session
    *  (`crewModeView`), and its unread entry adds to no count. Absent otherwise. */
   slack_list_hidden?: boolean
+  sessions_badge_skipped?: boolean
   /** The conductor the chat runs in Crew Mode (`crew_mode_agent` on the slot), "" when
    *  it never turned on: it marks the chat as Crew Mode until the gateway moves it onto
    *  the configured `agent.crew_mode_agent`. */
@@ -584,6 +585,7 @@ export interface ChatFolder {
    *  session pin, so it follows the person across browsers. Absent = not
    *  pinned, mirroring the optional `color`. */
   pinned?: boolean
+  skip_sessions_badge?: boolean
   /** Epoch seconds the folder was created, written by every folder creator since
    *  the sidebar's `created` sort existed. Absent on a row from before that; such
    *  a row sorts as older than every stamped one. Read only through

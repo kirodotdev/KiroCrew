@@ -7,6 +7,7 @@ import reducer, {
   sseConnected,
   sseDisconnected,
   sseSlots,
+  sseSlotPatch,
   sseSlotsPartial,
   sseSlotListHolds,
   touchSlotActivity,
@@ -843,6 +844,58 @@ describe('dashboardSlice', () => {
       const closed = buildState([plain, orphan], ['w2', 'chat-1'])
       expect(selectUnreadByMode('')(closed)).toBe(2)
       expect(relayedUnreadKeys(closed.dashboard)).toEqual(['w2', 'chat-1'])
+    })
+
+    it('leaves a row in a badge-skipping folder out of the badge and the relayed count unless it waits on the person', () => {
+      const skipped: ChatSlot = { key: 'cron-1', title: 'C', messages: 1, running: false, mode: '', sessions_badge_skipped: true }
+      const approval: ChatSlot = { ...skipped, key: 'cron-2', pending_approval: true }
+      const question: ChatSlot = { ...skipped, key: 'cron-3', needs_input: true }
+      const plain: ChatSlot = { key: 'chat-1', title: 'P', messages: 1, running: false, mode: '' }
+      const state = buildState([skipped, approval, question, plain], ['cron-1', 'cron-2', 'cron-3', 'chat-1'])
+      expect(selectUnreadByMode('')(state)).toBe(3)
+      expect(relayedUnreadKeys(state.dashboard)).toEqual(['cron-2', 'cron-3', 'chat-1'])
+      expect(state.dashboard.unreadSlots).toEqual(['cron-1', 'cron-2', 'cron-3', 'chat-1'])
+      const unstamped = buildState([{ ...skipped, sessions_badge_skipped: undefined }, plain], ['cron-1', 'chat-1'])
+      expect(selectUnreadByMode('')(unstamped)).toBe(2)
+    })
+
+    it('counts a badge-skipped conductor while one of its crew waits on the person', () => {
+      const root: ChatSlot = { key: 'root', title: 'R', messages: 1, running: false, mode: '', crew_mode_root: true, sessions_badge_skipped: true }
+      const idle: ChatSlot = { key: 'w1', title: 'W', messages: 1, running: false, mode: '', crew_root: 'root' }
+      const waiting: ChatSlot = { ...idle, pending_approval: true }
+      const quiet = buildState([root, idle], ['root'])
+      expect(selectUnreadByMode('')(quiet)).toBe(0)
+      expect(relayedUnreadKeys(quiet.dashboard)).toEqual([])
+      const asking = buildState([root, waiting], ['root'])
+      expect(selectUnreadByMode('')(asking)).toBe(1)
+      expect(relayedUnreadKeys(asking.dashboard)).toEqual(['root'])
+    })
+
+    it('keeps a Bot DM in a badge-skipping folder in the Bots badge and the relayed count', () => {
+      const mate: ChatSlot = { key: 'mate', title: 'M', messages: 1, running: false, mode: 'member', sessions_badge_skipped: true }
+      const skipped: ChatSlot = { key: 'cron-1', title: 'C', messages: 1, running: false, mode: '', sessions_badge_skipped: true }
+      const state = buildState([mate, skipped], ['mate', 'cron-1'])
+      expect(selectUnreadByMode('member')(state)).toBe(1)
+      expect(selectUnreadByMode('')(state)).toBe(0)
+      expect(relayedUnreadKeys(state.dashboard)).toEqual(['mate'])
+    })
+
+    it('counts a row again once a full slot list arrives without its badge-skip stamp', () => {
+      const row: ChatSlot = { key: 'cron-1', title: 'C', messages: 1, running: false, mode: '' }
+      let state = reducer(initial, sseSlots([{ ...row, sessions_badge_skipped: true }]))
+      state = reducer(state, markSlotUnread('cron-1'))
+      expect(selectUnreadByMode('')({ dashboard: state } as never)).toBe(0)
+      state = reducer(state, sseSlots([row]))
+      expect(selectUnreadByMode('')({ dashboard: state } as never)).toBe(1)
+    })
+
+    it('keeps the badge-skip stamp through a one-row patch that does not name it', () => {
+      const row: ChatSlot = { key: 'cron-1', title: 'C', messages: 1, running: false, mode: '', sessions_badge_skipped: true }
+      let state = reducer(initial, sseSlots([row]))
+      state = reducer(state, markSlotUnread('cron-1'))
+      state = reducer(state, sseSlotPatch({ slots: [{ key: 'cron-1', title: 'Renamed' }] }))
+      expect(state.slots[0].sessions_badge_skipped).toBe(true)
+      expect(selectUnreadByMode('')({ dashboard: state } as never)).toBe(0)
     })
 
     it('keeps an unheld orphan in the chat badge but leaves a held orphan out', () => {

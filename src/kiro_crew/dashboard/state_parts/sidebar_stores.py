@@ -36,6 +36,7 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard import pinned_session_order
 from kiro_crew.dashboard.chat_tag_grants import seed_default_grants, seed_status_identity_rows
 from kiro_crew.dashboard.folder_repository import FolderRepository, StoreRootNotAList
+from kiro_crew.dashboard.sessions_badge_skip import note_committed_folders
 from kiro_crew.dashboard.state_parts.slot_sidebar import ensure_tags_revision_epoch
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.user_json import loads_user_json
@@ -111,6 +112,7 @@ def load_folders(self: DashboardState) -> None:
     if rows is not None:
         self._folders = rows
     self._folders_authoritative = True
+    note_committed_folders(self)
 
 
 def _reload_folders_if_unknown(self: DashboardState) -> None:
@@ -132,6 +134,7 @@ def _reload_folders_if_unknown(self: DashboardState) -> None:
         self._folders = rows
         self._folders_generation = self.folders_generation() + 1
     self._folders_authoritative = True
+    note_committed_folders(self)
 
 
 def save_folders(self: DashboardState) -> None:
@@ -635,6 +638,7 @@ async def mutate_folders(
         # re-fetch a tree that never changed, and concurrent commits must
         # not collapse two monotonic generation bumps into one.
         self._folders_generation = self.folders_generation() + 1
+        note_committed_folders(self)
         if on_committed is not None:
             on_committed()
 

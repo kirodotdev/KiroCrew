@@ -726,3 +726,56 @@ async def test_folder_move_uses_a_full_list_only_when_it_unhides_the_folder(e2e_
             {"slots": [{"key": _SLOT, "folder_id": visible_folder}]}
         ]
         await tab.close()
+
+
+@pytest.mark.asyncio
+async def test_folder_move_uses_a_full_list_when_the_badge_skip_stamp_changes(e2e_state):
+    from kiro_crew.dashboard.chat_folders import api_chat_slot_folder
+    from kiro_crew.dashboard.ws import api_ws
+
+    e2e_state._folders = [
+        {"id": "quiet", "name": "Quiet", "parent_id": "", "order": 0, "skip_sessions_badge": True},
+        {"id": "quiet-sub", "name": "Sub", "parent_id": "quiet", "order": 1},
+        {"id": "loud", "name": "Loud", "parent_id": "", "order": 2},
+    ]
+
+    app = _make_app(e2e_state)
+    app.router.add_patch("/api/chat/slots/{slot}/folder", api_chat_slot_folder)
+    app.middlewares.insert(0, token_auth.token_auth_middleware())
+    app["allowed_origins"] = set()
+    app.router.add_get("/api/ws", api_ws)
+
+    async with TestClient(TestServer(app)) as client:
+        origin = str(client.make_url("/")).rstrip("/")
+        app["allowed_origins"].add(origin)
+        client.session.headers["Origin"] = origin
+        token = token_auth.generate_token("local-app")
+        tab = await client.ws_connect("/api/ws", params={"token": token, "caps": "slot_patch"})
+        first = await finished(tab.receive_json(), "the first frame arrives")
+        assert first["type"] == "slots"
+
+        async def move(folder_id: str) -> list[dict]:
+            response = await client.patch(
+                f"/api/chat/slots/{_SLOT}/folder",
+                params={"token": token},
+                json={"folder_id": folder_id},
+            )
+            assert response.status == 200
+            await _settle_and_fence(e2e_state)
+            frames = await _frames_until_fence(tab)
+            return [f for f in frames if f["type"] in ("slots", "slot_patch")]
+
+        def row(frame: dict) -> dict:
+            return next(r for r in frame["data"] if r["key"] == _SLOT)
+
+        into = await move("quiet")
+        assert [f["type"] for f in into] == ["slots"]
+        assert row(into[0])["sessions_badge_skipped"] is True
+
+        within = await move("quiet-sub")
+        assert [f["type"] for f in within] == ["slot_patch"]
+
+        out = await move("loud")
+        assert [f["type"] for f in out] == ["slots"]
+        assert "sessions_badge_skipped" not in row(out[0])
+        await tab.close()
