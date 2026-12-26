@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import time
 from collections.abc import Awaitable, Callable, Coroutine, Hashable
 from dataclasses import dataclass
 from typing import Any, TypeVar
@@ -37,6 +38,11 @@ _Key = tuple[str, str, Hashable]
 #: Where the approver being waited on says that its card was not what a person answered.
 _answered_by_mode: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
     "late_approval_answered_by_mode", default=None
+)
+
+#: How long the card being asked for here may stay open, when its run does not wait it out.
+_card_secs: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "late_approval_card_secs", default=None
 )
 
 
@@ -58,6 +64,13 @@ def answered_by_mode_note() -> Callable[[], None]:
 def note_answered_by_mode() -> None:
     """Make :func:`answered_by_mode_note`'s mark on the approval being waited on here."""
     answered_by_mode_note()()
+
+
+def card_secs(waited_out: float) -> float:
+    """How long the card being asked for here stays open: *waited_out*, in seconds, unless
+    its run goes on meanwhile and has a window of its own (:class:`LateApprovals`)."""
+    own = _card_secs.get()
+    return waited_out if own is None else own
 
 
 @dataclass(eq=False)
@@ -101,13 +114,22 @@ class LateApprovals:
 
     *waiting* is told when the run starts and stops waiting for a person. *authority* says
     whose work the run is now: a yes given under another answer to it is not used.
+    *window*, asked for each card, is how many seconds it may stay open (:func:`card_secs`);
+    without it each surface's own window holds.
     """
 
     def __init__(
-        self, *, waiting: Callable[[bool], None], authority: Callable[[], Hashable]
+        self,
+        *,
+        waiting: Callable[[bool], None],
+        authority: Callable[[], Hashable],
+        window: Callable[[], float] | None = None,
     ) -> None:
         self._waiting = waiting
         self._authority = authority
+        self._window = window
+        #: How many seconds the run waited at the ends of its turns, which no turn took.
+        self.waited = 0.0
         self._cards: list[_Card] = []
         self._yeses: dict[_Key, _Yes] = {}
         self._news: list[_News] = []
@@ -163,10 +185,12 @@ class LateApprovals:
             return await start()
         by_mode: list[bool] = []
         token = _answered_by_mode.set(by_mode)
+        secs = _card_secs.set(None if self._window is None else self._window())
         try:
             # The task copies this context, so the approver reads what its caller set.
             task = asyncio.ensure_future(_answered(start))
         finally:
+            _card_secs.reset(secs)
             _answered_by_mode.reset(token)
         try:
             done, _ = await asyncio.wait({task}, timeout=window)
@@ -284,7 +308,11 @@ class LateApprovals:
         """
         self._had.clear()
         self._asked.clear()
-        await self.answered(self._waiting)
+        began = time.monotonic()
+        try:
+            await self.answered(self._waiting)
+        finally:
+            self.waited += time.monotonic() - began
         texts = self._to_tell()
         self._news.clear()
         return "\n\n".join(texts) or None
@@ -375,4 +403,4 @@ def _named(event: Any) -> str:
     )
 
 
-__all__ = ["ApprovalDeferred", "LateApprovals", "note_answered_by_mode"]
+__all__ = ["ApprovalDeferred", "LateApprovals", "card_secs", "note_answered_by_mode"]
