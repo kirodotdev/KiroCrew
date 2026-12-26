@@ -380,6 +380,45 @@ jobs:
             echo "active=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # What this lane judged before, and so whether this run judges again. A pass stays
+      # until the pull request is a different change: its goal text changed, or much of
+      # the patch did. review_rounds.py decides, from the BASE commit. A base without
+      # `round_carry` gets the full review every time, as before. See
+      # docs/ci/ci-and-reviews.md, "Review rounds".
+      - name: Plan the review round
+        id: round
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          github.actor != 'dependabot[bot]'
+          && steps.scope.outputs.surface == 'true'
+          && steps.contract.outputs.available == 'true'
+          )
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RANGE: ${{ steps.merge_base.outputs.tree }}..HEAD
+          HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
+        run: |
+          set -uo pipefail
+          round="$RUNNER_TEMP/review-round"
+          rm -rf "$round"
+          mkdir "$round"
+          for f in scripts/review-round.sh scripts/review_rounds.py scripts/review-merge-base.sh; do
+            git show "$BASE_SHA:.github/$f" > "$round/${f##*/}" 2>/dev/null || true
+          done
+          if ! grep -q '^round_carry()' "$round/review-round.sh"; then
+            echo "::warning::The base commit ($BASE_SHA) has no memory for this lane; this run reviews the whole change and remembers nothing."
+            rm -rf "$round"
+            exit 0
+          fi
+          . "$round/review-round.sh"
+          round_plan "$round" first-principles "<!-- first-principles-review -->" "$RUNNER_TEMP/pr-intent.txt" || exit 1
+          round_carry "$round" first-principles
+
       # Dependabot PRs run with a read-only token and NO secrets/OIDC, so the
       # Bedrock role assumption below can never succeed. Skip for Dependabot (a
       # version bump has no premise to interrogate) -- same skip contract as the
@@ -391,6 +430,7 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository
           && (
           github.actor != 'dependabot[bot]' && steps.scope.outputs.surface == 'true' && steps.human_override.outputs.active != 'true'
+          && steps.round.outputs.mode != 'carry'
           )
         with:
           role-to-assume: ${{ secrets.AWS_BEDROCK_ROLE_ARN }}
@@ -410,6 +450,7 @@ jobs:
           && steps.scope.outputs.surface == 'true'
           && steps.contract.outputs.available == 'true'
           && steps.human_override.outputs.active != 'true'
+          && steps.round.outputs.mode != 'carry'
           )
         uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b # v1.0.247
         with:
@@ -513,7 +554,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-          EXEC_FILE: ${{ steps.review.outputs.execution_file }}
+          EXEC_FILE: ${{ steps.round.outputs.exec_file || steps.review.outputs.execution_file }}
           HUMAN_OVERRIDE: ${{ steps.human_override.outputs.active }}
           OVERRIDE_ACTOR: ${{ steps.human_override.outputs.actor }}
           OVERRIDE_BY: ${{ steps.human_override.outputs.by }}
@@ -521,11 +562,16 @@ jobs:
           SURFACE: ${{ steps.scope.outputs.surface }}
           CONTRACT: ${{ steps.contract.outputs.available }}
           REVIEW_OUTCOME: ${{ steps.review.outcome }}
-          DESCRIPTION_DIGEST: ${{ steps.intent.outputs.description_digest }}
+          # A carried verdict read no description, so it names none.
+          DESCRIPTION_DIGEST: ${{ steps.round.outputs.mode != 'carry' && steps.intent.outputs.description_digest || '' }}
         run: |
           # ONE marker for this lane, declared before the first branch that
           # writes a comment, so every write in this step reads the same slot.
           MARKER="<!-- first-principles-review -->"
+          # This lane's memory goes on the comment's second line; see review-round.sh.
+          round="${RUNNER_TEMP:-/tmp}/review-round"
+          round_save() { :; }
+          [ ! -f "$round/review-round.sh" ] || . "$round/review-round.sh"
           # Whether this lane's slot is already taken GATES every comment write
           # below, so the read that answers it carries the same six-attempt, 5s
           # linear-backoff budget as the reads that gate a verdict. A single
@@ -601,8 +647,9 @@ jobs:
               echo "$MARKER"
               echo "## First Principles Review (Opus 5.5) — ✅ human override accepted"
               echo
-              echo "_${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrode this lane for \`$HEAD\` via \`/ai-review override\` (this commit only)._"
+              echo "_${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrode this lane for \`$HEAD\` via \`/ai-review override\` (later pushes keep it until the goal or most of the patch changes)._"
             } > "${RUNNER_TEMP:-/tmp}/ai-override-note.md"
+            round_save "$round" first-principles "$MARKER" override "${RUNNER_TEMP:-/tmp}/ai-override-note.md"
             confirm_head
             # The slot read comes last, immediately before the write: this arm creates when
             # the slot is empty, and the head check above can spend over a minute on
@@ -1571,6 +1618,7 @@ jobs:
             esac
             printf 'publication=%s\n' "$publication" >> "${GITHUB_OUTPUT:-/dev/null}"
           }
+          round_save "$round" first-principles "$MARKER" "$verdict" "${RUNNER_TEMP:-/tmp}/fp-comment.md"
           guarded_comment_upsert "$MARKER" "[FIRST-PRINCIPLES-REVIEWED]" "First Principles Review" "${RUNNER_TEMP:-/tmp}/fp-comment.md"
 
       # Converts the verdict into the "First Principles Review" check status. A

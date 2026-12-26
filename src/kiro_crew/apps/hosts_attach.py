@@ -6,7 +6,8 @@ is a ``LaunchJob`` on the attach lane (``cloud/attach_engine.py``): ``launched_b
 app it was attached for, ``profile`` the destination, and ``attach`` the port, the remote
 user, the owner's acknowledgement, the app whose page asked, and the last preflight.
 
-Detaching never deletes, stops or changes the machine. It closes every forward, runs
+Detaching never deletes, stops or changes the machine. It closes every forward, takes the
+pods' Kiro API key off the host when it may hold one (``host_pods_key.remove_on``), runs
 ``down`` for each pod this product started there, ends the shared ssh connection and
 marks the record removed. It leaves ``~/kirocrew-host-pods`` on the host (the job, the
 shared clone and any pod folder a failed ``down`` left) unless the owner also asks to
@@ -42,6 +43,14 @@ ATTACHED_FOR_ANOTHER_APP = "attached_for_another_app"
 DOWN_WAIT_SECS = 600
 #: The pods folder an attached host keeps until the owner cleans it.
 PODS_FOLDER = "~/kirocrew-host-pods"
+#: The sentence a detach adds when it took the pods' key off the host.
+KEY_REMOVED = "The pods' Kiro API key was removed from it."
+#: The sentence a detach adds when the pods' key could not be taken off the host.
+KEY_LEFT = (
+    "The pods' Kiro API key may still be on the host, in "
+    + PODS_FOLDER
+    + "/crew/.env: delete that file there."
+)
 
 
 class AttachRefused(Exception):
@@ -245,13 +254,25 @@ NOTHING_FOUND = "nothing_found"
 
 
 def _left_behind(
-    cleaned: bool, left: list[str], made: bool = True, missing: tuple[str, ...] = ()
+    cleaned: bool,
+    left: list[str],
+    made: bool = True,
+    missing: tuple[str, ...] = (),
+    key_left: bool = False,
+    key_removed: bool = False,
 ) -> str:
+    said = _left_behind_pods(cleaned, left, made)
     if missing:
-        return (
+        said = (
             f"Nothing of the pods {', '.join(missing)} was found on the host, so none was "
-            f"stopped. {_left_behind(cleaned, left, made)}"
+            f"stopped. {said}"
         )
+    if key_left and not cleaned:
+        return f"{said} {KEY_LEFT}"
+    return f"{said} {KEY_REMOVED}" if key_removed and not cleaned else said
+
+
+def _left_behind_pods(cleaned: bool, left: list[str], made: bool) -> str:
     if not made and not left:
         return NOTHING_MADE
     if left:
@@ -299,18 +320,21 @@ async def detach(state: Any, job: Any, *, clean: bool = False) -> tuple[Any, dic
 
 
 async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
+    from kiro_crew.apps import host_pods_key as hpk
     from kiro_crew.apps.host_pods_sdk import close_job_forwards
     from kiro_crew.apps.hosts_sdk import _mark_removed, _mark_requested
     from kiro_crew.cloud import host_pod_scripts as hps
     from kiro_crew.cloud import host_pod_transport as tr
 
     await close_job_forwards(state, job.id)
+    hpk.stop_deliveries(state, job.id)
     if job.removed_at:
         return job, {
             "detached": True,
             "pods_stopped": [],
             "pods_left": [],
             "cleaned": False,
+            "key_left": False,
             "left_behind": _left_behind(False, []),
         }
     # Marked under the launch lock before the pods are read, so no new up starts a pod
@@ -321,6 +345,10 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
     transport = ae.engine_for_job(job).pod_transport(
         instance_id="", tag="", profile=job.profile, region=""
     )
+    # Every detach takes the key off first, whatever else fails after.
+    held = hpk.may_hold_key(job)
+    key_error = await hpk.remove_on(state, job) if made or held else ""
+    key_left = bool(key_error)
     stopped: list[str] = []
     left: list[str] = []
     missing: list[str] = []
@@ -358,7 +386,10 @@ async def _detach(state: Any, job: Any, wish: Any) -> tuple[Any, dict]:
         "pods_stopped": stopped,
         "pods_left": left,
         "cleaned": cleaned,
-        "left_behind": _left_behind(cleaned, left, made, tuple(missing)),
+        "key_left": key_left and not cleaned,
+        "left_behind": _left_behind(
+            cleaned, left, made, tuple(missing), key_left, held and not key_left
+        ),
     }
 
 
@@ -509,16 +540,18 @@ async def preflight(job: Any) -> dict:
     transport = ae.engine_for_job(job).pod_transport(
         instance_id="", tag="", profile=job.profile, region=""
     )
-    try:
-        # The probe is built in the worker: it reads and compresses package files.
-        result = await asyncio.to_thread(
-            tr.bounded,
-            lambda: transport.run(
-                hps.script("probe", ec2.PUBLIC_REPO_URL), timeout_secs=PREFLIGHT_SECS
-            ),
+
+    def run() -> Any:
+        # Building the script reads and packs the job files: off the event loop.
+        text = hps.script("probe", ec2.PUBLIC_REPO_URL, files=hps.ATTACHED_JOB_FILES)
+        return tr.bounded(
+            lambda: transport.run(text, timeout_secs=PREFLIGHT_SECS),
             PREFLIGHT_SECS + tr.RUN_GRACE_SECS,
             "run the preflight",
         )
+
+    try:
+        result = await asyncio.to_thread(run)
     except tr.TransportTimedOut:
         return _refused_preflight("transport_timed_out", "The host did not answer in time.")
     except PodTransportError as exc:
@@ -556,6 +589,8 @@ __all__ = [
     "ALREADY_ATTACHED",
     "ATTACHED_FOR_ANOTHER_APP",
     "ATTACH_LIMIT_REACHED",
+    "KEY_LEFT",
+    "KEY_REMOVED",
     "PODS_FOLDER",
     "AttachRefused",
     "attached_jobs",
@@ -564,6 +599,7 @@ __all__ = [
     "detach",
     "find",
     "folder_made",
+    "preflight",
     "preflight_facts",
     "update_facts",
 ]

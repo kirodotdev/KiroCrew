@@ -414,6 +414,7 @@ class _ChatSlot:
         "_turn_foreign_steered",
         "_turn_steered",
         "_turn_mode_opener",
+        "_running_turn",
         "_others_wrote",
         "_wake_foreign_wrote",
         "_wake_mark_restored",
@@ -863,6 +864,7 @@ class _ChatSlot:
     _turn_foreign_steered: bool
     _turn_steered: bool
     _turn_mode_opener: bool
+    _running_turn: Any
     _others_wrote: bool
     _wake_foreign_wrote: bool
     _wake_mark_restored: bool

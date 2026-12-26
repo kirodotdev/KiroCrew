@@ -1044,6 +1044,8 @@ class DashboardState:
         # Slack channel name resolver (lazy-initialized on first /api/slack/channels hit)
         self._channel_resolver: Any = None
         self._refine_input: str = ""
+        #: The session that started the refine above ("" for the owner): ``_foreign_refine_refusal``.
+        self._refine_origin: str = ""
         self._refine_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._refine_session_key: str = ""
         # slack_client is set via constructor param above; gateway may override later

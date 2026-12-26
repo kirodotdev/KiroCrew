@@ -1303,6 +1303,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "passes `redacted_for_app` before the app reads it.",
     ),
     (
+        "The pods' key on an attached host",
+        "apps/host_pods_key.py",
+        "Why a removal of the pods' Kiro API key from an attached host failed, kept on the "
+        "host's record as `key_remove_error` and shown to the app through `ctx.hosts` "
+        "(App Kit seam level 114). The text passes `redacted_for_app` (through "
+        "`hosts_sdk._redacted`); the key itself never leaves the sealed pack.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "

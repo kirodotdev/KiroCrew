@@ -640,9 +640,7 @@ def _install_worker_agent() -> None:
     # innermost. ``_install_heartbeat_agent``, ``_refilter_kept_mirrors`` and
     # ``rebuild_agent_config`` (through ``write_default_spec``) nest the same two
     # locks in the same order, and a future nester takes them in that order too.
-    from kiro_crew.apps.bridges import _mcp_lock  # noqa: PLC0415 - boot path
-
-    with agent_mod.agents_spec_lock(agents_dir), _mcp_lock():
+    with auto_approve.spec_writer_locks():
         _write_worker_spec(config, path, template_grants=template_grants)
     agent_mod.logger.info("Installed worker agent config: %s", path)
 

@@ -990,6 +990,7 @@ async def _end_turn_tail(
     slot._turn_contributors = ()
     slot._turn_steer_holds = {}
     slot._turn_pre_steer = None
+    slot._running_turn = None
     # The check-in mark lets a self-apply list skip a card, so it goes the same way.
     slot._turn_goal_checkin = False
     slot._turn_mode_opener = False

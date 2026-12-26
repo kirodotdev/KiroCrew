@@ -31,11 +31,12 @@ Design record: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
+from kiro_crew.agent_sdk.backends import advertises_prompt
 from kiro_crew.agent_sdk.background_job_contract import MOVED_JOBS, JobsStated
 
 logger = logging.getLogger(__name__)
@@ -49,8 +50,10 @@ JOB_CLIENT_METHODS = bt.JOB_CLIENT_METHODS
 #: The ``_meta.kiro.settings`` key KAS reads per session.
 SETTING_KEY = "universalBackgroundTool"
 
-#: ``agentInitiatedReason`` values KAS puts on the chunks of a turn it started.
+#: ``agentInitiatedReason`` values KAS puts on the chunks of a turn it started: a job's
+#: end while the session was idle, and the notices a turn it ended left unread.
 REASON_JOB_END_WAKE = "job-end-wake"
+REASON_NOTIFICATION_REWAKE = "notification-rewake"
 #: A check-in's row names its job only in its id, ``notify-job-<job id>-check-in-<n>``
 #: (KAS 0.66.179 sends it no ``jobId``).
 _NOTE_PREFIX = "notify-job-"
@@ -280,8 +283,10 @@ def is_turn_end(msg: Any) -> bool:
 def wake_reason(update: Any) -> str | None:
     """Kiro Crew's origin reason for a chunk of a turn KAS started, else None.
 
-    ``job_end`` for ``job-end-wake``, ``check_in`` for any other agent-initiated reason
-    (KAS's check-ins on a silent job).
+    ``job_end`` for ``job-end-wake``; the store's ``rewake`` for ``notification-rewake``,
+    which it reads as ``job_end`` when a job's notice was among those the turn reads
+    (``BackgroundTaskStore.note_wake_reason``); ``check_in`` for any other
+    agent-initiated reason (KAS's check-ins on a silent job).
     """
     from kiro_crew.acp import kas_wire
 
@@ -289,7 +294,57 @@ def wake_reason(update: Any) -> str | None:
     if not isinstance(kiro, dict) or kiro.get("agentInitiated") is not True:
         return None
     reason = kiro.get("agentInitiatedReason")
-    return ORIGIN_JOB_END if reason == REASON_JOB_END_WAKE else ORIGIN_CHECK_IN
+    if reason == REASON_JOB_END_WAKE:
+        return ORIGIN_JOB_END
+    return bt.WAKE_REASON_REWAKE if reason == REASON_NOTIFICATION_REWAKE else ORIGIN_CHECK_IN
+
+
+def carry_owed_notices(
+    session_id: str, blocks: list[Any], message: str, commands: Iterable[Mapping[str, Any]]
+) -> None:
+    """Put the job-end notices a failed turn left *session_id* owing first in the
+    *blocks* built from *message*.
+
+    KAS starts no turn for a notice a failed turn did not read, so the next prompt
+    carries KAS's own text of it (``agent_sdk.held_job_notices``), which says the
+    notice is Kiro's and the job's result is data. A prompt KAS runs as a command
+    carries none (:func:`_runs_as_command`): the notices stay owed for the prompt
+    after it. Never raises.
+    """
+    try:
+        carries = not _runs_as_command(message, commands)
+        texts = held_job_notices.carry_owed(session_id, carries=carries)
+        blocks[:0] = [{"type": "text", "text": text} for text in texts]
+    except Exception:  # noqa: BLE001 -- the prompt goes out as built
+        logger.debug("owed job notices not carried", exc_info=True)
+
+
+def _runs_as_command(message: str, commands: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether KAS runs *message* as a command: its first word is ``/<name>`` of a prompt
+    in *commands*, the list the session advertised.
+
+    KAS joins a prompt's text blocks and expands the text when it starts with such a
+    name, so a notice before it would make it no command. Any other text, a path that
+    starts with ``/`` included, is a message. A name matches as the slash gate matches
+    it (``agent_sdk.backends.advertises_prompt``), so no prompt the dashboard sends as
+    a command carries one.
+    """
+    words = message.split(None, 1)
+    if not words or not words[0].startswith("/"):
+        return False
+    name = words[0][1:]
+    return bool(name) and advertises_prompt(commands, name)
+
+
+def note_prompt_rewound(session_id: str) -> None:
+    """KAS dropped *session_id*'s last prompt, to send it again: the notices it carried are
+    owed again, so the prompt sent again carries them (``agent_sdk.held_job_notices``).
+    Never raises.
+    """
+    try:
+        held_job_notices.note_rewound(session_id)
+    except Exception:  # noqa: BLE001 -- the prompt is sent again as built
+        logger.debug("rewound prompt's job notices not owed again", exc_info=True)
 
 
 # ── frames into the store ──
@@ -327,14 +382,23 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
         if read is not None:
             held_job_notices.note_read(session_id, read)
             return False
+        cleared = _cleared_notices(update)
+        if cleared is not None:
+            job_id = held_job_notices.note_cleared(session_id, cleared)
+            if job_id is not None:
+                # KAS starts its own turn for what a turn it ended left unread
+                # (``notification-rewake``), right after this frame: the job's wake.
+                bt.STORE.note_wake_notification(session_id, job_id)
+                notified = True
+            return False
         if is_turn_end(msg):
             bt.STORE.note_turn_end(session_id, msg)
             bt.STORE.note_wake_running(session_id, False)
-            held_job_notices.note_turn_boundary(session_id)
+            held_job_notices.note_turn_end(session_id, _stop_reason(update))
             return False
         start = _turn_start_of(msg)
         if start is not None:
-            held_job_notices.note_turn_boundary(session_id)
+            held_job_notices.note_turn_start(session_id, prompt=start == "prompt")
         if start == "wake":
             if bt.STORE.note_wake_start(session_id, msg):
                 # From here the engine runs a turn no message opened, whoever reads
@@ -381,7 +445,9 @@ def _notification_row(session_id: str, update: dict[str, Any]) -> bool:
     if note.get("bufferOnly") is True:
         # Held for the running turn, which reads it at its next model call. The record
         # keeps only an id the job store would, and counts one it does not.
-        held_job_notices.note_held(session_id, note.get("notifyId"))
+        content = update.get("content")
+        text = content.get("text") if isinstance(content, dict) else None
+        held_job_notices.note_held(session_id, note.get("notifyId"), job_id, text)
     return True
 
 
@@ -405,6 +471,27 @@ def _read_notice(update: dict[str, Any]) -> str | None:
     if kiro.get(kas_wire.FIELD_KIND) != kas_wire.KIND_STEERING_INJECTED:
         return None
     return bt.plain_id(kiro.get("messageId"))
+
+
+def _cleared_notices(update: dict[str, Any]) -> list[str] | None:
+    """The ids a ``steering_cleared`` frame says KAS cleared from the buffer, else None."""
+    from kiro_crew.acp import kas_wire
+
+    if update.get("sessionUpdate") != "session_info_update":
+        return None
+    kiro = kas_wire.kiro_meta(update) or {}
+    if kiro.get(kas_wire.FIELD_KIND) != kas_wire.KIND_STEERING_CLEARED:
+        return None
+    ids = kiro.get("messageIds")
+    return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
+
+
+def _stop_reason(update: dict[str, Any]) -> str:
+    """A ``turn_end`` frame's ``stopReason``, ``""`` when it states none."""
+    from kiro_crew.acp import kas_wire
+
+    boundary = kas_wire.turn_boundary(update)
+    return boundary[1] if boundary is not None else ""
 
 
 def _job_update(session_id: str, params: dict[str, Any], runtime_tag: str) -> None:
@@ -467,6 +554,9 @@ __all__ = [
     "METHOD_JOB_UPDATE",
     "ORIGIN_CHECK_IN",
     "ORIGIN_JOB_END",
+    "REASON_NOTIFICATION_REWAKE",
+    "carry_owed_notices",
+    "note_prompt_rewound",
     "chat_gets_jobs",
     "engine_has_jobs",
     "chat_gets_jobs",

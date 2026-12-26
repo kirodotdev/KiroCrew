@@ -1,9 +1,13 @@
-"""A message the owner sends in a channel guest's tab is a turn of the guest's session.
+"""A message the owner sends in a guest's or a group's tab is a turn of a session others read.
 
 WeCom, Weixin and WhatsApp answer a guest on the tool-less agent, and the dashboard shows that
 conversation as a tab. What the owner sends there runs on the session the guest's next message
 runs on, so it has to start as the channel starts it, and must carry nothing the owner keeps
 beside the chat.
+
+A Webex space, a Feishu group and a WhatsApp group are one session for every member. What the
+owner sends in that tab carries nothing the owner keeps beside the chat either. The agent there
+has its tools, so it still gets what was put into this very chat.
 
 The tests drive the REAL runner and the real message builder and read what the provider was
 sent. Every place the owner can keep something for a chat holds a mark. An ordinary chat of the
@@ -36,7 +40,7 @@ from kiro_crew.hooks import (
 from kiro_crew.learn import Lesson, LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.messaging.dispatch import TOOLLESS_TURN_AGENT
-from kiro_crew.messaging.link import build_dm_session_key
+from kiro_crew.messaging.link import CHAT_TYPE_FORUM, build_dm_session_key
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent, LLMProvider
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.testing.wait import finished
@@ -45,6 +49,7 @@ pytestmark = pytest.mark.usefixtures("ample_host_resources", "ample_host_free_me
 
 GUEST_KEY = build_dm_session_key("whatsapp", TOOLLESS_TURN_AGENT, "15550002")
 OWNER_KEY = build_dm_session_key("whatsapp", "kirocrew", "15550001")
+GROUP_KEY = build_dm_session_key("webex", "kirocrew", "space:R1", chat_type=CHAT_TYPE_FORUM)
 
 REQUEST = "Please confirm the visit. $visit-notes"
 #: The board line names a tag by its id alone, twelve hex digits.
@@ -84,6 +89,19 @@ GUEST_BLOCKS = {
     "RUNTIME",
     "SESSION RESUMED",
     "TOOL NAMES",
+}
+
+#: What a group's session takes all the same, because it was put into this chat: the folder
+#: picked for the agent to work in, a skill the message names, what was queued for the chat or
+#: came out of it, and the context rules, which the group's own messages meet as well.
+PUT_INTO_THE_CHAT = {
+    "project directory",
+    "body of a named skill",
+    "context rule",
+    "queued context",
+    "outcome of a change card",
+    "checklist",
+    "Slack thread parent",
 }
 
 #: Each kind of turn: the claim's ``(is_new, resumed)``, whether a compaction came just before,
@@ -149,6 +167,7 @@ class _Dashboard:
         self.sent: list[str] = []
         self.hooks = _Hooks()
         self.cards_read: list[str] = []
+        self.feed: list[str] = []
         self.project = tmp_path / MARKS["project directory"]
         self.project.mkdir()
         guidance = tmp_path / "guidance"
@@ -194,6 +213,9 @@ class _Dashboard:
             {"id": "f-1", "name": MARKS["folder name"], "steering_dirs": [str(guidance)]}
         ]
         state._tags = [{"id": BOARD_TAG}]
+        state.broadcast_ws = lambda kind, data: self.feed.append(
+            data.get("text", "") if kind == "activity_event" else ""
+        )
         monkeypatch.setattr(chat_runner, "title_then_refresh", AsyncMock())
         monkeypatch.setattr(chat_runner, "generate_session_summary", AsyncMock())
         monkeypatch.setattr(chat_tag_grants, "_load_rows", lambda: {})
@@ -242,9 +264,10 @@ class _Dashboard:
         return slot
 
     async def send(self, slot) -> str:
-        """Send REQUEST from the tab; the prompt of its turn."""
+        """The owner sends REQUEST from the tab; the prompt of its turn."""
         slot.append("user", REQUEST)
-        await finished(chat_runner._run_chat(self.state, slot, REQUEST), "the turn")
+        turn = chat_runner._run_chat(self.state, slot, REQUEST, _directive_user_origin=True)
+        await finished(turn, "the turn")
         await finished(drain_background_tasks(self.state), "the turn after it")
         return self.sent[0]
 
@@ -291,6 +314,59 @@ async def test_a_guests_session_takes_the_message_alone(tmp_path, monkeypatch, t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("turn", list(TURNS))
+async def test_a_groups_session_takes_only_what_was_put_into_the_chat(tmp_path, monkeypatch, turn):
+    """The group reads this reply, and each member's next one comes from the same session."""
+    dashboard = _Dashboard(tmp_path, monkeypatch, turn)
+    slot = dashboard.tab(GROUP_KEY)
+    prompt = await dashboard.send(slot)
+    held = {place for place, mark in MARKS.items() if mark in prompt}
+    assert held == PUT_INTO_THE_CHAT - TURNS[turn][-1]
+    # The hooks still run; what they print, the Stop hook's words too, goes nowhere.
+    assert {HOOK_EVENT_USER_PROMPT_SUBMIT, HOOK_EVENT_STOP} <= set(dashboard.hooks.fired)
+    assert (len(dashboard.sent), slot._queue, slot._pending_context) == (1, [], [])
+    # The session starts on the group's agent, in the folder picked for it.
+    start = dashboard.state.sessions.get_or_create.await_args.kwargs
+    assert (start["agent"], start["cwd"]) == ("kirocrew", str(dashboard.project))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn", ["first", "resumed"])
+@pytest.mark.parametrize("group", [False, True])
+async def test_a_bots_own_block_takes_nothing_private_into_a_group(
+    tmp_path, monkeypatch, turn, group
+):
+    """A Bot's block is built on a minimal turn too, and it holds the folder's guidance files
+    and the Bot's saved preferences."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+    from kiro_crew.memory_stores import memory_store_dir_for, provision_member_memory
+
+    cfg = KiroCrewConfig.load()
+    cfg.agents["reviewer"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
+    store = provision_member_memory(cfg, "reviewer")
+    cfg.save()
+    own = MemoryStore(workspace=memory_store_dir_for(store), memory_version=2)
+    own.write_preferences("mark-bot-preference")
+    dashboard = _Dashboard(tmp_path, monkeypatch, turn)
+    dashboard.state._folders[0]["owner_app"] = f"member:{store}"
+    dm = build_dm_session_key("webex", "reviewer", "15550001")
+    space = build_dm_session_key("webex", "reviewer", "space:R1", chat_type=CHAT_TYPE_FORUM)
+    key = space if group else dm
+    slot = dashboard.tab(key)
+    prompt = await dashboard.send(slot)
+    assert slot.memory_store == store, "the turn must have bound the Bot's own store"
+    expected = not group and "folder guidance file" not in NOT_READ_HERE
+    assert (MARKS["folder guidance file"] in prompt) is expected
+    assert ("mark-bot-preference" in prompt) is not group
+    # The tab's turn bound the conversation to the Bot, so the channel's next one has its block.
+    channel, _ = dashboard.state.context_builder.build_message(
+        "Are you there?", False, key, agent="kirocrew", minimal_context=True
+    )
+    assert "You are reviewer." in channel
+    assert ("mark-bot-preference" in channel) is not group
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn", list(TURNS))
 async def test_the_guests_next_turn_sends_what_only_the_channels_start_carries(
     tmp_path, monkeypatch, turn
 ):
@@ -315,3 +391,27 @@ async def test_the_guests_next_turn_sends_what_only_the_channels_start_carries(
         runtime_source="whatsapp",
     )
     assert (hours in message) is owed.called
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "tab_agent", "told", "fate"),
+    [
+        pytest.param(OWNER_KEY, "", True, "injected", id="the owner's own chat"),
+        pytest.param(GROUP_KEY, "", True, "withheld", id="a group"),
+        pytest.param(GUEST_KEY, "", False, "withheld", id="a guest"),
+        pytest.param(GUEST_KEY, "kirocrew", True, "withheld", id="a guest's tab with tools"),
+    ],
+)
+async def test_trust_reaches_a_session_with_tools_and_the_feed_says_what_was_sent(
+    tmp_path, monkeypatch, key, tab_agent, told, fate
+):
+    """Trust answers the approvals of every agent with tools; the guest's own agent has none."""
+    dashboard = _Dashboard(tmp_path, monkeypatch, "first")
+    slot = dashboard.tab(key, tab_agent)
+    slot._trust = True
+    prompt = await dashboard.send(slot)
+    assert ("[APPROVAL MODE] Do not ask in prose" in prompt) is told
+    printed = MARKS["userPromptSubmit hook"]
+    assert f"Hook h: {fate} {len(printed)} chars" in dashboard.feed
+    assert (printed in prompt) is (fate == "injected")

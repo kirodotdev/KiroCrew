@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
-    ADVERTISED_PROMPT_TYPE,
+    advertises_prompt,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
@@ -219,12 +219,7 @@ async def _is_advertised_prompt(
     provider = state.sessions.get_provider(session_key)
     if provider is None or await state.sessions.is_provider_alive(session_key) is not True:
         return False
-    name = first_word[1:]
-    return any(
-        row.get("type") == ADVERTISED_PROMPT_TYPE
-        and name in (row.get("name"), row.get("original_name"))
-        for row in provider.advertised_commands()
-    )
+    return advertises_prompt(provider.advertised_commands(), first_word[1:])
 
 
 async def _answer_slash_without_channel(

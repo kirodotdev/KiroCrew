@@ -2723,6 +2723,26 @@
         "version": "संस्करण {{semver}}",
         "version_label": "संस्करण",
         "signin_timed_out": "साइन-इन पूरा नहीं हुआ। फिर से साइन इन करो।"
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "मशीन जोड़ना",
+          "host_check": "जुड़ी मशीन जाँचना",
+          "host_detach": "मशीन हटाना",
+          "host_forget": "हटाई गई मशीन भूलना",
+          "host_sign_in_code": "मशीन का साइन-इन कोड दिखाना",
+          "host_attached_for_others": "दूसरे ऐप के लिए जुड़ी मशीनों की सूची",
+          "pod_sign_in_set_mode": "Pod के साइन-इन का तरीका चुनना",
+          "pod_sign_in_set_key": "Pod के साइन-इन की कुंजी सहेजना",
+          "pod_sign_in_remove_key": "Pod के साइन-इन की कुंजी हटाना",
+          "gateway_restart": "गेटवे फिर से शुरू करना",
+          "gateway_cutover": "गेटवे को दूसरे checkout में ले जाना"
+        },
+        "heading": "इसके टूल तुमसे क्या करने को कह सकते हैं",
+        "risk_low": "कम जोखिम: “सभी टूल पर भरोसा” या YOLO में तुम्हारी ओर से स्वीकृत",
+        "risk_high": "उच्च जोखिम: “सभी टूल पर भरोसा” या YOLO में तुम्हारी ओर से स्वीकृत",
+        "risk_owner_types": "तुम इसे खुद टाइप करते हो: कोई स्वीकृति मोड तुम्हारी ओर से उत्तर नहीं देता",
+        "risk_no_question": "बिना पूछे चलता है"
       }
     },
     "artifactBody": {
@@ -7685,6 +7705,24 @@
       "kind_schedule_create": "नया शेड्यूल",
       "kind_schedule_update": "शेड्यूल में बदलाव",
       "kind_secret_save": "सीक्रेट",
+      "kind_owner_action": "मालिक की कार्रवाई",
+      "owner_action_notice": {
+        "attach_notice": "वहाँ का pod {{user}} के रूप में चलता है और उस उपयोगकर्ता की फ़ाइलें पढ़ और बदल सकता है।",
+        "attach_key_notice": "वहाँ का pod {{user}} के रूप में चलता है, उस उपयोगकर्ता की फ़ाइलें पढ़ और बदल सकता है, और pod की Kiro API कुंजी पाता है।"
+      },
+      "owner_action_pod_hint": "pod, {{productName}} की एक प्रति है जो इस ऐप का काम करती है; {{user}} वह खाता है जिसे यह उस मशीन पर इस्तेमाल करता है।",
+      "owner_action_undo_attach": "बाद में इसे वापस लेने के लिए ऐप से यह मशीन हटाने को कहो।",
+      "owner_action_undo_key": "बाद में इसे वापस लेने के लिए ऐप से सहेजी गई Pod कुंजी हटाने को कहो: तब कुंजी हर जुड़ी मशीन से मिट जाती है, और पहले से चल रहा Pod रीस्टार्ट होने तक उसी से साइन इन करता रहता है।",
+      "owner_action_key_hint": "हर नया pod इस कुंजी की एक प्रति अपनी मशीन पर रखता है और उससे Kiro में साइन इन करता है। pod, {{productName}} की एक प्रति है जो किसी ऐप का काम करती है।",
+      "owner_action_unanswered": "अगर समय पर कोई उत्तर नहीं देता, तो कार्ड की अवधि समाप्त हो जाती है और कुछ नहीं बदलता।",
+      "kind_owner_action_grant": "बिना पूछे अनुमति दो?",
+      "primary_owner_action_grant": "अनुमति दो",
+      "primary_owner_action_revoke": "रोकें",
+      "kind_owner_action_revoke": "बिना पूछे अनुमति देना बंद करो",
+      "decline_owner_action_revoke": "अनुमति देते रहें",
+      "primary_owner_action": "एक बार अनुमति दो",
+      "primary_owner_action_lasting": "अनुमति दो",
+      "decline_owner_action": "अनुमति न दो",
       "kind_setting_change": "सेटिंग",
       "kind_template_update": "एजेंट टेम्पलेट",
       "kind_template_mcp_server": "MCP सर्वर",
@@ -9184,6 +9222,16 @@
       "bots_made_hint": "ऐप इन्हें बिना चुने Crew API से इस्तेमाल कर सकता है।",
       "bots_none": "अभी तुम्हारे पास कोई Bot नहीं है।",
       "bots_save": "Bot पहुँच सहेजो",
+      "owner_grants_title": "बिना पूछे अनुमति",
+      "owner_grant_attach": "{{glob}} से मेल खाने वाली मशीनें जोड़ना",
+      "owner_grant_detach": "{{glob}} से मेल खाने वाली मशीनें अलग करना",
+      "owner_grant_detach_clean": "{{glob}} से मेल खाने वाली मशीनें अलग करना और उनका host-pods फ़ोल्डर हटाना",
+      "owner_grant_mode": "पॉड को {{modes}} पर बदलना",
+      "owner_grant_ends": "{{date}} को समाप्त",
+      "owner_grant_uses": "बचे उपयोग: {{n}}",
+      "owner_grant_revoke": "वापस लो",
+      "owner_grants_failed": "ये अनुमतियाँ लोड नहीं हो सकीं। फिर से कोशिश करने के लिए पेज रीलोड करो।",
+      "owner_grant_revoke_failed": "यह अनुमति रोकी नहीं जा सकी। फिर से कोशिश करो।",
       "bots_saved": "सहेज लिया।",
       "grants_reconsent_link_hosts": "लिंक होस्ट: ऐप के होवर कार्ड को चैट संदेशों में इन साइटों के लिंक देखने देते हैं।",
       "grants_reconsent_link_patterns": "टेक्स्ट पैटर्न: ऐप के होवर कार्ड को चैट का वह टेक्स्ट देखने देते हैं जो इन पैटर्न से मेल खाता है।",
@@ -9319,7 +9367,8 @@
       "owner_ceilings_add_row": "पंक्ति जोड़ो",
       "owner_ceilings_remove_row": "पंक्ति हटाओ",
       "owner_ceilings_ask_why": "एजेंट से वजह पूछो",
-      "owner_ceilings_ask_why_prompt": "मुझे यह समझाओ और बताओ कि मैं इसे हाथ से कैसे ठीक करूँ। तुम खुद यह फ़ाइल न खोल सकते हो न बदल सकते हो। {{message}}"
+      "owner_ceilings_ask_why_prompt": "मुझे यह समझाओ और बताओ कि मैं इसे हाथ से कैसे ठीक करूँ। तुम खुद यह फ़ाइल न खोल सकते हो न बदल सकते हो। {{message}}",
+      "owner_grant_for_app": "{{what}}, {{app}} के लिए"
     },
     "appPage": {
       "loading_app": "ऐप लोड हो रहा है…",
@@ -13477,9 +13526,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet की टेस्ट मशीनें तुम्हारे नाम से साइन इन करती हैं, जब तक उनका अपना साइन-इन न हो। उनकी चैट तुम्हारे प्लान में गिनी जाती हैं।",
         "visual_refresh": "विज़ुअल रिफ़्रेश",
         "visual_refresh_desc": "डैशबोर्ड का बन रहा नया रूप। अभी कुछ नहीं बदला है।",
-        "background_compaction": "लंबी Kiro Agent चैट का पहले से सारांश बनाओ",
-        "background_compaction_desc": "{{productName}} लंबी चैट का सारांश पहले से लिख देता है, ताकि चैट अपना इतिहास छोटा करने के लिए कम रुके। शेड्यूल किए गए काम इसमें शामिल नहीं हैं।",
-        "background_compaction_cost": "हर सारांश चैट के मॉडल को एक अतिरिक्त अनुरोध है, जिसमें क्रेडिट लगते हैं।",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "सेटिंग्स > रिमोट क्रू के “Crew जोड़ो” में Kiro द्वारा संभाली जाने वाली रिमोट मशीनें जोड़ता है। जब तक तुम उनका कंपनी साइन-इन इस्तेमाल करते हो, इस कंप्यूटर पर एजेंट से चैट नहीं कर सकते।",
         "app_browser_sdk": "ऐप ब्राउज़र एक्सेस",
@@ -17509,7 +17555,11 @@
         "default_session_folder_none": "कोई नहीं (बिना फ़ोल्डर)",
         "default_session_folder_deleted": "हटाया गया फ़ोल्डर",
         "default_session_folder_save_failed": "डिफ़ॉल्ट फ़ोल्डर सहेजा नहीं जा सका। फिर से कोशिश करो।",
-        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।"
+        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।",
+        "background_compaction": "लंबी चैट को बैकग्राउंड में कॉम्पैक्ट करो",
+        "background_compaction_desc": "{{productName}} लंबी चैट का सारांश पहले से लिख देता है, ताकि चैट अपना इतिहास छोटा करने के लिए कम रुके। शेड्यूल किए गए काम इसमें शामिल नहीं हैं।",
+        "background_compaction_cost": "हर सारांश चैट के मॉडल को एक अतिरिक्त अनुरोध है, जिसमें क्रेडिट लगते हैं।",
+        "failed_to_save_background_compaction": "बैकग्राउंड कॉम्पैक्शन सहेजा नहीं जा सका"
       },
       "computerUsePanel": {
         "more_title": "अधिक",

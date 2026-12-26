@@ -6,6 +6,7 @@ its own. Plain module, never collected.
 
 from __future__ import annotations
 
+import itertools
 import sys
 from collections import OrderedDict
 from typing import Any
@@ -207,8 +208,8 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     are reset the same way: ``dashboard.background_tasks._UNINSTALL`` (what their install
     undoes) and ``agent_sdk.background_tasks.STORE`` (the gateway's one record, which the
     KAS and Claude adapters write), so no test inherits another's tasks or listeners, and
-    so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn)
-    and its drop counts.
+    so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn),
+    its drop counts and the order it holds them in.
     Each module is only reset when it is loaded, so the floor imports nothing.
     """
     for name, attr in (
@@ -237,6 +238,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     if held is not None:
         _floor_monkeypatch.setattr(held, "_HELD", OrderedDict())
         _floor_monkeypatch.setattr(held, "_DROPPED", dict.fromkeys(held._DROPPED, 0))
+        _floor_monkeypatch.setattr(held, "_ORDER", itertools.count())
     dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
     if dash is not None:
         _floor_monkeypatch.setattr(dash, "_GRANT_ENDED_AT", [0.0])

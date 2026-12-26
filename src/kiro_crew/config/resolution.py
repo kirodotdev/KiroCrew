@@ -224,6 +224,8 @@ _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: dashboard_stale_fields; the out-of-date mark and the wake are always on
     # outside the LTS edition (dashboard_agentic.stale_fields_enabled).
     # RETIRED: webhooks graduated; Settings > Webhooks is always there.
+    # RETIRED: background_compaction left Feature previews for session.background_compaction
+    # (on by default); a stored preview switch is not carried over.
     ("dashboard", "feature_previews"): frozenset(
         {
             "layout_harness",
@@ -231,6 +233,7 @@ _MAP_ENTRIES_RETIRED: dict = {
             "kas_background_jobs",
             "dashboard_stale_fields",
             "webhooks",
+            "background_compaction",
         }
     ),
 }

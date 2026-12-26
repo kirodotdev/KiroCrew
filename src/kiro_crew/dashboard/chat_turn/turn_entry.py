@@ -436,6 +436,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             ),
             turn._queued_entries,
         )
+        slot._running_turn = turn
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)

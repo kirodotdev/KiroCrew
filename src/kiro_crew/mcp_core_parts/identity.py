@@ -315,6 +315,8 @@ def strict_identity_diagnosis(server: str = "kirocrew-core") -> str:
 #: the gate silently. Paths are relative to ``src/kiro_crew``.
 REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
     {
+        # ``kirocrew cron trigger`` in an agent's sandboxed shell names its session.
+        "cli_commands_cron.py",
         "mcp_computer.py",
         "mcp_crew_log.py",
         "mcp_cron.py",
@@ -328,6 +330,7 @@ REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
         "mcp_guide.py",
         "mcp_mate.py",
         "mcp_tools/app_tools.py",
+        "mcp_tools/app_tools_owner_actions.py",
         "mcp_tools/aws_access.py",
         "mcp_tools/code_channels.py",
         "mcp_tools/control.py",

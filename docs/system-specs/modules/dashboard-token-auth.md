@@ -2466,6 +2466,19 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   checkpoint refuses such a caller on any slot: 403 `session_required` with no
   attested session, else 403 `owner_only`. The one exception is an attested `cron:`
   script on a slot whose `_created_by` is its own key, which reaches them as on main.
+- The cron run, cancel, ack, to-chat, history and history-detail routes
+  (`handlers/cron_runs.py`) and every Task Runner route that names one run (cancel,
+  pause, delete, rename, step edit, retry, plan context, plan YAML, to-chat, plan
+  edit, execute, and from-chat on an existing plan) hold it to its own object
+  through `own_target_refusal`: the attested key must be the job's `session_key` or
+  its `cron:<id>`, or the run's registered origin, `cron:` keys compared by job id
+  (`cron_owner_matches`), the job read strictly (a store that cannot confirm the
+  owner answers 409). A missing job is refused, except on run and cancel, whose own
+  404 answers. The unified cron history and the Task Runner status list only its
+  own jobs and runs (the status's top-level `agent` too), and the
+  refine status, cancel and answer routes, and a refine start while another runs,
+  are held to the session that started the refine. 403 `session_required` with no
+  attested session, else 403 `owner_only`, with the same `denied` row.
 
 Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
 there.

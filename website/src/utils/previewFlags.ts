@@ -281,17 +281,6 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
 
 /**
- * Background compaction (KAS): on KAS dashboard chats (not cron chats) the
- * conversation summary is written in the background before the context fills up,
- * and the chat moves to a fresh session between two turns; Crew's own threshold
- * compaction does not run on those chats. Server-only: the gateway reads
- * `dashboard.feature_previews.background_compaction` through
- * `edition_locks.preview_on("background_compaction")`. Default OFF, and OFF is
- * compaction as before.
- */
-export const PREVIEW_BACKGROUND_COMPACTION = `${PREVIEW_FLAG_PREFIX}background-compaction`
-
-/**
  * App browser SDK (rfc-app-sdk-browser.md): the `permissions.browser` verbs an app may use on
  * the browser tabs of its own slots, and the backend's `ctx.browser`. Has SERVER
  * behavior: off, the gateway builds no `ctx.browser` and an approved verb has no
@@ -406,7 +395,6 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_CREW_API_DATA,
-  PREVIEW_BACKGROUND_COMPACTION,
   PREVIEW_AUTOMATIONS,
   PREVIEW_FIRST_RUN_CARDS,
   PREVIEW_ASK_KIRO_CREW,

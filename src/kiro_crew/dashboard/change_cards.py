@@ -542,6 +542,7 @@ class CardStore:
                 status,
                 rec["title"],
                 failed_step=error.get("step") if error.get("op") == catalog.OP_APPLY else None,
+                result=kept,
             ),
         }
         self._dirty()
@@ -735,7 +736,7 @@ class CardStore:
             "editable": list(catalog.KINDS[kind].editable),
             "params": copy.deepcopy(params),
             "created_at": now,
-            "expires_at": now + CARD_TTL_SECONDS,
+            "expires_at": now + catalog.card_ttl_seconds(kind, CARD_TTL_SECONDS),
             "error": None,
             "result": None,
             "progress": None,
@@ -1084,7 +1085,11 @@ class CardStore:
             rec["finished_at"] = self._clock()
             rec["result"] = {
                 "summary": catalog.result_summary(
-                    rec["kind"], rec["params"], STATUS_FAILED, rec["title"]
+                    rec["kind"],
+                    rec["params"],
+                    STATUS_FAILED,
+                    rec["title"],
+                    result=rec.get("result") or {},
                 )
             }
             self._dirty()

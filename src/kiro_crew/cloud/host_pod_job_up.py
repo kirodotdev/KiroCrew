@@ -1,5 +1,6 @@
 """The host job's pod driver and its ``pod up`` of a checkout: which driver this host can
-use (the installed ``kirocrew`` or the sent checkout's own install), and its one fallback.
+use (the installed ``kirocrew`` or the sent checkout's own install), its one fallback,
+and on an attached host the pods' key wait and sign-in first.
 
 Shipped beside ``cloud/host_pod_job.py`` and imported by it on the host, like
 ``host_pod_job_probe``: stdlib only, Python 3.7 or later. Each function takes the job
@@ -8,6 +9,7 @@ module as its first argument and reads every helper from it at call time.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from typing import Any
@@ -178,17 +180,19 @@ def _pin_boot(j: Any, bin_: str) -> None:
         os.environ[POD_BIN_ENV] = bin_
 
 
-def up_pod(j: Any, name: str, tree: str, deadline: float) -> str:
+def up_pod(j: Any, name: str, tree: str, deadline: float, *, key: bool = False) -> str:
     """``pod up`` with the driver this host can use; the installed one falls back once.
 
     An installed driver that fails in a way that names a missing option or runner
     (``INCAPABLE_RE``) is replaced by the sent checkout's own install, and the state
-    says so. On an attached host every ``pod up`` passes ``--sign-in`` with
-    ``CONFINED_SIGN_IN``: a pod there never signs in with the machine user's own
-    sign-in, and a driver whose ``pod up`` lacks the option refuses rather than boots, as
-    does a sent commit whose boot cannot apply it (no ``SIGN_IN_MODULE``). On macOS the
-    plist boots the driver chosen here (``POD_BIN_ENV``), not a ``kirocrew`` found on
-    ``PATH``.
+    says so. On an attached host every ``pod up`` passes ``--sign-in``
+    (``host_pod_job_key.up_sign_in``, ``none`` without that module): a pod there never
+    signs in with the machine user's own sign-in, and a driver whose ``pod up`` lacks the
+    option refuses rather than boots, as does a sent commit whose boot cannot apply it (no
+    ``SIGN_IN_MODULE``). On macOS the plist boots the driver chosen here (``POD_BIN_ENV``),
+    not a ``kirocrew`` found on ``PATH``. With *key*, the pod's ``key_wait``
+    (``host_pod_job_key.wait``) runs first, with the chosen driver's Python; its time is
+    added to *deadline*.
     """
     choice = j.choose_driver()
     if choice["driver"] == "none":
@@ -201,9 +205,25 @@ def up_pod(j: Any, name: str, tree: str, deadline: float) -> str:
         )
     bin_ = choice["bin"] if choice["driver"] == "installed" else j.bootstrap(tree, deadline)
     j.write_state(name, driver=choice["driver"], driver_reason=choice["reason"], driver_bin=bin_)
+    if key:
+        python = j.job_key.driver_python(j, choice["driver"], bin_)
+        deadline += j.job_key.wait(j, name, python)
+        j.write_state(name, phase="provisioning")
+    held = j.job_key.up_sign_in(j, name) if j.job_key is not None else contextlib.nullcontext("")
+    with held as sign_in:
+        return _up_with(j, name, tree, deadline, choice, bin_, sign_in)
+
+
+def _up_with(
+    j: Any, name: str, tree: str, deadline: float, choice: dict, bin_: str, sign_in: str
+) -> str:
+    """:func:`up_pod`'s ``pod up`` with the chosen driver, and its one fallback."""
     argv = ["pod", "up", name, "--checkout", tree, "--provision", "--json", "--no-token"]
-    if confined:
-        argv += ["--sign-in", j.CONFINED_SIGN_IN]
+    if not sign_in and os.environ.get(j.job_env.CONFINE_ENV) == "1":
+        # An attached host's pod never boots with the machine user's own sign-in.
+        sign_in = "none"
+    if sign_in:
+        argv += ["--sign-in", sign_in]
     # From here a pod may run, so a missing driver is refused again (``stopping_bin``).
     j.write_state(name, pod_up_ran=True)
     _pin_boot(j, bin_)
@@ -228,3 +248,6 @@ def up_pod(j: Any, name: str, tree: str, deadline: float) -> str:
             pod=True,
         )
     raise j.JobError("pod_up_failed", text[-j.TAIL :], quoted=True)
+
+
+__all__ = ["able", "bootstrap", "choose_driver", "up_pod"]

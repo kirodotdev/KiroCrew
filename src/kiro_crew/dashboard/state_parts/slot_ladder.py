@@ -488,6 +488,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # and its deny-rule refusals (`deny_override.turn_opens_in_chat_mode`); set at the
     # turn's start, cleared with `_turn_owner_sent` at every exit.
     self._turn_mode_opener = False
+    # The running turn itself, for a grant answer read outside its stream (an owner
+    # action an app's tool asks for: ``owner_actions.modes``); set at the turn's start
+    # and cleared with `_turn_owner_sent` at every exit.
+    self._running_turn = None
     # Whether a turn that did not follow the chat's mode ran here, or such text was
     # steered in, since the slot was made. Read only under the Shared Crew preview,
     # where a teammate may stand behind it (`deny_override.others_may_steer`). In

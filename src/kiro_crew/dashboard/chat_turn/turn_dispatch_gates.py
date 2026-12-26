@@ -428,8 +428,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         turn._prompt_hooks_fired = True
     else:
         injected = []
-    # The hooks run for what the owner typed; what they print stays out of a guest's session.
-    all_injected = [] if turn._guest_session else spawn_injected + injected
+    # The hooks run for what the owner typed; what they print stays out of a session others read.
+    all_injected = [] if turn._shared_session else spawn_injected + injected
     if all_injected:
         hook_ctx = "\n\n".join(all_injected)
         if turn._sender_tags:
