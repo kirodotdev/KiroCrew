@@ -315,6 +315,18 @@ def _warn_link_once(message: str, *paths: str, key: tuple[str, ...] = ()) -> Non
     )
 
 
+def _fd_mount_id(fd: int) -> bytes | None:
+    """Return the kernel mount ID for *fd* from ``/proc/self/fdinfo``, or ``None``."""
+    try:
+        with open(f"/proc/self/fdinfo/{fd}", "rb") as fdinfo:
+            for line in fdinfo.read().splitlines():
+                if line.startswith(b"mnt_id:"):
+                    return line.split(b":", 1)[1].strip()
+    except OSError:
+        pass
+    return None
+
+
 def _linked_kiro_hook_files(
     folders: list[str],
     walk: Callable[[str], list[str]],
@@ -536,17 +548,41 @@ def _linked_kiro_hook_files(
             return os.path.commonpath([folder, name]) == folder
 
         sealed_link_counts: dict[tuple[int, int], int] = {}
-        if not follow_symlinks:
-            for name in names:
-                entry_path = os.path.join(folder, name)
+        if not follow_symlinks and platform_compat.IS_LINUX:
+            open_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+            entry_flags = getattr(os, "O_PATH", os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            entry_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            try:
+                folder_fd = os.open(folder, open_flags | getattr(os, "O_DIRECTORY", 0))
+            except OSError as exc:
+                refuse_if_unfinished(folder, exc)
+                folder_fd = -1
+            if folder_fd >= 0:
                 try:
-                    entry_info = os.lstat(entry_path)
-                except OSError as exc:
-                    refuse_if_unfinished(entry_path, exc)
-                    continue
-                if stat.S_ISREG(entry_info.st_mode):
-                    key = (entry_info.st_dev, entry_info.st_ino)
-                    sealed_link_counts[key] = sealed_link_counts.get(key, 0) + 1
+                    folder_mount_id = _fd_mount_id(folder_fd)
+                    if folder_mount_id is not None:
+                        for name in names:
+                            entry_path = os.path.join(folder, name)
+                            try:
+                                entry_fd = os.open(name, entry_flags, dir_fd=folder_fd)
+                            except OSError as exc:
+                                refuse_if_unfinished(entry_path, exc)
+                                continue
+                            try:
+                                entry_info = os.fstat(entry_fd)
+                                if (
+                                    stat.S_ISREG(entry_info.st_mode)
+                                    and _fd_mount_id(entry_fd) == folder_mount_id
+                                ):
+                                    key = (entry_info.st_dev, entry_info.st_ino)
+                                    sealed_link_counts[key] = sealed_link_counts.get(key, 0) + 1
+                            except OSError as exc:
+                                refuse_if_unfinished(entry_path, exc)
+                                continue
+                            finally:
+                                os.close(entry_fd)
+                finally:
+                    os.close(folder_fd)
 
         for name in names:
             path = os.path.join(folder, name)

@@ -1804,3 +1804,37 @@ def test_two_hard_links_both_directly_in_configured_hooks_dir_start(
     monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
 
     _namespace_plan()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="hard-link refusal is Linux-only")
+def test_configured_hooks_hard_link_exemption_requires_matching_mount_id(
+    hooks: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bind-mounted or unverifiable entry is not counted toward the sealed hard-link exemption."""
+    from kiro_crew import sandbox_argv, sandbox_seals
+
+    configured = hooks.parents[2] / "custom-hooks"
+    configured.mkdir()
+    hook = configured / "gate.json"
+    hook.write_text("{}", encoding="utf-8")
+    os.link(hook, configured / "gate-alias.json")
+    monkeypatch.setattr(sandbox_argv, "_configured_kiro_hooks_dirs", lambda: [str(configured)])
+
+    # Different mount ID on one entry (as with a file bind mount) retains the writable-link check.
+    calls = 0
+
+    def fake_different_mount(fd: int) -> bytes:
+        nonlocal calls
+        calls += 1
+        return b"42" if calls < 3 else b"99"
+
+    monkeypatch.setattr(sandbox_seals, "_fd_mount_id", fake_different_mount)
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised:
+        _namespace_plan()
+    assert "has another hard link" in str(raised.value)
+
+    # Unreadable mount identity retains the writable-link check.
+    monkeypatch.setattr(sandbox_seals, "_fd_mount_id", lambda _fd: None)
+    with pytest.raises(sandbox.SandboxCeilingUnsealable) as raised_unknown:
+        _namespace_plan()
+    assert "has another hard link" in str(raised_unknown.value)
