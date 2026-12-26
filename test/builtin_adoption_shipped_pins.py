@@ -12,10 +12,10 @@ SHIPPED_PINS = [
     {
         "name": "personal-shopper",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-personal-shopper",
-        "commit": "2de66b467755be0104ec6b23884815c5213db409",
-        "version": "0.1.2",
-        "treeSha256": "b77353e2e427c43191de6d42f45308b6b88b0a97a877395deead6e2e1c38e63b",
-        "archiveSha256": "aaa144450e1cf6b4b3f882717aabfb1b7de6ce717d9de9636f5bc57a62884498",
+        "commit": "d5efadb7cfc5bb89849437bd934e4c807f4eae49",
+        "version": "0.1.3",
+        "treeSha256": "88616290c0a15d36ebab99f75fa80e9ff993d33df8fc4169dcbd703f84c9e4a9",
+        "archiveSha256": "dce1a0c4ab9af8d93d4369f108ba95d4dc21b9c06c278e3445308289c1d30406",
         "minAppSdkLevel": 1,
         "legacyNav": {"route": "/personal-shopper", "icon": "ShoppingBag"},
         # ``adoption_pin.py freeze personal-shopper``: the copy at the parent of
@@ -53,10 +53,10 @@ SHIPPED_PINS = [
     {
         "name": "file-explorer",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-        "commit": "3b582876cc18652ae2d972652a2adfb764418275",
-        "version": "1.0.5",
-        "treeSha256": "bc3c16ea8d91fb5b4c4e613e9e928e716d2654f38d3c78844bf5f60430c31d06",
-        "archiveSha256": "ef6ccb5230c233bfb8e1ecbb26641c720ace39138ad4efb05e12db1f71455adb",
+        "commit": "db199492805521724093e93cac05d237356d8d78",
+        "version": "1.1.1",
+        "treeSha256": "2a2aa14298d6f72c8af3fa165cb387da6dec111ff9c27f3d75297de8d8965948",
+        "archiveSha256": "97fbaff5f2b447895e931c1029ac03e22fb86ce5b9d737cc68ba1e7284489abc",
         "minAppSdkLevel": 46,
         "legacyNav": {"route": "/file-explorer", "icon": "FolderTree"},
         # ``adoption_pin.py freeze file-explorer``: the copy at the parent of the commit
@@ -69,10 +69,10 @@ SHIPPED_PINS = [
     {
         "name": "design-critique",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-critique",
-        "commit": "0f54434d28a2fb8515d9b39878eef29bbd07646b",
-        "version": "1.0.4",
-        "treeSha256": "88196fcdb89c719ea9e33a018e8ef00b46cf6c1614f3f3785724cb5efdfee4cc",
-        "archiveSha256": "6b9699f166e0ae1ab77859f902cb41afadeffed8911800594191a9fed4eaae75",
+        "commit": "ca3124c4b151d2da42841ecf52a754190751af81",
+        "version": "1.1.0",
+        "treeSha256": "aa443df5d6e546c5d8dd9fdcb3659d4bf9f783c1d13f273f0dc5b98eac305b77",
+        "archiveSha256": "1e041ef398af56ed97301aea728bd6828d9525b92713140ea5d42808e51357b8",
         "minAppSdkLevel": 18,
         "legacyNav": {"route": "/design-critique", "icon": "PencilRuler"},
         # ``adoption_pin.py freeze design-critique``: the copy at the parent of the
@@ -159,10 +159,10 @@ SHIPPED_PINS = [
     {
         "name": "issue-radar",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar",
-        "commit": "fb3dbc6534efc6e5dc9295a3b2d5eb39d24e8ea7",
-        "version": "0.1.6",
-        "treeSha256": "47abaa4783dd2433985c11f807609df269afc0d2f7601c4e39fdeb5e28360471",
-        "archiveSha256": "3bd9f08b5ead9d81d3d68ebc76a42adf525416ff934f51668a7c393dfa161f22",
+        "commit": "00934c111362c679063fbf034b2ad4daf9decd55",
+        "version": "0.1.7",
+        "treeSha256": "e7e8ce829e4fc02af49b860357823b55adb1df6d6b86b128d2ab38fef42464b3",
+        "archiveSha256": "183f895ba9e41f569c1c1114073a07a874b6a20f9f02ff4418e6fc13514e574f",
         "minAppSdkLevel": 53,
         "legacyNav": {"route": "/issue-radar", "icon": "Radar"},
         # ``adoption_pin.py freeze issue-radar``: the copy at the parent of the commit
@@ -522,10 +522,10 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "0a6f93d75675aa6836b08555e3472b757dd261fa",
-        "version": "1.0.19",
-        "treeSha256": "3c90dbcf10c1ad782fb945684fcd2ba5d8df1cce93aa4de3b4a0c341c1d9f0d6",
-        "archiveSha256": "903cbcacd29a4acfff78bb64fcc1ff264ca9bf8edd8710de94cf2138ba041629",
+        "commit": "687ee475bace0bd02ff758922b54b1893b208f18",
+        "version": "1.0.21",
+        "treeSha256": "078a1467557dba52d805f16b813faa0265a72cf15d2a6220ba1e91a6dd7aaaf2",
+        "archiveSha256": "20ba07f2b37d1814ca8c6e87365ce8928b28589a77283be53bf976c14f00eee4",
         "minAppSdkLevel": 98,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
         # ``adoption_pin.py freeze auto-improvement``: the copy at the parent of the
@@ -600,10 +600,10 @@ SHIPPED_PINS = [
     {
         "name": "design-tweak",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-tweak",
-        "commit": "03a79a52ab2e670b2e72d658408b15611acae2c2",
-        "version": "0.10.2",
-        "treeSha256": "a059ae1f5d9c478e774728262764f90d820828b56fc6a4ae4fced30b65b83a64",
-        "archiveSha256": "9a89fe334c4be9b84f30da4857d937cdc6e8272cb01a2725937d668bc1dff26e",
+        "commit": "0da4879d121a304e87a66cef2af8327f75316947",
+        "version": "0.10.3",
+        "treeSha256": "d83169876b22200a8b779947f5838a06d93a93d750189093cd1769f058670956",
+        "archiveSha256": "fada85afb862165f5582bc693d5127d99a4769a2cb6ee23396e52e41874b50d7",
         "minAppSdkLevel": 22,
         "legacyNav": {"route": "/design-tweak", "icon": "Paintbrush"},
         # ``adoption_pin.py freeze design-tweak``: the copy at the parent of the
@@ -705,10 +705,10 @@ SHIPPED_PINS = [
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "d23249373e9fedc8f4d5c3d828edb376a52f396a",
-        "version": "0.1.4",
-        "treeSha256": "0722f5c7a1259c49a37cacbf0288e5919d989b6192173a78cc5ffba7f5c916c9",
-        "archiveSha256": "97a0bfd48fb0d5fb00dc81338bfd5b6677efcf402b9d69bdb20ba0dc90e381f1",
+        "commit": "fad4c2c6e65d15e0927a0bdce9f1b48498e00ccf",
+        "version": "0.1.5",
+        "treeSha256": "d47f242a1611ecd5b31616f0a48091eff952fcebc291022a1efacdd35f70737b",
+        "archiveSha256": "ed801e07e844d96e5459f8bb773e9eec33663e3c6f41552e34b1ea3ac15e9a7e",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
         # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
@@ -742,10 +742,10 @@ SHIPPED_PINS = [
     {
         "name": "auto-research",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-research",
-        "commit": "294c180516082b746dabd79f77007f854f103786",
-        "version": "0.1.3",
-        "treeSha256": "0e9c6aedcc89ffddfaed2325e7887d15a45bd8daecc25682d64a6df58898a667",
-        "archiveSha256": "5e0571cf64b8f5c7f8cba6fc0d5a31c9a7087557b17c5b26f584164dd4ec6601",
+        "commit": "ff156b8a5208e14e4affb603a0774158444412ae",
+        "version": "0.1.4",
+        "treeSha256": "89f806a607e952ec40c0f4c5bf7371086c0dbdfabf222f9e11dcaf986ec7cd54",
+        "archiveSha256": "3e6d4b480904736d9f2ea9217cb54fbee89690a03b44f6f55fbed80c002f5376",
         "minAppSdkLevel": 37,
         "legacyNav": {"route": "/auto-research", "icon": "FlaskConical"},
         # ``adoption_pin.py freeze auto-research``: the copy at the parent of the commit
@@ -778,10 +778,10 @@ SHIPPED_PINS = [
     {
         "name": "aws-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-        "commit": "c888b25dd209fd2de66add270cfaff98f5f69313",
-        "version": "0.1.16",
-        "treeSha256": "e5a505daff5959c1d3ed45b9f1fc4b1517da946394157fbfff7737e81ab0e809",
-        "archiveSha256": "d2c4974cd29c3df7b1d0359f7a8b3aae76dc1c961d7b41a42c98d539e78ca041",
+        "commit": "7376e833fb200acb60c05e9addabd46252414e68",
+        "version": "0.1.17",
+        "treeSha256": "417c1d29f076ae5beea417cc597c30c1c3b7146dd66274d7f179c7bf0c9c2884",
+        "archiveSha256": "9b9dfd5309a10066663d656f4a249df96a26f6aac4d81a052e2162cb818e6b06",
         "minAppSdkLevel": 68,
         "legacyNav": {"route": "/aws-control", "icon": "Cloud"},
         "disclosure": {
@@ -818,6 +818,75 @@ SHIPPED_PINS = [
                 ],
                 "api": ["/api/apps/aws-control", "/api/apps/aws-control/*", "=/api/aws/consent"],
             }
+        },
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/aws-control", "/api/apps/aws-control/*", "=/api/aws/consent"],
+                "storage": True,
+                "network": True,
+                "jobs": True,
+                "awsCli": [
+                    "ce get-cost-and-usage",
+                    "resourcegroupstaggingapi get-resources",
+                    "s3 presign",
+                    "s3api copy-object",
+                    "s3api create-bucket",
+                    "s3api delete-object",
+                    "s3api delete-objects",
+                    "s3api get-bucket-policy",
+                    "s3api get-object",
+                    "s3api head-bucket",
+                    "s3api head-object",
+                    "s3api list-object-versions",
+                    "s3api list-objects-v2",
+                    "s3api put-bucket-policy",
+                    "s3api put-bucket-versioning",
+                    "s3api put-object",
+                    "sts get-caller-identity",
+                    "configure get",
+                    "--version",
+                ],
+                "hostData": [
+                    "awsProfiles.read",
+                    "awsProfiles.edit",
+                    "artifacts.read",
+                    "export.snapshot",
+                    "export.sessions",
+                    "export.conversations",
+                ],
+            },
+            "grants": {
+                "api": ["/api/apps/aws-control", "/api/apps/aws-control/*", "=/api/aws/consent"],
+                "awsCli": [
+                    "ce get-cost-and-usage",
+                    "resourcegroupstaggingapi get-resources",
+                    "s3 presign",
+                    "s3api copy-object",
+                    "s3api create-bucket",
+                    "s3api delete-object",
+                    "s3api delete-objects",
+                    "s3api get-bucket-policy",
+                    "s3api get-object",
+                    "s3api head-bucket",
+                    "s3api head-object",
+                    "s3api list-object-versions",
+                    "s3api list-objects-v2",
+                    "s3api put-bucket-policy",
+                    "s3api put-bucket-versioning",
+                    "s3api put-object",
+                    "sts get-caller-identity",
+                    "configure get",
+                    "--version",
+                ],
+                "hostData": [
+                    "awsProfiles.read",
+                    "awsProfiles.edit",
+                    "artifacts.read",
+                    "export.snapshot",
+                    "export.sessions",
+                    "export.conversations",
+                ],
+            },
         },
     },
     {
@@ -1124,10 +1193,10 @@ SHIPPED_PINS = [
     {
         "name": "meetings",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-meetings",
-        "commit": "f813756bd6b3a41fdc1b5775af72f558a4fda9aa",
-        "version": "0.1.6",
-        "treeSha256": "36c5aa50c8bbf59fa6a704716bc8ae2a5c6f6942acc09887637296c6ef6e1da1",
-        "archiveSha256": "d36f9f0be25a88a831f1b734e6dc0e394d223eca944df766d8d7aa2755d32450",
+        "commit": "411b349288628e1951b7ac94a508138256d24014",
+        "version": "0.1.8",
+        "treeSha256": "cfb3523b8a39b6d508e35a535b056c4685b6dcc341a8675e0f6038a26c91eee2",
+        "archiveSha256": "b60e8d329b8fa68490f3ae639b5342b4a6f819b9746e870d73dc4726cfcb92a6",
         "minAppSdkLevel": 22,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
         # ``adoption_pin.py freeze meetings``: the copy at the parent of the commit
@@ -1178,10 +1247,10 @@ SHIPPED_PINS = [
     {
         "name": "md-notebook",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-        "commit": "2125c49f867db2902c2e15a52aa1c0f901aa4c65",
-        "version": "1.0.5",
-        "treeSha256": "6988022483f2836336f88cd6c703d6a03b24a891b08b81892d6bdb4bbc22c029",
-        "archiveSha256": "10494185c45ffe2b76c1b610a4ccaebbe8d1132d6e5c44c8a909879654a322da",
+        "commit": "421fbc0d867b9fa5194515244b4fea4a7a11b96e",
+        "version": "1.0.7",
+        "treeSha256": "4066147a349dc6aeb4200ad5188c29f3fa39bca2add7fdb9ba09ff59b3b8cfef",
+        "archiveSha256": "d6ba6b2320163b2bf2fe2d8a91cb8b276462708a03a9e5d8e2c4a8d4be638917",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/md-notebook", "icon": "NotebookPen"},
         # ``adoption_pin.py freeze md-notebook``: the copy at the parent of the commit
@@ -1195,10 +1264,10 @@ SHIPPED_PINS = [
     {
         "name": "code-review-sage",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-        "commit": "4031b962789d123a28b3d7abbb6995ad70f8c4b8",
-        "version": "0.9.7",
-        "treeSha256": "f96629f079102948cd177046e9978de2bd0ee0f9d8d82762d0d9a47c6aacae7a",
-        "archiveSha256": "89cfd7672eb3a57bc6a599ec105a1330b2ddd88599f865903fdeb4d1ef34ee37",
+        "commit": "5d2549f53c53d22ba49952523d5515566bb27fce",
+        "version": "0.9.10",
+        "treeSha256": "a8ab7af910fa8183568cd22e69ad1b4fcc1ab77fba8660d3d00317f80a95d3ed",
+        "archiveSha256": "8d31f1185b0490c89c207bf69167542c8225bbdb3883a90eef3bc65158952077",
         "minAppSdkLevel": 44,
         "legacyNav": {"route": "/code-review-sage", "icon": "ScanSearch"},
         # ``adoption_pin.py freeze code-review-sage``: the copy at the parent of the
@@ -1265,10 +1334,10 @@ SHIPPED_PINS = [
     {
         "name": "agent-worlds",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-agent-worlds",
-        "commit": "9ba160acbb485894f9a8e7dfbe4cc8da5cd36951",
-        "version": "1.0.3",
-        "treeSha256": "185cf086cb1c53baec7b2675199da95654a3f489f99e0b5bf8a8c7da0f74b7f7",
-        "archiveSha256": "788f0d744fecda3cdbeeb10a4c0e605f31144616c3791d134d9d912152afdc48",
+        "commit": "e664312cdb694dc03961f5f588df66a61d75fb14",
+        "version": "1.1.0",
+        "treeSha256": "5e298051c67dcf59fc9ae8ffeffd25879e94eba62de708a78dd3c51f6dda2409",
+        "archiveSha256": "6a53da83f18551ead00f4da11d0266365e5b5609806a34dba20f7c22e18fc135",
         "minAppSdkLevel": 8,
         "legacyNav": {"route": "/worlds", "icon": "Gamepad2"},
         # ``adoption_pin.py freeze agent-worlds``: the copy at the parent of the
@@ -1301,10 +1370,10 @@ SHIPPED_PINS = [
     {
         "name": "ops-mission-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-        "commit": "53f3c161225c88412d224ec29800036ce6acee24",
-        "version": "0.2.7",
-        "treeSha256": "a5b4623293b4809a85a2df738b30d792dc9faa8cd1284e4d29251e3d2eab6dcb",
-        "archiveSha256": "e02cc8418df1b52389ec5e2960b4f7965add1b01787ed3d21f129f5c92e39474",
+        "commit": "756dee3a42de14b62830dbcf9d26acba0d6648f9",
+        "version": "0.2.10",
+        "treeSha256": "3c8c07684280c945eb2512c0b85c5a4162d3516392ce38c2f3733cfd68697030",
+        "archiveSha256": "971e5905997bae6902e44e3378bd37cd8527fe0caed4f3c03dc871a48c86d83e",
         "minAppSdkLevel": 59,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
         # ``adoption_pin.py freeze ops-mission-control``: the copy at the parent of the
@@ -1432,10 +1501,10 @@ SHIPPED_PINS = [
     {
         "name": "crew-companion",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-crew-companion",
-        "commit": "e84d68868399647b39fa837e935debe18041c9b4",
-        "version": "1.0.2",
-        "treeSha256": "841f09c95ba2aaa7abdcd14186a437b0e85344e09f888ae93e09dc03f8650232",
-        "archiveSha256": "31ca11767494f3906c482dd4053e3113928c5984022086932b6f11bec9f2e691",
+        "commit": "3ad1470d18a22cff2eb8a99834c279936bc9bdab",
+        "version": "1.1.0",
+        "treeSha256": "5fd06eb99bca9d20aae3eb85c0c678e5eb06344794f6a9b00b8e8e8a5ea08984",
+        "archiveSha256": "e4ada5f331978cf2bdfc1fb903244d4d22534cf42d91dd88ed20baa19ea8b70e",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/crew-companion", "icon": "Ghost"},
         # ``adoption_pin.py freeze crew-companion``: the copy at the parent of the
@@ -1463,10 +1532,10 @@ SHIPPED_PINS = [
     {
         "name": "mochi",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-mochi",
-        "commit": "692a8053cd06914ba5bb0266647e3d4a6945721e",
-        "version": "0.1.2",
-        "treeSha256": "9b928161b5c78f006a14caadcd01299fba3b6b96c17b1b8df51a26440c4b4f43",
-        "archiveSha256": "4077abff58161922013cedd3bd590d001edba4bdb35cca45cdf9b79c06412c00",
+        "commit": "1dc287a2c27f1a9d46b8629012f6b8bd47d868d3",
+        "version": "0.1.4",
+        "treeSha256": "d2ec63ede166f49e1bc55f9c10a80446d4d3e61561c4cdcf583e96112ade860f",
+        "archiveSha256": "0967d4ecda8a29e8e31ca8606a2debae648b7d41b7b2ce410b2214d37235792c",
         "minAppSdkLevel": 28,
         "legacyNav": {"route": "/mochi", "icon": "Cat"},
         # ``adoption_pin.py freeze mochi``: the copy at the parent of the commit
@@ -1636,6 +1705,208 @@ SHIPPED_DISCLOSURES = {
     },
     "file-explorer": {"permissions": {"api": ["/apps/file-explorer/api"]}},
     "pptx-maker": {"permissions": {"api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"]}},
+    "personal-shopper": {
+        "permissions": {"api": ["/api/apps/personal-shopper", "/api/apps/personal-shopper/*"]}
+    },
+    "design-tweak": {
+        "permissions": {
+            "api": [
+                "/apps/design-tweak/api",
+                "/apps/design-tweak/api/*",
+                "=/api/chat",
+                "/api/chat/slots",
+            ]
+        },
+        "agentTools": {
+            "tools": [
+                {
+                    "name": "design_tweak_update_thread",
+                    "description": "Report progress on one Design Tweak comment thread, so its dot in the live preview updates as you apply the batched edits. This is the ONLY way an agent session can update a thread: the raw `POST /thread` the skill once documented needs a dashboard credential the session does not hold (the credential-exfil safety floor blocks minting one), so it 403s and the dots never change. The MCP server process holds the credential and you never see one. Pass `request_id` (the request's id) and usually `comment_id` (the `cid` of the specific comment you are working) so the note lands on that comment's bubble; omit `comment_id` only for a note that spans the whole batch. Post a short `text` note when you start a comment and at each meaningful step; when that comment is finished, send `status='done'` so its dot turns green. `status` accepts only `done` — the tool reports forward progress and exposes no destructive thread action (it cannot clear or dismiss a request). `text` or `status` is required. Never write the request file yourself; progress is reported ONLY through this tool.",
+                    "entry": "design_tweak_update_thread@5a64bf635d64aaf9be38dfdc57baa31afc36ccdc21f5adbd613291a7bfd28b3e",
+                }
+            ]
+        },
+    },
+    "spec-builder": {
+        "permissions": {
+            "chatSlots": True,
+            "api": [
+                "/api/apps/spec-builder",
+                "/api/apps/spec-builder/*",
+                "/api/chat",
+                "/api/chat/*",
+                "=/api/models",
+                "=/api/recent-projects",
+            ],
+        }
+    },
+    "md-notebook": {"permissions": {"api": ["/apps/md-notebook/api", "/api/knowledge"]}},
+    "code-review-sage": {
+        "permissions": {
+            "unattended": True,
+            "chatLaunch": {
+                "keyPrefix": "sage-followup-",
+                "agents": ["code-review-sage-reviewer", "kirocrew"],
+                "folder": "Sage Review",
+                "memoryModes": ["persistent"],
+            },
+            "githubCli": [
+                "GET user",
+                "GET user/repos",
+                "GET users/{login}/events",
+                "GET repos/{owner}/{repo}/pulls",
+                "GET repos/{owner}/{repo}/pulls/{number}",
+                "GET repos/{owner}/{repo}/pulls/{number}/files",
+                "GET repos/{owner}/{repo}/pulls/{number}/reviews",
+                "GET repos/{owner}/{repo}/pulls/{number}/reviews/{id}/comments",
+                "search prs --review-requested=@me",
+                "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+                "DELETE repos/{owner}/{repo}/pulls/{number}/reviews/{id}",
+            ],
+            "api": [
+                "/api/apps/code-review-sage",
+                "/api/apps/code-review-sage/*",
+                "/api/source/pull-request",
+                "=/api/artifacts",
+            ],
+        }
+    },
+    "ops-mission-control": {
+        "permissions": {
+            "webhookSource": True,
+            "slack": True,
+            "api": [
+                "/api/apps/ops-mission-control",
+                "/api/apps/ops-mission-control/*",
+                "/api/chat",
+                "/api/chat/*",
+                "/api/approvals",
+                "/api/approvals/*",
+            ],
+        },
+        "agentTools": {
+            "tools": [
+                {
+                    "name": "ops_mission_control_api",
+                    "description": "Call the Ops Mission Control app's HTTP API with the gateway's own credential. This is the ONLY way an agent session reaches that API: raw HTTP has no credential and is refused with 403, and no CLI or environment variable provides one. Use it for every call an ops-mission-control SOP asks for — reading state/signals/incidents/rotation/ledger, claiming and transitioning incidents, arming the rotation, posting ledger entries. Paths are rooted at the app base (pass '/state', not the full URL) and only the SOP surface is reachable: provider configuration, settings, webhook ingest and the human proposal-decision routes are deliberately not callable from here.",
+                    "entry": "ops_mission_control_api@f9ca1fe718864cb1c9edc263002b47823add681f2c819b806eff25b82380ab8c",
+                }
+            ]
+        },
+    },
+    "mochi": {
+        "permissions": {
+            "mcpInventory": True,
+            "desktopCapabilities": ["screenCapture", "localFiles", "gatewayChoice"],
+            "api": ["/api/apps/mochi", "/api/apps/mochi/*"],
+        }
+    },
+    "design-critique": {
+        "permissions": {
+            "hiddenSessions": True,
+            "api": [
+                "/api/chat",
+                "/api/chat/slots",
+                "/api/upload/file",
+                "/api/file-raw",
+                "/api/status",
+                "/api/apps/design-critique",
+                "/api/apps/design-critique/*",
+            ],
+        }
+    },
+    "issue-radar": {
+        "permissions": {
+            "workerAutoApprove": True,
+            "chatSlots": True,
+            "githubCli": [
+                "GET user",
+                "GET users/{login}/events",
+                "GET repos/{owner}/{repo}",
+                "GET repos/{owner}/{repo}/issues",
+                "GET repos/{owner}/{repo}/issues/comments",
+                "GET repos/{owner}/{repo}/issues/{number}",
+                "GET repos/{owner}/{repo}/issues/{number}/timeline",
+                "GET repos/{owner}/{repo}/issues/{number}/dependencies/blocked_by",
+                "GET search/issues",
+                "GET repos/{owner}/{repo}/labels",
+                "GET repos/{owner}/{repo}/labels/{name}",
+                "GET repos/{owner}/{repo}/collaborators",
+                "GET repos/{owner}/{repo}/pulls",
+                "GET repos/{owner}/{repo}/pulls/{number}",
+                "GET repos/{owner}/{repo}/pulls/{number}/comments",
+                "GET repos/{owner}/{repo}/pulls/{number}/merge-async/{name}",
+                "GET repos/{owner}/{repo}/commits/{sha}/check-runs",
+                "GET repos/{owner}/{repo}/commits/{sha}/status",
+                "GET repos/{owner}/{repo}/actions/runs",
+                "GRAPHQL query repository.issues blockedBy timelineItems",
+                "GRAPHQL query repository.pullRequests summaries",
+                "GRAPHQL query repository.pullRequests mergeStateStatus",
+                "GRAPHQL query viewer search own open pull requests",
+                "PATCH repos/{owner}/{repo}/issues/{number}",
+                "POST repos/{owner}/{repo}/issues/{number}/labels",
+                "DELETE repos/{owner}/{repo}/issues/{number}/labels/{name}",
+                "POST repos/{owner}/{repo}/issues/{number}/comments",
+                "POST repos/{owner}/{repo}/labels",
+                "PATCH repos/{owner}/{repo}/pulls/{number}",
+                "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+                "POST repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies",
+                "PUT repos/{owner}/{repo}/pulls/{number}/merge-async",
+                "POST repos/{owner}/{repo}/actions/runs/{id}/cancel",
+                "POST repos/{owner}/{repo}/actions/runs/{id}/rerun",
+                "POST repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs",
+                "GRAPHQL mutation enablePullRequestAutoMerge",
+                "GRAPHQL mutation disablePullRequestAutoMerge",
+            ],
+            "api": ["/api/apps/issue-radar", "/api/apps/issue-radar/*", "=/api/usage/turns"],
+        },
+        "agentTools": {
+            "tools": [
+                {
+                    "name": "issue_radar_record_investigation",
+                    "description": "Record your conclusion on an Issue Radar investigation, so the verdict and summary appear on the issue's card instead of living only in this chat. Call this when you finish investigating an issue or PR opened via Issue Radar's Investigate button — the seed prompt names the owner, repo and number to pass back. Do NOT call it from a Review session: that prompt asks for a draft and forbids recording anything. This is the ONLY way to persist findings: a raw HTTP PUT to the same endpoint has no credential and is refused with 403. Local triage state only — nothing is written to GitHub or GitLab. Pass provider, host and kind with owner, repo and number: together they pick which record is written. Within one investigation run a write merges into the existing record, so a partial update is fine; the first findings written after the item's session changed (e.g. Start over) replace the previous run's findings.",
+                    "entry": "issue_radar_record_investigation@81390e3076114b1fa64a49de85fc58a927cf1af0d1e6eacea5016f8dfbbf8c70",
+                },
+                {
+                    "name": "issue_radar_crew_read",
+                    "description": "Read your Issue Radar crew's ledger: the crew record, the repo's protocol settings, and every work item that is not finished — each with its phase, its `next` step, what was already tried and rejected, its worktree, branch, PR and last CI reading. Takes no arguments: the crew is resolved from this session, so you cannot read another crew's ledger. It also returns `skipped_numbers` and `recent_skips` — the SHARED skip index for this repository, written by every crew on it, not just you. CHECK an issue against `skipped_numbers` BEFORE you investigate it: a number in that list has already been passed on and re-investigating it is wasted work that every crew would repeat. `recent_skips` says why the recent passes happened. Your per-turn nudge already carries a snapshot, so call this for the two cases a snapshot cannot cover: a turn long enough that the snapshot has gone stale, and a resume after compaction or a gateway restart where you must re-establish what you were doing before writing anything. A ledger too large for one answer leaves out its oldest entries, least needed first (finished items, progress lines, skip reasons, answers, then unfinished items), and `omitted` counts them; `skipped_numbers` is never trimmed. This is the ONLY read path: a raw HTTP GET to the same endpoint has no credential and is refused with 403.",
+                    "entry": "issue_radar_crew_read@2f3f1cfbcf3cdae9567725668c62268f6334c8212f51b66fe4b8e0bfcbf852dc",
+                },
+                {
+                    "name": "issue_radar_crew_record",
+                    "description": "Record one step of Issue Radar crew work: it updates the work item AND appends one progress line, in a single call. There is deliberately no separate 'append event' tool — a phase must never move without a logged reason — so `event` and `event_kind` are REQUIRED whenever you pass `phase`. The ledger is your memory, not your report: write what a cold resume needs (`next` as an intent — 'add the Windows branch to _safe_chmod, the test already fails' — plus worktree, branch, base_sha, and any approach you tried and rejected). Fields you omit are left as an earlier write stored them, so a partial update is fine and is never a way to erase state. Setting `phase` to `skipped` also writes this repository's SHARED skip index, so every other crew sees the pass and none of them re-investigates the issue — pass `skip_scope` to say what kind of pass it was (architecture, new-feature, needs-design, needs-decision, needs-investigation, duplicate, already-fixed, not-reproducible, wrong-root-cause, breaking-change, gate-config, other) and put the real explanation in `why`, which is what the next crew reads. The crew and repo come from this session, not from arguments. To record that you checked the queue and took NOTHING, send `event_kind: sweep` with NO `number` — never invent an issue number for a cycle you did no work in. That writes one crew-level line and no work item, so it also takes none of the work-item fields. WARNING — `event` BECOMES PUBLIC: it is rendered into your claim comment on the forge as well as on your crew page. `why` is not posted to the forge, but it shows on your crew page and, for a skip, in the skip index every crew on this repo reads. Never put an absolute path, a host name or anything else about the machine you run on in either; worktree paths belong in `worktree`, which stays local. This is the ONLY write path: a raw HTTP PUT to the same endpoint has no credential and is refused with 403.",
+                    "entry": "issue_radar_crew_record@aaec88986d429fe83e7762e5e1d054b26ddbc07c76db59954881a57a6245619f",
+                },
+            ]
+        },
+    },
+    "auto-research": {
+        "permissions": {
+            "workerAutoApprove": True,
+            "chatSlots": True,
+            "workflows": ["research"],
+            "api": ["/api/apps/auto-research", "=/api/knowledge/ingest", "=/api/artifacts"],
+        }
+    },
+    "meetings": {
+        "permissions": {"api": ["/api/apps/meetings", "/api/apps/meetings/*", "/api/ws/stt"]}
+    },
+    "agent-worlds": {
+        "permissions": {
+            "api": [
+                "=/api/chat",
+                "/api/chat/slots",
+                "/api/approvals",
+                "=/api/crons",
+                "=/api/spawn",
+                "=/api/config/default-agent",
+                "=/api/dashboard/config",
+            ]
+        }
+    },
+    "crew-companion": {
+        "permissions": {"api": ["/api/apps/crew-companion", "/api/apps/crew-companion/*"]}
+    },
 }
 for _row in SHIPPED_PINS:
     if _row["name"] in SHIPPED_DISCLOSURES:

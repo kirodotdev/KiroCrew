@@ -37,14 +37,6 @@ apps/app_frame.py::_POINTS
 apps/backend_runtime/ports.py::_allocated_ports
 apps/backend_runtime/tracking.py::_lifecycle_generation
 apps/browser_sites.py::_granted
-apps/builtins/aws_control/backend/accounts.py::_snapshot
-apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_runs
-apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_uploads
-apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_versions
-apps/builtins/aws_control/backend/routes_parts/common.py::_drive_key_lock_refs
-apps/builtins/aws_control/backend/routes_parts/common.py::_drive_key_locks
-apps/builtins/aws_control/backend/routes_parts/common.py::_usage_cache
-apps/builtins/aws_control/hooks.py::_task
 apps/dev_mode.py::_dev_apps_cache
 apps/dev_mode.py::_watch_task
 apps/execution.py::_shipped_cache
@@ -641,8 +633,6 @@ session_scope_reap.py::_SCOPE_ERRORS_WARNED
 session_storage_parts/store_inventory.py::_cotenant_cache
 session_storage_parts/store_inventory.py::_scan_cache
 shared_crew/access.py::_tailnet_answer
-shared_crew/access_set.py::_SEED_LIMIT
-shared_crew/access_set.py::_STATE
 shared_crew/admission_gate.py::_ticker
 shared_crew/containment.py::_ACTIVE_SLICES
 shared_crew/containment.py::_HARD_MODE_REPORT

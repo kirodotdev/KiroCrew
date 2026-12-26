@@ -992,8 +992,7 @@ monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions._SHUTDOWN_TIMEOUT_SEC
 One exception: a **forwarding facade** sends a write or delete of a re-exported
 name to the module that owns it, so a test patches through the facade and reaches
 the owner. `kiro_crew.agent`, `acp.client`, `acp.runtime`, `apps.backend`,
-`apps.registry`, `artifacts`, `cli_doctor`, `onboarding_import` and the AWS Control
-`backup` / `packaging` modules are facades of this kind (see `_ReExportModule` in
+`apps.registry`, `artifacts`, `cli_doctor` and `onboarding_import` are facades of this kind (see `_ReExportModule` in
 `agent.py`). Never `mock.patch(..., create=True)` a forwarded name: on restore it
 skips the set and leaves the owner without the name, which
 `test/test_agent_refactor_create_guard.py` catches. A module-valued name (a shared
@@ -1702,6 +1701,24 @@ checkout.
 It also pins the other real host paths a test must not reach: the subagent registry (a
 running gateway sweeps stray entries there as orphans), the 610MB embedding-model
 download, and the agent-state sidecar.
+
+The floor holds only in a run that loads that `conftest.py`. A shared helper can also be
+imported by a file outside the checkout, a `--noconftest` run or a plain script, where
+`config.json` is the developer's live one. So a helper that saves a config or writes under
+`config_dir()`, `kiro_agents_dir()` or `mate_agents_dir()` calls `refuse_real_home()` from
+`test/real_data_home.py` before its first write, and before `config_dir()` or
+`config_path()`, which create the data home. A plain call judges a config save; any other
+write passes the files or folders it writes. Each path must resolve to a place strictly
+inside the system temp folder, `$KIROCREW_SCRATCH` or a folder the run registered (the
+rootdir `conftest.py` registers pytest's basetemp); anywhere else raises. A home, its
+`.kiro`, `.kiro/crew` and `.kiro/crew/scratch` folders, the `KIROCREW_HOME` data home and
+its `scratch` folder, `KIROCREW_SCRATCH_ROOT`, a file system root and a relative path permit nothing. A registered folder is resolved when it is registered. On Windows the profile folder the system keeps for the account, `HOMEDRIVE` + `HOMEPATH` and `USERPROFILE`, read when the module loads, name the account's home; with none of them, only the temp folder permits. This stops a mistaken write, not a deliberate bypass. A file swapped between the
+check and the write is out of scope, a hard link inside a temporary folder to a live file
+is not detected, and a data home kept inside a permitted folder counts as temporary.
+`test/test_real_data_home.py` fails a helper that writes without the call.
+A script that writes under a root its caller names (the harness probes, the nested Codex
+probe) calls `refuse_outside_root()` from the same module first: `HOME` and `KIROCREW_HOME`
+must be inside that root, and a root that is a real home, or links into one, is refused.
 
 It also carries the [Determinism contract](#determinism-contract-read-this-first)'s
 floors. Two of them act: `_kiro_crew_package_attr_floor` puts back every `kiro_crew.*`

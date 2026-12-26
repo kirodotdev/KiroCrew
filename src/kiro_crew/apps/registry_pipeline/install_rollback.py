@@ -13,11 +13,16 @@ package directory still resolves inside a checkout that is not itself a link.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.apps.manager import AppResult, app_record_lock
 from kiro_crew.apps.registry_pipeline import _FACADE
 from kiro_crew.apps.registry_pipeline.checkout import (
     _HOOKS_NEUTRALIZER_ARGV,
@@ -34,6 +39,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
     checkout_write_carveout,
 )
 from kiro_crew.apps.registry_pipeline.subprocess_env import minimal_env
+from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     create_subprocess_limited,
@@ -382,6 +388,45 @@ def _set_aside_new_layout_files(
                 f"{_STALE_CHECKOUT_RETENTION_DAYS} days"
             )
     return messages
+
+
+def _register_and_check(register: Callable[[], AppResult], record: Path) -> tuple[AppResult, bool]:
+    """Run *register*; return its result and whether *record* now holds what it wrote.
+
+    A registration can fail after its record is written (the enable marker or the app
+    secret cannot be stored). The record decides which checkout stays, not the result:
+    one that was rolled back holds what it held before, though its bytes can differ. The
+    record lock is held around both reads, so a change another writer makes is never
+    taken for this one. A record that cannot be read refuses the registration.
+    """
+    name = record.parent.name
+
+    def read() -> Any:
+        try:
+            # Asked first: opening a FIFO would wait for a writer, under the lock.
+            if not stat.S_ISREG(os.stat(record).st_mode):
+                raise OSError(f"{record} is not a regular file")
+            raw = read_bytes_with_retry(record)
+        except FileNotFoundError:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw
+
+    landed = False
+    try:
+        with app_record_lock(name):
+            before = read()
+            try:
+                result = register()
+                landed = result.ok
+            finally:
+                landed = landed or read() != before
+    except Exception as exc:  # noqa: BLE001 - reported as the refusal it is
+        logger.exception("Registering %s failed", name)
+        result = AppResult(ok=False, name=name, error=str(exc))
+    return result, landed
 
 
 async def _roll_back_post_script_refusal(

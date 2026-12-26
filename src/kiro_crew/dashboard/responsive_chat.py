@@ -658,6 +658,13 @@ def _owner_sent(request: web.Request) -> bool:
     return is_host_owner_dashboard_request(request)
 
 
+def _teammate_sent(request: web.Request) -> tuple[str, ...]:
+    """Who sent it, when it is a Shared Crew teammate's: the owner's turn rights in a session."""
+    from kiro_crew.shared_crew.turn_sender import sender_of
+
+    return sender_of(request)
+
+
 def observe_user_message(request: web.Request, message: str) -> None:
     """Notify the optional edition observer without blocking message delivery."""
     try:
@@ -728,6 +735,7 @@ async def accept(
         message,
         directive_user_origin=True,
         directive_owner_origin=_owner_sent(request),
+        directive_teammate_origin=_teammate_sent(request),
         send_id=normalize_send_id((meta or {}).get("sendId")),
         attachments=attachment_meta(meta),
         quote=quote_meta(meta).get("quote"),
@@ -934,6 +942,7 @@ async def _steer_first(
         send_id=(meta or {}).get("sendId"),
         user_origin=True,
         owner_origin=_owner_sent(request),
+        teammate_origin=_teammate_sent(request),
         admission=containment_meta(state, slot),
         attachments=meta,
         delivery_id=delivery_id,

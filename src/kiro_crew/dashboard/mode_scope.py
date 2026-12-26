@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from aiohttp import web
 
 from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF, all_chats_stored
-from kiro_crew.dashboard import chat_yolo
+from kiro_crew.dashboard import answering_mode, chat_yolo
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -1094,11 +1094,13 @@ async def chat_yolo_pick(
     owner_set: bool,
     audit_caller: Callable[[str], str],
     pick: Pick = _NO_PICK,
+    admitted: Callable[[], bool] | None = None,
 ) -> web.Response:
     """Turn on *slot*'s own YOLO (the picker's red YOLO item while YOLO is per chat).
 
     *pick* is this request's :func:`begin_pick`: the grant is refused once a newer
     pick in the chat began, so an older YOLO request never undoes a newer pick.
+    *admitted*, a Shared Crew teammate's admission, is asked with it in the arm.
     """
     from kiro_crew.dashboard.chat_handlers import (
         _audit_yolo_override,
@@ -1129,7 +1131,7 @@ async def chat_yolo_pick(
 
     # The owner vouches for the chat as of now: a foreign write after this read keeps
     # its job-wake mark.
-    wake_since = wake_foreign_writes(slot)
+    wake_since = None if admitted is not None else wake_foreign_writes(slot)
     session = _session_of(slot)
     yolo_saved = chat_yolo.Saved()
     if not await asyncio.to_thread(
@@ -1137,8 +1139,9 @@ async def chat_yolo_pick(
         session,
         slot.key,
         pick=pick.gen or 0,
-        current=pick.is_newest,
+        current=(pick.is_newest if admitted is None else (lambda: pick.is_newest() and admitted())),
         saved=yolo_saved,
+        caller=audit_caller("dashboard:chat_yolo"),
     ):
         if not yolo_policy_permits():
             return web.json_response(
@@ -1177,7 +1180,8 @@ async def chat_yolo_pick(
     from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
     # The owner picked YOLO on this chat: its job wakes follow the chat's mode again.
-    clear_wake_foreign(slot, since=wake_since)
+    if wake_since is not None:
+        clear_wake_foreign(slot, since=wake_since)
     swept: set[str] = set()
     for s in sharing:
         # Only a turn the chat's YOLO reaches: a teammate's, an app's or a card's
@@ -1227,7 +1231,7 @@ def _runs_under_follow_chat_mode(state: Any, session: str) -> bool:
             seen.add(key)
             key = str(getattr(by_key[key], "parent_session_key", "") or "")
         if key.startswith("subagent:") or key == session:
-            if getattr(run, "_deny_follows_chat_mode", False) is not True:
+            if not answering_mode.run_follows(run):
                 return False
     return True
 
@@ -1288,6 +1292,7 @@ async def before_pick(
     owner_set: bool,
     audit_caller: Callable[[str], str],
     pick: Pick = _NO_PICK,
+    admitted: Callable[[], bool] | None = None,
 ) -> web.Response | None:
     """``POST /api/chat/mode`` before the pick's first write: the answer, or ``None`` to go on.
 
@@ -1339,7 +1344,12 @@ async def before_pick(
             status=400,
         )
     return await chat_yolo_pick(
-        state, slot, owner_set=owner_set, audit_caller=audit_caller, pick=pick
+        state,
+        slot,
+        owner_set=owner_set,
+        audit_caller=audit_caller,
+        pick=pick,
+        admitted=admitted,
     )
 
 

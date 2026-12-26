@@ -4522,7 +4522,8 @@ change start with no goal and every check-in off.
 
 The record is held to `member_goals._RECORD_MAX_BYTES` (64 KiB) at write time,
 measured on the exact UTF-8 payload written, which is also the read cap: the
-oldest readings are dropped until it fits, and a write that still does not fit
+oldest readings are dropped until it fits, a key result's last one, which dates its
+current value, only when no key result has two. A write that still does not fit
 is refused `record_too_large`, so a record is never too large to read. `goal_read`
 answers the record's view unindented, as the record is stored, so the same cap keeps
 that answer under the 100,000-character tool-result cut (`MAX_RESPONSE_LEN`), with
@@ -7227,7 +7228,7 @@ records those entries under the Crew-only `_crewShellUnjudgedDenies` key
 the session handle stamps them on its own agent's requests
 (`AcpEvent.spec_unjudged_denies`), and the gate's `spec-unjudged-denies` row,
 placed with the deny rows, refuses every shell call of that agent that is not
-read-only (`gate_tiers._command_is_read_only`). A grouped alternation such as
+read-only (`gate_spec_tiers._command_is_read_only`). A grouped alternation such as
 `(a|b) .*` or a repeated group `(a|b)+` reads alike in Rust and in Crew's reader,
 so the gate judges it per command and against the whole line (`spec-denies`);
 because that judge reads only pieces that end at a word and the line whole, the row

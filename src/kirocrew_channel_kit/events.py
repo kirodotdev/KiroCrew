@@ -14,18 +14,27 @@ call that names the bot behind a request's events key. Everything else is here:
 * The ack is a cursor the client opens with: the client sends only a cursor it has
   stored, so a poll or a stream opened with it acks every event up to it. A cursor
   sent on a stream is never one: the server cannot know the client stored it. So a
-  stream ends itself once it has sent one page (:data:`PAGE` events) or has been
-  open :data:`STREAM_MAX_S`, and the client's next open acks what it stored.
+  stream ends itself once it has sent one page (:data:`PAGE` events, or the rest of
+  the read that reached it) or has been open :data:`STREAM_MAX_S`, and the client's
+  next open acks what it stored.
 * ``truncated`` is True when delivery starts later than the cursor sent: the bot's
   stored ack floor is past it, the queue dropped events (:meth:`Source.start`), or
   ``maxAgeMs`` moved the start.
+* A server that vouches for what it sends hands :class:`ChannelEvents` a *sign*
+  call (a MAC under the secret it handed the host). A request whose
+  ``params._meta`` carries the host's nonce (:data:`NONCE_META`) then gets a MAC
+  in ``_meta`` (:data:`MAC_META`): on a poll over the whole result, on a stream
+  over each notification with its number in the stream, so the host believes no
+  forged, replayed, reordered or foreign frame. A source may add its own
+  occurrence ``_meta`` (``Source.meta``), which the MAC covers.
 
 Event data is the source's own flat strings, untouched here; it reaches the host's
-delivery path, which treats it as outside text, as the ``events_poll`` tool's did.
+delivery path, which treats it as outside text.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
@@ -44,6 +53,20 @@ INVALID_PARAMS = -32602
 HEADER_MISMATCH = -32020
 NOT_FOUND = -32023
 FORBIDDEN = -32024
+UNSUPPORTED = -32026
+
+#: The host's per-request nonce, in a poll's or a stream's ``params._meta``.
+NONCE_META = "io.kirocrew/nonce"
+#: The server's MAC, in a poll result's or a stream notification's ``_meta``.
+MAC_META = "io.kirocrew/mac"
+#: On a stream event: which of the stream's reads of the queue brought it, from 1.
+#: Events of one read are what a poll would have answered as one page.
+READ_META = "io.kirocrew/read"
+_NONCE = re.compile(r"[0-9a-f]{32}")
+
+#: ``sign(nonce, n, method, params)``: a server's MAC over one answer. *n* is 0 for
+#: a poll result, else the notification's number in its stream, from 1.
+Sign = Callable[[str, int, str, dict[str, Any]], str]
 
 #: Events per poll answer and per stream before it ends itself (see the module text).
 PAGE = 50
@@ -94,10 +117,15 @@ def payload_schema(fields: Sequence[str]) -> dict[str, Any]:
 
 
 class Source(Protocol):
-    """A channel server's queue, as this extension reads it. Cursors are row numbers."""
+    """A channel server's queue, as this extension reads it. Cursors are row numbers.
+
+    A source may also define ``meta(bot, event) -> dict``: ``_meta`` entries for an
+    occurrence, read from the very object :meth:`page` returned (the Slack server's
+    ``live`` and ``workspace``)."""
 
     def event_types(self) -> list[dict[str, Any]]:
-        """``events/list`` entries, without ``delivery`` (set here)."""
+        """``events/list`` entries. ``delivery`` is ``["poll", "push"]`` unless an
+        entry names its own."""
 
     def known(self, name: str) -> bool: ...
 
@@ -218,9 +246,26 @@ class ChannelEvents(Extension):
 
     identifier = EVENTS_EXTENSION
 
-    def __init__(self, source: Source, bot_of: Callable[[Any], str | None]) -> None:
+    def __init__(
+        self, source: Source, bot_of: Callable[[Any], str | None], sign: Sign | None = None
+    ) -> None:
         self._source = source
         self._bot_of = bot_of
+        self._sign = sign
+
+    def _types(self) -> list[dict[str, Any]]:
+        return [{"delivery": ["poll", "push"], **t} for t in self._source.event_types()]
+
+    def _nonce(self, params: _SubParams) -> str:
+        """The host's nonce when this server signs and the request carries one."""
+        nonce = (params.meta or {}).get(NONCE_META) if self._sign is not None else None
+        return nonce if isinstance(nonce, str) and _NONCE.fullmatch(nonce) else ""
+
+    def _occurrence(self, bot: str, event: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+        """*event* with the source's own ``_meta`` (read from the queue's object) and *extra*."""
+        own = getattr(self._source, "meta", None)
+        meta = {**(own(bot, event) if own is not None else {}), **extra}
+        return {**event, "_meta": meta} if meta else dict(event)
 
     def methods(self) -> Sequence[MethodBinding]:
         return (
@@ -262,8 +307,7 @@ class ChannelEvents(Extension):
     async def _list(self, ctx: Any, params: _ListParams) -> dict[str, Any]:
         self._bot(ctx)
         # One page holds every event type, so a pagination cursor is ignored.
-        events = [{**t, "delivery": ["poll", "push"]} for t in self._source.event_types()]
-        return {"resultType": "complete", "events": events}
+        return {"resultType": "complete", "events": self._types()}
 
     async def _poll(self, ctx: Any, params: _SubParams) -> dict[str, Any]:
         bot = self._bot(ctx)
@@ -272,19 +316,37 @@ class ChannelEvents(Extension):
         start, truncated = self._open(bot, name, params)
         evs, last = self._source.page(bot, name, start, min(limit, PAGE))
         more = len(evs) == min(limit, PAGE) and bool(self._source.page(bot, name, last, 1)[0])
-        return {
+        result: dict[str, Any] = {
             "resultType": "complete",
             # The cursor is at the answer's level in a poll.
-            "events": [{k: v for k, v in e.items() if k != "cursor"} for e in evs],
+            "events": [
+                {k: v for k, v in self._occurrence(bot, e, {}).items() if k != "cursor"}
+                for e in evs
+            ],
             "cursor": str(last),
             "truncated": truncated,
             "hasMore": more,
             "nextPollMs": NEXT_POLL_MS,
         }
+        nonce = self._nonce(params)
+        if nonce:
+            assert self._sign is not None
+            result["_meta"] = {MAC_META: self._sign(nonce, 0, "events/poll", result)}
+        return result
 
     async def _stream(self, ctx: Any, params: _SubParams) -> dict[str, Any]:
         bot = self._bot(ctx)
         name = self._check(params)
+        delivery: list[str] = next(
+            (list(t.get("delivery") or []) for t in self._types() if t.get("name") == name), []
+        )
+        if "push" not in delivery:
+            raise _error(
+                UNSUPPORTED,
+                f"{name} is not delivered by push",
+                {"feature": "deliveryMode", "value": "push"},
+            )
+        nonce = self._nonce(params)
         asked = _whole(params.heartbeat_ms, "heartbeatMs", 1)
         beat_ms = min(max(asked or HEARTBEAT_MS, HEARTBEAT_MIN_MS), HEARTBEAT_MAX_MS)
         after, truncated = self._open(bot, name, params)
@@ -292,19 +354,33 @@ class ChannelEvents(Extension):
         # Pinned SDK: the request's own outbound rides this request's SSE response.
         out = ctx.session._request_outbound
 
+        count = 0
+
         async def send(method: str, body: dict[str, Any]) -> None:
-            await out.notify(method, {**body, "_meta": sub})
+            nonlocal count
+            count += 1
+            frame = {**body, "_meta": {**(body.get("_meta") or {}), **sub}}
+            if nonce:
+                assert self._sign is not None
+                frame["_meta"][MAC_META] = self._sign(nonce, count, method, frame)
+            await out.notify(method, frame)
 
         await send(
             "notifications/events/active",
             {"cursor": str(after), "truncated": truncated, "heartbeatMs": beat_ms},
         )
-        sent = 0
+        sent = reads = 0
         quiet_since = opened = time.monotonic()
         while sent < PAGE and time.monotonic() - opened < STREAM_MAX_S:
-            evs, last = self._source.page(bot, name, after, PAGE - sent)
+            # A whole page each read, never what is left of the stream's quota: one read
+            # is what a poll would answer as one page, so it never splits a message
+            # from a Stop queued behind it (the host reads a read as a page).
+            evs, last = self._source.page(bot, name, after, PAGE)
+            reads += 1
             for e in evs:
-                await send("notifications/events/event", e)
+                await send(
+                    "notifications/events/event", self._occurrence(bot, e, {READ_META: reads})
+                )
             sent += len(evs)
             if evs:
                 quiet_since = time.monotonic()

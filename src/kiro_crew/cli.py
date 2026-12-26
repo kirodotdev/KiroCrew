@@ -580,6 +580,7 @@ def main() -> None:
     cli_parser_agent.register_chat_parser(sub, _jail_opts)
     cli_parser_gateway.register_doctor_parser(sub)
     cli_parser_gateway.register_ledger_sweep_parser(sub)
+    cli_parser_gateway.register_slack_posts_parser(sub)
     cli_parser_gateway.register_tmp_parser(sub)
 
     # gateway
@@ -1147,6 +1148,10 @@ def main() -> None:
             purge=args.purge,
             older_than_days=args.older_than_days,
             purge_unreadable=args.purge_unreadable,
+        )
+    elif args.command == "slack-posts":
+        importlib.import_module("kiro_crew.slack.sent_log").run_command(
+            days=args.days, channel=args.channel, sender=args.sender, as_json=args.json
         )
     elif args.command == "tmp":
         importlib.import_module("kiro_crew.temp_reclaim").run_command(

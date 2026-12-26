@@ -344,7 +344,12 @@ running interpreter's bin) and is not portable to another machine.
 **Which Node a bare `npx` reaches.** `env.augmented_path` lists every
 per-version manager dir (nvm, mise, asdf, fnm), newest first, and does not
 check that any of them loads. fnm's is looked for under `XDG_DATA_HOME` when that
-is one absolute dir, then under `~/.local/share` and fnm's other defaults. On
+is one absolute dir, then under `~/.local/share` and fnm's other defaults. mise's
+data dir is `MISE_DATA_DIR` when that is set, else `$XDG_DATA_HOME/mise` when
+`XDG_DATA_HOME` is one absolute dir (a relative value is ignored, as the XDG spec
+requires), else its own default (`~/.local/share/mise`; on Windows the `mise` folder
+under `%LOCALAPPDATA%`, then `~/.local/share/mise`). An explicit or XDG choice is the
+only mise dir searched. On
 Amazon Linux 2 the official Node 18+ builds need a newer glibc than the host
 has, so nvm's newest `node` fails, and an `npx` server, whose
 `#!/usr/bin/env node` resolves against the same PATH, never starts.
@@ -2924,7 +2929,10 @@ leaving it running with no parent. Windows does not end a child when its parent
 exits, so the launcher also waits on the process that started it (the engine,
 one hop above a venv's `python.exe` redirector) from a daemon thread and ends itself, and so its job, once that process is
 gone; a parent already gone when the launcher looks ends the launcher before
-any server starts. A server may still detach a process by
+any server starts, and so does one whose pid Windows has already given to a
+process created after the launcher or its redirector
+(`windows_parent_identity.started_this_process`, which the channel servers'
+host watch shares). A server may still detach a process by
 asking for `CREATE_BREAKAWAY_FROM_JOB`, and a host that cannot make the job
 starts the server without it. Each launcher then exits with its server's
 status read as signed 32-bit (`kas_env_shim._child_exit_status`): Windows reads

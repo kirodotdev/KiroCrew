@@ -25,6 +25,22 @@ def _forget_config_history_failure(_floor_monkeypatch):
         _floor_monkeypatch.setattr(history, "_failure", None)
         _floor_monkeypatch.setattr(history, "_failed_at", 0.0)
         _floor_monkeypatch.setattr(history, "_writes_land", False)
+    missing = sys.modules.get("kiro_crew.config.bots_missing")
+    if missing is not None:
+        for name, start in (
+            ("_known", None),
+            ("_seen", None),
+            ("_kept", None),
+            ("_early", None),
+            ("_saving", 0),
+            ("_saves", 0),
+            ("_loss", None),
+            ("_unwritten", None),
+            ("_over", False),
+            ("_accepted", None),
+            ("_undo", None),
+        ):
+            _floor_monkeypatch.setattr(missing, name, start)
     note = sys.modules.get("kiro_crew.notifications.config_history_note")
     if note is not None:
         _floor_monkeypatch.setattr(note, "_raised", False)

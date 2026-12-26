@@ -86,6 +86,34 @@ class TestKiroIgnoreSyntax:
         assert m.is_ignored("pkg/snap.md", is_dir=False) is True
         assert m.is_ignored("pkg/a/b/snap.md", is_dir=False) is True
 
+    @pytest.mark.parametrize(
+        ("rule", "single"),
+        [
+            ("**/**/x", "**/x"),
+            ("**/**/**/**/x", "**/x"),
+            ("pkg/**/**/x", "pkg/**/x"),
+            ("**/**/*a*b", "**/*a*b"),
+            ("**/**/**", "**/**"),
+        ],
+    )
+    def test_adjacent_double_star_segments_compile_to_one_group(self, rule, single):
+        """Each extra group multiplies the ways to split a path between them, so a
+        rule that does not match costs a power of the path's depth."""
+        assert kiroignore._translate(rule) == kiroignore._translate(single)
+
+    def test_adjacent_double_star_segments_match_any_depth(self):
+        m = _rules("pkg/**/**/x")
+        assert m.is_ignored("pkg/x", is_dir=False) is True
+        assert m.is_ignored("pkg/a/b/c/x", is_dir=False) is True
+        assert m.is_ignored("pkg/a/b/c/y", is_dir=False) is False
+        assert m.is_ignored("x", is_dir=False) is False
+
+    def test_separated_double_star_segments_keep_their_own_groups(self):
+        m = _rules("**/a/**/b")
+        assert m.is_ignored("x/a/y/z/b", is_dir=False) is True
+        assert m.is_ignored("a/b", is_dir=False) is True
+        assert m.is_ignored("x/y/b", is_dir=False) is False
+
     def test_non_segment_double_star_does_not_cross_a_separator(self):
         """A ``**`` with a non-``/`` neighbour acts as one ``*`` within a segment.
 

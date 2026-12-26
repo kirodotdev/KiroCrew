@@ -1,0 +1,12 @@
++45
+The credential plan reads a whole text over 256 KiB (`redaction._DECODED_TEXT_MAX`) on
+an event loop as written only, as main does, so the JSON-string reading of the table
+scan cannot hold the gateway's loop on a large tool result or hook input; off a loop it
+reads a text both ways at any size. The bound, its check
+(`redaction.reads_as_written_here`, which a display verdict's cache key also reads, so a
+verdict made on one side of a loop is not served on the other) and their docstrings.
+The live stream's reads of its buffer that place a cut
+(`text_redaction._batch_spans`) are marked as a stream window, as its window redaction
+is, so a long buffer is read there as the window it guards is read.
+The live stream's flush drops what a held JSON string value's drop held back as a
+possible escape, which is inside that string, as the whole text masks it.

@@ -256,7 +256,38 @@ replaced version was kept. With no room even for the new file it changes nothing
 free. It says that a version also brings back the keys and tokens it was saved with. The version's own
 `meta` stays, because the one-shot migrations read it. Only settings go back,
 never chats, memories or Bot folders. `config.local.json` and the other protected files have no
-history.
+history. The write itself is `config_put_back.put_back`, which the dashboard card below also uses.
+
+**Bots that something else took out.** `config/bots_missing.py` keeps the Bots the gateway last knew.
+The watcher shows it each version it loads (`loaded`), and each save of the gateway's own process shows
+it the version the save replaces (`own_save`). Bots missing there were taken by an editor, a script or
+another process. Half of them or more, one of one included, is a loss. What the gateway's own save
+removes is never one, however many, so an owner who deletes Bots in the dashboard hears nothing; a
+**Replace** import is the owner's too (`owner_replaces`). A Bot is the same when its row, its `member_id`
+or else its name is there, so a rename is no loss, and one Bot stands for one other only, two rows with
+one `member_id` included. A load that ran beside
+a save says nothing, because it may hold the version from before it. At a start the version that was
+newest in the history before the gateway's first save is compared with the file (`started`), so a write
+made while the gateway was down counts, unless another Kiro Crew process saved over it before the start.
+When the file does not parse then, the first load that does is compared, unless the owner was told of that
+version or kept it. No version is kept of "no file", so after a deletion the owner was told of or kept, a
+newest version from before it (the mark names it) is not compared with at the next start. What the owner
+kept counts at a start only while that named version is still the newest; once another version is saved, the
+same file is a loss of what that one held. A second loss before the owner answers keeps the way back to the version from before the first.
+A loss holds times, counts and version ids, never a name or a setting. It ends when the owner answers, or
+when more than half of its Bots are back in a version this process saw, never in a kept one alone. It
+opens, and an undo opens it again, only once it is written down; until then each heartbeat tries. The same holds for the end of
+one: a card whose record cannot be removed stays until it can. While it is
+open it notes each version that takes effect, so a start on that version finds nothing new. The open loss, or the version the owner chose to keep, outlasts
+a restart in the `open-loss` mark in `config-history`, which every sandbox hides. It is never read from
+the notification log, because an agent can write there.
+`notifications/config_loss_notes.py` tells the owner, in the heartbeat's 30-second config sync, on
+`system.approval`. Three notes exist: Bots are missing (with a link to the card,
+[security](security.md)); a save that would remove every Bot or every named memory store was refused
+(once per run, no button, because nothing was lost); and the sandbox is off on a host that can run one
+(once each time it goes off, restarts included; not with `agent.sandbox_allow_no_isolation`). The refused
+save can be another process's, so `config/owner_marks.py` leaves a one-word file for it in
+`config-history`, and another one there remembers that the sandbox note was sent. A mark never fails a save.
 
 **Sandbox-loosening content provenance.** `config/loosening_provenance.py` stores the exact
 bytes of every gateway write of `config.json` / `config.local.json` (at
@@ -1789,8 +1820,9 @@ from every judge decision, so a write of either, by its dotted key or inside an
 object above it, is held to the Settings PATCH spec's type, length bound and pattern (a
 `null` passes, as it does on a stored leaf). The
 other model pins take any id here, because an id no catalog claims (a regional
-Bedrock profile) reaches the wire unchanged. The one value refused at `agent.model`,
-`agent.role_models.*` and `agents.<name>.model` is `auto:jev` (any case, surrounding
+Bedrock profile) reaches the wire unchanged. At `agent.model`, `agent.role_models.*` and
+`agents.<name>.model` a value that is neither text nor `null` is refused, and the one
+text refused is `auto:jev` (any case, surrounding
 spaces ignored), the chat picker's Auto (decision model) entry
 (`settings_value_error`, by its dotted key or inside an object above it): no backend
 serves it as a model id, so a stored one leaves new chats unrouted.
@@ -5142,7 +5174,7 @@ pass `--profile`.
   - Both verbs are owner-only, through the audited
     `require_owner_dashboard_request` gate.
   - The GET returns the binding (`profile`, `boundDir`), the picker's names
-    (AWS Control registry names plus mapped values, charset-checked) and a health
+    (the deploy profile registry's names plus mapped values, charset-checked) and a health
     word. The health word is `ok`, `expired` (an SSO or `aws login` profile whose
     `aws_consent.probe_identity` fails) or `unavailable`. No account id, ARN or CLI
     text is returned. The pill is not told which of the two sign-ins ran out, so its
