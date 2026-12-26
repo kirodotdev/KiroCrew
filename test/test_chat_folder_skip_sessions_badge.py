@@ -190,9 +190,12 @@ def test_a_subfolder_follows_its_flagged_ancestor() -> None:
 
 
 def test_a_parent_cycle_ends() -> None:
-    folders = [{"id": "x", "parent_id": "y"}, {"id": "y", "parent_id": "x"}]
-    folders.append({"id": "z", "parent_id": "", "skip_sessions_badge": True})
-    assert skip_folder_ids(SimpleNamespace(_folders=folders)) == {"z"}
+    folders = [
+        {"id": "x", "parent_id": "y", "skip_sessions_badge": True},
+        {"id": "y", "parent_id": "x"},
+        {"id": "z", "parent_id": ""},
+    ]
+    assert skip_folder_ids(SimpleNamespace(_folders=folders)) == {"x", "y"}
 
 
 def test_a_folder_with_an_empty_id_does_not_reach_the_top_level() -> None:
