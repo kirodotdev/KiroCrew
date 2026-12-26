@@ -350,7 +350,9 @@ venv launcher) exits at once: the host is gone and Windows reused its pid.
   tool would be that server's, so the post route refuses a post in that Bot's
   home channel with `bot_messaging.HOME_NAME_TAKEN` (the page shows it as the
   send's refusal) and a home event that still arrives starts no turn, logged
-  once a Bot. shortcut: a server of that name in the Bot's own agent spec is not
+  once a Bot. That chat's start records no home-channel tools
+  (`BotMessaging.mounted`), so once the grant goes, the next home post waits for
+  its reload. shortcut: a server of that name in the Bot's own agent spec is not
   seen here, since it needs the spec built.
 - **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
   `bot.session` with `Routes.route(bot, event) -> session`: one session per

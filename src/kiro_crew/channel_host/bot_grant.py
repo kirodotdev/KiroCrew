@@ -313,12 +313,17 @@ def granted_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
         return granted
     if bot_messaging.SERVER in (granted.get("mcpServers") or {}):
         # A channel server granted to this Bot under the home facade's name keeps
-        # that name and its tools; the Bot's home channel gets no tools here.
+        # that name and its tools; the Bot's home channel gets no tools here, and
+        # the record says so, so a home post after the grant goes waits for a
+        # reload instead of reaching this chat.
         logger.warning(
-            "bot messaging: a channel server granted to this Bot is named %r, so its "
-            "chat keeps that server's tools and gets no home-channel tools",
+            'bot messaging: another connection of this Bot already uses the name "%s", '
+            "so its chat gets no home-channel tools; remove that connection from the Bot",
             bot_messaging.SERVER,
         )
+        chat = bot_messaging.running()
+        if chat is not None:
+            chat.mounted[session_key] = False
         return granted
     return home_chat_spec(granted, session_key)
 

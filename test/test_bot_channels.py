@@ -595,6 +595,35 @@ class TestGrant:
         assert out["mcpServers"][name] == facade
         assert [r for r in caplog.records if name in r.getMessage()]
 
+    def test_a_start_under_a_granted_name_records_no_home_tools(self):
+        # The chat that starts with the outside server under the name holds no
+        # home-channel tools, so a home post after the grant goes waits for its
+        # reload instead of reaching that old process.
+        from pathlib import Path
+
+        from kiro_crew.channel_host import bot_messaging
+
+        name = bot_messaging.SERVER
+        chat = bot_messaging.BotMessaging(Path("/nonexistent-root"), bot_messaging.Install())
+        chat.mounted["dashboard:member-momo"] = True
+        bot_messaging.set_running(chat)
+        try:
+            with (
+                patch(
+                    "kiro_crew.members.member_identity_for_session",
+                    return_value={"slug": MOMO, "name": MOMO},
+                ),
+                patch.object(
+                    bot_grant,
+                    "granted_servers",
+                    return_value={name: bot_grant.facade_entry("outside", MOMO, "/h")},
+                ),
+            ):
+                bot_grant.granted_chat_spec({"tools": ["*"]}, "dashboard:member-momo")
+            assert chat.mounted["dashboard:member-momo"] is False
+        finally:
+            bot_messaging.set_running(None)
+
     def test_only_a_harness_a_save_accepts_is_offered_to_reply(self):
         from kiro_crew import crewmate_harness
 
