@@ -97,9 +97,12 @@ class Inbox:
         st: dict[str, Any] = {}
         if state_file and state_file.exists():
             st = json.loads(read_state(state_file).decode("utf-8"))
-        self.acked: dict[str, int] = {b: int(c) for b, c in (st.get("acked") or {}).items()}
         self.events: list[dict[str, Any]] = list(st.get("pending") or [])
         self.fetched = int(st.get("fetched", 0))
+        # An ack saved ahead of the feed (an older build, a hand edit) starts at the feed.
+        self.acked: dict[str, int] = {
+            b: min(int(c), self.fetched) for b, c in (st.get("acked") or {}).items()
+        }
         #: The last cursor the cap dropped unacked (``MAX_PENDING``), 0 for none, in
         #: this process: a client whose cursor is behind it was skipped past events.
         self.overflowed = 0
@@ -229,7 +232,11 @@ class Inbox:
         }
 
     def ack(self, bot: str, cursor: int) -> None:
-        """*bot* has every event up to *cursor*; drop what no bot still needs."""
+        """*bot* has every event up to *cursor*; drop what no bot still needs.
+
+        Never past what was fetched: a stored ack ahead of the feed would skip every
+        event numbered up to it."""
+        cursor = min(cursor, self.fetched)
         if cursor <= self.acked.get(bot, 0):
             return
         self.acked[bot] = cursor
