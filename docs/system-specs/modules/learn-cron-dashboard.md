@@ -456,7 +456,9 @@ app's chat, a relay archive or a cron run's row is left out of the record and
 counted as lost work. With no running chat it removes an
 earlier file instead, so a record never outlives the restart that wrote it.
 The next dashboard boot, once ready, reads and deletes that file before acting,
-so it tries once and never loops. A file older than 30 minutes belongs to a
+so it tries once and never loops. When the file cannot be read or deleted, the boot
+logs a warning that names it, resumes nothing from it, and still takes the stop
+record below. A file older than 30 minutes belongs to a
 restart that never ran and resumes nothing; when it names chats, the boot logs a
 warning with the file's age, the limit and how many chats it named. Otherwise the boot resumes only those chats through
 `chat_resume_all.start_resume_all(only=..., order=...)` with `crew_mode=False`

@@ -365,13 +365,17 @@ def recorded_slot_names() -> frozenset[str]:
 
     The open-tab restore builds these past its budget: a recorded chat it left in
     History would be dropped by the resume, which acts only on built tabs. Same
-    freshness rules as the takes; an unreadable record names nothing.
+    freshness rules as the takes; an unreadable record names nothing and does not
+    hide the other one's chats.
     """
     names: list[str] = []
     try:
         found = _read(intent_path())
         if found is not None and record_resumes(found[0]):
             names += _names(found[1])
+    except OSError:
+        logger.warning("Could not read the restart's record for the restore", exc_info=True)
+    try:
         stop = _stop_record()
         if stop is not None and stop[1].get("boot_seen") is not True:
             stop_build = stop[1].get("build")
@@ -382,7 +386,7 @@ def recorded_slot_names() -> frozenset[str]:
             ):
                 names += _names_of(stop[1])
     except OSError:
-        logger.warning("Could not read the restart records for the restore", exc_info=True)
+        logger.warning("Could not read the last stop's record for the restore", exc_info=True)
     return frozenset(names)
 
 
@@ -430,13 +434,20 @@ def take_intent_ordered() -> list[str]:
     """Read and delete the record, in the order it was written. The delete comes first, so a boot tries once.
 
     A record too old to resume is still deleted; when it names chats, a warning gives how many,
-    its age and the limit.
+    its age and the limit. A record that cannot be read or deleted (Windows refuses the delete
+    while another program holds the file open) resumes nothing.
     """
     path = intent_path()
-    record = _read(path)
-    if record is None:
+    try:
+        record = _read(path)
+        if record is None:
+            return []
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning(
+            "Could not take the restart's record %s; resuming none of it", path, exc_info=True
+        )
         return []
-    path.unlink(missing_ok=True)
     mtime, raw = record
     names = list(dict.fromkeys(_names(raw)))
     now = time.time()
