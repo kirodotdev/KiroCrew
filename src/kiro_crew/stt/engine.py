@@ -52,6 +52,7 @@ import platform
 import time
 import weakref
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import numpy as np
@@ -127,6 +128,10 @@ _ABORT_GRACE_SECS = DECODE_ABORT_GRACE_SECS
 #: so this is purely "give the allocation a chance to finish while still holding the
 #: lock", and finishing is the good outcome (the context is adopted).
 _LOAD_GRACE_SECS = 30.0
+
+#: Part of a load's timeout a custom file's check may use. The rest is for stopping the
+#: child and answering `CODE_MODEL_UNCHECKED` while the caller still waits.
+_MODEL_CHECK_SHARE = 0.8
 
 
 def _consume_future_exception(future: asyncio.Future) -> None:
@@ -218,6 +223,11 @@ CODE_EXTRA_MISSING = "stt_extra_missing"
 CODE_NO_WHEEL = "stt_no_wheel_for_platform"
 CODE_IMPORT_FAILED = "stt_import_failed"
 CODE_MODEL_MISSING = "stt_model_missing"
+#: The user's own model file is there and matches its SHA-256, but whisper.cpp cannot
+#: load it. The browser shows ``detail`` for it, because only that names the file.
+CODE_MODEL_INVALID = "stt_model_invalid"
+#: Whether it can be loaded is not known, so it was not. The next attempt checks again.
+CODE_MODEL_UNCHECKED = "stt_model_unchecked"
 #: A decode that RAN AND FAILED, as opposed to one that heard nothing. Its own code
 #: because collapsing the two is what made the failure invisible: a failed decode
 #: answered ``""``, the session read that as silence, the transport dropped the empty
@@ -250,6 +260,14 @@ class DecodeFailed(RuntimeError):
         super().__init__(detail)
         self.code = code
         self.detail = detail
+
+
+class _CustomModelRefused(RuntimeError):
+    """The user's own model file may not be loaded; the message is shown to them."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
 
 
 #: ``whisper_full``'s success status. Every other value is a failure, and which one
@@ -547,6 +565,8 @@ class WhisperEngine:
         self._full_window_ms: float | None = None
         self._sized_window_strikes = 0
         self._sized_window_off = False
+        #: Digest and runtime of the last custom file that passed `_load_blocking`'s check.
+        self._vetted_custom: tuple[str, object] | None = None
 
     @property
     def loaded(self) -> bool:
@@ -713,8 +733,11 @@ class WhisperEngine:
                 # being built, and the caller's retry would start a SECOND one.
                 # Returned in a list this thread empties, never bare: see
                 # `_decode_handed_over`.
+                # Catalog files are pinned to known weights; only a custom one is checked.
+                unproven = model.sha256 if model.name == models.CUSTOM_MODEL else ""
+                check_by = time.monotonic() + self._timeout_secs * _MODEL_CHECK_SHARE
                 future = loop.run_in_executor(
-                    stt_executor(), self._build_model_handed_over, key, marker_dir
+                    stt_executor(), self._load_blocking, key, marker_dir, unproven, check_by
                 )
                 self._load_future = future
                 load_started = time.monotonic()
@@ -757,6 +780,9 @@ class WhisperEngine:
                 self._load_future = None
                 try:
                     self._model = future.result().pop()
+                except _CustomModelRefused as exc:
+                    logger.warning("Not loading the custom speech model: %s", exc.code)
+                    return Availability(False, exc.code, str(exc))
                 except Exception as exc:
                     logger.warning("Failed to load whisper model from %s: %s", path, exc)
                     return Availability(False, CODE_IMPORT_FAILED, f"model load failed: {exc}")
@@ -781,6 +807,35 @@ class WhisperEngine:
                     backend,
                 )
         return Availability(True)
+
+    def _load_blocking(
+        self, key: LoadedKey, marker_dir: Any, unproven: str, check_by: float
+    ) -> list[Any]:
+        """:meth:`_build_model_handed_over`, after proving a custom file in a child.
+
+        *unproven* is the custom file's digest, ``""`` for a catalog model, and
+        *check_by* the monotonic time at which an unfinished check is stopped. The check
+        runs once per digest and installed runtime, and only a pass is kept. It is part
+        of the load, so ``_load_future`` covers the child: a caller that goes away while
+        it runs cannot let a second load start beside it.
+        """
+        proof = (unproven, preflight.binary_identity()) if unproven else None
+        if proof is not None and self._vetted_custom != proof:
+            name = Path(key.model_path).name
+            loads = preflight.model_loads(key.model_path, max(0.0, check_by - time.monotonic()))
+            if loads is None:
+                raise _CustomModelRefused(
+                    CODE_MODEL_UNCHECKED,
+                    f"{name} could not be checked, so it was not loaded. Try again.",
+                )
+            if not loads:
+                raise _CustomModelRefused(
+                    CODE_MODEL_INVALID,
+                    f"{name} is not a usable whisper.cpp model. "
+                    "Choose another file in Settings, Voice.",
+                )
+            self._vetted_custom = proof
+        return self._build_model_handed_over(key, marker_dir)
 
     @staticmethod
     def _build_model(key: LoadedKey) -> Any:

@@ -17,7 +17,7 @@ import re
 import sys
 import tempfile
 import wave
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import platform_compat, stt
 from kiro_crew.transcribe_ffmpeg import (
@@ -283,12 +283,20 @@ async def _pcm_via_ffmpeg(
             await asyncio.shield(rm)
 
 
-async def _transcribe_local(audio_path: str, stt_config) -> str | None:  # type: ignore[no-untyped-def]
+async def _transcribe_local(  # type: ignore[no-untyped-def]
+    audio_path: str,
+    stt_config,
+    *,
+    on_model_refused: Callable[[stt.Availability], None] | None = None,
+) -> str | None:
     """Transcribe with the resident whisper.cpp recogniser.
 
     Everything expensive is shared with every other voice surface: one loaded
     model per process, so a Slack voice memo decodes on the weights a dashboard
     dictation just warmed rather than loading its own copy.
+
+    *on_model_refused* is told why the user's own model file was not loaded, before
+    the ``None`` that every failure returns.
     """
     # Off the loop: the first probe links the recogniser's native extension, and
     # this coroutine is awaited from the Slack path and the transcribe endpoint.
@@ -327,6 +335,11 @@ async def _transcribe_local(audio_path: str, stt_config) -> str | None:  # type:
     )
     if not result.ok:
         logger.error("Local speech recognition unavailable: %s", result.detail)
+        if on_model_refused and result.code in (
+            stt.CODE_MODEL_INVALID,
+            stt.CODE_MODEL_UNCHECKED,
+        ):
+            on_model_refused(result)
         return None
     # ``transcribe_pcm`` has already applied the hallucination filter, which can
     # empty a transcript that was entirely caption boilerplate, and answers ``""``

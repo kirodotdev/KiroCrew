@@ -32,7 +32,11 @@ cancellation by aborting the native decode before the endpoint deletes the clip.
 The batch endpoint's response contract: a decode that heard nothing
 (`transcribe_audio` returns `""`) is `200 {"text": ""}`; a failed decode
 (`transcribe_audio` returns `None`) or an unexpected error is `500` with
-`code: "stt_transcription_failed"` (`handlers/core_stt_access.py:_CODE_STT_FAILED`). The
+`code: "stt_transcription_failed"` (`handlers/core_stt_access.py:_CODE_STT_FAILED`). A
+custom model that was not loaded is `503` with `stt_model_invalid` or
+`stt_model_unchecked` and the engine's sentence naming the file, which batch dictation
+shows; `transcribe_audio` hands it over through `on_model_refused` and still returns
+`None`, so channel voice notes keep their generic failure. The
 Meetings app's audio import, which calls `transcribe_audio` from its own repository,
 folds both into one failure: any falsy transcript, including `""` and a segmented over-cap
 import where a segment failed or was silent, is a `502` with
@@ -690,6 +694,7 @@ After the three gates, each provider has its own precondition and failure frame:
   Source/PyPI installs can still add the `voice` extra without a gateway restart.
   What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
+  `stt_model_invalid` or `stt_model_unchecked` ([A model outside the catalog](#a-model-outside-the-catalog)),
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
   The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
@@ -1857,6 +1862,7 @@ The catalog is not the whole set. `stt.model` also accepts `custom`, which runs 
 - The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there) and a `.part` staging file are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
 - The file is hashed on every load and refused on a mismatch, like a catalog file. A refused custom file is left in place, because it is the user's own file.
 - The catalog's seal checks apply too, and refuse the load with a `failed` status flagged `refused`: `models` and the whisper folder must be real directories (`sandbox.require_real_model_path`), so the resolved file sits under the read-only seal, and the hash is the same one-descriptor check (`_sha256_verified_file`), so a second hard link, a symlinked leaf or a change during the read refuses it. A link below the folder is followed and must stay inside it.
+- A file whisper.cpp cannot load is refused with `stt_model_invalid`, and the message names the file; for that code the composer's voice strip links Settings, Voice in a new tab and the desktop agent offers **Open settings**. The binding raises nothing for one and returns a context with a null pointer Python cannot see, so the first decode would end the gateway. `preflight.model_loads` therefore reads the ggml magic, then loads the file and decodes a second of silence in a child like the subprocess probe's; a native fault or a failed decode there is the refusal. The child may use 80% of `stt.timeout_secs`, so its answer arrives before the caller's wait ends. A child that timed out, could not start or was stopped by any other signal proves nothing: the file is not loaded either, the answer is `stt_model_unchecked`, and the next attempt checks again. The check is the first part of the load itself (`WhisperEngine._load_blocking`): the previous model is already unloaded, and `_load_future` covers the child, so a caller that goes away cannot let a second load start beside it. A pass is kept per digest and installed runtime.
 - A half-configured pair degrades to the default model with a warning. A complete pair whose file is missing does NOT degrade: it fails at load with the reason in `ModelStore.status_for("custom")` (and in `ModelStore.status` unless another model is downloading), so a different model is never run in its place without a word.
 - Both fields are owner-only on `GET`/`PUT /api/config/stt`. `config.json` is mounted read-only in the agent sandbox, so the pin cannot be rewritten to match a file an agent placed in the models directory.
 

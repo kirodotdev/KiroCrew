@@ -8,7 +8,7 @@
  *
  * Scene from the query string:
  *   ?scene=recording-preparing|released-preparing|released-downloading
- *          |released-expired|audio-module-failed|audio-start-failed
+ *          |released-expired|audio-module-failed|audio-start-failed|model-refused
  *   &theme=dark|light&lang=en|zh-CN&width=<composer px, default 760>
  *
  * `released-*` is the scene the mic no longer holds: capture has ended, the
@@ -39,7 +39,7 @@ const preparing: SttModelProgress = { done: 0, total: 0, stage: 'preparing' }
 // Mid-transfer, so the percentage and both byte figures are all non-trivial.
 const downloading: SttModelProgress = { done: 612_000_000, total: 1_540_000_000, stage: 'downloading' }
 
-const scenes: Record<string, { recording: boolean; level: number; download: SttModelProgress | null; error?: string }> = {
+const scenes: Record<string, { recording: boolean; level: number; download: SttModelProgress | null; error?: string; errorCode?: string }> = {
   'recording-preparing': { recording: true, level: 0.42, download: preparing },
   'released-preparing': { recording: false, level: 0, download: preparing },
   'released-downloading': { recording: false, level: 0, download: downloading },
@@ -65,6 +65,14 @@ const scenes: Record<string, { recording: boolean; level: number; download: SttM
     download: null,
     error: i18nT('hooks.useStreamingStt.audio_start_failed'),
   },
+  // The gateway refused the custom model file: its own sentence, and the link.
+  'model-refused': {
+    recording: false,
+    level: 0,
+    download: null,
+    error: 'not-a-model.bin is not a usable whisper.cpp model. Choose another file in Settings, Voice.',
+    errorCode: 'stt_model_invalid',
+  },
 }
 const chosen = scenes[scene] || scenes['released-preparing']
 
@@ -81,6 +89,7 @@ createRoot(document.getElementById('root')!).render(
         deviceId="default"
         download={chosen.download}
         error={chosen.error}
+        errorCode={chosen.errorCode}
         onDismissError={chosen.error ? () => {} : undefined}
         onSelectDevice={() => {}}
       />

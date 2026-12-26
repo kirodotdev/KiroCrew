@@ -18,18 +18,25 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import subprocess
 import sys
 import threading
 import types
+from importlib import metadata
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from conftest import requires_symlinks
 from kiro_crew.stt import capabilities as caps_mod
 from kiro_crew.stt import engine as engine_mod
 from kiro_crew.stt import models, preflight
+from kiro_crew.testing.wait import default_timeout
+
+# Several tests here start a real interpreter; one worker runs them one at a time.
+pytestmark = pytest.mark.xdist_group("stt_preflight_children")
 
 # Real captures. The first is a stock CPU wheel (see stt/capabilities.py); the
 # second is what a `-march=native` build on a Skylake-SP class host reports.
@@ -494,6 +501,104 @@ class TestAChildThatCannotStart:
         v = preflight.probe_native(extension=_EXT, runner=_runner(None), read_host_flags=False)
         assert v.ok is True
         assert "did not finish" in (v.detail or "")
+
+
+class TestModelLoads:
+    @staticmethod
+    def _model(tmp_path: Path, content: bytes = b"lmgg") -> str:
+        path = tmp_path / "ggml-mine.bin"
+        path.write_bytes(content)
+        return str(path)
+
+    @pytest.mark.parametrize("content", [b"this is not a model\n", b"", b"GGUF"])
+    def test_a_file_without_the_magic_is_refused_without_a_child(
+        self, monkeypatch, tmp_path: Path, content: bytes
+    ) -> None:
+        monkeypatch.setattr(preflight, "_run_probe_child", None)
+        assert preflight.model_loads(self._model(tmp_path, content), default_timeout()) is False
+
+    @pytest.mark.parametrize(
+        ("returncode", "loads"),
+        [
+            (0, True),
+            (preflight._DECODE_FAILED_EXIT, False),
+            (-11, False),
+            (0xC0000005, False),  # Windows access violation
+            (1, None),  # the child could not import the runtime
+            (None, None),  # it timed out or never started
+            (-9, None),  # out of memory
+            (-1, None),  # stopped from outside
+            (0xC000013A, None),  # the same on Windows
+        ],
+    )
+    def test_only_a_finished_decode_passes_and_only_a_failed_one_refuses(
+        self, monkeypatch, tmp_path: Path, returncode, loads: bool | None
+    ) -> None:
+        ident = preflight._BinaryIdentity(_EXT, 1, 1)
+        monkeypatch.setattr(preflight, "binary_identity", lambda: ident)
+        monkeypatch.setattr(preflight, "_run_probe_child", lambda *_a, **_kw: (returncode, "", ""))
+        assert preflight.model_loads(self._model(tmp_path), default_timeout()) is loads
+
+    def test_nothing_to_judge_with_is_not_a_pass(self, monkeypatch, tmp_path: Path) -> None:
+        assert preflight.model_loads(str(tmp_path / "gone.bin"), default_timeout()) is None
+        monkeypatch.setattr(preflight, "binary_identity", lambda: None)
+        assert preflight.model_loads(self._model(tmp_path), default_timeout()) is None
+
+    @pytest.fixture(scope="module")
+    def real_exits(self, tmp_path_factory) -> dict[str, int]:
+        """How the shipped child body ends on each file with the installed whisper.cpp.
+
+        One interpreter serves every file: it imports numpy once, then forks per file,
+        so a crash ends only that fork. A header with a full vocabulary and no weights
+        decodes, the bare magic fails the decode, and zeroed sizes fail the load."""
+        words = [b" ", b" -", b" '"] + [b"w%d" % i for i in range(50254)]
+        usable = (
+            b"lmgg"
+            + struct.pack("<11i", 51864, 1500, 384, 6, 4, 448, 384, 6, 4, 80, 1)
+            + struct.pack("<2i", 80, 201)
+            + bytes(4 * 80 * 201)
+            + struct.pack("<i", len(words))
+            + b"".join(struct.pack("<I", len(w)) + w for w in words)
+        )
+        folder = tmp_path_factory.mktemp("models")
+        (folder / "usable").write_bytes(usable)
+        (folder / "bare_magic").write_bytes(b"lmgg")
+        (folder / "zeroed_sizes").write_bytes(b"lmgg" + b"\0" * 400)
+        ident = preflight.binary_identity()
+        assert ident is not None, "pywhispercpp is installed but its extension is missing"
+        source = (
+            "import os, signal, sys\n"
+            "sys.dont_write_bytecode = True\n"
+            "sys.path.append(sys.argv[3])\n"
+            "import numpy\n"
+            "folder = sys.argv[2]\n"
+            "for name in sorted(os.listdir(folder)):\n"
+            "    pid = os.fork()\n"
+            "    if not pid:\n"
+            # A stalled native call ends itself, before the outer deadline and without it.
+            "        signal.alarm(15)\n"
+            "        sys.argv[2] = os.path.join(folder, name)\n"
+            f"        exec({preflight._MODEL_PROBE_SOURCE!r}, {{}})\n"
+            "    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])\n"
+            "    print(name, status, flush=True)\n"
+        )
+        numpy_home = str(Path(np.__file__).parent.parent)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(preflight, "_CHILD_CWD", str(folder))
+            code, out, err = preflight._run_probe_child(
+                default_timeout(), ident.path, str(folder), numpy_home, source=source
+            )
+        assert code == 0, err
+        return {name: int(status) for name, status in map(str.split, out.splitlines())}
+
+    @pytest.mark.skipif(
+        not list(metadata.distributions(name="pywhispercpp")) or not hasattr(os, "fork"),
+        reason="needs the optional voice extra and fork",
+    )
+    @pytest.mark.parametrize("kind", ["usable", "bare_magic", "zeroed_sizes"])
+    def test_the_real_runtime_tells_a_model_from_a_damaged_one(self, real_exits, kind) -> None:
+        assert (real_exits[kind] == 0) is (kind == "usable")
+        assert (real_exits[kind] in preflight._BAD_MODEL_EXITS) is (kind != "usable")
 
 
 class TestVerdictCache:
