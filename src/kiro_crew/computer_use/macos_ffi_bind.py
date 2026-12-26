@@ -605,6 +605,11 @@ class WindowInfo:
     alpha: "float | None" = None
     # Whether ``bounds`` is ``None`` because they could not be read, and not for having no size.
     unread: bool = False
+    # ``False`` when no title was read: the entry carried no ``kCGWindowName`` string (macOS
+    # leaves it out of another app's windows without Screen Recording), one that could not
+    # be decoded in full, or the caller asked for none. ``title`` is then "" for a window
+    # whose title is unknown, not one that has none, or the text before a NUL that cut it.
+    title_read: bool = True
 
 
 _libs: "Libs | None" = None

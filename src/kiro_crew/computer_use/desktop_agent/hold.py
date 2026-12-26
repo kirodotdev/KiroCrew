@@ -8,7 +8,9 @@ pause in reach. The run is the one desktop chat the ask started it for
 desktop chat it is, or is a sub-agent of; see :mod:`.identity`) is that chat. Every
 other desktop session (an earlier desktop chat, its sub-agents, a caller whose root
 cannot be named) is refused with :data:`REFUSAL_NOT_RUNNING` in every state, as a
-request that has ended. Reads always answer.
+request that has ended. A tool outside ``MUTATING_TOOLS`` always answers.
+``computer_list_windows`` only reads, but it is in that set, so it is held like the
+verbs.
 
 * ``running``: an ask started a run (:meth:`Hold.start_run`). Nothing is refused, and
   the takeover poll runs. Only the ask route starts one.
@@ -315,7 +317,8 @@ class Hold:
         *root_key* is the caller's desktop root (:func:`.identity.desktop_root`):
         ``None`` or ``""`` when it has none that can be named.
 
-        Reads always answer. A mutating verb answers only while the run is
+        A tool outside ``MUTATING_TOOLS`` always answers (``computer_list_windows`` is
+        in it, though it only reads). A tool in it answers only while the run is
         ``running`` and *root_key* is the session it was started for; any other root
         is refused as a request that has ended, whatever the state. Never raises.
         """
