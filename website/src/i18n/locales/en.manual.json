@@ -11474,7 +11474,7 @@
         "setup_failed_title": "Browser setup failed",
         "waiting_allow_desc": "Chrome is asking. Click Allow there.",
         "credentials_label": "Use {{provider}} sign-in",
-        "credentials_hint": "Signs Kiro’s own browser in with {{provider}} so the agent can open those sites. Your Chrome is never changed, and the agent never sees the sign-in.",
+        "credentials_hint": "Signs Kiro’s own browser in with {{provider}} so the agent can open those sites. Your Chrome is never changed, but the agent may be able to read the sign-in’s cookies in Kiro’s browser.",
         "credentials_pending": "Used from the next page Kiro’s Chromium opens",
         "credentials_disabled": "Off",
         "credentials_skipped": "Not used while the agent drives your own browser",
