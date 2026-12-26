@@ -195,14 +195,11 @@ def _mac(key: bytes, kind: str, body: dict[str, Any]) -> str:
     return hmac.new(key, _signed_text(kind, body).encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def _remove(path: Path) -> bool:
-    """Unlink *path*; False only when the unlink itself was refused (logged)."""
+def _remove(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
     except OSError:
         logger.warning("kept grants: could not remove %s", path, exc_info=True)
-        return False
-    return True
 
 
 def _sync_dir(directory: Path, *, best_effort: bool = True) -> None:
@@ -228,7 +225,7 @@ def _sync_dir(directory: Path, *, best_effort: bool = True) -> None:
 NOT_SAVED = "The disk did not confirm this change was saved, so a power loss could undo it."
 
 
-async def settle(off: str | None = None) -> bool:
+async def settle() -> bool:
     """Return once every delete and rename already made in the record directory is durable.
 
     The sync runs on a worker thread. Every path that acknowledges a user's turn-off
@@ -236,27 +233,14 @@ async def settle(off: str | None = None) -> bool:
     so the grant is already off in memory while the disk catches up. True: durable, or
     a platform or filesystem that cannot sync a directory. False: the disk refused the
     sync; the grant is still off in memory, and the caller says so instead of
-    confirming the change for good. A turn-off's answer names the record it removed
-    as *off*: False too while that record is still on disk, or its absence cannot be
-    confirmed, as a restart would read it back. Never raises.
+    confirming the change for good. Never raises.
     """
     try:
         await asyncio.to_thread(_sync_dir, kept_dir(), best_effort=False)
-        return off is None or await asyncio.to_thread(_record_gone, off)
     except Exception:
         logger.warning("kept grants: could not sync the record directory", exc_info=True)
         return False
-
-
-def _record_gone(name: str) -> bool:
-    """Whether record *name* is confirmed absent: a lookup error is not an absence."""
-    try:
-        os.lstat(kept_dir() / name)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        logger.warning("kept grants: could not confirm %s is gone", name, exc_info=True)
-    return False
+    return True
 
 
 def _envelope_text(key: bytes, kind: str, body: dict[str, Any]) -> str:
@@ -429,9 +413,10 @@ def remove_record(name: str, *, home: Path | None = None) -> bool:
     so a caller that acknowledges the change can say it may not be saved. Never raises.
     """
     try:
-        # The unlink's own result decides, never a lookup after it: a directory that
-        # can be read but not searched makes ``exists()`` false with the file kept.
-        return _remove(kept_dir(home) / name) is True
+        path = kept_dir(home) / name
+        if path.is_symlink() or path.exists():
+            _remove(path)
+        return not (path.is_symlink() or path.exists())
     except Exception:
         logger.warning("kept grants: could not remove %s", name, exc_info=True)
         return False

@@ -503,7 +503,7 @@ class TestHandleYolo:
     ):
         order: list[str] = []
 
-        async def _settled(off: str | None = None) -> bool:
+        async def _settled() -> bool:
             order.append("durable")
             return True
 

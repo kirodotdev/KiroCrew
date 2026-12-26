@@ -374,9 +374,7 @@ async def _handle_yolo(self: WebexDispatcher, inbound: "WebexInbound") -> None:
             # operator's decision either way.
             await asyncio.to_thread(so.deactivate, "webex")
             reply = "🔴 YOLO OFF — tools ask for approval again."
-            if not await kept_grants.settle(
-                off=kept_grants.YOLO_RECORD
-            ):  # the answer waits for the disk
+            if not await kept_grants.settle():  # the answer waits for the disk
                 reply = f"{reply}\n⚠️ {kept_grants.NOT_SAVED}"
         else:
             renewed = (await asyncio.to_thread(so.renew, "webex")).renewed

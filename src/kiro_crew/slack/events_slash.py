@@ -432,9 +432,7 @@ async def _handle_yolo(
         if orch.dashboard_state:
             orch.dashboard_state.push_slots_update()
         reply = "🔴 YOLO mode *OFF* — tools require approval."
-        if not await kept_grants.settle(
-            off=kept_grants.YOLO_RECORD
-        ):  # the answer waits for the disk
+        if not await kept_grants.settle():  # the answer waits for the disk
             reply = f"{reply}\n⚠️ {kept_grants.NOT_SAVED}"
         await respond(reply)
     elif arg == "renew":

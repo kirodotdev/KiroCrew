@@ -61,5 +61,5 @@ async def api_chat_yolo_off(request: web.Request) -> web.Response:
         )
     except Exception:
         logger.warning("SEL audit failed for YOLO turn-off", exc_info=True)
-    await finish_approval_change(state, yolo_off=True)
+    await finish_approval_change(state)
     return web.json_response({"ok": True})

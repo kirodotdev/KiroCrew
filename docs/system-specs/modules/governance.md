@@ -2614,13 +2614,6 @@ four on-disk states:
   schema, yet the parsed dict carries a valid `bind`): deny-all, binding
   **salvaged from the parsed content** (`_salvage_bind`) so the bound surface
   still resolves to deny-all, not policy-only.
-- *File cut short after its bind* (the JSON does not parse, no prior entry, but
-  the text holds a complete top-level `"bind"` object, as a partial write or a
-  full disk leaves it): the bind is read from the text (`_salvage_bind_text`, a
-  top-level key only, never a `"bind"` inside a string or a nested object, never
-  a guess from the file name), so the bound task or surface resolves to deny-all
-  instead of a wider profile. The file still counts as unrecoverable, so a
-  governed fleet still aborts boot and a standalone host still starts.
 - *Present but unrecoverable* — an `OSError` on `read_text` (bad perms, IO error)
   OR a `UnicodeError`/`UnicodeDecodeError` (invalid encoding) OR a parse error
   with **no** salvageable bind. The file's intended permissions cannot be read, so

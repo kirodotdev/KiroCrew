@@ -182,7 +182,7 @@ class TestYoloCommand:
         slack.actions.clear()
         seen_at_sync: list[tuple[bool, bool]] = []
 
-        async def _settled(off: str | None = None) -> bool:
+        async def _settled() -> bool:
             seen_at_sync.append((h.is_yolo_mode(), "disabled" in _texts(slack)))
             return True
 
