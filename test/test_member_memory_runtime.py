@@ -1201,11 +1201,12 @@ async def test_private_consolidation_pass_reuses_one_runtime_and_retires_it(
         ):
             pass
     pass_key = sessions.get_or_create.call_args.args[0]
-    # Each call is accounted on its own conversation, then the next one starts empty on
-    # the same runtime and the conversation it left is deleted; nothing is retired yet.
+    # Each call is accounted on its own conversation, and the next one starts empty on
+    # the same runtime and deletes the conversation it left; nothing is retired yet.
     assert {c.args[0] for c in sessions.get_or_create.call_args_list} == {pass_key}
     assert order == [
-        step for n in (1, 2, 3) for step in (f"account sid-{n}", "fresh", f"cleanup sid-{n}")
+        *(step for n in (1, 2) for step in (f"account sid-{n}", "fresh", f"cleanup sid-{n}")),
+        "account sid-3",
     ]
     assert private_memory_store_for_session(pass_key) == writer
     # Another store's call in the same pass keeps the one-call path.
@@ -1220,7 +1221,7 @@ async def test_private_consolidation_pass_reuses_one_runtime_and_retires_it(
     sessions.destroy.assert_awaited_with(pass_key)
     assert not ConversationLog()._path(pass_key).exists()
     # The pass's runtime is retired once, then its last conversation record is deleted.
-    assert order[-2:] == ["remove", "cleanup sid-4"]
+    assert order[-2:] == ["remove", "cleanup sid-3"]
     sessions.recycle_background.assert_not_awaited()
 
 
@@ -1247,9 +1248,77 @@ async def test_private_consolidation_pass_falls_back_when_no_fresh_conversation(
             pass
     await end_member_consolidation_pass(sessions, token)
     keys = [c.args[0] for c in sessions.get_or_create.call_args_list]
-    # A provider without new_conversation retires each call's runtime, as outside a pass.
+    # A provider without new_conversation gets a runtime per call, and each one is
+    # retired before the next call starts its own.
     assert len(set(keys)) == 2
-    assert [c.args[0] for c in sessions.remove.await_args_list] == keys
+    lifecycle = [(n, a[0]) for n, a, _ in sessions.mock_calls if n in ("get_or_create", "remove")]
+    assert lifecycle == [
+        ("get_or_create", keys[0]),
+        ("remove", keys[0]),
+        ("get_or_create", keys[1]),
+        ("remove", keys[1]),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcomes",
+    [("ok",), ("ok", "ok"), ("ok", "ok", "ok"), ("raise", "ok"), ("ok", "cancel")],
+    ids=["one-call", "two-calls", "three-calls", "first-call-fails", "cancelled-in-last-call"],
+)
+async def test_private_consolidation_pass_opens_no_conversation_after_its_last_call(
+    member_stores, outcomes
+):
+    from kiro_crew.llm_helpers import (
+        background_turn,
+        begin_member_consolidation_pass,
+        end_member_consolidation_pass,
+    )
+
+    writer, _ = member_stores
+    events: list[str] = []
+    client = SimpleNamespace(
+        last_prompt_stats=None,
+        session_id="sid-1",
+        cleanup_session=AsyncMock(side_effect=lambda sid: events.append(f"cleanup {sid}")),
+    )
+
+    async def _new_conversation():
+        events.append("fresh")
+        client.session_id = f"sid-{events.count('fresh') + 1}"
+
+    client.new_conversation = _new_conversation
+    sessions = MagicMock(
+        get_or_create=AsyncMock(return_value=(client, True, False)),
+        remove=AsyncMock(side_effect=lambda _key: events.append("remove")),
+        destroy=AsyncMock(),
+    )
+    errors = {"raise": RuntimeError("call failed"), "cancel": asyncio.CancelledError()}
+    token = begin_member_consolidation_pass()
+    for outcome in outcomes:
+        error = errors.get(outcome)
+        try:
+            async with background_turn(
+                sessions, task="consolidation", agent="kirocrew-lite", memory_store=writer
+            ) as turn_client:
+                events.append(f"call on {turn_client.session_id}")
+                if error is not None:
+                    raise error
+        except (RuntimeError, asyncio.CancelledError) as exc:
+            assert exc is error
+        else:
+            assert error is None
+    await end_member_consolidation_pass(sessions, token)
+    calls = len(outcomes)
+    # A pass of N calls opens N - 1 conversations, each one only for a call that runs on it.
+    assert events.count("fresh") == calls - 1
+    # Each later call starts on an empty conversation, and the one it leaves is deleted.
+    expected = ["call on sid-1"]
+    for n in range(2, calls + 1):
+        expected += ["fresh", f"cleanup sid-{n - 1}", f"call on sid-{n}"]
+    # The runtime is retired once, then the last call's conversation record is deleted.
+    assert events == [*expected, "remove", f"cleanup sid-{calls}"]
+    assert len({c.args[0] for c in sessions.get_or_create.call_args_list}) == 1
 
 
 @pytest.mark.asyncio
