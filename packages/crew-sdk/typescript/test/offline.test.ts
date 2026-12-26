@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
+import { cancelChatTurn, createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, listModels, StreamClosedError, unwrap } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
 const spec = JSON.parse(
@@ -109,6 +109,24 @@ test('createChatMessage sends the text and the key and reads the 202', async () 
   assert.equal(new URL(request.url).pathname, '/v1/crew/chats/chat_1/messages');
   assert.equal(request.headers.get('idempotency-key'), 'key-1');
   assert.deepEqual(await request.json(), { text: 'hello' });
+});
+
+test('cancelChatTurn names the turn and reads the 200', async () => {
+  const sent = { object: 'chat.cancel', chat: 'chat_1', response_id: 'resp_1', status: 'cancelling' };
+  const { seen, fetch } = fake(() => json(200, sent));
+  const crew = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  const stopped = unwrap(
+    await cancelChatTurn({
+      client: crew.client,
+      path: { chat_id: 'chat_1' },
+      body: { response_id: 'resp_1' },
+    }),
+  );
+  assert.equal(stopped.status, 'cancelling');
+  const request = seen[0]!;
+  assert.equal(request.method, 'POST');
+  assert.equal(new URL(request.url).pathname, '/v1/crew/chats/chat_1/cancel');
+  assert.deepEqual(await request.json(), { response_id: 'resp_1' });
 });
 
 test('a refusal is typed, and unwrap throws it', async () => {

@@ -65,6 +65,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_chats", id: "listChats", spec_id: "get_v1_crew_chats", method: "GET", path: "/v1/crew/chats", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_chat", id: "createChat", spec_id: "post_v1_crew_chats", method: "POST", path: "/v1/crew/chats", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_chat", id: "updateChat", spec_id: "patch_v1_crew_chats_chat_id", method: "PATCH", path: "/v1/crew/chats/{chat_id}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "cancel_chat_turn", id: "cancelChatTurn", spec_id: "post_v1_crew_chats_chat_id_cancel", method: "POST", path: "/v1/crew/chats/{chat_id}/cancel", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "close_chat", id: "closeChat", spec_id: "post_v1_crew_chats_chat_id_close", method: "POST", path: "/v1/crew/chats/{chat_id}/close", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_chat_items", id: "listChatItems", spec_id: "get_v1_crew_chats_chat_id_items", method: "GET", path: "/v1/crew/chats/{chat_id}/items", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_chat_message", id: "createChatMessage", spec_id: "post_v1_crew_chats_chat_id_messages", method: "POST", path: "/v1/crew/chats/{chat_id}/messages", tier: "public", phase: "1b", status: "available", stream_event: None },
@@ -943,6 +944,26 @@ pub struct UpdateChatParams {
 /// Amendment, 2026-12-23, proposed: (1) The machine owner changes one thing about one chat: its title, or its language model (llm). No scope serves it to an app. The agent that runs the chat and the approval mode are not changed here. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, a closed chat's included, is 404 not_found. (3) Each change takes the dashboard's own path, and what the dashboard refuses is refused here. A title is stricter: one over 200 characters or with a control character is 400 invalid_request, not cut. (4) While a turn runs, a change of llm is taken: crew.deferred is true, and the new language model starts with the next turn. (5) The 200 comes only once the change is saved. When the save is not confirmed the answer is 503: the change can already show in the dashboard, and a retry with the same body is safe. (6) Two changes at once are applied one after the other, and the last one stands; the answer to the first can already show the second.
 pub async fn update_chat(crew: &Crew, chat_id: &str, body: &types::UpdateChatRequest, params: &UpdateChatParams) -> Result<types::ChatSummary, Error> {
     let mut call = Call::new("PATCH", "/v1/crew/chats/{chat_id}", vec![("chat_id", chat_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`cancel_chat_turn`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CancelChatTurnParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Stop the running turn of one of the user's chats
+///
+/// `POST /v1/crew/chats/{chat_id}/cancel`.
+///
+/// Amendment, 2026-12-23, proposed: Stops the running turn of one of the user's dashboard chats, as Stop in the dashboard does. For the machine owner only; no scope reaches it yet. (1) response_id names the one turn it may stop. When that turn is not the one that runs, because it ended, another one runs or none does, the answer is 410 response_ended, as on the chat's stream, and nothing is stopped. A message that still waits in the chat has no response_id, so this route cannot stop it. A chat the list does not show the machine owner is 404 not_found. (2) An approval or a question the turn waits on is closed: the approval is refused. Queued messages stay queued, so the next one then starts. The turn's sub-agents keep running, and their reports wait for the chat's next turn. A Bot's own chat starts no turn by itself until its next message. (3) The answer comes once the agent confirms the stop. An agent that does not confirm within the engine's stop limit (`agent.soft_stop_budget_secs`, 10 seconds unless set) has its session restarted, as in the dashboard, and the sub-agents that share its process end with it. A scheduled job's run in its tab is cancelled as Cancel on the Schedule page does, without that wait. When a stop is already on its way the answer comes at once. (4) How the turn ended is on GET /v1/crew/chats/{chat_id}/stream: response.incomplete with status cancelled, or response.completed when it ended by itself while the stop was on its way. (5) Repeating the call is safe: it never becomes the dashboard's second press, which restarts the session and empties the queue. Stop pressed in the dashboard while this stop is on its way is that second press. The route does not read Idempotency-Key. (6) While the chat compacts its context the answer is 409 chat_busy and the turn runs on. (7) A turn whose stream ended because it passed 8 MiB of text is 410 response_ended here although it runs; stop it in the dashboard. (8) A body whose Content-Type is not JSON is 415 unsupported_media_type.
+pub async fn cancel_chat_turn(crew: &Crew, chat_id: &str, body: &types::ChatCancelRequest, params: &CancelChatTurnParams) -> Result<types::ChatCancel, Error> {
+    let mut call = Call::new("POST", "/v1/crew/chats/{chat_id}/cancel", vec![("chat_id", chat_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
     let expect = Expect::Json(&[200]);

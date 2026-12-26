@@ -197,6 +197,10 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    chat_cancel: bool | None = None
+    """
+    Amendment, 2026-12-23, proposed: whether POST /v1/crew/chats/{chat_id}/cancel stops the running turn of a chat. False to an app credential: the route is the machine owner's.
+    """
     chat_close: bool | None = None
     """
     Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
@@ -236,6 +240,40 @@ class Limits(BaseModel):
     rate_limit_per_minute: int | None = None
     """
     Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
+    """
+
+
+class ChatCancel(BaseModel):
+    """
+    A stop the turn of a chat took. Amendment, 2026-12-23, proposed.
+    """
+
+    chat: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat whose turn was stopped.
+    """
+    object: Literal["chat.cancel"]
+    response_id: Annotated[str, Field(pattern="^resp_[0-9a-f]{32}$")]
+    """
+    The turn that was stopped.
+    """
+    status: Annotated[str, Field(examples=["cancelling"])]
+    """
+    An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended.
+    """
+
+
+class ChatCancelRequest(BaseModel):
+    """
+    The turn to stop. Amendment, 2026-12-23, proposed.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    response_id: Annotated[str, Field(pattern="^resp_[0-9a-f]{32}$")]
+    """
+    The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream.
     """
 
 

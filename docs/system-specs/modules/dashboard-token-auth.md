@@ -136,8 +136,9 @@ graph LR
    `dashboard/relay_headers.py`) sits just inside it and is the one place a
    client-sent relay header is dropped. Just outer to both, `contract_refusals_middleware`
    (`dashboard/crew_api_contract_refusals.py`) rewrites the error of any inner layer into the
-   Crew API's shape, on `POST /v1/crew/chats` and
-   `POST /v1/crew/chats/{chat_id}/messages` alone. A `Host` that `parse_app_host` or
+   Crew API's shape, on `POST /v1/crew/chats`,
+   `POST /v1/crew/chats/{chat_id}/messages`, and
+   the same chat's `/cancel`, `/close` and `/reopen` alone. A `Host` that `parse_app_host` or
    `parse_relay_host` takes keeps the answer of that web origin's own router, and a request
    aiohttp itself refuses reaches no layer
 3. The host barriers and CSRF reject a wrong `Host` and a cross-origin mutating
@@ -1156,6 +1157,9 @@ their handlers ask for the machine owner.
 under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`
 handler on a clone of the request that keeps the caller's identity and `request.remote`,
 so a caller the Kiro relay named is still a remote one there.
+
+`POST /v1/crew/chats/{chat_id}/cancel` (`crew_api_chat_cancel`) has the same two checks
+under `crew_api.chats.turn.cancel`.
 
 The four `/v1/crew/inbound-webhooks` operations (`crew_api_inbound_webhooks`) have the same two
 checks under `crew_api.inbound_webhooks.list`, `.create`, `.delete` and `.rotate`, with no scope in

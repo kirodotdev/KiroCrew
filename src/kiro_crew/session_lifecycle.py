@@ -318,6 +318,7 @@ class SessionLifecycleOwner(Protocol):
         clear_conversation: bool = False,
         ends_conversation: bool = False,
         stop_shared_children: bool = False,
+        refuse_if: Callable[[], bool] | None = None,
     ) -> bool: ...
 
     async def _send_abort_for_session(self, key: str, session: Any) -> None: ...

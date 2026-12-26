@@ -1286,6 +1286,10 @@ components:
               type: boolean
               description: 'Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be
                 used. False to an app credential: only the machine owner manages them.'
+            chat_cancel:
+              type: boolean
+              description: 'Amendment, 2026-12-23, proposed: whether POST /v1/crew/chats/{chat_id}/cancel stops the
+                running turn of a chat. False to an app credential: the route is the machine owner''s.'
         agents:
           type: object
           additionalProperties:
@@ -2143,6 +2147,45 @@ components:
           - 'null'
           description: The turn the message started or joined, the id in response.created of GET
             /v1/crew/chats/{chat_id}/stream; null when no turn is known.
+    ChatCancelRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - response_id
+      description: The turn to stop. Amendment, 2026-12-23, proposed.
+      properties:
+        response_id:
+          type: string
+          pattern: ^resp_[0-9a-f]{32}$
+          description: The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream.
+    ChatCancel:
+      type: object
+      additionalProperties: false
+      required:
+      - object
+      - chat
+      - response_id
+      - status
+      description: A stop the turn of a chat took. Amendment, 2026-12-23, proposed.
+      properties:
+        object:
+          const: chat.cancel
+        chat:
+          type: string
+          pattern: ^chat_[0-9a-f]{32}$
+          description: The chat whose turn was stopped.
+        response_id:
+          type: string
+          pattern: ^resp_[0-9a-f]{32}$
+          description: The turn that was stopped.
+        status:
+          type: string
+          description: 'An open set. cancelling: the turn took the stop, or ended by itself while the stop was on
+            its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it
+            ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410
+            response_ended once it has. The status of the response in the stream''s last event is how it ended.'
+          examples:
+          - cancelling
     ChatClosed:
       type: object
       additionalProperties: false

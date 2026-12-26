@@ -76,6 +76,7 @@ async def test_the_owner_gets_the_capabilities_this_gateway_serves(monkeypatch) 
             name: name
             in {
                 "background",
+                "chat_cancel",
                 "chat_close",
                 "chat_create",
                 "chat_edit",
@@ -109,6 +110,7 @@ def test_no_feature_is_reported_that_no_route_serves() -> None:
     assert instance.SERVED_FEATURES == frozenset(
         {
             "background",
+            "chat_cancel",
             "chat_close",
             "chat_create",
             "chat_edit",

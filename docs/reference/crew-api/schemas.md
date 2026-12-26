@@ -605,6 +605,25 @@ Type: `mentions`, `all`.
 | `member` | string | yes |  |
 | `status` | `started`, `queued`, `coalesced`, `deferred`, `paused`, `rate_limited`, `waiting_for_person` | yes |  |
 
+## ChatCancel
+
+A stop the turn of a chat took. Amendment, 2026-12-23, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `chat.cancel` | yes |  |
+| `chat` | string | yes | The chat whose turn was stopped. |
+| `response_id` | string | yes | The turn that was stopped. |
+| `status` | string | yes | An open set. cancelling: the turn took the stop, or ended by itself while the stop was on its way. It can still finish up, and a repeat answers the same and stops nothing more. Whether it ended is on GET /v1/crew/chats/{chat_id}/stream with this response_id: 200 while it has not, 410 response_ended once it has. The status of the response in the stream's last event is how it ended. |
+
+## ChatCancelRequest
+
+The turn to stop. Amendment, 2026-12-23, proposed.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `response_id` | string | yes | The running turn, the id in response.created of GET /v1/crew/chats/{chat_id}/stream. |
+
 ## ChatClosed
 
 What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
