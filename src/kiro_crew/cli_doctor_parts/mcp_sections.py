@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.cli_doctor import (
@@ -41,6 +41,35 @@ if TYPE_CHECKING:
         withheld_by_confirm_tools,
         without_mcp_refs,
     )
+
+
+def _shown(text: str) -> str:
+    """``text`` with each non-printable character but a tab escaped (surrogates, controls)."""
+    return "".join(ch if ch == "\t" or ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
+def _probe_env(raw: Any) -> Any:
+    """The probe's ``env``: an object copied, a list of ``"K=V"`` or ``[k, v]`` pairs read as
+    such, empty as none; anything else as written, for ``probe_server``'s own error row.
+    """
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not isinstance(raw, list):
+        return raw
+    pairs: dict[str, Any] = {}
+    for item in raw:
+        if isinstance(item, str):
+            key, sep, value = item.partition("=")
+        elif isinstance(item, list) and len(item) == 2 and isinstance(item[0], str):
+            key, sep, value = item[0], "=", item[1]
+        else:
+            return raw
+        if not sep or not key:
+            return raw
+        pairs[key] = value
+    return pairs
 
 
 def _spec_gate_closed(name: str) -> bool:
@@ -129,6 +158,9 @@ def _doctor_mcp_tools(
     or valid JSON that is not an object — degrades to an empty config: every
     managed server then reports as missing and the file is never rewritten.
     """
+    from kiro_crew.doctor_checks import render
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
     try:
         agent_data = user_json.loads_user_json(agent_path.read_text(encoding="utf-8"))
     except Exception:
@@ -305,12 +337,23 @@ def _doctor_mcp_tools(
             # or has no driver here — and report its result either way.
             continue
         spec = mcps[name]
+        env = _probe_env(spec.get("env"))
+        if env and isinstance(env, dict) and isinstance(spec.get("env"), list):
+            # Keys only, never a value, each repr'd like other spec text doctor prints.
+            keys = ", ".join(_shown(render._safe_display(k)) for k in sorted(env))
+            print(
+                f"  {ref}: ⚠️  env is a list, read here as {keys}; "
+                "rewriting this spec drops it, so write it as an object, "
+                'like {"API_KEY": "..."}'
+            )
         probe_targets.append(
             McpServerInfo(
                 name=name,
                 command=spec.get("command", ""),
                 args=list(spec.get("args", []) or []),
-                env=dict(spec.get("env", {}) or {}),
+                env=env,
+                # probe_server refuses a muted entry before it starts anything.
+                disabled=mcp_entry_is_muted(spec),
             )
         )
 
@@ -404,6 +447,17 @@ def _doctor_mcp_tools(
 
     for server in probed:
         ref = f"@{server.name}"
+        if server.status == "disabled":
+            print(f"  {ref}: ℹ️  disabled in its mcpServers entry, so it is not started")
+            continue
+        if server.status == "routed":
+            # No probe ran: the running gateway serves it, where its secret:// env
+            # resolves. That is not a failure, and claims nothing about its health.
+            print(
+                f"  {ref}: ℹ️  served by the running gateway, which resolves its "
+                "secret:// env, so it is not probed here"
+            )
+            continue
         if server.status == "ok":
             count = len(server.tools)
             noun = "tool" if count == 1 else "tools"
@@ -417,11 +471,12 @@ def _doctor_mcp_tools(
             else:
                 print(f"  {ref}: ✅ {count} {noun}")
             continue
-        head, _, detail = (server.error or "unknown error").partition("\n")
-        print(f"  {ref}: ❌ {head or 'unknown error'}")
-        if detail:
-            for line in detail.splitlines():
-                print(f"      {line}")
+        # A secret:// refusal is one line naming spec keys; other errors print per line.
+        error = server.error or "unknown error"
+        head, *detail = [error] if server.status == "outdated" else error.splitlines() or [""]
+        print(f"  {ref}: ❌ {_shown(head) or 'unknown error'}")
+        for line in detail:
+            print(f"      {_shown(line)}")
         issues.append(f"{ref} probe")
 
 
