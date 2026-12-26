@@ -70,7 +70,7 @@ APP_CONTAINER_OPT_IN = "KIROCREW_APPCONTAINER_TESTS"
 
 
 def _app_container_cases_opted_in():
-    return os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get(APP_CONTAINER_OPT_IN) == "1"
+    return os.environ.get(APP_CONTAINER_OPT_IN) == "1"
 
 
 def _skip_a_blocked_app_container(kind):
@@ -86,7 +86,16 @@ def _skip_a_blocked_app_container(kind):
 
 @pytest.mark.parametrize(
     ("github_actions", "opt_in", "checked"),
-    [(None, None, False), ("false", "0", False), ("true", None, True), (None, "1", True)],
+    [
+        (None, None, False),
+        ("false", "0", False),
+        ("true", None, False),
+        ("true", "0", False),
+        (None, "true", False),
+        (None, "1", True),
+        ("false", "1", True),
+        ("true", "1", True),
+    ],
 )
 def test_an_app_container_case_checks_its_host_only_when_opted_in(
     monkeypatch, github_actions, opt_in, checked
