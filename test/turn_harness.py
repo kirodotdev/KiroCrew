@@ -81,6 +81,7 @@ from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from chat_test_helpers import _make_state
+from real_data_home import refuse_real_home
 
 from kiro_crew.acp.types import AcpEvent
 from kiro_crew.history import HUMAN_TURN_META_KEY
@@ -966,7 +967,9 @@ def _write_config(config: Mapping[str, Any] | None) -> Callable[[], None]:
 
     if config is None:
         return lambda: None
+    refuse_real_home()
     path = config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     previous = path.read_bytes() if path.exists() else None
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(dict(config)), encoding="utf-8")
