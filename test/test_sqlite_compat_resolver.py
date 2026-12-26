@@ -174,6 +174,7 @@ STDLIB_CONNECT_SITES = {
     "builtin_skills/security-conductor/scripts/scope_check.py": (
         "the skill's ledger, in its own process"
     ),
+    "dashboard/webhook_inbox.py": "the webhook inbox's drop records, which only it opens",
     "onboarding_scan.py": "a private snapshot of another agent's database",
     "portable_events/store.py": "the inbox database, which only this store opens",
     "research_lab_state.py": (

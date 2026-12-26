@@ -172,6 +172,19 @@ def drop_ended(state: DashboardState, slot: _ChatSlot, read: Connections) -> Non
     _drop(state, slot, ended)
 
 
+def drop_delivery(state: Any, delivery_id: str) -> bool:
+    """Take back the queued webhook message of *delivery_id*; whether one was queued."""
+    from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+
+    slots = getattr(state, "_slots", None)
+    if not isinstance(slots, dict):
+        return False
+    return any(
+        _drop(state, slot, lambda _, e: e["meta"].get(DELIVERY_ID_META_KEY) == delivery_id)
+        for slot in list(slots.values())
+    )
+
+
 def drop_connections(state: Any, token_ids: Collection[str] | None) -> int:
     """Drop every chat's queued messages of *token_ids*, or of all connections (None)."""
     slots = getattr(state, "_slots", None)
