@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -703,6 +704,49 @@ class TestFolderCRUD:
             folder = await resp.json()
             resp = await client.patch(
                 f"/api/chat/folders/{folder['id']}", json={"project_dir": str(proj)}
+            )
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["project_dir"] == os.path.realpath(str(proj))
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Win32 drops a trailing space, so proj and 'proj ' are one directory",
+    )
+    async def test_update_folder_project_dir_keeps_trailing_space(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        app = _make_folder_app(state)
+        (tmp_path / "proj").mkdir()
+        spaced = tmp_path / "proj "
+        spaced.mkdir()
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/chat/folders", json={"name": "P"})
+            folder = await resp.json()
+            resp = await client.patch(
+                f"/api/chat/folders/{folder['id']}", json={"project_dir": str(spaced)}
+            )
+            assert resp.status == 200
+            data = await resp.json()
+            assert data["project_dir"] == os.path.realpath(str(spaced))
+
+    @pytest.mark.asyncio
+    async def test_typed_project_dir_with_edge_space_saves_trimmed_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        app = _make_folder_app(state)
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(
+                "/api/chat/folders", json={"name": "P", "project_dir": f"{proj} "}
+            )
+            assert resp.status == 201
+            folder = await resp.json()
+            assert folder["project_dir"] == os.path.realpath(str(proj))
+            resp = await client.patch(
+                f"/api/chat/folders/{folder['id']}", json={"project_dir": f" {proj} "}
             )
             assert resp.status == 200
             data = await resp.json()
