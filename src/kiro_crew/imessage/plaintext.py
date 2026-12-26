@@ -24,7 +24,9 @@ from kiro_crew.constants import md_link_destination
 from kiro_crew.messaging.graphemes import joins_previous as _joins_previous
 
 #: Fence delimiter line: three or more backticks or tildes, optional info string.
-_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*(\S*)\s*$")
+#: A backtick fence's info string holds no backtick, so a one-line ```x``` is
+#: inline code, not an opener; a closer carries no info string at all.
+_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 
 #: ATX heading marker, e.g. "### ".
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+")
@@ -57,7 +59,7 @@ _LINK_RE = re.compile(
 )
 
 #: Inline code span. Non-greedy over a single backtick pair.
-_CODE_SPAN_RE = re.compile(r"`([^`]*)`")
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 
 #: A bare URL, kept verbatim through the emphasis passes. It runs to the next
 #: whitespace; :func:`_keep_bare_url` decides which emphasis marker in it closes
@@ -116,7 +118,7 @@ def to_plaintext(text: str) -> str:
                 # the code the user is shown.
                 fence = marker
                 continue
-            if marker[0] == fence[0] and len(marker) >= len(fence):
+            if marker[0] == fence[0] and len(marker) >= len(fence) and not match.group(2).strip():
                 fence = None
                 continue
             # Same character but shorter, or a different delimiter entirely:
@@ -171,9 +173,9 @@ def _flatten_inline(line: str) -> str:
 
     protect = "\x00" not in line
     if protect:
-        line = _CODE_SPAN_RE.sub(lambda m: keep(m.group(1)), line)
+        line = _CODE_SPAN_RE.sub(lambda m: keep(m.group(2)), line)
     else:
-        line = _CODE_SPAN_RE.sub(r"\1", line)
+        line = _CODE_SPAN_RE.sub(r"\2", line)
 
     # A link's URL is kept: it is often the actionable part of the answer, and
     # iMessage makes a bare URL tappable.

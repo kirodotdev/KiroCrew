@@ -48,6 +48,11 @@ from kiro_crew.row_cut import cut_text
 from kiro_crew.security.exfil import redact_exfiltration_urls
 from kiro_crew.security.redaction import redact_credentials
 from kiro_crew.slack.break_point import last_break
+from kiro_crew.slack.format_fences import (  # noqa: F401
+    _fence_flags,
+    ends_inside_code_fence,
+    open_fence_after,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -955,25 +960,11 @@ def build_link_dashboard_button() -> dict:
     }
 
 
-def ends_inside_code_fence(text: str, start: bool = False) -> bool:
-    """Whether *text* leaves the reader inside a ``` fenced block.
-
-    Companion to ``to_slack_mrkdwn(..., in_code=...)``: a caller that converts
-    text in blocks uses this to carry fence state from one block to the next.
-    Counts the same toggles the converter does, so the two cannot disagree.
-    """
-    in_code = start
-    for line in text.split("\n"):
-        if line.strip().startswith("```"):
-            in_code = not in_code
-    return in_code
-
-
 def to_slack_mrkdwn(
     text: str,
     *,
     keep_tables: bool = False,
-    in_code: bool = False,
+    in_code: bool | str = False,
     redactor: Callable[[str], str] | None = None,
 ) -> str:
     """Convert LLM markdown to Slack mrkdwn format.
@@ -996,7 +987,9 @@ def to_slack_mrkdwn(
     mid-fence would otherwise be treated as prose and have its code lines rewritten
     by inline conversion. A fenced region can be longer than any block size, so
     choosing cut points cannot avoid this -- the state has to be carried. Use
-    :func:`ends_inside_code_fence` to compute it for the next block.
+    :func:`open_fence_after` to compute it for the next block; it returns the
+    opener line, which a ``~~~`` or four-backtick fence needs passed back as
+    ``in_code`` so only its own closer ends it.
 
     ``redactor`` is the caller's redactor, which :func:`_convert_tables` uses to
     choose a table's shape.
@@ -1021,12 +1014,9 @@ def to_slack_mrkdwn(
         text = _convert_mermaid(text)
 
     out: list[str] = []
-    for line in text.split("\n"):
-        stripped = line.strip()
-        if stripped.startswith("```"):
-            in_code = not in_code
-            out.append(line)
-        elif in_code:
+    flags, _ = _fence_flags(text, in_code)
+    for line, fenced in zip(text.split("\n"), flags):
+        if fenced:
             out.append(line)
         else:
             line = _convert_inline(line)
@@ -1126,12 +1116,30 @@ def _convert_inline_markup(line: str, *, bold: str) -> str:
     # ~~strike~~ → ~strike~
     line = _STRIKE_RE.sub(r"~\1~", line)
 
-    line = _restore_inline_code(line, spans)
+    # [text](url) → <url|text>, with code spans still hidden so a link written
+    # inside one stays as typed.
+    # A code span that brings ``>`` into the label, or ``|`` or ``>`` into the destination,
+    # would break the native ``<url|label>`` link once it comes back, so that link stays
+    # as typed. A ``|`` in the label is fine: only the first one splits url from label.
+    def _link(m: re.Match[str]) -> str:
+        label = _restore_inline_code(m.group(1), spans)
+        destination = _restore_inline_code(m.group(2), spans)
+        touched = label != m.group(1) or destination != m.group(2)
+        # A label that a code span makes hold ``[``, ``]`` or a newline is not a link to
+        # the display-safety screen, so it is not linked here either.
+        if touched and (
+            "|" in destination
+            or ">" in destination
+            or ">" in label
+            or any(c in label for c in "[]\n")
+            or not _LINK_RE.fullmatch(f"[{label}]({destination})")
+        ):
+            return m.group(0)
+        return f"<{m.group(2)}|{m.group(1)}>"
 
-    # [text](url) → <url|text>
-    line = _LINK_RE.sub(r"<\2|\1>", line)
+    line = _LINK_RE.sub(_link, line)
 
-    return line
+    return _restore_inline_code(line, spans)
 
 
 def _labelled_bullets(headers: list[str], data_rows: list[list[str]]) -> list[str]:
@@ -1576,13 +1584,13 @@ def _render_blocks(
     # Fence state is per-conversion-call, so it has to be carried across blocks: a
     # block that opens mid-``` would otherwise have its code lines rewritten as
     # prose. A fenced region can exceed the block size, so no cut point avoids it.
-    in_code = False
+    in_code: bool | str = False
     for block in blocks:
         converted = to_slack_mrkdwn(
             block, keep_tables=resolved_keep_tables, in_code=in_code, redactor=redactor
         )
         out.append(_settled_slack_emission(converted, _redact))
-        in_code = ends_inside_code_fence(block, in_code)
+        in_code = open_fence_after(block, in_code)
     return out, changed
 
 

@@ -69,6 +69,7 @@ from kiro_crew.messaging.display_safety import (
     TELEGRAM_FALLBACK_LINK_TEXT,
     redact_for_display,
     safe_split_offset,
+    settled_display_form,
     severs_a_credential,
     telegram_fallback_fence_text,
     telegram_fallback_heading_text,
@@ -163,6 +164,26 @@ _LOST_PART_NOTICE = "Part of this reply may not have been delivered."
 _SEAL_MAX_RETRY_AFTER = 30.0
 
 
+def _telegram_shown_reading(text: str) -> str:
+    """The text Telegram shows for *text* when that is not safe, else *text* itself.
+
+    The screen reads the text in several forms, and the HTML pass pairs backticks in a
+    way none of them has to match (a multi-line fence is stashed before an inline span
+    is paired). So the text the reader will see (the HTML's own output with its tags
+    removed) is scanned here. It is the reading :func:`settled_display_form` uses for
+    Telegram: text whose shown form the redactor leaves alone keeps its markup, and
+    text whose shown form it changes is answered with that shown form, redacted and
+    settled as the shared helper settles every sink.
+    """
+    # Text with no backtick and no redaction tag has no pairing for the HTML pass to get
+    # wrong. Text a pass has already redacted is rendered again, because its markup can
+    # pair differently now that the redacted part is plain text.
+    if "`" not in text and "[REDACTED" not in text:
+        return text
+    shown = html.unescape(re.sub(r"<[^>]+>", "", _md_to_telegram_html(text)))
+    return text if _default_redactor(shown) == shown else shown
+
+
 def md_to_telegram_html_safe(text: str) -> str:
     """Redact against the rendered form, THEN translate markdown to HTML.
 
@@ -182,7 +203,10 @@ def md_to_telegram_html_safe(text: str) -> str:
     the render, and redacting there would size a segment against text that is not
     the text being sent.
     """
-    return _md_to_telegram_html(_display_safe(text.replace("\x00", "")))
+    safe = _display_safe(text.replace("\x00", ""))
+    return _md_to_telegram_html(
+        settled_display_form(safe, _default_redactor, reading=_telegram_shown_reading)
+    )
 
 
 # Widest label that still shows whole on a half-width inline button on a
@@ -350,20 +374,50 @@ def _md_to_telegram_html(text: str) -> str:
         stash.append(fragment)
         return f"\x00{len(stash) - 1}\x00"
 
+    span_sources: dict[str, str] = {}
+    fence_sources: dict[str, str] = {}
+
     def _keep_fence(m: re.Match[str]) -> str:
         inner = telegram_fallback_fence_text(m)
         if m.group(1) is None:  # ```x``` on one line is a code span, not an empty block
-            return _keep(f"<code>{html.escape(inner)}</code>") if inner else ""
-        return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
+            if not inner:
+                return ""
+            marker = _keep(f"<code>{html.escape(inner)}</code>")
+            # An inline span around it shows the trimmed text, which the plain reading
+            # scans. A body with a backtick has no one form every reading scans, so that
+            # span is shown as typed (see ``_keep_inline``); the seal path also scans
+            # the shown text (``_telegram_shown_reading``).
+            if "`" not in inner:
+                span_sources[marker] = inner
+            fence_sources[marker] = m.group(0)
+            return marker
+        marker = _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
+        fence_sources[marker] = m.group(0)  # an inline span around it shows this as typed
+        return marker
 
     text = _stash_fences(
         text,
         lambda _source, body: _keep(f"<pre>{html.escape(body.rstrip(chr(10)))}</pre>"),
         _keep_fence,
     )
-    text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
-        lambda m: _keep(f"<code>{html.escape(m.group(1))}</code>"), text
-    )
+
+    def _keep_inline(m: re.Match[str]) -> str:
+        if any(
+            p in fence_sources and p not in span_sources
+            for p in re.findall(r"\x00\d+\x00", m.group(1))
+        ):
+            # A nested fence with a body backtick has no one form every screen reading
+            # scans except the literal source, so the whole span shows as typed.
+            literal = re.sub(
+                r"\x00\d+\x00", lambda p: fence_sources.get(p.group(0), p.group(0)), m.group(1)
+            )
+            return _keep(html.escape(f"`{literal}`"))
+        body = re.sub(
+            r"\x00\d+\x00", lambda p: span_sources.get(p.group(0), p.group(0)), m.group(1)
+        )
+        return _keep(f"<code>{html.escape(body)}</code>")
+
+    text = TELEGRAM_FALLBACK_INLINE_CODE.sub(_keep_inline, text)
     text = html.escape(text)
     text = TELEGRAM_FALLBACK_HEADING.sub(
         lambda m: f"<b>{telegram_fallback_heading_text(m)}</b>", text
@@ -1012,7 +1066,13 @@ class TelegramRenderer(Renderer):
 
         Runs on a worker thread: both the redaction and the grade scan.
         """
-        safe = _display_safe(text)
+        # NUL is dropped before redaction: the plain fallback and the HTML pass both
+        # drop it later, and a key split by one would join after the screen.
+        safe = settled_display_form(
+            _display_safe(text.replace("\x00", "")),
+            _default_redactor,
+            reading=_telegram_shown_reading,
+        )
         repaired = repaired_after_a_sent_tail(self._sent_tail, safe, _default_redactor)
         return repaired if repaired is not None else safe
 

@@ -322,3 +322,28 @@ class TestAnEarlyBreakDoesNotStrandTheBudget:
         shared = split_markdown_safe(text, 4000)
         assert len(ours) == len(shared) == 3
         assert ours[0] == shared[0]
+
+
+class TestOneLineAndInfoStringFences:
+    def test_a_one_line_triple_backtick_span_is_not_a_fence_opener(self) -> None:
+        out = to_plaintext("```x```\n**bold** after")
+        assert out == "x\nbold after"
+
+    def test_a_multi_word_info_string_still_opens_a_fence(self) -> None:
+        out = to_plaintext("```python title\n**keep**\n```\n**gone**")
+        assert out == "**keep**\ngone"
+
+    def test_a_backtick_run_with_text_does_not_close_a_fence(self) -> None:
+        out = to_plaintext("```\n**a**\n```x\n**b**\n```\n**c**")
+        assert out == "**a**\n```x\n**b**\nc"
+
+
+class TestCodeSpanRuns:
+    def test_a_triple_backtick_span_keeps_a_single_backtick_in_its_body(self) -> None:
+        assert to_plaintext("x ```a`b``` y") == "x a`b y"
+
+    def test_a_double_backtick_span_keeps_a_single_backtick_in_its_body(self) -> None:
+        assert to_plaintext("``a`b``") == "a`b"
+
+    def test_a_plain_single_backtick_span_is_unchanged(self) -> None:
+        assert to_plaintext("run `ls` now") == "run ls now"
