@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 GOVERNED_AS = "crew-inbox"
 IDLE_SECS = 2.0
 RETRY_MAX_SECS = 30.0
+#: Why one row must wait while another may come.
+DENIED = "the policy does not permit it for this session's agent"
+HELD = "Trust or YOLO is on in this session while Kiro Workflows can run"
 #: Why a message waits for a chat with no open tab.
 NOT_OPEN = "the session is not open"
 _LOCAL = {"session", "address", "path", "account"}
@@ -154,7 +157,7 @@ async def _receive(
                 allowed = await asyncio.to_thread(functools.partial(permitted, audit=True))
                 audited["answer"] = (*asked, allowed)
             if not allowed:
-                return NotNow("the policy does not permit it for this session's agent")
+                return NotNow(DENIED)
         if await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
@@ -184,7 +187,7 @@ async def _receive(
     if slot.running:
         return NotNow("the session runs a turn")
     if not crew and _grant_holds(orch, slot):
-        return NotNow("Trust or YOLO is on in this session while Kiro Workflows can run")
+        return NotNow(HELD)
     return NotNow("the session cannot start a turn yet")
 
 

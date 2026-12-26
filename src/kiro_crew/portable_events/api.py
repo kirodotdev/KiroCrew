@@ -56,8 +56,11 @@ class Port(Protocol):
     def ack(self, *, delivery_id: str, lease: str) -> None:
         """Done. The lease counts until another claim replaces it, even past its time."""
 
-    def release(self, *, delivery_id: str, lease: str, reason: str, failed: bool = False) -> None:
-        """Give the row back, still first. Only a *failed* try counts."""
+    def release(
+        self, *, delivery_id: str, lease: str, reason: str, failed: bool = False, later: float = 0
+    ) -> None:
+        """Give the row back, still first. Only a *failed* try counts. With *later* seconds it
+        waits for that time instead, as one sent ``at`` it, and the next row moves."""
 
     def park(self, *, delivery_id: str, lease: str, reason: str) -> None:
         """Set the row aside with its body, so the next one moves."""

@@ -1310,8 +1310,9 @@ plain reminder and for work that needs no chat.
 
 - **Set, list, cancel.** `wake_me` calls `POST /api/wakes` (`handlers/wakes.py`) for the
   attested calling session, and only during a turn of an open chat. The chat is never an
-  argument. A chat has at most 20 wakes of 2,000 characters each, 10 seconds to 365 days
-  ahead. One that is due and not taken yet counts too. Credentials and links that carry
+  argument. While two open tabs share the session every call is refused: it names the session
+  only, so it may be a late one of the other tab. A chat has at most 20 wakes of 2,000
+  characters each, 10 seconds to 365 days ahead. One that is due and not taken yet counts too. Credentials and links that carry
   data out are redacted from the text before it is signed and stored. The store may
   be somebody else's, so no string of its own reaches the chat: `list` checks each signature
   as the delivery does, only counts the rows this gateway did not set, and marks a wake that
@@ -1324,8 +1325,10 @@ plain reminder and for work that needs no chat.
   none. A chat that is not saved yet is saved before its first wake, and without a saved
   beginning the wake is refused. One task reads an inbox while something in it waits: it
   sleeps until the next time, at most 30 s, as the store may be on a machine with another
-  clock. After a start `backlog` says which ones to read; one whose name is not of this build
-  is left alone. A conversation keeps its inbox. The limit is 100,000 for the gateway's own
+  clock. After a start `backlog` says which ones to read. One whose name is not of this build
+  is left alone, and those past the limit below get their reader when a place is free. A
+  service of the first release knows no times: no reader starts, and each call says to
+  upgrade it first. A conversation keeps its inbox. The limit is 100,000 for the gateway's own
   wakes (`CHAT_INBOXES_MAX`) and 1,000 for every other user of an account. Whoever opens the
   account decides which: the gateway for its file, and `--wakes-account NAME` of the service
   for a remote one. At most 1,000 conversations can have a waiting wake at the same time.
@@ -1334,8 +1337,11 @@ plain reminder and for work that needs no chat.
   to its conversation, asked again with no wait before the turn starts. While that one's tab is
   closed the wake waits, with one bell note. It is dropped once another conversation has the
   transcript's name, or a day after its time when the transcript is gone. Any doubt keeps the
-  wake: a folder with no other transcript or one that cannot be read. The store's clock counts,
-  so a remote one that is ahead brings a wake early by that much.
+  wake: a folder with no other transcript or one that cannot be read. A wake that may
+  not run for a reason of its own is put off (`release(later=)`), so the next one passes: an
+  outside turn's while Trust or YOLO is on and workflows can run, one the policy denies, and
+  one whose signed time has not come on the gateway's clock. While the key cannot be read
+  every wake waits.
 
 **Rights.** What comes out of the store proves nothing by itself. When a turn sets a wake,
 the gateway signs its inbox, the id, the time, the text and one answer: whether that turn
@@ -1344,11 +1350,9 @@ read from the turn, however the tool call was approved. The call names its sessi
 its turn, so the answer is yes only while the running turn itself has a `wake_me` call with
 these arguments open (`agent_sdk/open_calls.py`, looked at for up to 1 s). One open call
 vouches for one request. A late call of the turn before it gets a no, and so does any call
-whose frames do not all name the session, or do not name the server and the tool. Two
-tabs on one session are one caller to the tool: a call of a turn that was stopped in one
-counts for the other when that runs a turn by then, and a wake set so asks. Such calls
-are remembered up to a bound, and past it no wake set in the rest of that turn follows. The key is derived from the
-token-signing key, which agents cannot read.
+whose frames do not all name the session, or do not name the server and the tool. Such calls are
+remembered up to a bound, and past it no wake set in the rest of that turn follows. The key
+is derived from the token-signing key, which agents cannot read.
 
 | When the wake comes | Its turn |
 |---|---|

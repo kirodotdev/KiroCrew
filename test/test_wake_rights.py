@@ -47,7 +47,7 @@ def wake(**changed: Any) -> dict[str, Any]:
 
 
 def test_a_signed_wake_follows() -> None:
-    assert wake_rights.wake_follows(CHAT, wake(), DUE) is True
+    assert wake_rights.wake_follows(CHAT, wake()) is True
 
 
 @pytest.mark.parametrize(
@@ -55,6 +55,9 @@ def test_a_signed_wake_follows() -> None:
     [
         {"text": "delete the build"},
         {"text": None},
+        {"due": DUE + 1},
+        {"due": None},
+        {"due": True},
         {"id": "w2"},
         {"type": "deploy.done"},
         {"mac": None},
@@ -64,31 +67,26 @@ def test_a_signed_wake_follows() -> None:
     ],
 )
 def test_a_changed_wake_does_not_follow(changed: dict[str, Any]) -> None:
-    assert wake_rights.wake_follows(CHAT, wake(**changed), DUE) is None
-
-
-@pytest.mark.parametrize("due", [DUE + 1, None, True, "soon"])
-def test_a_wake_with_another_time_does_not_follow(due: Any) -> None:
-    assert wake_rights.wake_follows(CHAT, wake(), due) is None
+    assert wake_rights.wake_follows(CHAT, wake(**changed)) is None
 
 
 def test_a_wake_moved_to_another_chat_does_not_follow() -> None:
-    assert wake_rights.wake_follows("dashboard:other", wake(), DUE) is None
+    assert wake_rights.wake_follows("dashboard:other", wake()) is None
 
 
 def test_a_no_cannot_be_turned_into_a_yes() -> None:
     event = wake_rights.wake_event(CHAT, "w1", DUE, "text", follows=False)
-    assert wake_rights.wake_follows(CHAT, event, DUE) is False
+    assert wake_rights.wake_follows(CHAT, event) is False
     event["data"]["follows"] = True
-    assert wake_rights.wake_follows(CHAT, event, DUE) is None
+    assert wake_rights.wake_follows(CHAT, event) is None
 
 
 def test_with_no_key_on_disk_nothing_follows(monkeypatch: pytest.MonkeyPatch) -> None:
     signed = wake()
     monkeypatch.setattr(wake_rights, "_key", lambda: None)
-    assert wake_rights.wake_follows(CHAT, signed, DUE) is None
+    assert wake_rights.wake_follows(CHAT, signed) is None
     made = wake_rights.wake_event(CHAT, "w1", DUE, "text", follows=True)
-    assert made["data"] == {"text": "text", "follows": False}
+    assert made["data"] == {"text": "text", "follows": False, "due": DUE}
 
 
 # -- a real chat turn for each row ------------------------------------------
@@ -144,7 +142,7 @@ async def _set_and_fire(chat: Any, monkeypatch: Any, setter: dict, then: bool, n
     monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: not then)
     await chat.turn(set_wake, **setter)
     monkeypatch.setattr(deny_override, "_crew_is_owners_alone", lambda: not now)
-    follows = wake_rights.wake_follows(CHAT, signed[0], DUE)
+    follows = wake_rights.wake_follows(CHAT, signed[0])
     await chat.turn(shell(1, "ls"), answers={"req-1": "rejected"}, **DELIVERED[follows is True])
 
 
@@ -167,7 +165,7 @@ async def test_the_mode_when_the_wake_comes_is_the_one_that_counts(
     chat = chat_of(CHAT_KIND, "trust")
     chat.slot._trust = before
     event = wake_rights.wake_event(CHAT, "w1", DUE, "go", follows=True)
-    assert wake_rights.wake_follows(CHAT, event, DUE)
+    assert wake_rights.wake_follows(CHAT, event)
     chat.slot._trust = after
     await chat.turn(shell(1, "ls"), answers={"req-1": "rejected"}, **DELIVERED[True])
     assert (chat.approved == ["req-1"], "req-1" in chat.cards) == (after, not after)

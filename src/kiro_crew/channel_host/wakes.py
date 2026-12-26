@@ -40,6 +40,8 @@ _GONE_SECS = 86400
 _LOOK_SECS = 30.0
 #: How long a stop waits for the wake that is being stored. The whole exit has little time.
 _STOP_SECS = 3.0
+#: When a wake that may not run in its chat now is tried again.
+_HELD_SECS = 60.0
 _LOCAL = {"path", "account"}
 _REMOTE = {"url", "token"}
 
@@ -122,6 +124,9 @@ class Wakes:
         self._lock = asyncio.Lock()
         self._sets: set[asyncio.Task[dict[str, Any]]] = set()
         self._stopping = False
+        #: Set when each wake that waited at the start has its reader, or no place is left.
+        self._ready = asyncio.Event()
+        self._too_old = False
         #: For each chat with a reader, the wake its closed tab was told about.
         self._told: dict[Conversation, str] = {}
         self._find = asyncio.create_task(self._find_waiting(), name="wakes-find")
@@ -138,13 +143,19 @@ class Wakes:
                 after = None
                 while True:
                     page = await asyncio.to_thread(port.backlog, after=after)
+                    if not page.get("timed"):
+                        # A service of the first release: no wake can be there.
+                        logger.warning("wakes: upgrade the inbox service first")
+                        self._too_old = True
+                        self._ready.set()
+                        return
                     for box in page["inboxes"]:
                         key = box["key"]
                         if not key.startswith(_KEY_PREFIX):
                             continue
-                        if len(self._tasks) >= CHATS_MAX:
-                            logger.warning("wakes: the store names too many chats")
-                            return
+                        while _holds(box) and len(self._tasks) >= CHATS_MAX:
+                            self._ready.set()
+                            await asyncio.sleep(_LOOK_SECS)
                         chat = _conversation_in(key)
                         if chat is None:
                             logger.warning("wakes: an inbox names no conversation, so it is left")
@@ -152,6 +163,7 @@ class Wakes:
                             self._watch(chat, box["address"])
                     after = page["next"]
                     if after is None:
+                        self._ready.set()
                         return
             except Exception as exc:  # noqa: BLE001 - tried again
                 logger.warning("wakes: %s", exc.code if isinstance(exc, Fault) else type(exc))
@@ -161,7 +173,9 @@ class Wakes:
     def _check_ready(self) -> None:
         """Refuse a call until each wake that waited at the start has its reader: a new one
         must not take the place of one, and a list must not leave one out."""
-        if self._stopping or not self._find.done():
+        if self._too_old:
+            raise Fault("too_old")
+        if self._stopping or not self._ready.is_set():
             raise Fault("unavailable")
 
     def _watch(self, chat: Conversation, address: str) -> None:
@@ -225,14 +239,17 @@ class Wakes:
         self, chat: Conversation, message: Message, *, audited: dict[str, Any]
     ) -> NotNow | None:
         state = self._orch.dashboard_state
-        signed = await asyncio.to_thread(
-            wake_rights.wake_follows, chat.inbox, message.event, message.due
-        )
+        if not await asyncio.to_thread(wake_rights.has_key):
+            return NotNow("no key to check its signature with")
+        signed = await asyncio.to_thread(wake_rights.wake_follows, chat.inbox, message.event)
         crew = signed is True
         if signed is not None:
             # What the signature covers names the turn. A store that hands the same wake
             # over under another delivery id starts no second one.
-            message = replace(message, delivery_id=f"wake-{message.event['id']}")
+            due = message.event["data"]["due"]
+            message = replace(message, delivery_id=f"wake-{message.event['id']}", due=due)
+            if due > time.time():
+                return NotNow("its time has not come", later=due - time.time())
         left = await inbox_worker._receive(
             self._orch,
             "wake",
@@ -245,6 +262,8 @@ class Wakes:
             tab=chat.tab,
             is_for=lambda slot: conversation_of(slot) == chat,
         )
+        if left is not None and left.reason in (inbox_worker.DENIED, inbox_worker.HELD):
+            return replace(left, later=_HELD_SECS)
         if left is None or left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
         late = time.time() - (message.due or time.time())
@@ -283,9 +302,9 @@ class Wakes:
                 raise Fault("too_many")
             # The store may be a service of somebody else.
             safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
-            event = wake_rights.wake_event(chat.inbox, event_id, at, safe, follows=follows)
-            if "mac" not in event["data"]:
+            if not wake_rights.has_key():
                 raise Fault("no_key")
+            event = wake_rights.wake_event(chat.inbox, event_id, at, safe, follows=follows)
             try:
                 port.send(address=address, event=event, at=at)
             except Fault as exc:
@@ -308,22 +327,28 @@ class Wakes:
         # The gateway's own id, never the store's.
         return {"wake_id": event_id, "due": at}
 
-    async def list(self, chat: Conversation) -> tuple[list[dict[str, Any]], int]:
-        """The wakes of *chat* that wait for their time, the next one first, and how many rows
-        this gateway did not set. Of those nothing is shown: the store may be somebody
-        else's. ``follows`` is the signed answer (``wake_rights.wake_follows``)."""
-
+    async def _address(self, chat: Conversation) -> str | None:
+        """The inbox of *chat*, or None when no wake of it waits."""
         # After a wake that is being stored now, also when its caller is gone.
         async with self._lock:
             self._check_ready()
             address = self._boxes.get(chat)
+        if address is None and not self._find.done():
+            raise Fault("unavailable")  # It may be one that has no reader yet.
+        return address
+
+    async def list(self, chat: Conversation) -> tuple[list[dict[str, Any]], int]:
+        """The wakes of *chat* that wait for their time, the next one first, and how many rows
+        this gateway did not set. Of those nothing is shown: the store may be somebody
+        else's. ``follows`` is the signed answer (``wake_rights.wake_follows``)."""
+        address = await self._address(chat)
         if address is None:
             return [], 0
         rows, others = await asyncio.to_thread(self._own_rows, chat, address)
         wakes = [
             {
                 "wake_id": row["event"]["id"],
-                "due": row["due"],
+                "due": row["event"]["data"]["due"],
                 "text": row["event"]["data"]["text"],
                 "follows": follows,
             }
@@ -334,18 +359,17 @@ class Wakes:
     def _own_rows(self, chat: Conversation, address: str) -> tuple[Any, int]:
         """The rows of *chat*'s inbox with a signature that holds, each with its answer, and
         how many have none. Blocking."""
-        rows = sorted(self._open().timers(address=address)["timers"], key=lambda row: row["due"])
-        read = [
-            (row, wake_rights.wake_follows(chat.inbox, row["event"], row["due"])) for row in rows
-        ]
+        if not wake_rights.has_key():
+            raise Fault("no_key")
+        rows = self._open().timers(address=address)["timers"]
+        read = [(row, wake_rights.wake_follows(chat.inbox, row["event"])) for row in rows]
         own = [(row, follows) for row, follows in read if follows is not None]
+        own.sort(key=lambda pair: pair[0]["event"]["data"]["due"])
         return own, len(read) - len(own)
 
     async def cancel(self, chat: Conversation, wake_id: str) -> bool:
         """Whether *wake_id* was a waiting wake of *chat*, and is gone now."""
-        async with self._lock:
-            self._check_ready()
-            address = self._boxes.get(chat)
+        address = await self._address(chat)
         if address is None:
             return False
         rows, _ = await asyncio.to_thread(self._own_rows, chat, address)

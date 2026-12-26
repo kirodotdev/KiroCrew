@@ -27,9 +27,11 @@ class Message:
 @dataclass(frozen=True)
 class NotNow:
     """The receiver cannot take any row now. The row waits, first in line, for as long
-    as it takes: this never counts towards parking."""
+    as it takes: this never counts towards parking. With *later* it is this row alone that
+    must wait: it comes again after so many seconds, and the next one moves."""
 
     reason: str
+    later: float = 0
 
 
 #: None: taken, and saved. An exception: this row went wrong.
@@ -61,8 +63,12 @@ async def dispatch_one(port: Port, address: str, receive: Receiver) -> bool | No
         return True
     if answer is not None:
         await asyncio.to_thread(
-            port.release, delivery_id=delivery_id, lease=lease, reason=answer.reason
+            port.release,
+            delivery_id=delivery_id,
+            lease=lease,
+            reason=answer.reason,
+            later=answer.later,
         )
-        return False
+        return bool(answer.later)
     await asyncio.to_thread(port.ack, delivery_id=delivery_id, lease=lease)
     return True

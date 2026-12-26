@@ -26,7 +26,7 @@ WAKE_TYPE = "crew.wake"
 #: Under a label of its own, so no other signature made with the key reads as a wake.
 _MAC_LABEL = b"kirocrew/wakes/v1"
 #: What of a wake's data is signed.
-_SIGNED = {"text": str, "follows": bool}
+_SIGNED = {"text": str, "follows": bool, "due": float}
 
 
 def _key() -> bytes | None:
@@ -42,10 +42,15 @@ def _key() -> bytes | None:
     return hmac.new(secret, _MAC_LABEL, hashlib.sha256).digest()
 
 
-def _mac(key: bytes, inbox: str, event_id: str, due: float, data: dict[str, Any]) -> str:
-    said = [inbox, event_id, float(due), *(data[name] for name in _SIGNED)]
+def _mac(key: bytes, inbox: str, event_id: str, data: dict[str, Any]) -> str:
+    said = [inbox, event_id, *(data[name] for name in _SIGNED)]
     signed = json.dumps(said, separators=(",", ":"))
     return hmac.new(key, signed.encode(), hashlib.sha256).hexdigest()
+
+
+def has_key() -> bool:
+    """Whether a signature can be made and checked now. Blocking."""
+    return _key() is not None
 
 
 def setter_follows(slot: Any) -> bool:
@@ -63,15 +68,14 @@ def wake_event(
     (``wakes.Conversation``). Blocking: the key may be read from disk."""
     key = _key()
     follows = follows is True and key is not None
-    data: dict[str, Any] = {"text": text, "follows": follows}
+    data: dict[str, Any] = {"text": text, "follows": follows, "due": float(due)}
     if key is not None:
-        data["mac"] = _mac(key, inbox, event_id, due, data)
+        data["mac"] = _mac(key, inbox, event_id, data)
     return {"id": event_id, "type": WAKE_TYPE, "data": data}
 
 
-def wake_follows(inbox: str, event: dict[str, Any], due: object) -> bool | None:
-    """The answer this gateway signed for *event*, which came out of *inbox* with the
-    time *due*. None, which gives no right, when it signed no such wake: anything
+def wake_follows(inbox: str, event: dict[str, Any]) -> bool | None:
+    """The answer this gateway signed for *event*, which came out of *inbox*. None, which gives no right, when it signed no such wake: anything
     missing, changed or moved. Blocking."""
     data = event["data"]
     given = data.get("mac")
@@ -79,13 +83,12 @@ def wake_follows(inbox: str, event: dict[str, Any], due: object) -> bool | None:
         event["type"] != WAKE_TYPE
         or not all(isinstance(data.get(name), kind) for name, kind in _SIGNED.items())
         or not isinstance(given, str)
-        or type(due) not in (int, float)
     ):
         return None
     key = _key()
     if key is None:
         return None
-    mac = _mac(key, inbox, event["id"], due, data)  # type: ignore[arg-type]
+    mac = _mac(key, inbox, event["id"], data)
     return (
         data["follows"]
         if hmac.compare_digest(mac.encode(), given.encode("utf-8", "replace"))

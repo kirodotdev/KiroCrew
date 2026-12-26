@@ -312,8 +312,13 @@ class Remote:
     def ack(self, *, delivery_id: str, lease: str) -> None:
         self._call("ack", delivery_id=delivery_id, lease=lease)
 
-    def release(self, *, delivery_id: str, lease: str, reason: str, failed: bool = False) -> None:
-        self._call("release", delivery_id=delivery_id, lease=lease, reason=reason, failed=failed)
+    def release(
+        self, *, delivery_id: str, lease: str, reason: str, failed: bool = False, later: float = 0
+    ) -> None:
+        put_off = {"later": later} if later else {}
+        self._call(
+            "release", delivery_id=delivery_id, lease=lease, reason=reason, failed=failed, **put_off
+        )
 
     def park(self, *, delivery_id: str, lease: str, reason: str) -> None:
         self._call("park", delivery_id=delivery_id, lease=lease, reason=reason)

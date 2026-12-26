@@ -2,7 +2,7 @@
 
 Message edits, the skill catalog, the App Store search, ``kiro_cli_logs``, ``set_project``,
 ``reset_conversation``, ``chat_tag``, ``chat_rename``, ``suggest_followup`` with its git branch
-grammar, ``nothing_to_do`` and the ``workflow_*`` tools.
+grammar, ``nothing_to_do``, ``wake_me`` and the ``workflow_*`` tools.
 
 Callers import these names from :mod:`kiro_crew.validation`, which serves them; this
 module never imports that facade.
@@ -154,6 +154,19 @@ SET_PROJECT_SCHEMA = ToolSchema(
 RESET_CONVERSATION_SCHEMA = ToolSchema(
     tool_name="reset_conversation",
     fields=[],
+)
+
+
+#: ``wake_me``. The text stays as sent: the gateway compares it with the turn's open call.
+WAKE_ME_SCHEMA = ToolSchema(
+    tool_name="wake_me",
+    fields=[
+        FieldSpec("action", str, required=True, allowed=frozenset({"set", "list", "cancel"})),
+        FieldSpec("text", str, max_len=2000, item_no_sanitize=True),
+        FieldSpec("in_seconds", int, min_val=10, max_val=365 * 86400),
+        FieldSpec("at", str, max_len=40, item_no_sanitize=True),
+        FieldSpec("wake_id", str, max_len=64, item_no_sanitize=True),
+    ],
 )
 
 

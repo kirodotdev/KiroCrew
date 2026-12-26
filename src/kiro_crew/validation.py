@@ -309,6 +309,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SKILL_SEARCH_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
         UPDATE_MESSAGE_SCHEMA,
+        WAKE_ME_SCHEMA,
         WORKFLOW_AUTHOR_SCHEMA,
         WORKFLOW_LIBRARY_LIST_SCHEMA,
         WORKFLOW_RERUN_SCHEMA,

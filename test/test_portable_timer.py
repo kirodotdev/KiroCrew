@@ -355,3 +355,29 @@ def test_no_call_reads_every_inbox_of_the_account(store: SqliteStore, clock: Clo
                 # Older builds of SQLite say "SEARCH TABLE inbox".
                 found = step.replace("SEARCH TABLE ", "SEARCH ")
                 assert found.startswith("SEARCH inbox USING") and "address" in step, (line, plan)
+
+
+def test_a_row_that_is_put_off_lets_the_next_one_pass(
+    account: Any, alice: Any, address: str, clock: Clock
+) -> None:
+    sent = alice.send(address=address, event=event("a"))
+    alice.send(address=address, event=event("b"))
+    row = alice.claim(address=address)
+    assert fault(account("bob").release, **held(row), reason="x", later=5) == "stale_lease"
+    for wrong in (-1, "soon", True, 10**400):
+        assert fault(alice.release, **held(row), reason="x", later=wrong) == "invalid"
+    alice.release(**held(row), reason="x", later=5)
+    assert fault(alice.release, **held(row), reason="x", later=5) == "stale_lease"
+    # It keeps its id, and a repeat is still known.
+    assert waiting(alice, address) == ["a"]
+    assert alice.send(address=address, event=event("a")) == sent
+    row = alice.claim(address=address)
+    assert row["event"]["id"] == "b"
+    alice.ack(**held(row))
+    assert alice.claim(address=address) is None
+    clock.now += 5
+    row = alice.claim(address=address)
+    assert (row["delivery_id"], row["event"]["id"], row["attempt"]) == (sent["delivery_id"], "a", 1)
+    alice.release(**held(row), reason="x", later=5)
+    alice.cancel(delivery_id=sent["delivery_id"])
+    assert waiting(alice, address) == [] and alice.backlog()["used_bytes"] == 0

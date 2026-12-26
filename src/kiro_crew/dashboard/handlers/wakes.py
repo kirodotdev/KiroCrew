@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 #: How often, and after how long, the running turn's open calls are looked at: 1 s in all.
 _OPEN_CALL_LOOKS = 20
 _OPEN_CALL_LOOK_SECS = 0.05
+_RANGE = "The time must be 10 seconds to 365 days from now."
+_SHARED = "wake_me does not work while another open tab shares this chat's session."
 _OFF = "Wakes are off on this Kiro Crew."
 _NOT_SAVED = "This chat could not be saved, and a wake finds only a saved chat. Nothing was set."
 _NO_CHAT = "wake_me works only from the running turn of an open chat."
@@ -45,7 +47,8 @@ _WHY = {
     "set this one after some have come.",
     "too_many_chats": "Wakes wait in 1,000 chats already. Try again when some have come.",
     "invalid": "The name of this chat is too long for the store of wakes. Nothing was set.",
-    "no_key": "This Kiro Crew has no saved key to sign a wake with. Nothing was set.",
+    "no_key": "This Kiro Crew cannot read its key for wakes now. Nothing was done.",
+    "too_old": "Upgrade the inbox service first: this one knows no wakes.",
     "full": "The store for wakes is full. Nothing was set.",
 }
 
@@ -60,7 +63,7 @@ def _when(body: dict[str, Any], now: float) -> float | str:
     if seconds is not None:
         if type(seconds) is not int:
             return "in_seconds must be a whole number."
-        due = now + seconds
+        return now + seconds if SOONEST_SECS <= seconds <= LATEST_SECS else _RANGE
     else:
         try:
             moment = datetime.fromisoformat(str(at).replace("Z", "+00:00"))
@@ -69,9 +72,7 @@ def _when(body: dict[str, Any], now: float) -> float | str:
         if moment.tzinfo is None:
             return "at needs its UTC offset, such as +02:00."
         due = moment.timestamp()
-    if not SOONEST_SECS <= round(due - now) <= LATEST_SECS:
-        return "The time must be 10 seconds to 365 days from now."
-    return due
+    return due if SOONEST_SECS <= due - now <= LATEST_SECS else _RANGE
 
 
 def _line(wake: dict[str, Any]) -> str:
@@ -126,17 +127,10 @@ async def _conversation(state: Any, slot: Any, action: object) -> Conversation |
     return conversation_of(slot)
 
 
-def _calling_slot(state: Any, session_key: str) -> Any:
-    """The tab whose running turn is the caller's. None with no such turn, and with two:
-    tabs can share a session, and neither may lend the other its rights."""
+def _tabs(state: Any, session_key: str) -> list[Any]:
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-    running = [
-        slot
-        for slot in list(state._slots.values())
-        if slot.turn_running and effective_session_key(slot) == session_key
-    ]
-    return running[0] if len(running) == 1 else None
+    return [s for s in list(state._slots.values()) if effective_session_key(s) == session_key]
 
 
 async def _is_its_call(state: Any, session_key: str, body: dict[str, Any]) -> bool:
@@ -157,13 +151,14 @@ async def _is_its_call(state: Any, session_key: str, body: dict[str, Any]) -> bo
 async def api_wakes(request: web.Request) -> web.Response:
     """Answer one ``wake_me`` call for the caller's own, attested chat."""
     from kiro_crew.channel_host import wake_rights
-    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     session_key = request.headers.get("X-Session-Key", "").strip()
     state = request.app["state"]
     # The turn that calls, read before anything is awaited: another one, with other
     # rights, may run by the time the caller is proven.
-    slot = _calling_slot(state, session_key)
+    # A session with two open tabs says not which of them calls.
+    tabs = _tabs(state, session_key)
+    slot = tabs[0] if len(tabs) == 1 and tabs[0].turn_running else None
     turn = slot.task if slot is not None else None
     follows = slot is not None and wake_rights.setter_follows(slot)
     attested = (
@@ -187,13 +182,14 @@ async def api_wakes(request: web.Request) -> web.Response:
         chat = await _conversation(state, slot, body.get("action"))
     if wakes is None:
         text = _OFF
+    elif len(tabs) > 1:
+        text = _SHARED
     elif (
         slot is None
         or turn is None
         or slot.task is not turn
         or turn.done()
-        or state.get_slot(slot.key) is not slot
-        or effective_session_key(slot) != session_key
+        or _tabs(state, session_key) != [slot]
     ):
         text = _NO_CHAT
     else:

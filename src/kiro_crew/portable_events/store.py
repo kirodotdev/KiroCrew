@@ -469,8 +469,23 @@ class Account:
     def ack(self, *, delivery_id: str, lease: str) -> None:
         self._settle(delivery_id, lease, done=True)
 
-    def release(self, *, delivery_id: str, lease: str, reason: str, failed: bool = False) -> None:
-        self._settle(delivery_id, lease, reason=_reason(reason), failed=failed is True)
+    def release(
+        self, *, delivery_id: str, lease: str, reason: str, failed: bool = False, later: float = 0
+    ) -> None:
+        if not later:
+            return self._settle(delivery_id, lease, reason=_reason(reason), failed=failed is True)
+        now = self._store.clock()
+        due = _time(later, 0) + now
+        columns = "id, address, sender, dedupe, digest, payload, created"
+        named = (_text(delivery_id), _text(lease), self._account)
+        with self._store.transaction() as db:
+            row = db.execute(
+                f"SELECT {columns} FROM delivery AS row WHERE id=? AND lease=? AND {_MINE}", named
+            ).fetchone()
+            if row is None:
+                raise Fault("stale_lease")
+            db.execute(f"INSERT INTO timer({columns}, due) VALUES(?,?,?,?,?,?,?,?)", (*row, due))
+            db.execute("DELETE FROM delivery WHERE id=?", (delivery_id,))
 
     def park(self, *, delivery_id: str, lease: str, reason: str) -> None:
         self._settle(delivery_id, lease, reason=_reason(reason), parked=True)
@@ -546,4 +561,5 @@ class Account:
             "limit_bytes": UNREAD_MAX_BYTES,
             "inboxes": inboxes,
             "next": cursor,
+            "timed": True,  # Absent from the first release, which knows no times.
         }
