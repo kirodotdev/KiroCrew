@@ -269,19 +269,12 @@ def _mutate_entry(
 
                 if holder := wecom_bot_user(servers, wecom_bot_id, server):
                     # One WeCom bot id, one Bot: the refusal names the Bot that has it.
-                    grants = (servers.get(holder) or {}).get("bots") or {}
-                    other = next(
-                        (
-                            str(g["bot"])
-                            for g in grants.values()
-                            if isinstance(g, dict) and g.get("bot")
-                        ),
-                        "",
-                    )
+                    other = bot_channels.grant_bot(servers.get(holder))
                     raise bot_channels.ChannelRequestError(
                         SAME_BOT_TWICE,
                         "another Bot's WeCom connection uses this Bot ID",
-                        {"refused_bot": _bot_label(cfg, other) if other else ""},
+                        # A hand-written entry that names no Bot is named by its entry.
+                        {"refused_bot": _bot_label(cfg, other) if other else holder},
                     )
             # Asked under the config lock, against the other Bots' entries as they
             # are now. The host asks again at its start: this is only the early word.

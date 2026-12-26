@@ -403,6 +403,9 @@ def build_entry(
     grant["allow_senders"] = kept_senders + [
         s for s in request.get("add_senders") or () if s not in kept_senders
     ]
+    # Two edits that each remove one sender may leave none between them.
+    if not grant["allow_senders"] and not ct.senders_optional:
+        raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
     if conversations is None:
         if "allow_conversations" in stored:
             grant["allow_conversations"] = stored["allow_conversations"]
@@ -614,7 +617,7 @@ def connections_for(
                 row["refused_senders"] = _refused(status, ct.user_id, row["allow_senders"])
             if held_why == "same_bot_twice":
                 # The Bot whose entry runs on this bot id, for the row's words.
-                row["held_by"] = _wecom_bot_holder(servers, env, name)
+                row["held_by"] = _wecom_bot_holder(servers, env, name, held or {})
             row["taken_over"] = stopped == "taken_over"
             row["credentials_rejected"] = stopped == "credentials_rejected"
             row["unreachable"] = stopped == "unreachable"
@@ -634,16 +637,35 @@ def connections_for(
     return out
 
 
-def _wecom_bot_holder(servers: dict[str, Any], env: dict[str, Any], skip: str) -> str:
-    """The Bot of another entry in *servers* that signs in as the WeCom bot id *env*
-    names, "" for none. Blocking (a ``secret://`` id is read from the vault)."""
-    from kiro_crew.channel_host.app_previews import entry_bot_id, wecom_bot_user
+def grant_bot(raw: Any) -> str:
+    """The Bot a ``channel_servers.servers`` entry *raw* is given to, "" for none.
+    A hand-written entry may hold anything, so every level is checked."""
+    bots = raw.get("bots") if isinstance(raw, dict) else None
+    for grant in bots.values() if isinstance(bots, dict) else ():
+        if isinstance(grant, dict) and isinstance(grant.get("bot"), str) and grant["bot"]:
+            return grant["bot"]
+    return ""
 
-    other = wecom_bot_user(servers, entry_bot_id({str(k): str(v) for k, v in env.items()}), skip)
-    bots = (servers.get(other) or {}).get("bots") if other else None
-    for grant in (bots or {}).values() if isinstance(bots, dict) else ():
-        if isinstance(grant, dict) and isinstance(grant.get("bot"), str):
-            return str(grant["bot"])
+
+def _wecom_bot_holder(
+    servers: dict[str, Any], env: dict[str, Any], skip: str, held: dict[str, str]
+) -> str:
+    """The Bot of the entry that has the WeCom bot id *env* names: another entry in
+    *servers* the host did not hold back, "" for none. Blocking (a ``secret://`` id is
+    read from the vault)."""
+    from kiro_crew.channel_host.app_previews import entry_bot_id
+
+    want = entry_bot_id({str(k): str(v) for k, v in env.items()})
+    if not want:
+        return ""
+    for name, raw in sorted(servers.items()):
+        if name == skip or name in held or not isinstance(raw, dict):
+            continue
+        raw_env = raw.get("env")
+        other_env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
+        if entry_bot_id({str(k): str(v) for k, v in other_env.items()}) == want:
+            # A hand-written entry that names no Bot is named by its entry.
+            return grant_bot(raw) or name
     return ""
 
 

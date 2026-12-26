@@ -218,6 +218,11 @@ def test_the_save_asks_under_the_config_lock_against_the_entries_as_they_are() -
     assert refused.value.code == app_previews.SAME_BOT_TWICE
     # It names the Bot that has the bot id, for the dialog's words.
     assert refused.value.detail == {"refused_bot": "Momo"}
+    # A hand-written entry with an unreadable bots map: still the refusal, not a crash.
+    taken["bots"] = ["not", "a", "map"]
+    with pytest.raises(bot_channels.ChannelRequestError) as refused:
+        mutate({"channel_servers": {"servers": {"wecom-other": taken}}})
+    assert refused.value.detail == {"refused_bot": "wecom-other"}
 
 
 def test_a_slack_entry_never_reads_a_wecom_status_left_under_its_name(tmp_path: Path) -> None:
@@ -327,3 +332,33 @@ def test_a_row_held_for_a_bot_id_in_use_names_the_bot_that_has_it(tmp_path: Path
         held={"wecom-momo": app_previews.SAME_BOT_TWICE},
     )
     assert row["held"] == app_previews.SAME_BOT_TWICE and row["held_by"] == "Kiki"
+
+
+def test_concurrent_removals_never_leave_a_slack_bot_hearing_nobody() -> None:
+    current = _entry("slack", SLACK_BOT_TOKEN="secret://a", SLACK_APP_TOKEN="secret://b")
+    current["bots"]["momo"]["allow_senders"] = ["U0BOB1"]
+    edit = bot_channels.parse_request(
+        "slack", {"tokens": {}, "remove_senders": ["U0BOB1"]}, creating=False
+    )
+    with pytest.raises(bot_channels.ChannelRequestError) as refused:
+        bot_channels.build_entry("slack", "momo", "Momo", edit, now=1.0, rev="r", current=current)
+    assert refused.value.code == "missing_allow_senders"
+
+
+def test_a_held_row_names_the_bot_that_runs_on_the_bot_id(tmp_path: Path) -> None:
+    def wecom(bot: str) -> dict[str, Any]:
+        raw = _entry("wecom", WECOM_BOT_ID="aib-1", WECOM_BOT_SECRET="secret://s")
+        raw["bots"] = {bot.lower(): {"bot": bot, "allow_senders": ["bob"]}}
+        return raw
+
+    # Zed runs on the id; Ann and Bea, both held, would otherwise name each other.
+    servers = {"wecom-ann": wecom("Ann"), "wecom-bea": wecom("Bea"), "wecom-zed": wecom("Zed")}
+    servers["wecom-ann"]["bots"] = {"momo": {"bot": "Momo", "allow_senders": ["bob"]}}
+    applied = {name: entry_fingerprint(raw) for name, raw in servers.items()}
+    held = {n: app_previews.SAME_BOT_TWICE for n in ("wecom-ann", "wecom-bea")}
+    [row] = bot_channels.connections_for(servers, "Momo", "momo", tmp_path, applied, held=held)
+    assert row["held_by"] == "Zed"
+    # A hand-written entry with an unreadable bots map is named by its entry.
+    servers["wecom-zed"]["bots"] = ["not", "a", "map"]
+    [row] = bot_channels.connections_for(servers, "Momo", "momo", tmp_path, applied, held=held)
+    assert row["held_by"] == "wecom-zed"
