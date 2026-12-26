@@ -3,7 +3,7 @@
 A gateway that booted with ``taskrunner.workspace_dir`` set builds its runner with
 that folder. When the person later clears the field (Settings, or any writer of
 ``config.json``) the next run entry adopts the cleared value. Empty means the
-legacy per-run behaviour: each run gets ``<work_dir>/<spec stem>`` under the base
+per-spec behaviour: each spec path gets ``<work_dir>/<spec stem>-<hash>`` under the base
 the gateway handed the runner (its ``taskrunner:main`` session work dir), the same
 place a restart with the cleared config uses. The run must not keep landing inside
 the folder the person just removed.
@@ -135,4 +135,4 @@ async def test_a_run_after_the_clear_works_outside_the_cleared_folder(tmp_path: 
         f"a run started after taskrunner.workspace_dir was cleared works in {work_dir}, "
         f"inside the cleared folder {project.resolve()}"
     )
-    assert work_dir == base / "fix-login"
+    assert work_dir.parent == base and work_dir.name.startswith("fix-login-")

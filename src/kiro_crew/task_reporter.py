@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Awaitable, Callable, Protocol, Union, cast
 
 from kiro_crew import git_coord, platform_compat
+from kiro_crew.hooks import is_unc_shape, screen_windows_linked_ancestors
 from kiro_crew.safety_override import safety_override
 from kiro_crew.security import redact_exfiltration_urls
 from kiro_crew.task_models import (
@@ -149,6 +150,22 @@ def save_progress(run: Project) -> None:
             "",
             "## Tasks\n",
         ]
+        if run.owns_task_dir and run.work_dir and not run.worktree_path:
+            # The runner's own folder, by name, and the spec it ran for: a moved spec
+            # finds the folder again from here, and a copy, whose original is still
+            # there, does not take it.
+            lines.insert(2, f"**Folder:** `{Path(run.work_dir).name}`\n")
+            ran_for = os.path.abspath(run.spec_path)  # no file system call: this runs on the loop
+            try:
+                ran_for.encode("utf-8")
+                one_line = ran_for.splitlines() == [ran_for]
+            except UnicodeEncodeError:  # a folder name that is not UTF-8: no text names it
+                one_line = False
+            if one_line:
+                lines.insert(3, f"**Ran for:** `{ran_for}`\n")
+            else:  # a name that is not UTF-8, or that holds a line break, is written escaped
+                escaped = ran_for.encode("unicode_escape").decode("ascii")
+                lines.insert(3, f"**Ran for:** `{escaped}` {_NOT_A_PATH}\n")
         for task in run.tasks:
             icon = TASK_STATUS_ICONS[task.status]
             line = f"- {icon} **Task {task.index}:** {task.title}"
@@ -223,7 +240,9 @@ def load_checkpoint_steps(spec_path: Path) -> set[tuple[str, str]] | None:
     Returns None if no checkpoint exists or it cannot be parsed. The progress file
     is shared by every spec in one directory, and :func:`save_progress` records which
     spec wrote it on its ``**Spec:**`` line, so a file written for a DIFFERENT spec is
-    no checkpoint for this one and also returns None. A file with no ``**Spec:**``
+    no checkpoint for this one and also returns None. So is one whose ``**Ran for:**``
+    line names another spec file that is still on disk: it came with a copied project,
+    and its passed steps ran in the original's folder. A file with no ``**Spec:**``
     line is read as before.
     """
     progress = spec_path.parent / PROGRESS_FILE
@@ -234,6 +253,10 @@ def load_checkpoint_steps(spec_path: Path) -> set[tuple[str, str]] | None:
     except OSError:
         return None
 
+    if _ran_for_another_spec(content, spec_path) or (
+        _ran_for(content) is None and re.search(r"^\*\*Folder:\*\* ", _header(content), re.M)
+    ):  # a Folder line with no readable Ran for: its folder is not found, so its steps go too
+        return None
     completed: set[tuple[str, str]] = set()
     for line in content.splitlines():
         spec_match = re.match(r"^\*\*Spec:\*\* `(.+)`\s*$", line)
@@ -253,6 +276,97 @@ def load_checkpoint_steps(spec_path: Path) -> set[tuple[str, str]] | None:
         if match:
             completed.add((match.group(1), match.group(2).lower().strip()))
     return completed if completed else None
+
+
+# Only on Windows can a stat through a link open a connection to a share.
+_LINKS_MAY_REACH_A_SHARE = os.name == "nt"
+
+# Marks a ``**Ran for:**`` path written in escaped form, which names no file.
+_NOT_A_PATH = "(escaped, not one line of UTF-8)"
+
+
+def _header(content: str) -> str:
+    """A checkpoint's header: the text above its first ``##`` line."""
+    return content.split("\n## ", 1)[0]
+
+
+def _ran_for(content: str) -> str | None:
+    """The ``**Ran for:**`` path in a checkpoint's header, above its first ``##`` line.
+
+    An escaped path, marked with :data:`_NOT_A_PATH`, gives ``""``: the spec it names
+    cannot be found by that text, so it reads as gone, as a moved spec's does.
+    """
+    for line in content.splitlines():
+        if line.startswith("## "):
+            break
+        match = re.fullmatch(rf"\*\*Ran for:\*\* `(.+)`( {re.escape(_NOT_A_PATH)})?\s*", line)
+        if match:
+            return "" if match.group(2) else match.group(1)
+    return None
+
+
+def _ran_for_another_spec(content: str, spec_path: Path) -> bool:
+    """True if the header names a spec file still on disk that is not *spec_path*.
+
+    False with no probe for *spec_path* itself as run, wherever it is. Otherwise True for a
+    path that is not a local absolute one (a share in any spelling ``is_unc_shape`` knows,
+    with ``/`` read as Windows reads it, or a relative path): it is never probed, since a
+    stat of a share is a network logon on Windows, so nothing shows it is this spec, and
+    the run starts fresh. On Windows a linked ancestor is read through the shared screen
+    and the path probed at its vetted local target; a link the screen refuses, or a linked
+    leaf, gives True as well.
+    """
+    ran_for = _ran_for(content)
+    if not ran_for:
+        return False
+    if os.path.normcase(ran_for) == os.path.normcase(os.path.abspath(spec_path)):
+        return False
+    if not os.path.isabs(ran_for) or is_unc_shape(ran_for.replace("/", "\\")):
+        return True
+    probe = ran_for
+    if _LINKS_MAY_REACH_A_SHARE:
+        screened = screen_windows_linked_ancestors(ran_for)
+        if screened is None or platform_compat.is_link_or_junction(screened):
+            return True
+        probe = str(screened)
+    if not os.path.lexists(probe):
+        return False
+    try:
+        return not os.path.samefile(probe, spec_path)
+    except OSError:
+        return True
+
+
+def load_checkpoint_folder(spec_path: Path) -> str | None:
+    """The name of the runner's folder *spec_path*'s checkpoint ran in, or None.
+
+    :func:`save_progress` writes it on a ``**Folder:**`` line for a run in a folder the
+    runner made, in the header above ``## Tasks``, with the spec's absolute path on a
+    ``**Ran for:**`` line. A file written for a different spec (its ``**Spec:**`` line),
+    a name that is not one plain path part, or a header with no ``**Ran for:**`` path,
+    or one naming another spec file still on disk, gives None: that spec owns the
+    folder, so this checkpoint was copied, not moved. A path that is gone (a move) or
+    is *spec_path* itself (a moved spec run again) keeps the folder.
+    """
+    try:
+        content = (spec_path.parent / PROGRESS_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    folder = None
+    for line in content.splitlines():
+        if line.startswith("## "):  # the header ends; error text below is not read
+            break
+        spec_match = re.fullmatch(r"\*\*Spec:\*\* `(.+)`\s*", line)
+        if spec_match and spec_match.group(1) != spec_path.name:
+            return None
+        folder_match = re.fullmatch(r"\*\*Folder:\*\* `(.+)`\s*", line)
+        if folder_match:
+            folder = folder_match.group(1)
+    if folder is None or folder in (".", "..") or Path(folder).name != folder or "\\" in folder:
+        return None
+    if _ran_for(content) is None or _ran_for_another_spec(content, spec_path):
+        return None
+    return folder
 
 
 def load_checkpoint(spec_path: Path) -> set[str] | None:
@@ -390,12 +504,13 @@ def format_completion_summary(run: Project) -> str:
     # A git run works in its own worktree, which the run removes as it ends
     # (git_coord.finalize, after this notice); its work stays on the branch in the
     # repository the worktree came from, so that is the folder to name. A worktree
-    # that holds a passed step's uncommitted work is kept instead, and the work is
+    # that holds a passed step's work the branch lacks (a failed commit, or a nested
+    # repository the branch holds only as a pointer) is kept instead, and the work is
     # only there (git_coord.keeps_worktree, which finalize asks too).
     own_worktree = bool(run.worktree_path and run.branch_name and run.repo_root)
     if git_coord.keeps_worktree(run):
         lines.append(f"Folder: `{run.worktree_path}`")
-        lines.append("Not committed: a step's commit failed, so its work is only in this folder")
+        lines.append("Not on the branch: a step's work is only in this folder")
         lines.append(f"Branch: `{run.branch_name}` (checked out in that folder)")
     else:
         lines.append(f"Folder: `{run.repo_root if own_worktree else run.work_dir}`")

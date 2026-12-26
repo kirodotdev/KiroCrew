@@ -860,7 +860,8 @@ Each session/task gets an isolated subdirectory under this root via `_session_wo
   kirocrew-workspace/taskrunner_main. It holds `runs.json` (`runs-<data_home_id>.json`
   for a `KIROCREW_HOME` override; see [taskrunner](taskrunner.md#runs-persistence))
   and one subdirectory per run:
-  `<spec stem>` for a spec run, `plan_<task_id>` for a planned one. Setting
+  `<spec stem>-<8 hex of the spec path>` for a spec run (a spec whose earlier
+  runs used `<spec stem>` keeps it), `plan_<task_id>` for a planned one. Setting
   `taskrunner.workspace_dir` moves all of it into that folder, and a run started
   with its own `workspace_dir` works there directly; see [taskrunner](taskrunner.md).
 - One-run directories for a subagent, a stateless cron run and the other
