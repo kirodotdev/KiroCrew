@@ -300,6 +300,17 @@ class _SteppedClock:
         return getattr(time, name)
 
 
+class _ManualClock:
+    def __init__(self) -> None:
+        self._now = 0.0
+
+    def monotonic(self) -> float:
+        return self._now
+
+    def advance(self, secs: float) -> None:
+        self._now += secs
+
+
 def _plumb_gate(
     handler: type,
     wait_secs: float,
@@ -317,8 +328,9 @@ def _plumb_gate(
         "DECIDE_PATH": _DECIDE,
         "_BODY_MAX_BYTES": 1 << 20,
         "BODY_WAIT_SECS": body_wait,
+        "_HOLDS_KEPT": 32,
     }
-    gate = _load(_PLUMB, {"_one_at_a_time"}, namespace)["_one_at_a_time"]
+    gate = _load(_PLUMB, {"_one_at_a_time", "_SlotClock"}, namespace)["_one_at_a_time"]
     return gate(handler, wait_secs), watched
 
 
@@ -597,8 +609,10 @@ def _LayaGate(  # noqa: N802 -- stands in for the class
         "BODY_WAIT_SECS": body_wait,
         "_BODY_AHEAD_MAX_BYTES": 1 << 20,
         "_READ_AHEAD_SLOTS": slots,
+        "time": time,
+        "_HOLDS_KEPT": 32,
     }
-    loaded = _load(_LAYA, {"_OneAtATime", "_read_ahead", "_reply"}, namespace)
+    loaded = _load(_LAYA, {"_OneAtATime", "_SlotClock", "_read_ahead", "_reply"}, namespace)
     return loaded["_OneAtATime"](inner, wait_secs)
 
 
@@ -653,10 +667,13 @@ def test_laya_refuses_a_decision_that_cannot_start_in_time_with_503() -> None:
         gate = _LayaGate(app, 0.01)
         first = asyncio.create_task(_call(gate, _DECIDE))
         await await_until(app.entered, what="first inference entered")
-        refused = await asyncio.gather(_call(gate, _DECIDE), _call(gate, _DECIDE))
+        refused = await await_until(
+            asyncio.gather(_call(gate, _DECIDE), _call(gate, _DECIDE)), what="both refused"
+        )
         health = await _call(gate, "/health")
         app.release.set()
-        return await first, list(refused), health, app.peak
+        first_status = await await_until(first, what="first decision finished")
+        return first_status, list(refused), health, app.peak
 
     first, refused, health, peak = asyncio.run(main())
 
@@ -675,7 +692,9 @@ def test_laya_admits_a_decision_that_waited_and_releases_on_failure() -> None:
         await async_wait_until(lambda: bool(gate.lock._waiters))
         running_while_held = app.now
         app.release.set()
-        admitted = list(await asyncio.gather(first, second))
+        admitted = list(
+            await await_until(asyncio.gather(first, second), what="both decisions finished")
+        )
 
         async def fails(scope, receive, send):  # type: ignore[no-untyped-def]
             raise RuntimeError("inference failed")
@@ -726,9 +745,11 @@ def test_laya_bounds_buffered_bodies_and_refuses_bad_ones_before_the_gate() -> N
         first = asyncio.create_task(_call(gate, _DECIDE))
         await await_until(app.entered, what="first inference entered")
         # The one read-ahead slot is in use, so another decision is refused at once.
-        no_slot = await _call(gate, _DECIDE)
+        no_slot = await await_until(
+            asyncio.ensure_future(_call(gate, _DECIDE)), what="second decision refused"
+        )
         app.release.set()
-        await first
+        await await_until(first, what="first decision finished")
 
         open_gate = _LayaGate(app, 0.01)
         too_large = await _call(open_gate, _DECIDE, await _body((b"x" * ((1 << 20) + 1),)))
@@ -752,8 +773,148 @@ def test_laya_bounds_buffered_bodies_and_refuses_bad_ones_before_the_gate() -> N
 
 def test_laya_launcher_serves_through_the_gate() -> None:
     tree = _tree(_LAYA)
-    run = _statement_index(tree, "uvicorn.run(")
-    assert "_OneAtATime(app, QUEUE_WAIT_SECS)" in ast.unparse(tree.body[run])
+    gate = _statement_index(tree, "gate = _OneAtATime(app, QUEUE_WAIT_SECS)")
+    run = _statement_index(tree, "uvicorn.run(gate,")
+    assert gate < _statement_index(tree, "def _attest(") < run
+
+
+# --- every launcher: the attest route reports the slot ---------------------
+
+
+def _slot_clock(launcher: Path, clock: Any) -> Any:
+    namespace = {"time": clock, "_HOLDS_KEPT": 3}
+    return _load(launcher, {"_SlotClock"}, namespace)["_SlotClock"]()
+
+
+@pytest.mark.parametrize("launcher", [_PLUMB, _LAYA, _STRANDS], ids=lambda p: p.stem)
+def test_slot_clock_reports_the_running_decision_and_the_median_of_recent_ones(
+    launcher: Path,
+) -> None:
+    clock = _ManualClock()
+    slot = _slot_clock(launcher, clock)
+    assert slot.headers() == {"X-KiroCrew-Busy-Ms": "0"}
+    for secs in (1.0, 100.0):
+        slot.start()
+        clock.advance(secs)
+        slot.stop()
+    assert slot.headers()["X-KiroCrew-Typical-Ms"] == "50500"
+    for secs in (9.0, 2.0, 3.0):
+        slot.start()
+        clock.advance(secs)
+        slot.stop()
+    slot.start()
+    clock.advance(40.0)
+
+    headers = slot.headers()
+
+    assert headers["X-KiroCrew-Busy-Ms"] == "40000"
+    # Only the last three holds are kept, so the median is of 9, 2 and 3.
+    assert headers["X-KiroCrew-Typical-Ms"] == "3000"
+    slot.stop()
+    assert slot.headers()["X-KiroCrew-Busy-Ms"] == "0"
+
+
+@pytest.mark.parametrize(
+    ("launcher", "attest"),
+    [
+        (_PLUMB, "self.clock.headers()"),
+        (_LAYA, "gate.clock.headers()"),
+        (_STRANDS, "gate.clock.headers()"),
+    ],
+    ids=["plumb", "laya", "strands"],
+)
+def test_every_launcher_reports_its_slot_clock_on_attest(launcher: Path, attest: str) -> None:
+    assert attest in launcher.read_text(encoding="utf-8")
+
+
+def test_laya_slot_clock_times_only_the_admitted_decision() -> None:
+    async def main() -> tuple:
+        app = _AsgiInference()
+        gate = _LayaGate(app, 0.01, body_wait=0.05)
+        first = asyncio.create_task(_call(gate, _DECIDE))
+        await await_until(app.entered, what="first inference entered")
+        busy_while_held = gate.clock.since is not None
+        refused = await await_until(
+            asyncio.ensure_future(_call(gate, _DECIDE)), what="second decision refused"
+        )
+        attest = await _call(gate, "/kirocrew-attest")
+        stalled = await await_until(
+            asyncio.ensure_future(_call(gate, _DECIDE, await _body(ended=False))),
+            what="stalled decision answered",
+        )
+        holds_while_held = list(gate.clock.holds)
+        app.release.set()
+        await await_until(first, what="first decision finished")
+        return busy_while_held, refused, attest, stalled, holds_while_held, gate.clock
+
+    busy_while_held, refused, attest, stalled, holds_while_held, clock = asyncio.run(main())
+
+    assert busy_while_held
+    assert (refused, attest, stalled) == (503, 200, 408)
+    assert holds_while_held == []
+    assert clock.since is None and len(clock.holds) == 1
+
+
+def test_plumb_attest_answers_with_the_slot_age_while_a_decision_runs() -> None:
+    inference = _Inference()
+    clock = _SteppedClock()
+    gate, _ = _plumb_gate(_jevk5_shaped_handler(inference), _BOUND_SECS, clock=clock)
+
+    class Attested(gate):  # type: ignore[misc,valid-type]
+        def do_GET(self) -> None:
+            self.send_response(200)
+            for name, value in self.clock.headers().items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    with _Server(Attested) as server:
+        held, _ = _hold_one(server, inference)
+        clock.advance(50.0)
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=default_timeout())
+        try:
+            conn.request("GET", "/kirocrew-attest")
+            busy = conn.getresponse().getheader("X-KiroCrew-Busy-Ms")
+        finally:
+            conn.close()
+        inference.release.set()
+        held.join(_BOUND_SECS)
+
+    assert busy is not None and int(busy) >= 50000
+
+
+def test_plumb_logs_every_request_but_the_attest_probe() -> None:
+    logged: list[str] = []
+
+    class Served(BaseHTTPRequestHandler):
+        clock = SimpleNamespace(headers=lambda: {"X-KiroCrew-Busy-Ms": "7"})
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            logged.append(fmt % args)
+
+    attested = _load(_PLUMB, {"AttestedHandler"}, {"Handler": Served, "ATTEST": b"secret"})
+
+    statuses: list[tuple[int, bytes, str | None]] = []
+    with _Server(attested["AttestedHandler"]) as server:
+        for path in ("/kirocrew-attest", "/kirocrew-attest-extra", "/health"):
+            conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=default_timeout())
+            try:
+                conn.request("GET", path)
+                resp = conn.getresponse()
+                statuses.append((resp.status, resp.read(), resp.getheader("X-KiroCrew-Busy-Ms")))
+            finally:
+                conn.close()
+
+    assert statuses == [(200, b"secret", "7"), (200, b"", None), (200, b"", None)]
+    assert logged == [
+        '"GET /kirocrew-attest-extra HTTP/1.1" 200 -',
+        '"GET /health HTTP/1.1" 200 -',
+    ]
 
 
 def test_lifespan_and_other_scopes_pass_through_laya_gate() -> None:

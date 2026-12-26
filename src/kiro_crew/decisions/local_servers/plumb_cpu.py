@@ -48,6 +48,8 @@ BODY_WAIT_SECS = 10.0
 # The gateway counts this server ready only once it echoes this secret, so a
 # program that took the port while the weights loaded is never mistaken for it.
 ATTEST = os.environ.pop("KIROCREW_LOCAL_ATTEST", "").encode()
+# Recent decisions the attest route's typical run time is the median of.
+_HOLDS_KEPT = 32
 # What a float32 load holds at its peak, reached while the bfloat16 weights are
 # converted: measured on an x86 CPU without native bf16.
 FLOAT32_PEAK_BYTES = 24 << 30
@@ -133,6 +135,37 @@ def _log_disk_waits(name: str):  # type: ignore[no-untyped-def]
             print(line, file=sys.stderr, flush=True)
 
 
+class _SlotClock:
+    """How long the decision holding the slot has run, and how long recent ones took.
+
+    The attest route reports both and answers while a decision runs, so the gateway
+    can tell a wedged decision from a slow one without sending a decision itself.
+    """
+
+    def __init__(self) -> None:
+        self.since: "float | None" = None
+        self.holds: "list[float]" = []
+
+    def start(self) -> None:
+        self.since = time.monotonic()
+
+    def stop(self) -> None:
+        # Cleared first: the attest route reads both fields from another thread.
+        since, self.since = self.since, None
+        if since is not None:
+            self.holds = [*self.holds[-(_HOLDS_KEPT - 1) :], time.monotonic() - since]
+
+    def headers(self) -> "dict[str, str]":
+        since, holds = self.since, sorted(self.holds)
+        busy = 0.0 if since is None else time.monotonic() - since
+        out = {"X-KiroCrew-Busy-Ms": str(int(busy * 1000))}
+        if holds:
+            mid = len(holds) // 2
+            typical = holds[mid] if len(holds) % 2 else (holds[mid - 1] + holds[mid]) / 2
+            out["X-KiroCrew-Typical-Ms"] = str(int(typical * 1000))
+        return out
+
+
 def _one_at_a_time(handler: type, wait_secs: float) -> type:
     """Subclass *handler* so it runs one decision request at a time.
 
@@ -153,6 +186,7 @@ def _one_at_a_time(handler: type, wait_secs: float) -> type:
     class OneAtATime(handler):  # type: ignore[misc,valid-type]
         # Applied to the connection's socket before any request line is read.
         timeout = BODY_WAIT_SECS
+        clock = _SlotClock()
 
         @staticmethod
         def stop_if_client_gone(_layer: object, _inputs: object) -> None:
@@ -185,6 +219,7 @@ def _one_at_a_time(handler: type, wait_secs: float) -> type:
                 self._reply(503, b'{"error": "busy: another decision is running"}')
                 return
             running.append(self.connection)
+            self.clock.start()
             try:
                 with _log_disk_waits("plumb-4b"):
                     super().do_POST()
@@ -192,6 +227,7 @@ def _one_at_a_time(handler: type, wait_secs: float) -> type:
                 # Nobody is left to read an answer, so none is sent.
                 pass
             finally:
+                self.clock.stop()
                 running.clear()
                 gate.release()
 
@@ -356,11 +392,19 @@ for layer in model.model.model.layers:
 
 
 class AttestedHandler(Handler):  # type: ignore[misc,valid-type]
+    def log_request(self, code: "int | str" = "-", size: "int | str" = "-") -> None:
+        # The gateway probes this route every few seconds; logged, it would push
+        # the server's own errors out of the log tail the card shows.
+        if getattr(self, "path", None) != "/kirocrew-attest":
+            super().log_request(code, size)
+
     def do_GET(self) -> None:
         if self.path == "/kirocrew-attest" and ATTEST:
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(ATTEST)))
+            for name, value in self.clock.headers().items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(ATTEST)
             return

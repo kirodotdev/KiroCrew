@@ -52,6 +52,7 @@ class _Proc:
 
     def __init__(self, *, dies_after: float | None = None):
         self._done = threading.Event()
+        self.reaping = threading.Event()
         self.returncode: int | None = None
         self.stdin = self
         self.terminated = False
@@ -72,6 +73,8 @@ class _Proc:
         return self.returncode
 
     def wait(self, timeout=None):
+        if timeout is None:
+            self.reaping.set()
         if not self._done.wait(timeout):
             import subprocess
 
@@ -503,6 +506,379 @@ class TestSupervision:
         assert running["port"] == 41023
         assert len(h.spawns) == 1
         h.runtime.deactivate(wait=True)
+
+    def test_a_server_that_exits_is_not_sent_to_before_the_watcher_looks(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        from kiro_crew.decisions.capability import is_local_preset
+
+        h = _Harness(tmp_path)
+        monkeypatch.setattr(lr, "get_runtime", lambda: h.runtime)
+        h.runtime.activate(_model(), 41026)
+        _wait_for(h.runtime, lr.STATE_RUNNING)
+        endpoint = local_models.endpoint_for(41026)
+        assert is_local_preset(endpoint, "english")
+        held = threading.Event()
+        h.runtime._sleep = lambda seconds, stop: held.set() or stop.wait(default_timeout())
+        assert held.wait(default_timeout())
+        h.procs[0]._exit(1)
+        assert h.runtime.status()["state"] == lr.STATE_STARTING
+        assert not is_local_preset(endpoint, "english")
+        h.runtime.deactivate(wait=True)
+
+
+_OPEN_ATTEST_SERVERS: list[_AttestServer] = []
+
+
+def _close_open_attest_servers() -> None:
+    errors: list[Exception] = []
+    while _OPEN_ATTEST_SERVERS:
+        srv = _OPEN_ATTEST_SERVERS.pop()
+        try:
+            srv.close()
+        except Exception as exc:
+            errors.append(exc)
+    assert not errors, errors
+
+
+@pytest.fixture(autouse=True)
+def close_every_attest_server():
+    yield
+    _close_open_attest_servers()
+
+
+class _AttestServer:
+    """A real loopback attest route whose behaviour a test switches.
+
+    ``ok`` echoes the launch's secret with the slot headers set on the server,
+    ``slow`` echoes it after a delay inside the probe's wait, and ``hang`` reads
+    the request and never answers, as a server that accepts but is wedged does.
+    """
+
+    def __init__(self, harness: _Harness, *, slow_secs: float = 0.0) -> None:
+        from http.server import BaseHTTPRequestHandler
+
+        from loopback_servers import LoopbackThreadingHTTPServer
+
+        self.mode = "ok"
+        self.closed = False
+        self.release = threading.Event()
+        self.probes = 0
+        self.overran = False
+        self.headers: dict[str, str] = {lr.BUSY_HEADER: "0"}
+        server = self
+
+        class _H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                server.probes += 1
+                if server.mode == "hang":
+                    if not server.release.wait(30):
+                        server.overran = True
+                    return
+                if server.mode == "slow":
+                    time.sleep(slow_secs)
+                body = harness.spawn_env[-1][lr.ATTEST_ENV].encode()
+                self.send_response(200)
+                for name, value in dict(server.headers).items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = LoopbackThreadingHTTPServer(("127.0.0.1", 0), _H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        _OPEN_ATTEST_SERVERS.append(self)
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        if self in _OPEN_ATTEST_SERVERS:
+            _OPEN_ATTEST_SERVERS.remove(self)
+        self.release.set()
+        self.srv.shutdown()
+        self.srv.server_close()
+        assert not self.overran, "a hung probe was never released"
+
+
+@pytest.fixture
+def quick_probes(monkeypatch):
+    monkeypatch.setattr(lr, "PROBE_INTERVAL_SECS", 0)
+    monkeypatch.setattr(lr, "PROBE_RETRY_SECS", 0)
+
+
+def test_the_attest_server_teardown_closes_every_server_when_one_fails():
+    closed = []
+
+    class _Fake:
+        def __init__(self, fails: bool) -> None:
+            self.fails = fails
+
+        def close(self) -> None:
+            if self in closed:
+                pytest.fail("the teardown closed one server twice")
+            closed.append(self)
+            if self.fails:
+                raise AssertionError("a hung probe was never released")
+
+    good, bad = _Fake(False), _Fake(True)
+    _OPEN_ATTEST_SERVERS.extend([good, bad])
+    try:
+        with pytest.raises(AssertionError, match="never released"):
+            _close_open_attest_servers()
+        assert closed == [bad, good]
+        assert _OPEN_ATTEST_SERVERS == []
+    finally:
+        _OPEN_ATTEST_SERVERS.clear()
+
+
+class TestLiveness:
+    """A running server is probed on its real attest route."""
+
+    def _start(self, tmp_path, monkeypatch, **server_kwargs):
+        h = _Harness(tmp_path)
+        srv = _AttestServer(h, **server_kwargs)
+        h.runtime._health = lr._health_ok
+        h.runtime._probe = lr.attest
+        monkeypatch.setattr(lr, "get_runtime", lambda: h.runtime)
+        h.runtime.activate(_model(), srv.port)
+        state = _wait_for(h.runtime, lr.STATE_RUNNING, lr.STATE_ERROR)
+        assert state["state"] == lr.STATE_RUNNING, state
+        return h, srv
+
+    def test_a_failed_start_still_closes_its_attest_server(self, tmp_path, linux, monkeypatch):
+        asked: list[int] = []
+        monkeypatch.setattr(lr, "_port_free", lambda port: asked.append(port) or False)
+        with pytest.raises(AssertionError, match="already in use"):
+            self._start(tmp_path, monkeypatch)
+        assert asked
+        [srv] = _OPEN_ATTEST_SERVERS
+        _close_open_attest_servers()
+        assert srv.srv.socket.fileno() == -1
+
+    def _attested(self, srv) -> bool:
+        from kiro_crew.decisions.capability import is_local_preset
+
+        return is_local_preset(local_models.endpoint_for(srv.port), "english")
+
+    def test_a_server_that_stops_answering_leaves_running_and_comes_back(
+        self, tmp_path, free_port, linux, quick_probes, monkeypatch
+    ):
+        h, srv = self._start(tmp_path, monkeypatch)
+        try:
+            assert self._attested(srv)
+            seen = srv.probes
+            srv.mode = "hang"
+            s = _wait_for(h.runtime, lr.STATE_STARTING)
+            assert srv.probes - seen >= lr.PROBE_MISSES
+            assert s["error"] == "the model server stopped answering"
+            assert not self._attested(srv), "the gate sends nothing to it"
+            srv.mode = "ok"
+            s = _wait_for(h.runtime, lr.STATE_RUNNING)
+            assert s["error"] == ""
+            assert self._attested(srv)
+            assert len(h.spawns) == 1, "the same server came back; nothing restarted"
+        finally:
+            h.runtime.deactivate(wait=True)
+            srv.close()
+
+    def test_a_slow_server_that_answers_stays_running(
+        self, tmp_path, free_port, linux, quick_probes, monkeypatch
+    ):
+        h, srv = self._start(tmp_path, monkeypatch, slow_secs=0.05)
+        try:
+            srv.mode = "slow"
+            seen = srv.probes
+            wait_until(lambda: srv.probes >= seen + 6, describe=lambda: "no probes")
+            assert h.runtime.status()["state"] == lr.STATE_RUNNING
+        finally:
+            h.runtime.deactivate(wait=True)
+            srv.close()
+
+    def test_a_wedged_decision_is_seen_while_attest_still_answers(
+        self, tmp_path, free_port, linux, quick_probes, monkeypatch
+    ):
+        h, srv = self._start(tmp_path, monkeypatch)
+        try:
+            srv.headers = {lr.BUSY_HEADER: "34000", lr.TYPICAL_HEADER: "3500"}
+            seen = srv.probes
+            wait_until(lambda: srv.probes >= seen + 4, describe=lambda: "no probes")
+            assert h.runtime.status()["state"] == lr.STATE_RUNNING, "under 10 x 3.5 s"
+            srv.headers = {lr.BUSY_HEADER: "36000", lr.TYPICAL_HEADER: "3500"}
+            s = _wait_for(h.runtime, lr.STATE_STARTING)
+            assert s["error"].startswith("a decision has run for 36 s")
+            assert not self._attested(srv), "the gate sends nothing to it"
+            srv.headers = {lr.BUSY_HEADER: "50000", lr.TYPICAL_HEADER: "3500"}
+            wait_until(
+                lambda: h.runtime.status()["error"].startswith("a decision has run for 50 s"),
+                describe=lambda: h.runtime.status(),
+            )
+            srv.headers = {lr.BUSY_HEADER: "0", lr.TYPICAL_HEADER: "3500"}
+            assert _wait_for(h.runtime, lr.STATE_RUNNING)["error"] == ""
+            assert len(h.spawns) == 1
+        finally:
+            h.runtime.deactivate(wait=True)
+            srv.close()
+
+    def test_a_crash_while_silent_restarts_it(
+        self, tmp_path, free_port, linux, quick_probes, monkeypatch
+    ):
+        h, srv = self._start(tmp_path, monkeypatch)
+        try:
+            srv.mode = "hang"
+            _wait_for(h.runtime, lr.STATE_STARTING)
+            h.procs[0]._exit(1)
+            srv.mode = "ok"
+            wait_until(lambda: len(h.spawns) == 2, describe=lambda: "no restart")
+            _wait_for(h.runtime, lr.STATE_RUNNING)
+        finally:
+            h.runtime.deactivate(wait=True)
+            srv.close()
+
+
+def test_a_probe_wait_ends_at_its_deadline_however_long_each_sleep_runs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    now = [0.0]
+
+    def overrunning_sleep(seconds, stop):
+        now[0] += seconds + 0.3
+        return False
+
+    monkeypatch.setattr(
+        lr, "time", SimpleNamespace(monotonic=lambda: now[0], time=time.time, sleep=time.sleep)
+    )
+    runtime = lr.LocalModelRuntime(tmp_path, sleep=overrunning_sleep)
+    run = lr._Run(model=_model(), port=0)
+    proc = SimpleNamespace(poll=lambda: None)
+    assert runtime._wait_exit(run, proc, 10.0) is False
+    assert 10.0 <= now[0] <= 10.0 + 0.3 + 1e-6
+
+
+class TestWatch:
+    """The probe loop driven by a scripted probe: None is an unanswered probe."""
+
+    def _start(self, tmp_path, monkeypatch, script):
+        monkeypatch.setattr(lr, "PROBE_INTERVAL_SECS", 0)
+        monkeypatch.setattr(lr, "PROBE_RETRY_SECS", 0)
+        h = _Harness(tmp_path)
+        answers = iter(script)
+        h.states = []
+        h.script_done = threading.Event()
+
+        def probe(port, nonce):
+            h.states.append(h.runtime.status()["state"])
+            try:
+                return next(answers)
+            except StopIteration:
+                h.script_done.set()
+                return h.tail
+
+        h.tail = lr.Attested(0.0, 1.0)
+        h.runtime._probe = probe
+        h.runtime.activate(_model(), 41030)
+        _wait_for(h.runtime, lr.STATE_RUNNING)
+        return h
+
+    def test_a_good_probe_resets_the_miss_count(self, tmp_path, free_port, linux, monkeypatch):
+        well = lr.Attested(0.0, 1.0)
+        h = self._start(tmp_path, monkeypatch, [None, None, well, None, None, well])
+        assert h.script_done.wait(default_timeout())
+        assert set(h.states) == {lr.STATE_RUNNING}
+        assert h.runtime.status()["state"] == lr.STATE_RUNNING
+
+    def test_the_third_miss_in_a_row_marks_it_down(self, tmp_path, free_port, linux, monkeypatch):
+        h = self._start(tmp_path, monkeypatch, [None, None, None])
+        assert h.script_done.wait(default_timeout())
+        assert h.states[:4] == [lr.STATE_RUNNING] * 3 + [lr.STATE_STARTING]
+
+    def test_a_stop_while_marked_down_goes_idle_and_ends_the_worker(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        h = self._start(tmp_path, monkeypatch, [])
+        h.tail = None
+        _wait_for(h.runtime, lr.STATE_STARTING)
+        run = h.runtime._run
+        h.runtime.deactivate(wait=True)
+        assert h.runtime.status()["state"] == lr.STATE_IDLE
+        assert not run.thread.is_alive()
+        assert h.procs[0].poll() is not None
+
+    def test_a_stopped_worker_keeps_the_preset_until_its_server_is_reaped(
+        self, tmp_path, free_port, linux, monkeypatch
+    ):
+        h = self._start(tmp_path, monkeypatch, [])
+        run = h.runtime._run
+        run.stop.set()
+        wait_until(h.procs[0].reaping.is_set, describe=lambda: "the worker never reaped")
+        assert run.thread.is_alive(), "the server has not exited yet"
+        assert h.runtime.remove(_model()) is False
+        h.procs[0]._exit(0)
+        run.thread.join(default_timeout())
+        assert not run.thread.is_alive()
+
+
+class TestWedged:
+    @pytest.mark.parametrize(
+        ("busy", "typical", "wedged"),
+        [
+            (None, None, False),
+            (0.0, 3.0, False),
+            (29.9, 0.5, False),
+            (30.0, 0.5, True),
+            (49.0, 5.0, False),
+            (50.0, 5.0, True),
+            (299.0, None, False),
+            (300.0, None, True),
+            (299.0, 120.0, False),
+            (300.0, 120.0, True),
+        ],
+    )
+    def test_a_decision_is_wedged_at_ten_times_its_typical_run_held_to_floor_and_ceiling(
+        self, busy, typical, wedged
+    ):
+        assert bool(lr._wedged(lr.Attested(busy, typical))) is wedged
+
+    def test_attest_reads_the_slot_headers_and_ignores_bad_ones(self, monkeypatch):
+        class _Resp:
+            status = 200
+
+            def __init__(self, headers):
+                self._headers = headers
+
+            def read(self, _n):
+                return b"nonce\n"
+
+            def getheader(self, name):
+                return self._headers.get(name)
+
+        class _Conn:
+            headers: dict = {}
+
+            def __init__(self, *a, **k):
+                pass
+
+            def request(self, *a):
+                pass
+
+            def getresponse(self):
+                return _Resp(_Conn.headers)
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(lr.http.client, "HTTPConnection", _Conn)
+        _Conn.headers = {lr.BUSY_HEADER: "1500", lr.TYPICAL_HEADER: "250"}
+        assert lr.attest(1, "nonce") == lr.Attested(1.5, 0.25)
+        _Conn.headers = {lr.BUSY_HEADER: "soon", lr.TYPICAL_HEADER: "-4"}
+        assert lr.attest(1, "nonce") == lr.Attested(None, None)
+        _Conn.headers = {lr.BUSY_HEADER: "9" * 400}
+        assert lr.attest(1, "nonce") == lr.Attested(None, None)
+        assert lr.attest(1, "other") is None
 
 
 class TestStop:
