@@ -8,6 +8,7 @@ import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector
 import { useCrewEditor } from '../components/crew/useCrewEditor'
 import type { CrewEditorSectionKey } from '../components/crew/CrewEditorModal'
 import CrewEditorChunkLoading from '../components/crew/CrewEditorChunkLoading'
+import CrewEditorChunkBoundary from '../components/crew/CrewEditorChunkBoundary'
 import { useGuardedLeave, usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 // The Crewmates page's simple create dialog — Name, Built from, "what it looks
 // after", and an Advanced fold for the rest. Creating a crew from the
@@ -363,9 +364,11 @@ export default function KiroCrewAgentsPage({ embedded }: { embedded?: boolean } 
       {/* The editor renders nothing until a crewmate is being edited, and holds
           its own loading dialog until the fresh roster read resolves the
           record. The fallback covers only the first download of its chunk. */}
+      <CrewEditorChunkBoundary editing={!!editingCrew} onClose={crewEditor.requestClose}>
       <Suspense fallback={editingCrew ? <CrewEditorChunkLoading /> : null}>
         <CrewEditorModal ctl={crewEditor} initialSection={landingSection} onSectionChange={setShownSection} onOpenProfile={crewEditor.openProfilePage} />
       </Suspense>
+      </CrewEditorChunkBoundary>
       {/* The create door. Config mode: `handleCapCreated` closes it and
           refetches the roster — the new crew appears here, and nothing
           navigates away. `existingNames` is the roster the dialog refuses a
