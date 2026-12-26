@@ -145,20 +145,26 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
         # rebuild rewrites the board from what it reads, so its reads never take the slot
         # index's unconfirmed map (``destination_reads``).
         # Hold one strict listing across discovery and the fold so they read the same
-        # complete store even while another reader rebuilds the slot index. A read
-        # under it that fails raises rather than folding that slot as empty, so the
-        # rebuild stops here, before any write. Only a listed unit that changed since
-        # (retention removed it) reads as "rebuild again"; a store that cannot be read
-        # at all reads as unreadable crew-log data: a retry would not clear it.
+        # complete store even while another reader rebuilds the slot index. Record only
+        # the conductor and worker slots the fold reads; discovery can open unrelated
+        # units, but those lazy records are dropped before the final retention check. A
+        # read under the listing that fails raises rather than folding that slot as
+        # empty, so the rebuild stops here, before any write. Only a listed unit that
+        # changed since (retention removed it) reads as "rebuild again"; a store that
+        # cannot be read at all reads as unreadable crew-log data: a retry would not
+        # clear it.
         try:
-            with destination_reads(), store.held_listing():
+            with destination_reads(), store.held_listing(record_units=(slot_key,)):
                 extra_slots = list(_bound_workers(slot_key))
+                store.record_held_listing_slots((slot_key, *extra_slots))
                 for other in work_slots_naming_board(slot_key):
                     if other not in extra_slots:
                         extra_slots.append(other)
+                store.record_held_listing_slots((slot_key, *extra_slots))
                 folded = read_slot_projection(
                     slot_key, WORK_FOLD_NAME, also_slots=extra_slots
                 ).value
+                store.refuse_lost_listed_units()
         except store.ListedUnitUnreadable as exc:
             raise WorkLedgerError(
                 f"the crew log changed while the rebuild read it ({exc}), so the fold "
