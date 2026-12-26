@@ -3620,8 +3620,8 @@ view: a stage opened for another of its sessions closes the older one.
   **Still counting** and asks one background prime; an unreadable fold hides
   the card. The Bot's own chat turns are not in the number;
 - **Usage**, the spend page's card right after **Credits used**: what the Bot used over a
-  period, **Today** (since local midnight, the day the usage shards are cut
-  by), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
+  period, **Today** (since midnight in the configured `timezone`, else the machine's,
+  the day the Daily History files rows under), **7 days** (the default, `usage_store.SPEND_WINDOW_DAYS`) or **30 days**,
   a choice held in the section's own state and never stored. Read by
   `GET /api/members/{slug}/usage?member=<name>&days=<1|7|30>`
   (`handlers.member_usage`), behind the goals GET's own gate
