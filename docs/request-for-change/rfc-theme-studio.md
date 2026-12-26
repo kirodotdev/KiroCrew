@@ -1,10 +1,10 @@
 ---
 title: Theme Studio — browse, preview, tune and remix theme packs, with the trust boundary kept in core
-status: draft
+status: withdrawn
 author: robsable
 created: 2026-12-02
-last-audited: 2026-12-03
-audited-at: 6d72f306d2
+last-audited: 2026-12-18
+audited-at: 42ec6a6a24
 doc-pr: null
 implementation-prs: []
 tracking-issues: [46293]
@@ -14,11 +14,13 @@ superseded-by: []
 
 # RFC: Theme Studio
 
-**Status:** draft. Nothing is built, and this document changes no code. It is the
-design sign-off that [#46293](https://github.com/kirodotdev/KiroCrew/issues/46293)
-(`tier:T4`, `parked`) asks for before any change. Every claim about current
-behaviour was checked at `upstream/main` `6d72f306d2`. Citations name a file and a
-symbol, not a line.
+**Status:** withdrawn by the author (robsable), 2026-12-18. Nothing here was built,
+and no core change is asked for. Browse, try, remix, update and sharing shipped as a
+standalone App Kit app, Crew Themes ([robsable/crew-themes-app](https://github.com/robsable/crew-themes-app),
+store listing requested in [#55091](https://github.com/kirodotdev/KiroCrew/issues/55091)), on seams
+main already has. The two parts that needed core, preview without installing and
+tune in place, were dropped rather than built. The body below is kept for history;
+it was checked at `upstream/main` `6d72f306d2` and is not re-verified.
 
 ## Summary
 
