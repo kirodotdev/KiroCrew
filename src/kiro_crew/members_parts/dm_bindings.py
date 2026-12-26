@@ -226,7 +226,14 @@ def _read_canonical_binding(slug: str) -> dict | None:
     return data
 
 
-def write_dm_binding(slug: str, *, member: str, slot_key: str, memory_store: str = "") -> dict:
+def write_dm_binding(
+    slug: str,
+    *,
+    member: str,
+    slot_key: str,
+    memory_store: str = "",
+    only_if_absent: bool = False,
+) -> dict:
     """Persist a member's DM-thread binding atomically; return the record.
 
     ``slot_key`` must be the slug's own derivation — the same canonicality
@@ -242,8 +249,24 @@ def write_dm_binding(slug: str, *, member: str, slot_key: str, memory_store: str
 
     The write is atomic (unique temp file + rename), so a torn file is never
     observable, and fsynced, for the reason given at the write below.
+
+    With *only_if_absent* the record is created only where no entry is at the path,
+    through the no-replace publish of the crewmate files
+    (``mate_config._publish_if_absent``: a synced ``0o600`` file moved onto the name
+    without replacing), and the directory is synced after it. An entry already there
+    (a file, a link, anything) is left byte for byte and ``FileExistsError`` is
+    raised: this write works on the entry itself, not on what a link there resolves
+    to. A link that leaves the records folder is refused earlier, by
+    :func:`dm_binding_path`, with :class:`MemberSlugError`. The instance import
+    writes this way, so it never replaces a binding that a thread open published
+    first.
     """
     path = dm_binding_path(slug)
+    if only_if_absent:
+        # dm_binding_path returns what the name resolves to. A no-replace write must
+        # refuse a link that stands at the name, never follow it, so it works on the
+        # entry itself. With no link there the two paths are equal.
+        path = member_records.records_dir(DM_BINDINGS_DIR_NAME).resolve() / f"{slug}.json"
     if slot_key != member_slot_key(slug, memory_store):
         raise ValueError(
             f"non-canonical dm binding slot_key {slot_key!r} for slug {slug!r} "
@@ -268,11 +291,24 @@ def write_dm_binding(slug: str, *, member: str, slot_key: str, memory_store: str
             platform_compat.restrict_dir_to_owner(_dir)
         except OSError:
             logger.debug("could not tighten mode on %s", _dir, exc_info=True)
+    text = json.dumps(binding, ensure_ascii=False)
+    if only_if_absent:
+        # The tree's one no-replace file publish, imported here so the ladder of
+        # platform cases has one home.
+        from kiro_crew.atomic_write import fsync_dir
+        from kiro_crew.mate_config import _publish_if_absent
+
+        if not _publish_if_absent(path, text):
+            raise FileExistsError(f"a DM binding is already at {path}")
+        # As durable as the replacing write below: the staged file is synced before
+        # the publish, and the directory entry after it.
+        fsync_dir(path.parent, best_effort=True)
+        return binding
     # fsync: the orphan-history guard REFUSES to rebind a slug whose binding is
     # gone but whose transcript survives, so a binding lost to a power failure
     # would strand the transcript behind member_binding_missing. The binding
     # must be at least as durable as the transcript it attributes.
-    atomic_write(path, json.dumps(binding, ensure_ascii=False), fsync=True)
+    atomic_write(path, text, fsync=True)
     return binding
 
 

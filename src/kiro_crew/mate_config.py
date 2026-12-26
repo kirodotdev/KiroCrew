@@ -13,15 +13,23 @@ Crewmate data (``member_id``, workspace, store, avatar, model) stays on the
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import logging
-from collections.abc import Iterator
+import os
+from collections.abc import Iterator, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
-from kiro_crew import platform_compat
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.agent_sdk import agent_specs
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import (
+    atomic_write,
+    discard_replacement,
+    rename_with_retry,
+    stage_replacement,
+    text_bytes,
+)
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.user_json import copy_json_document
@@ -48,6 +56,14 @@ def _refuse_unsafe_name(mate_id: str) -> None:
         )
 
 
+class ForeignMateFileError(MateConfigError):
+    """The crewmate file at that name is one another instance sharing the Kiro home wrote."""
+
+
+class OwnerRecordFull(MateConfigError):
+    """The owner record a writer built is over ``MAX_OWNERS_BYTES``; it is not stored."""
+
+
 def _refuse_service_name(mate_id: str) -> None:
     """Refuse *mate_id* when it names the mate conductor or worker spec.
 
@@ -64,17 +80,25 @@ def _refuse_service_name(mate_id: str) -> None:
         )
 
 
-def user_agent_named(name: str) -> bool:
+def user_agent_named(name: str, *, pins: Mapping[str, str] | None = None) -> bool:
     """Whether a user-level agent declares *name*. Blocking.
 
     A crewmate's own file is published under its name only when no user-level
     agent declares it (``publish_mate_agents``, ``mate_worker.mate_file_for_member``),
     so a crewmate of that name would be bound to someone's custom agent instead of
-    its copy. Every create path refuses the name.
+    its copy. Every create path refuses the name. *pins* are the spec pins a
+    declared name resolves with (``agent_specs.agent_spec_absent``); ``None`` reads
+    the live config's, and an import passes its own config view's.
     """
     from kiro_crew.agent_sdk import agent_specs
 
-    return bool(name) and not agent_specs.agent_spec_absent(paths_mod.kiro_agents_dir(), name)
+    if not name:
+        return False
+    agents_dir = paths_mod.kiro_agents_dir()
+    # Without pins the call keeps the two-argument shape every other caller uses.
+    if pins is None:
+        return not agent_specs.agent_spec_absent(agents_dir, name)
+    return not agent_specs.agent_spec_absent(agents_dir, name, pins)
 
 
 #: Why a create naming another template is refused (:func:`start_template_refusal`).
@@ -208,7 +232,9 @@ def _record_unowned_file(mate_id: str) -> bool:
 
     Re-reads the record under the owner lock, the lock :func:`write_mate_spec`
     holds, so two instances asking at once agree on one owner. A failed write
-    answers False: the file stays unowned this pass and is asked about again.
+    answers False, and so does a record that would pass its size limit
+    (:class:`OwnerRecordFull`, raised before the write): the file stays unowned this
+    pass and is asked about again.
     """
     try:
         with _owners_lock():
@@ -217,16 +243,36 @@ def _record_unowned_file(mate_id: str) -> bool:
             if owner is not None:
                 return owner == _this_home()
             owners[mate_id] = _this_home()
-            atomic_write(
-                _owners_path(), json.dumps(owners, indent=2, sort_keys=True) + "\n", mode=0o600
-            )
-    except OSError as exc:
+            atomic_write(_owners_path(), _owners_bytes(owners), mode=0o600)
+    except (OSError, OwnerRecordFull) as exc:
         logger.warning("could not record Bot file %r as this instance's: %s", mate_id, exc)
         return False
     logger.info(
         "recorded Bot file %r, which predates the owner record, as this instance's", mate_id
     )
     return True
+
+
+def crewmate_file_recorded_here(mate_id: str) -> bool:
+    """Whether the owner record already names THIS data home as *mate_id*'s writer.
+
+    A pure read: unlike :func:`crewmate_file_on_record` it never records an unowned
+    file, so an import that has just installed a roster naming *mate_id* does not
+    adopt a file another Bot left at that name. Raises :class:`MateConfigError` when
+    the record exists but cannot be read.
+    """
+    return _read_owners().get(mate_id) == _this_home()
+
+
+def crewmate_file_foreign(mate_id: str) -> bool:
+    """Whether the owner record names ANOTHER data home as the writer of *mate_id*'s file.
+
+    Such a file is never this instance's to keep or adopt: :func:`write_mate_spec`
+    refuses it (:class:`ForeignMateFileError`). Raises :class:`MateConfigError` when the
+    record exists but cannot be read.
+    """
+    owner = _read_owners().get(mate_id)
+    return bool(owner) and owner != _this_home()
 
 
 def source_agents_dir(source_agent: str) -> Path:
@@ -267,7 +313,46 @@ def _resolved_source_spec(source_agent: str) -> dict[str, Any]:
     return spec
 
 
-def write_mate_config(mate_id: str, *, unbound: bool = False) -> Path:
+def minimal_mate_spec(mate_id: str) -> dict[str, Any]:
+    """The RFC §5.4 minimal crewmate file for *mate_id*: its identity and empty additions.
+
+    The one definition of that shape: :func:`write_mate_config` writes it, and the
+    instance import compares a crewmate file against it to tell whether the owner
+    added abilities the archive does not carry.
+    """
+    return {
+        # Identity: the file declares the id it resolves under (declared-name-wins),
+        # so the crewmate file resolves under the crewmate.
+        "name": mate_id,
+        "prompt": "",
+        "mcpServers": {},
+        "tools": [],
+        "allowedTools": [],
+        "skills": [],
+        "resources": [],
+    }
+
+
+def mate_spec_text(spec: dict[str, Any]) -> str:
+    """The text a crewmate file holding *spec* is written as (:func:`write_mate_spec`)."""
+    return json.dumps(spec, indent=2)
+
+
+@overload
+def write_mate_config(
+    mate_id: str, *, only_if_absent: Literal[False] = ..., unbound: bool = ...
+) -> Path: ...
+
+
+@overload
+def write_mate_config(
+    mate_id: str, *, only_if_absent: bool, unbound: bool = ...
+) -> Path | None: ...
+
+
+def write_mate_config(
+    mate_id: str, *, only_if_absent: bool = False, unbound: bool = False
+) -> Path | None:
     """Write *mate_id*'s crewmate file as the RFC §5.4 minimal file: its identity
     and empty additions.
 
@@ -283,21 +368,15 @@ def write_mate_config(mate_id: str, *, unbound: bool = False) -> Path:
     new crewmate is the source-defined worker exactly, so neither the machine's
     own ``~/.kiro/settings/mcp.json`` servers nor a template's prompt, servers,
     skills or limits reach it. Atomic at ``0o600``; an existing crewmate file is
-    replaced.
+    replaced, unless *only_if_absent* is set: then an existing file is kept as it
+    is and ``None`` returned, though a file another instance wrote still raises
+    :class:`ForeignMateFileError` (:func:`write_mate_spec`).
     """
-    spec: dict[str, Any] = {
-        # Identity: the file declares the id it resolves under (declared-name-wins),
-        # so the crewmate file resolves under the crewmate.
-        "name": mate_id,
-        "prompt": "",
-        "mcpServers": {},
-        "tools": [],
-        "allowedTools": [],
-        "skills": [],
-        "resources": [],
-    }
-    path = write_mate_spec(mate_id, spec, unbound=unbound)
-    logger.info("wrote minimal Bot config %s", path)
+    path = write_mate_spec(
+        mate_id, minimal_mate_spec(mate_id), only_if_absent=only_if_absent, unbound=unbound
+    )
+    if path is not None:
+        logger.info("wrote minimal Bot config %s", path)
     return path
 
 
@@ -377,17 +456,81 @@ def _this_home() -> str:
     return str(paths_mod.data_home().resolve())
 
 
-def _read_owners() -> dict[str, str]:
-    """The owner record. Raises :class:`MateConfigError` when it exists but is unreadable."""
+#: Largest owner record read; a bigger one reads as unreadable (its JSON is cut off).
+MAX_OWNERS_BYTES = 4 * 1024 * 1024
+
+
+def _read_owner_bytes(path: Path) -> bytes:
+    """The owner record's bytes: parent pinned, the leaf no-follow and regular, bounded.
+
+    The parent chain is pinned (:func:`pinned_fs.open_in_pinned_parent`) where the
+    platform can pin, else the leaf is opened by
+    :func:`platform_compat.open_file_no_reparse`. More than :data:`MAX_OWNERS_BYTES`
+    raises ``portability_bot_types.BoundedReadError`` (a ``ValueError``).
+    """
+    import stat
+
+    from kiro_crew.portability_bot_types import read_fd_at_most
+
+    if pinned_fs.supports_pinned_walk():
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = pinned_fs.open_in_pinned_parent(
+            os.path.realpath(path.parent),
+            path.name,
+            flags=flags,
+            mode=0,
+            what="the Bot owner record",
+            refusal=OSError,
+        )
+    else:
+        fd = platform_compat.open_file_no_reparse(path, nonblocking=True)
     try:
-        raw = json.loads(_owners_path().read_text(encoding="utf-8"))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return read_fd_at_most(fd, MAX_OWNERS_BYTES)
+    finally:
+        os.close(fd)
+
+
+def _read_owners() -> dict[str, str]:
+    """The owner record. Raises :class:`MateConfigError` when it exists but is unreadable.
+
+    Read by :func:`_read_owner_bytes` (a link or a non-regular file at the record's
+    name refused, at most :data:`MAX_OWNERS_BYTES`) and decoded as strict UTF-8 before
+    it is parsed, so bytes that are not UTF-8 (an encoded surrogate inside a string
+    included) are an unreadable record, never a record read some other way.
+    """
+    path = _owners_path()
+    if not os.path.lexists(path):
+        return {}
+    try:
+        raw = json.loads(_read_owner_bytes(path).decode("utf-8"))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        raise MateConfigError(f"the Bot owner record {_owners_path()} is unreadable") from exc
+        raise MateConfigError(f"the Bot owner record {path} is unreadable") from exc
     if not isinstance(raw, dict):
-        raise MateConfigError(f"the Bot owner record {_owners_path()} is not an object")
+        raise MateConfigError(f"the Bot owner record {path} is not an object")
     return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def _owners_bytes(owners: dict[str, str]) -> bytes:
+    """The bytes the owner record holding *owners* is stored as. The one serializer.
+
+    :func:`text_bytes` of the record's text: what :func:`atomic_write` puts on disk for
+    it on this platform, CRLF where text mode writes it. Each writer hands
+    :func:`atomic_write` these same bytes, so the bytes measured here are the bytes
+    stored. Raises :class:`OwnerRecordFull` when they are more than
+    :data:`MAX_OWNERS_BYTES`, the bound :func:`_read_owner_bytes` puts on the stored
+    file: no writer stores a record that reads as unreadable for its size.
+    """
+    data = text_bytes(json.dumps(owners, indent=2, sort_keys=True) + "\n")
+    if len(data) > MAX_OWNERS_BYTES:
+        raise OwnerRecordFull(
+            f"the Bot owner record {_owners_path()} would be {len(data)} bytes, "
+            f"over its limit of {MAX_OWNERS_BYTES}"
+        )
+    return data
 
 
 def refuse_foreign_file(mate_id: str) -> None:
@@ -411,7 +554,7 @@ def _refuse_foreign_file(mate_id: str, owners: dict[str, str]) -> None:
     """
     owner = owners.get(mate_id)
     if owner and owner != _this_home() and mate_config_path(mate_id).is_file():
-        raise MateConfigError(
+        raise ForeignMateFileError(
             f"another Kiro Crew instance ({owner}) already keeps a Bot file named "
             f"{mate_id!r} in this Kiro home; rename the Bot"
         )
@@ -487,8 +630,10 @@ def restore_mate_config(mate_id: str, prior: dict[str, Any]) -> None:
     compared with *prior* and rewritten only when it differs, so a step that
     never ran changes nothing. Under the owner lock; nothing changes when
     ``config.json`` binds the name by now (another create won it) or cannot be
-    read, or another instance owns the file. Best effort: a failure is logged,
-    and the create's own refusal stands.
+    read, or another instance owns the file. The owner record's bytes are built
+    before any part is put back (:func:`_owners_bytes`), so a record over its size
+    limit leaves the file and the record as they are. Best effort: a failure is
+    logged, and the create's own refusal stands.
     """
     from kiro_crew.config import loader_snapshots
     from kiro_crew.config.loader import publish_mate_agents, retract_mate_agent
@@ -500,18 +645,21 @@ def restore_mate_config(mate_id: str, prior: dict[str, Any]) -> None:
             owners = _read_owners()
             if owners.get(mate_id) not in (None, _this_home()) or _is_bound(mate_id):
                 return
-            if old is None:
-                path.unlink(missing_ok=True)
-            elif not path.is_file() or path.read_bytes() != old:
-                atomic_write(path, old, fsync=True, mode=0o600)
+            record: bytes | None = None
             if owners.get(mate_id) != prior["owner"]:
                 if prior["owner"] is None:
                     owners.pop(mate_id, None)
                 else:
                     owners[mate_id] = prior["owner"]
-                atomic_write(
-                    _owners_path(), json.dumps(owners, indent=2, sort_keys=True) + "\n", mode=0o600
-                )
+                # Built before any part is put back: a record over its limit
+                # (OwnerRecordFull) stops the restore with nothing changed.
+                record = _owners_bytes(owners)
+            if old is None:
+                path.unlink(missing_ok=True)
+            elif not path.is_file() or path.read_bytes() != old:
+                atomic_write(path, old, fsync=True, mode=0o600)
+            if record is not None:
+                atomic_write(_owners_path(), record, mode=0o600)
             published = mate_id in loader_snapshots._MATERIALIZED_MATE_ONLY
             if published and not prior["published"]:
                 retract_mate_agent(mate_id)
@@ -521,14 +669,141 @@ def restore_mate_config(mate_id: str, prior: dict[str, Any]) -> None:
         logger.warning("could not restore the Bot file %r: %s", mate_id, exc)
 
 
-def write_mate_spec(mate_id: str, spec: dict[str, Any], *, unbound: bool = False) -> Path:
+def _stage_spec(path: Path, text: str) -> str:
+    """Write *text* to a synced ``0o600`` temp file beside *path*; return its name."""
+    return stage_replacement(path, text, mode=0o600)
+
+
+def _publish_if_absent(path: Path, text: str) -> bool:
+    """Create *path* holding *text* only where no entry exists; True when created.
+
+    The content is staged and synced first, then moved onto the name with a
+    no-replace publish, so a file that appeared at *path* after any earlier check
+    is never touched (the publish raises ``FileExistsError``), and no reader ever
+    sees a partly written file, except on a filesystem with neither a no-replace
+    rename nor hard links, where the publish is an exclusive create under the owner
+    lock. The publish is :func:`_publish_noreplace`.
+    """
+    staged = _stage_spec(path, text)
+    try:
+        _publish_noreplace(Path(staged), path, text)
+    except FileExistsError:
+        return False
+    finally:
+        discard_replacement(staged)
+    return True
+
+
+#: ``os.link`` errors that mean the filesystem has no hard links (rather than a name
+#: already there, which is ``FileExistsError``).
+_NO_HARD_LINK_ERRNOS: frozenset[int] = frozenset(
+    getattr(errno, name)
+    for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS", "EMLINK")
+    if hasattr(errno, name)
+)
+
+
+def _create_exclusive(path: Path, text: str) -> None:
+    """Create *path* holding *text*, failing with ``FileExistsError`` when any entry is there.
+
+    The last no-replace publish, for a filesystem with neither a no-replace rename nor
+    hard links, through ``pinned_fs.write_new_file_pinned`` under a descriptor of the
+    parent: ``O_CREAT|O_EXCL|O_NOFOLLOW`` at ``0o600``, the bytes written, the file and
+    then the directory synced, and on any failure the name it created removed only
+    while it still holds that file. Unlike a rename or a link it is not atomic for a
+    reader, so the caller holds the owner lock every crewmate file writer takes. Not
+    reached on Windows, whose publish is ``os.rename`` (through ``rename_with_retry``).
+    """
+    dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        pinned_fs.write_new_file_pinned(
+            dir_fd, path.name, text.encode("utf-8"), mode=0o600, fsync=True
+        )
+    finally:
+        os.close(dir_fd)
+
+
+def _publish_noreplace(staged: Path, path: Path, text: str) -> None:
+    """Move *staged* (holding *text*) onto the absent *path*, never replacing an entry there.
+
+    On Windows ``os.rename`` (through ``rename_with_retry``, which retries a sharing
+    violation and never a ``FileExistsError``) refuses an existing destination,
+    so it is the no-replace publish there. Elsewhere it is an atomic no-replace
+    rename where the platform has one, else a hard link of the staged file, and on a
+    filesystem without hard links an exclusive create of *path*
+    (:func:`_create_exclusive`). Every way, an entry already at *path* raises
+    ``FileExistsError``.
+    """
+    if platform_compat.IS_WINDOWS:
+        rename_with_retry(staged, path)
+        return
+    try:
+        dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        dir_fd = -1
+    if dir_fd >= 0:
+        try:
+            platform_compat.rename_noreplace(
+                staged.name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd
+            )
+            return
+        except NotImplementedError:
+            pass
+        finally:
+            os.close(dir_fd)
+    try:
+        os.link(staged, path)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if exc.errno not in _NO_HARD_LINK_ERRNOS:
+            raise
+        _create_exclusive(path, text)
+
+
+@overload
+def write_mate_spec(
+    mate_id: str,
+    spec: dict[str, Any],
+    *,
+    only_if_absent: Literal[False] = ...,
+    unbound: bool = ...,
+) -> Path: ...
+
+
+@overload
+def write_mate_spec(
+    mate_id: str, spec: dict[str, Any], *, only_if_absent: bool, unbound: bool = ...
+) -> Path | None: ...
+
+
+def write_mate_spec(
+    mate_id: str,
+    spec: dict[str, Any],
+    *,
+    only_if_absent: bool = False,
+    unbound: bool = False,
+) -> Path | None:
     """Write *spec* as *mate_id*'s crewmate file and publish it to the dispatch snapshot.
 
     The one writer of every creation path. Publishing in the same call puts the
     next chat on the conductor (:func:`kiro_crew.mate_worker.is_mate_owned_agent`
     reads the snapshot). Atomic at ``0o600``; refuses another instance's file
-    (:func:`_refuse_foreign_file`), and with *unbound* refuses a name
-    ``config.json`` already binds (:func:`write_mate_config`).
+    (:func:`_refuse_foreign_file`, raising :class:`ForeignMateFileError`), and with
+    *unbound* refuses a name ``config.json`` already binds (:func:`write_mate_config`).
+
+    With *only_if_absent* the write happens only where nothing is at the path:
+    under the owner lock an existing entry (a file, a link, anything) is kept
+    byte-for-byte and ``None`` returned, with no owner record and no publish; a
+    file that appears after that check is kept too (:func:`_publish_if_absent`).
+    With both, the *unbound* refusal comes first: a bound name raises even where
+    *only_if_absent* would keep the existing file, so a create that lost the race
+    is never reported as a file kept.
+
+    A write that adds this instance to the owner record builds the record's bytes
+    first (:func:`_owners_bytes`). A record over its size limit raises
+    :class:`OwnerRecordFull` before the file is written or published, so nothing
+    changes.
     """
     from kiro_crew.config.loader import publish_mate_agents
     from kiro_crew.mate_worker import drop_partial_platform_servers
@@ -539,6 +814,7 @@ def write_mate_spec(mate_id: str, spec: dict[str, Any], *, unbound: bool = False
     # on or off would be a server with no transport in this file.
     drop_partial_platform_servers(spec)
     path = mate_config_path(mate_id)
+    text = mate_spec_text(spec)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # Two instances sharing this Kiro home can write the same name at once
@@ -549,12 +825,21 @@ def write_mate_spec(mate_id: str, spec: dict[str, Any], *, unbound: bool = False
             _refuse_foreign_file(mate_id, owners)
             if unbound:
                 _refuse_bound_name(mate_id)
-            atomic_write(path, json.dumps(spec, indent=2), fsync=True, mode=0o600)
+            if only_if_absent and os.path.lexists(path):
+                return None
+            record: bytes | None = None
             if owners.get(mate_id) != _this_home():
                 owners[mate_id] = _this_home()
-                atomic_write(
-                    _owners_path(), json.dumps(owners, indent=2, sort_keys=True) + "\n", mode=0o600
-                )
+                # Built before the file is written or published: a record over its
+                # limit (OwnerRecordFull) refuses this write with no file changed.
+                record = _owners_bytes(owners)
+            if only_if_absent:
+                if not _publish_if_absent(path, text):
+                    return None
+            else:
+                atomic_write(path, text, fsync=True, mode=0o600)
+            if record is not None:
+                atomic_write(_owners_path(), record, mode=0o600)
     except OSError as exc:
         raise MateConfigError(
             f"could not write Bot config for {mate_id!r} at {path}: {exc}"

@@ -21,6 +21,7 @@ Instance fields written: none.
 from __future__ import annotations
 
 import errno as _errno
+import io
 import json
 import logging
 import os
@@ -41,6 +42,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactValidationError,
 )
 from kiro_crew.artifact_store.rules import _validate_slug, slugify
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.constants import ARTIFACT_MAX_CONTENT_BYTES
 from kiro_crew.owner_only_files import GROUP_OTHER_BITS as _GROUP_OTHER_BITS
 from kiro_crew.owner_only_files import mkdirs_owner_only as _mkdirs_owner_only
@@ -446,11 +448,16 @@ def list_versions(self: ArtifactStore, slug: str) -> _List[int]:
 
 
 def _artifact_dir(self: ArtifactStore, slug: str) -> Path:
-    adir = (self._root / slug).resolve(strict=False)
+    return _artifact_dir_in(self._root, slug)
+
+
+def _artifact_dir_in(root: Path, slug: str) -> Path:
+    """The directory of *slug* under store *root*: the one rule every store read and
+    write locates an artifact by (``_artifact_dir`` for a store, and
+    ``artifacts.read_stored_record`` for a read that builds none)."""
+    adir = (root / slug).resolve(strict=False)
     # Defense in depth: ensure resolved path is still under root.
-    if self._root.resolve(strict=False) not in adir.parents and adir != self._root.resolve(
-        strict=False
-    ):
+    if root.resolve(strict=False) not in adir.parents and adir != root.resolve(strict=False):
         raise ArtifactValidationError(f"slug escapes artifact root: {slug}")
     return adir
 
@@ -571,20 +578,46 @@ def _read_meta_file(self: ArtifactStore, path: Path) -> Artifact:
 
 
 def _read_text(self: ArtifactStore, path: Path) -> str:
-    """Read a store-internal text file through a pinned descriptor.
+    """Read a store-internal text file through a pinned descriptor (:func:`_read_store_text`)."""
+    return _read_store_text(path, self._root)
+
+
+def _read_store_text(path: Path, root: Path) -> str:
+    """Read a text file of the store at *root* through a pinned descriptor.
 
     The fence is asked with the ``realpath`` computed on the line above (see
-    :func:`_fence_refuses` for which gate answers, and why). The opened
-    descriptor is checked again so a replacement at the final name cannot
-    redirect the read after that first decision.
+    :func:`_fence_refuses` for which gate answers, and why), and a path asked
+    under *root* must still be in it once resolved (:func:`_refuse_outside`).
+    The opened descriptor is checked again so a replacement at the final name
+    cannot redirect the read after that first decision. The root is the only
+    store state it reads, so a read that builds no store
+    (``artifacts.read_stored_record``, for ``current.html``) reads through it too.
     """
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "read"):
         raise ArtifactError(reason)
-    self._refuse_outside_root(path, resolved, "read")
+    _refuse_outside(root, path, resolved, "read")
     fd = _open_pinned_for_read(resolved)
     with os.fdopen(fd, "r", encoding="utf-8") as fh:
         return fh.read()
+
+
+def _read_store_text_at_most(path: Path, max_bytes: int) -> str:
+    """:func:`_read_store_text` of the file named *path* itself, at most *max_bytes* long.
+
+    *path* is judged by the fence and opened as named, not resolved first, so a link at
+    its final name is refused (``ArtifactError``) instead of followed; a file longer
+    than *max_bytes* raises ``ValueError``. Decoded as :func:`_read_store_text` decodes
+    (UTF-8, universal newlines), so a bad byte is a ``UnicodeDecodeError``.
+    """
+    if reason := _fence_refusal(path, "read"):
+        raise ArtifactError(reason)
+    fd = _open_pinned_for_read(path)
+    with os.fdopen(fd, "rb") as fh:
+        data = bounded_read(fh, max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"store file is over {max_bytes} bytes: {path}")
+    return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
 
 
 def _write_text(self: ArtifactStore, path: Path, text: str) -> None:
@@ -687,8 +720,17 @@ def _refuse_outside_root(self: ArtifactStore, asked: Path, resolved: Path, verb:
     that, and a store whose data folder is set in that long form asks for
     prefixed paths.
     """
-    root = Path(platform_compat.strip_extended_length_prefix(os.path.realpath(self._root)))
-    configured = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(self._root)))
+    _refuse_outside(self._root, asked, resolved, verb)
+
+
+def _refuse_outside(store_root: Path, asked: Path, resolved: Path, verb: str) -> None:
+    """:func:`_refuse_outside_root` for the store at *store_root*, asked without a store.
+
+    A read that builds no store (:func:`_read_store_text`, for
+    ``artifacts.read_stored_record``) asks the same question of the same root.
+    """
+    root = Path(platform_compat.strip_extended_length_prefix(os.path.realpath(store_root)))
+    configured = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(store_root)))
     asked_abs = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(asked)))
     if root not in asked_abs.parents and configured not in asked_abs.parents:
         return

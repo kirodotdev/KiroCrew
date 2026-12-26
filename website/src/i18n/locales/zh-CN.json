@@ -14630,6 +14630,7 @@
         "import_hooks_disabled": "这些 Hooks 会运行 shell 命令，因此导入后已禁用：{{names}}。逐个检查，然后在{{link}}页面启用。",
         "import_mcp_servers_disabled": "这些 MCP 服务器可以运行命令或连接 URL，因此导入后已禁用：{{names}}。在 {{link}}页面逐个检查每个服务器。",
         "import_mcp_servers_left_on": "这些 MCP 服务器的设置与之前相同，仍保持启用：{{names}}。归档可能替换了其中某个服务器运行的文件。在 {{link}}页面逐个检查每个服务器。",
+        "import_bot_page_scripts_off": "归档带来的仪表板页面脚本（按 Bot 列出）：{{names}}。新增或已更改的脚本保持关闭，直到你在{{link}}页面将其开启。",
         "import_settings_kept": "此安装保留了{{files}}。如需改用归档版本，请把模式改为“替换”，勾选“同时用归档中的设置和 hooks 替换我的设置和 hooks”后重新导入。“替换”会先备份此安装。",
         "import_settings_kept_in_replace": "此安装保留了{{files}}。如需改用归档版本，请勾选“同时用归档中的设置和 hooks 替换我的设置和 hooks”后重新导入。",
         "import_settings_kept_replace": "此安装保留了自己的{{files}}。如需改用归档中的，请把“选择文件”旁的“合并”改为“替换”，然后重新导入。“替换”会先备份此安装，再用归档中的设置覆盖它的设置。",

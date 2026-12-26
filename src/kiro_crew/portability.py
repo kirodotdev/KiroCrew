@@ -42,7 +42,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import crew_teams, pinned_fs, platform_compat, ui_prefs
+from kiro_crew import crew_teams, pinned_fs, platform_compat, portability_bots, ui_prefs
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.agent_discovery import clear_list_agents_cache, parsed_agent_specs
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
@@ -430,7 +430,7 @@ def _merge_settings(
 
     * ``config.json`` -- installed through `update_config_locked`, which re-checks the
       absence under the config lock, writes owner-only, stamps this install's ``meta``
-      and wakes the live watcher.
+      and wakes the live watcher. The copy is `portability_bots.archive_config_to_install`.
     * ``config.local.json`` -- NEVER installed by a Merge, even where this install has
       none: the overlay outranks ``config.json`` at load, so an installed copy would set
       every key it names over this install's own config -- the rule ``snapshot._do_merge``
@@ -444,7 +444,7 @@ def _merge_settings(
     Every document the archive carried that this Merge did not apply is named in
     ``summary["settings_kept"]``. The entries are the four file names above, never
     archive-authored text, so the list is bounded by construction (at most four).
-    Returns whether it installed the archive's ``config.json``.
+    Returns whether this call installed ``config.json``.
     """
     kept: list[str] = []
     config_restored = False
@@ -453,7 +453,7 @@ def _merge_settings(
         kept.append(name)
         summary["items"].append(f"{label} ({note})")
 
-    incoming = vetted.get("config.json")
+    incoming = portability_bots.archive_config_to_install(vetted)
     if isinstance(incoming, dict):
         target = mc / "config.json"
         installed: list[bool] = []
@@ -467,6 +467,8 @@ def _merge_settings(
 
         if os.path.lexists(target):
             _keep("config.json", "config")
+        elif why := config_document_refusal(incoming):
+            _skip_setting(summary, "config", f"the archive's config.json is unsafe: {why}")
         else:
             try:
                 update_config_locked(target, mutate=_install_if_absent)
@@ -644,6 +646,8 @@ def _merge_sessions(
     *,
     allow_unpinned: bool,
     cleared: frozenset[str] = frozenset(),
+    member_stem_allowed: Callable[[str], bool] | None = None,
+    sessions_listing: dict[str, os.DirEntry] | None = None,
 ) -> frozenset[str]:
     """Add the archive's dashboard chats this install does not have yet.
 
@@ -668,11 +672,17 @@ def _merge_sessions(
     files under the stem lock and use the existing items/refused_merges reporting.
     An archive without a ``sessions/`` tree records nothing. Returns the file names
     of the transcripts it installed.
+
+    With *member_stem_allowed*, a member's DM-thread transcript is installed only when
+    the predicate accepts its stem (an imported Bot's slot; a stem whose slug is a reserved
+    Bot's installs as any chat); any other is withheld, counted in
+    ``sessions_member_withheld`` unless already here. ``None`` judges it like any other chat.
+    *sessions_listing* is the import's one ``sessions/`` listing.
     """
     if not _real_dir(_listing(snap).get(SESSIONS_DIR_NAME)):
         return frozenset()
     src = snap / SESSIONS_DIR_NAME
-    entries = _listing(src)
+    entries = _listing(src) if sessions_listing is None else sessions_listing
     threads_dir = entries.get(THREADS_DIR_NAME)
     threads = _listing(src / THREADS_DIR_NAME) if _real_dir(threads_dir) else {}
     archive_dir = entries.get(ARCHIVE_DIR_NAME)
@@ -680,12 +690,16 @@ def _merge_sessions(
     _staging_is_pinned(allow_unpinned=allow_unpinned, what="chat import")
     dest = mc / SESSIONS_DIR_NAME
     history = ConversationLog(base_dir=dest)
-    added = existing = withheld = failed = project_cleared = 0
+    added = existing = withheld = failed = project_cleared = member_withheld = 0
     installed: set[str] = set()
     for name in sorted(entries):
         entry = entries[name]
         stem = _chat_stem(name)
         if stem is None or not _real_file(entry):
+            continue
+        if portability_bots.member_thread_withheld(member_stem_allowed, stem):
+            here = os.path.lexists(dest / name)  # withheld: "already here" when it is held
+            existing, member_withheld = existing + here, member_withheld + (not here)
             continue
         rel = PurePath(SESSIONS_DIR_NAME, name)
         with _open_import_session_file(snap.parent, PurePath(snap.name) / rel) as fd:
@@ -764,11 +778,14 @@ def _merge_sessions(
     summary["sessions_skipped_existing"] = existing
     summary["sessions_withheld"] = withheld
     summary["sessions_failed"] = failed
+    if member_stem_allowed is not None:
+        summary["sessions_member_withheld"] = member_withheld
     if failed:
         summary.setdefault("refused_merges", []).append("sessions")
+    member_note = f", {member_withheld} Bot threads withheld" if member_withheld else ""
     summary["items"].append(
         f"sessions (merged: {added} added, {existing} already here, {withheld} withheld, "
-        f"{failed} failed)"
+        f"{failed} failed{member_note})"
     )
     return frozenset(installed)
 
@@ -1083,6 +1100,9 @@ def apply_import_zip(
         # Before either branch too: a settings document neither branch may install is
         # removed from the extraction here, and reported.
         vetted_settings = _vet_archive_settings(snap, summary)
+        # Binding claims and this install's own Bots, read before either branch runs.
+        pre = None if memory_only else portability_bots.before_import(snap, mc, vetted_settings)
+        roster: portability_bots.RosterStep | None = None
 
         # Before either branch as well: the archive's agent config under ``workspace/``
         # (``.claude/``, ``.mcp.json``, ``.kiro/`` ...) must not govern the next agent
@@ -1098,6 +1118,7 @@ def apply_import_zip(
             summary["held_agent_config"] = held_config
 
         if mode == "replace":
+            replace_components = list(portability_bots.INSTANCE_REPLACE_COMPONENTS)
             # Strip sensitive files and skills/auto/ from snapshot before replace
             for excluded_name in EXPORT_EXCLUDE:
                 excluded_file = snap / excluded_name
@@ -1158,14 +1179,13 @@ def apply_import_zip(
                 )
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
-                    # Every component but `dashboard`: this import adds the archive's
-                    # chat folders itself, without overwriting this install's
-                    # (`import_folders` below).
-                    replaced = [c for c in COMPONENTS if c != "dashboard"]
+                    # `INSTANCE_REPLACE_COMPONENTS` leaves `dashboard` out: this install's
+                    # tags, tag boards and recents stay, and this import adds the archive's
+                    # chat folders itself, add-only (`import_folders` below).
                     _do_replace(
                         snap,
                         mc,
-                        replaced,
+                        replace_components,
                         allow_unpinned=not staging_pinned,
                         include_settings=include_settings,
                     )
@@ -1198,6 +1218,10 @@ def apply_import_zip(
             )
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True
+            if "config.json" in kept_settings:
+                # This install's config.json stayed, so the archive's Bots are not
+                # declared here: the roster step adds the free ones, as in a Merge.
+                roster = portability_bots.replace_roster_step(snap, mc, vetted_settings, summary)
         else:
             if (snap / "memory.db").is_file():
                 if not (mc / "memory.db").is_file():
@@ -1249,9 +1273,10 @@ def apply_import_zip(
             # a concurrent team write neither loses to the import nor overwrites it.
             # Validated above by the team store's own reader, before anything moved.
             teams_snap = snap / crew_teams.TEAMS_DIR_NAME / crew_teams.TEAMS_FILE_NAME
-            if teams_snap.is_file() and crew_teams.install_document(
+            teams_installed = teams_snap.is_file() and crew_teams.install_document(
                 teams_snap, mc / crew_teams.TEAMS_DIR_NAME, only_if_absent=True
-            ):
+            )
+            if teams_installed:
                 summary["items"].append("crew-teams (copied)")
 
             if (snap / "hooks.json").is_file():
@@ -1310,9 +1335,11 @@ def apply_import_zip(
                     summary["items"].append(f"{dirname} (merged)")
 
             stores_src = snap / MEMORY_STORES_DIR_NAME
+            kept: list[str] = []
+            added: list[str] = []
             if stores_src.is_dir():
                 stores_dst = mc / MEMORY_STORES_DIR_NAME
-                kept = _merge_named_stores(
+                kept, added = _merge_named_stores(
                     stores_src, stores_dst, allow_unpinned=not staging_pinned
                 )
                 summary["items"].append(f"{MEMORY_STORES_DIR_NAME} (merged)")
@@ -1321,6 +1348,15 @@ def apply_import_zip(
                         f"{MEMORY_STORES_DIR_NAME}/{store} (kept the existing store; "
                         "the archive's copy was not merged into it)"
                     )
+            if not memory_only:  # after the store merge: a Bot needs a store it created
+                roster = portability_bots.merge_roster_step(
+                    mc,
+                    vetted_settings,
+                    summary,
+                    stores_added=added,
+                    config_installed=config_installed,
+                    teams_installed=teams_installed,
+                )
 
             if (snap / "skills").is_dir():
                 # A skill carries instructions and scripts an agent runs, and a Merge
@@ -1348,11 +1384,29 @@ def apply_import_zip(
         # A hook the import did not install changed nothing, so it is not reported.
         if disabled_hooks and (hooks_installed or "hooks (copied)" in summary["items"]):
             summary["disabled_hooks"] = disabled_hooks
+        # A member's DM thread is installed only for a Bot this import brought, and the
+        # Bot's own stores follow the chats; none of it raises (`portability_bots`).
+        bots = None if memory_only else portability_bots.prepare_bots(mc, roster, pre)
         if not memory_only:
             import_folders(snap, summary, folder_merge or merge_folders_on_disk(mc))
         chats = _merge_sessions(
-            snap, mc, summary, allow_unpinned=not staging_pinned, cleared=cleared
+            snap,
+            mc,
+            summary,
+            allow_unpinned=not staging_pinned,
+            cleared=cleared,
+            member_stem_allowed=portability_bots.allowed_member_stems(bots),
+            sessions_listing=None if bots is None else bots.sessions,
         )
+        if bots is not None:
+            portability_bots.restore_bots(
+                snap,
+                mc,
+                summary,
+                bots=bots,
+                installed_stems={stem for name in chats if (stem := _chat_stem(name))},
+                allow_unpinned=not staging_pinned,
+            )
         unmoved_installed.update(folder for name, folder in unmoved_saved.items() if name in chats)
         # Looked up only now that every tree this import restores is in place.
         absent = unmoved_folders(unmoved_installed)
@@ -1362,13 +1416,13 @@ def apply_import_zip(
     if agent_templates and not memory_only:
         _install_agent_templates(zip_path, sorted(set(agent_templates)), summary)
 
-    # Warn, never refuse: the rows are already written, and a template can be
-    # installed afterwards without importing again.
+    # Warn, never refuse: a template can be installed later without importing again.
     try:
-        missing, more = missing_crew_templates(mc / "config.json")
+        # A crewmate file this import cannot show to be the Bot's own is no template.
+        unproven = frozenset() if bots is None else bots.unproven_files
+        missing, more = missing_crew_templates(mc / "config.json", unproven)
     except Exception:  # RecursionError included
-        # The import is already written: a spec this cannot read costs the warning,
-        # never the import's success.
+        # The import is written: an unreadable spec costs the warning, never the import.
         logger.warning("Could not check crew agent templates after import", exc_info=True)
         missing, more = [], 0
     if missing:
