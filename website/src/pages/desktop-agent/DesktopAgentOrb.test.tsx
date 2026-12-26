@@ -14,7 +14,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { i18nT } from '../../i18n/t'
-import { carryFocus } from '../../lib/quietFocusReturn'
 import DesktopAgentSurface from './DesktopAgentSurface'
 import { SurfaceGhost } from './DesktopAgentGhost'
 import { IslandHead, Mark, RestOrb, useCapsulePress, type CapsulePress } from './DesktopAgentOrb'
@@ -28,8 +27,6 @@ let expand: ReturnType<typeof vi.fn<() => void>>
 let collapse: ReturnType<typeof vi.fn<() => void>>
 let stop: ReturnType<typeof vi.fn<() => Promise<void>>>
 let resume: ReturnType<typeof vi.fn<() => Promise<void>>>
-let see: ReturnType<typeof vi.fn<() => void>>
-let hold: ReturnType<typeof vi.fn<(on: boolean) => void>>
 let startNew: ReturnType<typeof vi.fn<() => void>>
 
 type HandsFreeFace = { holding: boolean; heard?: string | null; takeHeard: () => boolean; open?: boolean }
@@ -37,18 +34,18 @@ interface PanelCase { live?: boolean; run?: 'running' | 'paused' | 'idle'; stopp
 const panelFor = ({ live = true, run = 'running', stopping = false, sendingWords = '', handsFree = { holding: false, takeHeard: () => false } }: PanelCase = {}): DesktopAgentPanel =>
   ({ live, run, stopping, sending: sendingWords !== '', sendingWords, stop, resume, pause: async () => {}, startNew, feed: { steps: [{}], reply: '' }, stopListening: () => {}, stopReply: () => {}, speaking: false, listening: handsFree.open === true, text: '', mode: 'voice', handsFree: { open: false, level: 0, pulse: 0, ...handsFree } }) as unknown as DesktopAgentPanel
 const viewWith = (caption: string, ending: IslandEnding | null = null): IslandViewState =>
-  ({ view: 'mark', expanded: false, ending, unread: ending, fading: false, inView: true, caption, expand, collapse: () => {}, see, hold }) as unknown as IslandViewState
+  ({ view: 'mark', expanded: false, ending, unread: ending, inView: true, caption, expand, collapse: () => {} }) as unknown as IslandViewState
 
-function MarkAt({ caption, run = 'running', press, handsFree, ending = null, slot = 'none', still = true, sendingWords, stopping, revealed, alert }: { caption: string; run?: 'running' | 'paused'; press?: CapsulePress; handsFree?: HandsFreeFace; ending?: IslandEnding | null; slot?: OrbSlot; still?: boolean; sendingWords?: string; stopping?: boolean; revealed?: boolean; alert?: string }) {
+function MarkAt({ caption, step = 'Click in Notes', run = 'running', press, handsFree, ending = null, slot = 'none', sendingWords, stopping, alert }: { caption: string; step?: string; run?: 'running' | 'paused'; press?: CapsulePress; handsFree?: HandsFreeFace; ending?: IslandEnding | null; slot?: OrbSlot; sendingWords?: string; stopping?: boolean; alert?: string }) {
   const own = useCapsulePress(expand)
   const panel = panelFor({ live: ending === null, run: ending === null ? run : 'idle', handsFree, sendingWords, stopping })
-  return <Mark panel={panel} view={viewWith(caption, ending)} slot={slot} status="Working in Notes" step="Click in Notes" stopping={stopping === true} still={still} press={press ?? own} revealed={revealed} alert={alert} />
+  return <Mark panel={panel} view={viewWith(caption, ending)} onOpen={expand} slot={slot} status="Working in Notes" step={step} stopping={stopping === true} press={press ?? own} alert={alert} />
 }
 
 /** The opened run's head row. */
 function HeadAt({ live = true, run = 'running', handsFree }: { live?: boolean; run?: 'running' | 'paused'; handsFree?: HandsFreeFace }) {
   const panel = panelFor({ live, run: live ? run : 'idle', handsFree })
-  return <IslandHead panel={panel} view={{ ...viewWith(''), collapse }} slot={live ? 'none' : 'done'} status="Working in Notes" step="" stopping={false} control={<PauseControl panel={panel} />} />
+  return <IslandHead panel={panel} view={{ ...viewWith(''), collapse }} slot={live ? 'none' : 'done'} status="Working in Notes" stopping={false} control={<PauseControl panel={panel} />} />
 }
 
 /** A primary press on *el*, released on *to* (the same element unless named), with no `click`: the browser's when it drops one. */
@@ -62,8 +59,6 @@ beforeEach(() => {
   collapse = vi.fn()
   stop = vi.fn(async () => {})
   resume = vi.fn(async () => {})
-  see = vi.fn()
-  hold = vi.fn()
   startNew = vi.fn()
 })
 
@@ -74,7 +69,7 @@ afterEach(() => {
 describe('the orb: its name says what a press does', () => {
   it('at rest it is Ask Kiro Crew, and a press opens typing', () => {
     const open = vi.fn()
-    render(<RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} onOpen={open} />)
+    render(<RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} label={i18nT('desktopAgent.ask')} onOpen={open} />)
     const orb = screen.getByTestId('desktop-agent-orb')
     expect(orb).toHaveAccessibleName(i18nT('desktopAgent.ask'))
     expect(orb).not.toHaveAttribute('aria-expanded')
@@ -107,8 +102,7 @@ describe('the orb: its name says what a press does', () => {
     ['stopped', { ending: 'stopped' as const, slot: 'stopped' as const }],
     ['not done', { ending: 'not-done' as const, slot: 'notdone' as const }],
   ])('on a run\'s face (%s), at rest, a chevron after the words says a press opens the run', (_case, props) => {
-    render(<MarkAt caption="" still={false} {...props} />)
-    expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-revealed', 'false')
+    render(<MarkAt caption="" {...props} />)
     const cue = screen.getByTestId('desktop-agent-open-cue')
     expect(cue).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByTestId('desktop-agent-chip').contains(cue)).toBe(true)
@@ -117,7 +111,7 @@ describe('the orb: its name says what a press does', () => {
   })
 
   it('the orb at rest opens typing, not a run: no chevron', () => {
-    render(<RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} onOpen={() => {}} />)
+    render(<RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} label={i18nT('desktopAgent.ask')} onOpen={() => {}} />)
     expect(screen.queryByTestId('desktop-agent-open-cue')).toBeNull()
   })
 })
@@ -134,14 +128,13 @@ describe('Mark: Stop is the first tab stop on every live face', () => {
     ['with words kept', { handsFree: keep }, ['desktop-agent-stop', 'desktop-agent-stop-listening', 'desktop-agent-take-heard']],
     ['paused, with a session open', { run: 'paused' as const, handsFree: { holding: false, takeHeard: () => false, open: true } }, ['desktop-agent-stop', 'desktop-agent-resume', 'desktop-agent-stop-listening', 'desktop-agent-mark']],
     ['paused, with words kept', { run: 'paused' as const, handsFree: keep }, ['desktop-agent-stop', 'desktop-agent-resume', 'desktop-agent-stop-listening', 'desktop-agent-take-heard', 'desktop-agent-mark']],
-    ['revealed: the step, and no Pause', { revealed: true }, ['desktop-agent-stop', 'desktop-agent-mark']],
   ])('%s', (_case, props, stops) => {
     render(<MarkAt caption="" {...props} />)
     expect(tabStops()).toEqual(stops)
   })
 
   it('sending, the words on their way show beside Stop in full until the send is answered, and Stop stops', () => {
-    render(<MarkAt caption="" still={false} sendingWords="open Notes" />)
+    render(<MarkAt caption="" sendingWords="open Notes" />)
     const words = screen.getByTestId('desktop-agent-chip-word')
     expect(words).toHaveTextContent('open Notes')
     // No fade or slide of their own: while they hold the face's width they
@@ -167,10 +160,10 @@ describe('Mark: Stop is the first tab stop on every live face', () => {
     expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent(i18nT('desktopAgent.panel.status_stopping'))
   })
 
-  it('between steps the face is the orb and Stop alone; under reduced motion the state word shows', () => {
-    const view = render(<MarkAt caption="" still={false} />)
-    expect(screen.queryByTestId('desktop-agent-chip-word')).toBeNull()
-    view.rerender(<MarkAt caption="" still />)
+  it('at work it says the newest step, and the status words before the first', () => {
+    const view = render(<MarkAt caption="" />)
+    expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Click in Notes')
+    view.rerender(<MarkAt caption="" step="" />)
     expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Working in Notes')
   })
 
@@ -285,15 +278,13 @@ describe('Mark: Stop and the voice\'s stop, on one row and on two', () => {
     expect(screen.queryByTestId('desktop-agent-voice-bar')).toBeNull()
   })
 
-  it('the words on their way win over a caption, and Stopping and Paused over both', () => {
-    const view = render(<MarkAt caption="Click in Notes" sendingWords="open Mail" />)
-    expect(screen.queryByTestId('desktop-agent-caption')).toBeNull()
+  it('the words on their way win over the step, and Stopping and Paused over both', () => {
+    const view = render(<MarkAt caption="" sendingWords="open Mail" />)
     expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('open Mail')
     view.rerender(<MarkAt caption="Click in Notes" sendingWords="open Mail" run="paused" />)
     expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent(/^Paused/)
     view.rerender(<MarkAt caption="Click in Notes" sendingWords="open Mail" run="paused" stopping />)
     expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Stopping')
-    expect(screen.queryByTestId('desktop-agent-caption')).toBeNull()
   })
 })
 
@@ -301,10 +292,9 @@ describe('a run\'s row holds two action buttons, and a paused one three', () => 
   // Two at most, the orb counted. A paused face is the one with three: Stop
   // is in view for the whole run, so it stays beside Resume.
   it.each([
-    ['rest', () => <RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} onOpen={() => {}} />, 2],
+    ['rest', () => <RestOrb panel={panelFor({ live: false, run: 'idle' })} revealed={false} label={i18nT('desktopAgent.ask')} onOpen={() => {}} />, 2],
     ['working', () => <MarkAt caption="" />, 2],
     ['working, with a step', () => <MarkAt caption="Click in Notes" />, 2],
-    ['working, revealed', () => <MarkAt caption="" revealed />, 2],
     ['sending', () => <MarkAt caption="" sendingWords="open Notes" />, 2],
     ['paused', () => <MarkAt caption="" run="paused" />, 3],
     ['stopping', () => <MarkAt caption="" stopping />, 2],
@@ -405,161 +395,14 @@ describe('Mark: an ending', () => {
     expect(slot).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByTestId('desktop-agent-chip-word')).toHaveTextContent('Not done')
   })
-
-  it('hovering it sees it and holds its time; leaving lets it go; a press or a focus sees it too', () => {
-    render(<MarkAt caption="It is 4." ending="done" slot="done" />)
-    const face = screen.getByTestId('desktop-agent-mark-face')
-    fireEvent.pointerEnter(face)
-    expect(see).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenLastCalledWith(true)
-    fireEvent.pointerLeave(face)
-    expect(hold).toHaveBeenLastCalledWith(false)
-    pressDown(face)
-    expect(see).toHaveBeenCalledTimes(2)
-    fireEvent.focus(screen.getByTestId('desktop-agent-mark'))
-    expect(see).toHaveBeenCalledTimes(3)
-  })
-
-  it('a focus inside it holds its time too, through a move within the face, and lets it go once it leaves', () => {
-    render(<MarkAt caption="It is 4." ending="done" slot="done" />)
-    const face = screen.getByTestId('desktop-agent-mark-face')
-    const orb = screen.getByTestId('desktop-agent-mark')
-    fireEvent.focus(orb)
-    expect(see).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenLastCalledWith(true)
-    // The focus moves to another element of the face: still held.
-    hold.mockClear()
-    fireEvent.blur(orb, { relatedTarget: screen.getByTestId('desktop-agent-chip') })
-    expect(hold).not.toHaveBeenCalled()
-    // The pointer comes and goes while the focus is inside: still held.
-    fireEvent.pointerEnter(face)
-    fireEvent.pointerLeave(face)
-    expect(hold).toHaveBeenLastCalledWith(true)
-    // The focus leaves the face: let go.
-    fireEvent.blur(orb, { relatedTarget: null })
-    expect(hold).toHaveBeenLastCalledWith(false)
-    // And the pointer over it holds it again on its own.
-    fireEvent.pointerEnter(face)
-    expect(hold).toHaveBeenLastCalledWith(true)
-    fireEvent.pointerLeave(face)
-    expect(hold).toHaveBeenLastCalledWith(false)
-  })
-
-  it('a focus the panel carries to its orb neither sees nor holds it; the person\'s own focus there does', () => {
-    render(<MarkAt caption="It is 4." ending="done" slot="done" />)
-    const orb = screen.getByTestId('desktop-agent-mark')
-    act(() => { carryFocus(orb) })
-    expect(document.activeElement).toBe(orb)
-    expect(see).not.toHaveBeenCalled()
-    expect(hold).not.toHaveBeenCalled()
-    act(() => { orb.blur() })
-    act(() => { orb.focus() })
-    expect(see).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenLastCalledWith(true)
-  })
-
-  const ends = <MarkAt caption="It is 4." ending="done" slot="done" />
-  const face = () => screen.getByTestId('desktop-agent-mark-face')
-  /** The window's place on the screen, and back after the case. */
-  const moveWindow = (x: number, y: number, zoom = 1) => {
-    for (const [name, value] of [['screenX', x], ['screenY', y], ['outerWidth', window.innerWidth * zoom]] as const) {
-      const own = Object.getOwnPropertyDescriptor(window, name)
-      Object.defineProperty(window, name, { configurable: true, value })
-      onTestFinished(() => { if (own) Object.defineProperty(window, name, own); else Reflect.deleteProperty(window, name) })
-    }
-  }
-  /** A pointer event with its place on the screen, which jsdom leaves out. */
-  const pointerAt = (type: 'pointerover' | 'pointermove', x: number, y: number) => {
-    const zoom = window.outerWidth / window.innerWidth || 1
-    const e = new MouseEvent(type, { bubbles: true, screenX: x, screenY: y, clientX: (x - window.screenX) / zoom, clientY: (y - window.screenY) / zoom })
-    act(() => { face().dispatchEvent(e) })
-  }
-
-  it('a live face neither sees nor holds anything', () => {
-    render(<MarkAt caption="Click in Notes" />)
-    fireEvent.pointerEnter(face())
-    expect(see).not.toHaveBeenCalled()
-    expect(hold).not.toHaveBeenCalled()
-  })
-
-  /** The face lays out *width* pt wide. */
-  const faceIs = (width: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, width, 36))
-
-  it('an ending whose face is smaller than the one before, with a still pointer beside it, is neither seen nor held; the pointer back on it is', () => {
-    const box = faceIs(300)
-    onTestFinished(() => box.mockRestore())
-    const view = render(<MarkAt caption="Click in Notes" />)
-    pointerAt('pointerover', 280, 18)
-    box.mockReturnValue(new DOMRect(0, 0, 130, 36))
-    view.rerender(ends)
-    expect(see).not.toHaveBeenCalled()
-    expect(hold).not.toHaveBeenCalled()
-    pointerAt('pointermove', 100, 18)
-    expect(see).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenLastCalledWith(true)
-  })
-
-  it('an ending that comes under a pointer already on the face is seen and held, until the pointer leaves', () => {
-    const box = faceIs(130)
-    onTestFinished(() => box.mockRestore())
-    const view = render(<MarkAt caption="Click in Notes" />)
-    fireEvent.pointerEnter(face())
-    view.rerender(ends)
-    expect(see).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenCalledExactlyOnceWith(true)
-    fireEvent.pointerLeave(face())
-    expect(hold).toHaveBeenLastCalledWith(false)
-  })
-
-  it('a pointer that left while the run went holds no ending', () => {
-    const view = render(<MarkAt caption="Click in Notes" />)
-    fireEvent.pointerEnter(face())
-    fireEvent.pointerLeave(face())
-    view.rerender(ends)
-    expect(see).not.toHaveBeenCalled()
-    expect(hold).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['away from', 400, false, 1],
-    ['a little, still over', 104, true, 1],
-    ['at 150% zoom, still over', 10, true, 1.5],
-    ['at 80% zoom, away from', 40, false, 0.8],
-  ])('a window that moved %s a still pointer: only a pointer that is over the face holds the ending', (_case, left, holds, zoom) => {
-    const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, right: 130, bottom: 36, width: 130, height: 36, x: 0, y: 0, toJSON: () => ({}) } as DOMRect)
-    onTestFinished(() => box.mockRestore())
-    moveWindow(100, 50, zoom)
-    const view = render(<MarkAt caption="Click in Notes" />)
-    pointerAt('pointerover', 160, 60)
-    moveWindow(left, 50, zoom)
-    view.rerender(ends)
-    expect(see).toHaveBeenCalledTimes(holds ? 1 : 0)
-    expect(hold).toHaveBeenCalledTimes(holds ? 1 : 0)
-  })
-
-  it('an ending that comes while the person\'s focus is on the orb is seen and held; one on a control that leaves with the run is not', () => {
-    const view = render(<MarkAt caption="Click in Notes" />)
-    act(() => { screen.getByTestId('desktop-agent-mark').focus() })
-    view.rerender(ends)
-    expect(see).toHaveBeenCalledTimes(1)
-    expect(hold).toHaveBeenLastCalledWith(true)
-    view.unmount()
-    see.mockClear()
-    hold.mockClear()
-    const next = render(<MarkAt caption="Click in Notes" />)
-    act(() => { screen.getByTestId('desktop-agent-stop').focus() })
-    next.rerender(ends)
-    expect(see).not.toHaveBeenCalled()
-    expect(hold).not.toHaveBeenCalled()
-  })
 })
 
 describe('Mark: a press on the face', () => {
   it('opens the island on the release, on the word, on the caption or on the room between them, with no click', () => {
     const view = render(<MarkAt caption="" />)
-    for (const caption of ['', 'Look at Calculator']) {
-      view.rerender(<MarkAt caption={caption} />)
-      for (const id of [caption ? 'desktop-agent-caption' : 'desktop-agent-chip-word', 'desktop-agent-mark-face', 'desktop-agent-chip']) {
+    for (const step of ['', 'Look at Calculator']) {
+      view.rerender(<MarkAt caption="" step={step} />)
+      for (const id of ['desktop-agent-chip-word', 'desktop-agent-mark-face', 'desktop-agent-chip']) {
         const el = screen.getByTestId(id)
         pressDown(el)
         expect(expand).not.toHaveBeenCalled()
@@ -571,16 +414,16 @@ describe('Mark: a press on the face', () => {
   })
 
   it('the caption and the word change between the press and the release, and the island still opens', () => {
-    const view = render(<MarkAt caption="Look at Calculator" />)
-    pressDown(screen.getByTestId('desktop-agent-caption'))
+    const view = render(<MarkAt caption="" step="Look at Calculator" />)
+    pressDown(screen.getByTestId('desktop-agent-chip-word'))
     view.rerender(<MarkAt caption="" run="paused" />)
     release(screen.getByTestId('desktop-agent-chip-word'))
     expect(expand).toHaveBeenCalledTimes(1)
   })
 
   it('a caption that goes away between the press and the release still opens it', async () => {
-    const view = render(<MarkAt caption="Look at Calculator" />)
-    pressDown(screen.getByTestId('desktop-agent-caption'))
+    const view = render(<MarkAt caption="" step="Look at Calculator" />)
+    pressDown(screen.getByTestId('desktop-agent-chip-word'))
     view.rerender(<MarkAt caption="" />)
     await act(async () => { await Promise.resolve() })
     release(screen.getByTestId('desktop-agent-mark-face'))
@@ -588,11 +431,10 @@ describe('Mark: a press on the face', () => {
   })
 
   it('a press whose caption left before the release opens it wherever the release lands', async () => {
-    const view = render(<div data-testid="around"><MarkAt caption="Look at Calculator" /></div>)
-    pressDown(screen.getByTestId('desktop-agent-caption'))
-    view.rerender(<div data-testid="around"><MarkAt caption="" /></div>)
+    const view = render(<div data-testid="around"><MarkAt caption="" step="Look at Calculator" /></div>)
+    pressDown(screen.getByTestId('desktop-agent-chip-word'))
+    view.rerender(<div data-testid="around"><MarkAt caption="" step="Type in Calculator" /></div>)
     await act(async () => { await Promise.resolve() })
-    expect(screen.queryByTestId('desktop-agent-caption')).toBeNull()
     // The face loses its caption line: the release lands on what was under it.
     release(screen.getByTestId('around'))
     expect(expand).toHaveBeenCalledTimes(1)
@@ -635,8 +477,8 @@ describe('Mark: a press on the face', () => {
 describe('Mark: Send with the kept words while a hands-free utterance waits for a press', () => {
   it('shows under the run\'s row, named by Send and the words it sends; its press takes them and opens nothing', () => {
     const takeHeard = vi.fn(() => true)
-    render(<MarkAt caption="Look at Calculator" handsFree={{ holding: true, heard: 'did you see the game', takeHeard, open: true }} />)
-    expect(screen.getByTestId('desktop-agent-caption')).toBeInTheDocument()
+    render(<MarkAt caption="" step="Look at Calculator" handsFree={{ holding: true, heard: 'did you see the game', takeHeard, open: true }} />)
+    expect(screen.getByTestId('desktop-agent-chip-word')).toBeInTheDocument()
     const take = screen.getByTestId('desktop-agent-take-heard')
     expect(take).toHaveAccessibleName('Send “did you see the game”')
     expect(take).toHaveTextContent('Send “did you see the game”')
@@ -657,8 +499,8 @@ describe('Mark: with the ghost and the face the surface left over it', () => {
   function OnSurface({ face, held = false }: { face: IslandView; held?: boolean }) {
     const press = useCapsulePress(expand)
     return (
-      <DesktopAgentSurface face={face} fit={fitFor(held)} still={false} ghost={<SurfaceGhost mood="working" still={false} bob />} coverPress={{ mark: expand }}>
-        {face === 'mark' ? <MarkAt caption="Look at Calculator" press={press} /> : (
+      <DesktopAgentSurface face={face} fit={fitFor(held)} still={false} ghost={<SurfaceGhost mood="working" still={false} life="work" />} coverPress={{ mark: expand }}>
+        {face === 'mark' ? <MarkAt caption="" step="Look at Calculator" press={press} /> : (
           <div className="pointer-events-auto" data-testid="island-face"><button type="button">Allow</button></div>
         )}
       </DesktopAgentSurface>
@@ -681,7 +523,7 @@ describe('Mark: with the ghost and the face the surface left over it', () => {
     for (const node of [copy, ...copy.querySelectorAll<HTMLElement>('*')]) expect(node.style.pointerEvents).toBe('none')
     // The ghost's art sits over the face's own orb button, and lets every press through to it.
     expect(screen.getByTestId('desktop-agent-ghost-spot')).toHaveClass('pointer-events-none')
-    const caption = screen.getByTestId('desktop-agent-caption')
+    const caption = screen.getByTestId('desktop-agent-chip-word')
     pressDown(caption)
     release(caption)
     expect(expand).toHaveBeenCalledTimes(1)
@@ -704,7 +546,7 @@ describe('Mark: with the ghost and the face the surface left over it', () => {
 
   it('a press on the capsule released after it changed to another face still opens the island', () => {
     const view = render(<OnSurface face="mark" />)
-    pressDown(screen.getByTestId('desktop-agent-caption'))
+    pressDown(screen.getByTestId('desktop-agent-chip-word'))
     view.rerender(<OnSurface face="island" held />)
     expect(screen.queryByTestId('desktop-agent-mark-face')).toBeNull()
     release(screen.getByTestId('desktop-agent-leaving'))

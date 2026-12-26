@@ -51,7 +51,7 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `claimMic(sender)`,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `passClicks(on)`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
  *   contents; without it every panel call goes through the gate) and
@@ -241,6 +241,18 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
   });
 
   ipcMain.on("desktop-agent:hide", (event) => fromPanel(event, "desktop-agent:hide", () => agent.hidePanel()));
+
+  // The pointer is over a clear corner of the panel's window, or no longer. It
+  // changes nothing but that window's own clicks, so it takes no turn behind the
+  // panel's calls and no gate of its own: a click can follow the move at once.
+  ipcMain.on("desktop-agent:pass-clicks", (event, on) => {
+    if (!fromPanelTop(event)) return;
+    try {
+      agent.passClicks(on === true);
+    } catch (err) {
+      log(`desktop agent: desktop-agent:pass-clicks failed: ${err && err.message}`);
+    }
+  });
 
   ipcMain.on("desktop-agent:claim-mic", (event) => fromPanel(
     event, "desktop-agent:claim-mic", () => agent.claimMic(event.sender),

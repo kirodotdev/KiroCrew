@@ -68,6 +68,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(win.options.transparent, true);
   assert.equal(win.options.backgroundColor, "#00000000");
   assert.equal(win.options.hasShadow, true);
+  assert.equal(win.options.roundedCorners, false, "the shadow follows the page's round shapes, not a rounded square");
   assert.equal("vibrancy" in win.options, false, "a token surface: a material would not follow the theme");
   // The orb, until the page reports what it shows.
   assert.equal(win.options.width, PANEL_ORB_SIZE);

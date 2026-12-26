@@ -174,7 +174,7 @@ export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: bo
       resolve(took)
     }
     try {
-      Promise.resolve(bridge.reportState({ live: true, listening })).then(took => answer(took === true), () => answer(false))
+      Promise.resolve(bridge.reportState({ live: true, listening, tray: listening ? 'mic' : 'rest' })).then(took => answer(took === true), () => answer(false))
     } catch {
       answer(false)
     }
