@@ -499,6 +499,17 @@ class TestABareTurnFailureKeepsTheReason:
 
         assert _EXPORT_TIMEOUT not in str(exc)
 
+    @pytest.mark.asyncio
+    async def test_a_credential_across_the_length_cut_is_redacted_whole(self):
+        secret = "Zq8Rk2Lm9Nv4Bx7CtW"
+        url = f"https://user:{secret}@host/x"
+        # The cut at 2000 characters falls inside the password.
+        reason = "x" * (2000 - len("https://user:") - 8) + " " + url
+        _events, exc = await _run(_handle([_retry_error(reason), BARE_FAILURE]))
+
+        assert str(exc).startswith("Codex turn failed: xxx")
+        assert secret[:6] not in str(exc)
+
 
 class TestTheVocabulary:
     def test_codex_is_the_only_member(self):

@@ -236,7 +236,9 @@ def name_codex_turn_reason(exc: BaseException, error: object, reason: str | None
         or error.get("data")
     ):
         return
-    detail = redact_text(_service_error_detail(reason)[:_CODEX_TURN_REASON_MAX])
+    # Redact before the cut: a cut through a credential leaves a fragment the
+    # redactor no longer recognises.
+    detail = redact_text(_service_error_detail(reason))[:_CODEX_TURN_REASON_MAX]
     exc.args = (f"{CODEX_BARE_TURN_FAILURE.rstrip('.')}: {detail}",)
 
 
