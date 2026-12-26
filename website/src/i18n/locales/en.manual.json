@@ -10942,6 +10942,7 @@
         "language_option": "{{name}} ({{code}})",
         "language_overridden_by_mixed": "While Mixed languages is on, this language is used only for voice messages and for dictation when Streaming is off.",
         "language_auto": "Detect language automatically",
+        "language_auto_provider": "Auto",
         "failed_to_save_stt_config": "Failed to save STT config",
         "microphone_2": "Microphone {{n}}",
         "system_default": "System default",

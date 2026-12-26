@@ -19514,6 +19514,7 @@
       },
       "sttSettings": {
         "language_auto": "Sprache automatisch erkennen",
+        "language_auto_provider": "Auto",
         "allow_microphone_access_to_show_device_names": "Mikrofonzugriff erlauben, um Gerätenamen anzuzeigen",
         "aws_credentials_profile_for_transcribe_blank_def": "AWS-Anmeldedatenprofil für Transcribe (leer = Standardkette)",
         "aws_profile_transcribe": "AWS-Profil (Transcribe)",

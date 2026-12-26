@@ -19041,6 +19041,7 @@
       },
       "sttSettings": {
         "language_auto": "自动检测语言",
+        "language_auto_provider": "自动",
         "allow_microphone_access_to_show_device_names": "允许麦克风访问以显示设备名称",
         "aws_credentials_profile_for_transcribe_blank_def": "用于 Transcribe 的 AWS 凭证配置（留空 = 默认链）",
         "aws_profile_transcribe": "AWS 配置（Transcribe）",

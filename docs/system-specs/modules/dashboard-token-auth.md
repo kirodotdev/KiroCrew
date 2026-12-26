@@ -1134,6 +1134,9 @@ caller's identity and `request.remote`, so a caller the Kiro relay named is stil
 remote one there.
 `PATCH /v1/crew/chats/{chat_id}` (`crew_api_chat_edit`) is in `OWNER_ONLY_PUBLIC_ROUTES`
 under `crew_api.chats.update`, with the same two checks and no scope in its row.
+`POST /v1/crew/chats/{chat_id}/close` and `/reopen` (`crew_api_chat_close`) are in
+`OWNER_ONLY_PUBLIC_ROUTES` too, under `crew_api.chats.close` and `crew_api.chats.reopen`, and pass no `app_route`, and
+their handlers ask for the machine owner.
 
 `POST /v1/crew/chats/{chat_id}/messages` (`crew_api_chat_send`) has the same two checks
 under `crew_api.chats.messages.create`. It then calls the dashboard's own `POST /api/chat`

@@ -1876,9 +1876,8 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
             from kiro_crew.dashboard import chat_persistence as cp
 
             own = own_linked_session_key(meta, purpose.own_transcript_key())
-            flagged = bool(meta.get("channel_origin") or own)
             unattended = cp.is_cron_link(own) or cp.is_task_review_link(own)
-            args["channel_origin"] = flagged and not unattended
+            args["channel_origin"] = not unattended and cp.marks_channel(meta, purpose.name, own)
     args["origin"] = str(meta.get("origin") or "")
     return args
 

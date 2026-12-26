@@ -21619,6 +21619,7 @@
         "input_device_used_to_capture_your_voice": "Sesinizi yakalamak için kullanılan giriş aygıtı",
         "language": "Dil",
         "language_auto": "Dili otomatik algıla",
+        "language_auto_provider": "Otomatik",
         "language_option": "{{name}} ({{code}})",
         "language_overridden_by_mixed": "Karışık diller açıkken bu dil yalnızca sesli mesajlar için ve Akış kapalıyken dikte için kullanılır.",
         "larger_models_are_more_accurate_but_slower_to_ru": "Modeller gerektiğinde indirilir. Birini seçip Şimdi indir'e tıklayın; masaüstü uygulaması diğer tüm çalışma zamanı bağımlılıklarını zaten içerir.",

@@ -19041,6 +19041,7 @@
       },
       "sttSettings": {
         "language_auto": "言語を自動検出",
+        "language_auto_provider": "自動",
         "allow_microphone_access_to_show_device_names": "デバイス名を表示するためにマイクへのアクセスを許可",
         "aws_credentials_profile_for_transcribe_blank_def": "Transcribe の AWS 認証情報プロファイル（空白 = デフォルトチェーン）",
         "aws_profile_transcribe": "AWS プロファイル（Transcribe）",

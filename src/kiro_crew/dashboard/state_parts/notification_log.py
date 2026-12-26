@@ -167,12 +167,30 @@ def _read_notification_lines(path: Path) -> list[str]:
     instead of collapsing it. A bare CR is worse than a terminator change, because it
     is the byte that split a record into the fragments the merge deliberately keeps.
 
-    Line BOUNDARIES are identical either way: ``str.splitlines`` breaks on CR, LF and
-    CRLF whether or not the read translated them. Only the retained bytes differ, so
-    reading this way changes what is preserved and never what counts as a line.
+    Line BOUNDARIES are identical either way: the handle breaks on CR, LF and CRLF
+    whether or not it translates them. ``str.splitlines`` would also break on U+2028 and
+    others a JSON string may hold, and cut one record into fragments.
+
+    A byte that is not UTF-8 is read as a lone surrogate, so it costs its own line and
+    not the file: ``_servable_note`` rejects that line, and :func:`_line_bytes` gives
+    its exact bytes back to a caller that writes it.
     """
-    with open(path, encoding="utf-8", newline="") as handle:
-        return handle.read().splitlines(keepends=True)
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        return list(handle)
+
+
+def _line_bytes(lines: list[str]) -> bytes:
+    """The bytes on disk of *lines* as :func:`_read_notification_lines` read them."""
+    return "".join(lines).encode("utf-8", errors="surrogateescape")
+
+
+def _is_utf8(line: str) -> bool:
+    """Whether *line*, from :func:`_read_notification_lines`, was valid UTF-8 on disk."""
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 class _ServedStamp(str):
@@ -218,23 +236,45 @@ def _servable_note(line: str) -> dict[str, Any] | None:
     the same row. This stripping decides only whether a row can be served; it never
     reaches disk, so it is not the stripping hazard the snapshot dedupe key avoids,
     where a stripped key makes two distinct byte sequences collide and deletes one.
+
+    A line that was not valid UTF-8 is rejected even when it parses: served, its lone
+    surrogates would fail every response that encodes the note.
+
+    The loader runs the two halves itself, so that it redacts only the rows it keeps.
     """
+    note = _parsed_note(line)
+    return note if note is not None and _redact_note(note) else None
+
+
+def _parsed_note(line: str) -> dict[str, Any] | None:
+    """The half of :func:`_servable_note` before redaction."""
+    if not _is_utf8(line):
+        return None
     try:
         note = normalize_note(json.loads(line.strip()))
-        for key, value in note.items():
-            if key != "ts":
-                note[key] = _redact_note_value(value)
         stored = note.get("ts")
         if stored is not None and not isinstance(stored, str):
             note["ts"] = _ServedStamp(stored)
             note["ts"].stored = stored
         return note
     except Exception:  # noqa: BLE001 -- skip the bad row, not the whole file
-        # normalize_note/_redact_note_value can raise on valid-JSON rows with
-        # unexpected shapes (e.g. a top-level array); keep the per-line skip
-        # semantics instead of losing all history to a caller's outer except.
+        # normalize_note can raise on valid-JSON rows with unexpected shapes
+        # (e.g. a top-level array); keep the per-line skip semantics instead of
+        # losing all history to a caller's outer except.
         logger.debug("Skipping malformed notification row", exc_info=True)
         return None
+
+
+def _redact_note(note: dict[str, Any]) -> bool:
+    """Redact *note* in place; False when it cannot be, so it must not be served."""
+    try:
+        for key, value in note.items():
+            if key != "ts":
+                note[key] = _redact_note_value(value)
+        return True
+    except Exception:  # noqa: BLE001 -- skip the bad row, not the whole file
+        logger.debug("Skipping a notification row that cannot be redacted", exc_info=True)
+        return False
 
 
 def _ring_indexes(notes: list[dict[str, Any]], *, on: bool | None = None) -> list[int]:
@@ -263,7 +303,7 @@ def _within_ring(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _within_ring_at_load(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*notes* as the gateway's boot load keeps them, reading no file.
 
-    The load runs on the event loop before the config watcher has a snapshot, so
+    The load runs on a worker thread before the config watcher has a snapshot, so
     the setting is unknown there: the rows either ring rule would keep are kept
     (at most twice the cap, the file's own bound), and the in-memory trim at the
     next delivery, which reads the live snapshot, applies the one rule.
@@ -280,11 +320,22 @@ def _load_notifications() -> list[dict[str, Any]]:
         return []
     try:
         entries: list[dict[str, Any]] = []
-        for line in _read_notification_lines(path):
-            parsed = _servable_note(line)
+        undecodable: list[int] = []
+        for number, line in enumerate(_read_notification_lines(path), start=1):
+            parsed = _parsed_note(line)
             if parsed is None:
+                if not _is_utf8(line):
+                    undecodable.append(number)
                 continue
             entries.append(parsed)
+        if undecodable:
+            # The line's number, never its text: a damaged row can hold a credential.
+            logger.warning(
+                "%s: skipped %d line(s) that are not valid UTF-8, the first at line %d",
+                path,
+                len(undecodable),
+                undecodable[0],
+            )
         # RFC Phase 5: drop expired passive rows BEFORE the recency cap.
         # Sweeping after truncation loses data: with more than N rows on
         # disk, newer expired-passive rows would displace older LIVE rows
@@ -292,8 +343,15 @@ def _load_notifications() -> list[dict[str, Any]]:
         # live rows permanently. Disk rewrites lazily on
         # the next mutation; the in-memory view is authoritative for serving.
         sweep_expired_notifications(entries)
-        # The recency cap, by the store's one ring rule, reading no file on the loop.
-        return _within_ring_at_load(entries)
+        # The recency cap, by the store's one ring rule, reading no config file.
+        # Redaction is nearly all the load costs and the boot waits for it, so only the
+        # kept rows are redacted; a row that cannot be gives its place to another.
+        while True:
+            kept = _within_ring_at_load(entries)
+            refused = {id(note) for note in kept if not _redact_note(note)}
+            if not refused:
+                return kept
+            entries = [note for note in entries if id(note) not in refused]
     except Exception:
         logger.debug("Failed to load notifications", exc_info=True)
         return []
@@ -335,6 +393,19 @@ def _notification_io_executor() -> concurrent.futures.ThreadPoolExecutor:
     return _notification_io_pool
 
 
+def _ends_a_line(fd: int) -> bool:
+    """Whether a row appended to the file open at *fd* starts on a new line.
+
+    Answered only from a byte read at the file's end, or from an empty file: no byte
+    there means another writer shortened the file, so its new end is read instead.
+    """
+    while size := os.lseek(fd, 0, os.SEEK_END):
+        os.lseek(fd, size - 1, os.SEEK_SET)
+        if last := os.read(fd, 1):
+            return last in (b"\n", b"\r")
+    return True
+
+
 def _persist_notification(note: dict[str, str]) -> bool:
     """Append a single notification to the JSONL file on disk.
 
@@ -348,8 +419,11 @@ def _persist_notification(note: dict[str, str]) -> bool:
     row = json.dumps(note) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8", opener=owner_only_opener) as f:
+        with open(path, "a+", encoding="utf-8", opener=owner_only_opener) as f:
             before = os.fstat(f.fileno())
+            if not _ends_a_line(f.fileno()):
+                # A write cut short left a torn record: glued onto it, this row is lost.
+                row = "\n" + row
             f.write(row)
         # Taken once the handle is closed, so a filesystem that stamps the write time
         # at close does not make every next append look like another writer's change.
@@ -398,7 +472,7 @@ def _rewrite_notifications(notifications: list[dict[str, str]]) -> bool:
         path.parent.mkdir(parents=True, exist_ok=True)
         kept_unservable = _unservable_lines(path)
         lines = [json.dumps(_stored_row(n)) + "\n" for n in _within_ring(notifications)]
-        atomic_write(path, "".join(kept_unservable + lines), mode=0o600, newline="")
+        atomic_write(path, _line_bytes(kept_unservable + lines), mode=0o600)
         return True
     except Exception:
         logger.debug("Failed to rewrite notifications file", exc_info=True)
@@ -430,9 +504,7 @@ class _SeenFile(NamedTuple):
     path: Path
     #: ``_stat_signature`` of the file when ``lines`` was counted.
     signature: tuple[int, int, int, int]
-    #: Lines ``_read_notification_lines`` finds in it. It may run one high (a row
-    #: appended onto an unterminated last line adds no line), which only brings the
-    #: next read forward.
+    #: Lines ``_read_notification_lines`` finds in it.
     lines: int
 
 
@@ -529,12 +601,7 @@ def _maybe_trim_notifications(
         # so a failure part-way (full disk, crash) would leave a truncated or empty
         # notifications.jsonl and lose the whole history. _rewrite_notifications
         # writes through atomic_write for exactly this reason.
-        atomic_write(
-            path,
-            "".join(lines[index] for index in kept),
-            mode=0o600,
-            newline="",
-        )
+        atomic_write(path, _line_bytes([lines[index] for index in kept]), mode=0o600)
         return None
     except Exception:
         logging.getLogger(__name__).debug("notification trim failed", exc_info=True)

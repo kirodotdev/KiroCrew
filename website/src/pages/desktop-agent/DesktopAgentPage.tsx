@@ -371,6 +371,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         {unavailable && (
           <div className="text-muted" aria-hidden="true" data-testid="desktop-agent-unavailable">{status}</div>
         )}
+        {panel.voiceRefused?.failed && <ErrorNotice variant="inline" message={panel.voiceRefused.words} testId="desktop-agent-voice-refused" />}
+        {panel.voiceRefused?.failed === false && <div className="[overflow-wrap:anywhere]" role="status" data-testid="desktop-agent-voice-refused">{panel.voiceRefused.words}</div>}
         {(panel.micBlocked || panel.voiceOff) && (
           <div className="flex items-center gap-1.5 text-text" data-testid={panel.micBlocked ? 'desktop-agent-allow-mic' : 'desktop-agent-voice-off'}>
             <MicOff size={13} className="shrink-0 text-muted" aria-hidden="true" />
