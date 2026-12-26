@@ -839,6 +839,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _builtin_stt_rows,
         _ffmpeg_install_commands,
         _language_identifying_providers,
+        _offers_auto,
+        _stt_language_code,
         _stt_language_codes,
         _stt_prereq_commands,
         _stt_provider_rows,

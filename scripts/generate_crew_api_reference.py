@@ -14,7 +14,8 @@ committed pages differ from what the spec renders.
 
 An endpoint is "Available now" when its operation carries ``x-crew-status: available``
 and "Planned" otherwise. An available endpoint also says which callers the gateway
-serves it to, from ``x-crew-available-to``: the owner only, or the owner and apps.
+serves it to, from ``x-crew-available-to``: the owner only, or the owner and apps, or
+either with the teammates the owner let into a Shared Crew.
 ``test/test_crew_api_status_marks.py`` holds both marks against the gateway.
 """
 
@@ -281,6 +282,11 @@ def _callers(operation: Mapping[str, Any]) -> list[str]:
     lines = []
     if owner:
         lines.append("The owner, with the owner's own sign-in.")
+    if "teammate" in operation.get("x-crew-available-to", ()):
+        lines.append(
+            "A teammate the owner let into this Kiro Crew, with the sign-in they use for "
+            "the dashboard."
+        )
     scopes = [scope for group in scope_sets for scope in group]
     if scope_sets and not scopes:
         lines.append("An app, with any credential the user granted it.")
@@ -306,12 +312,17 @@ def _status(operation: Mapping[str, Any]) -> str:
         return "Available now: owner only"
     if callers == {"owner", "app"}:
         return "Available now: owner and apps"
+    if callers == {"owner", "teammate"}:
+        return "Available now: owner and teammates"
+    if callers == {"owner", "app", "teammate"}:
+        return "Available now: owner, apps and teammates"
     if callers == {"app"}:
         return "Available now: apps only"
     if callers == {"embed"}:
         return "Available now: the embed page only"
     raise ValueError(
-        f"x-crew-available-to is {served!r}: expected owner, app, owner and app, or embed"
+        f"x-crew-available-to is {served!r}: expected owner, app, owner and app, either "
+        "owner list with teammate, or embed"
     )
 
 
@@ -495,7 +506,8 @@ def render(docs: Docs) -> dict[str, str]:
         "The Crew API is the HTTP API of a Kiro Crew gateway, under `/v1`. Each endpoint "
         "below is marked **Available now**, when the gateway serves it, or **Planned**. "
         "An available endpoint also says which callers the gateway serves it to: the "
-        "owner only, or the owner and apps.",
+        "owner only, or the owner and apps. A few also serve teammates, the people the "
+        "owner let into a Shared Crew, with the sign-in they use for the dashboard.",
         "",
         "- **Tier** says who an endpoint is for: Public endpoints are for apps, Owner "
         "endpoints for the owner of this Kiro Crew alone.",

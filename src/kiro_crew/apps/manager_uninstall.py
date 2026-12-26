@@ -329,6 +329,11 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         from kiro_crew.apps.sel_routes import forget_app  # noqa: PLC0415
 
         forget_app(name)
+        # And its standing owner-action grants, held by it or naming it as the app
+        # attached for, for the same name-reuse reason.
+        from kiro_crew.owner_actions.grants import shared_store
+
+        shared_store().revoke_app(name)
     except Exception as exc:  # noqa: BLE001 - refuse rather than half-uninstall
         logger.warning("trust-grant cleanup on uninstall of %r failed", name, exc_info=True)
         # The app stays installed: put back the approvals a removal took.

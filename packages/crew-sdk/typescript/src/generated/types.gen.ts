@@ -354,6 +354,10 @@ export type Capabilities = {
         approvals?: boolean;
         background?: boolean;
         /**
+         * Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
+         */
+        chat_close?: boolean;
+        /**
          * Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
          */
         chat_create?: boolean;
@@ -395,6 +399,29 @@ export type Capabilities = {
      * This crew's retention in days (30 by default). It decides how far back cursors, stream resumption and files reach.
      */
     retention_days?: number;
+};
+
+/**
+ * What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+ */
+export type ChatClosed = {
+    /**
+     * True when the chat was closed before this request, which then changed nothing.
+     */
+    already_closed: boolean;
+    /**
+     * The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named.
+     */
+    closed_workers: Array<string>;
+    /**
+     * The ids of the workers that could not be closed. Each is still open; close it by its own id.
+     */
+    failed_workers: Array<string>;
+    /**
+     * The chat's id. It stays the same while the chat is closed and once it is reopened.
+     */
+    id: string;
+    object: 'chat.closed';
 };
 
 export type ChatInstance = {
@@ -469,6 +496,21 @@ export type ChatMessageRequest = {
 };
 
 /**
+ * What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+ */
+export type ChatReopened = {
+    /**
+     * True when the chat was open before this request, which then changed nothing.
+     */
+    already_open: boolean;
+    /**
+     * The chat's id, the one it had before it was closed.
+     */
+    id: string;
+    object: 'chat.reopened';
+};
+
+/**
  * One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
  */
 export type ChatSummary = {
@@ -482,7 +524,7 @@ export type ChatSummary = {
     created_at: Timestamp | null;
     crew?: ChatSummaryCrew;
     /**
-     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.
+     * Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.
      */
     id: string;
     /**
@@ -509,7 +551,7 @@ export type ChatSummary = {
      */
     status: string;
     /**
-     * Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet.
+     * Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.
      */
     title: string | null;
 };
@@ -5164,7 +5206,7 @@ export type ListChatsErrors = {
      */
     401: Error;
     /**
-     * 403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified app credential and not the machine owner: a person the owner let into a Shared Crew, or any other dashboard caller. Carries X-Crew-Quota-* on delegated-credential requests.
+     * 403: insufficient_scope, grant_paused, owner_only. owner_only is a caller that is not a verified app credential, not the machine owner and not a Shared Crew teammate (a person the owner let into this Kiro Crew). Carries X-Crew-Quota-* on delegated-credential requests.
      */
     403: Error;
     /**
@@ -5351,6 +5393,70 @@ export type UpdateChatResponses = {
 
 export type UpdateChatResponse = UpdateChatResponses[keyof UpdateChatResponses];
 
+export type CloseChatData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/close';
+};
+
+export type CloseChatErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: chat_busy, another request is closing or replacing the chat. A chat is closed only once its history is saved; until then a second close gets this answer. Read the list, or try again after Retry-After seconds.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type CloseChatError = CloseChatErrors[keyof CloseChatErrors];
+
+export type CloseChatResponses = {
+    /**
+     * Success
+     */
+    200: ChatClosed;
+};
+
+export type CloseChatResponse = CloseChatResponses[keyof CloseChatResponses];
+
 export type ListChatItemsData = {
     body?: never;
     headers?: {
@@ -5390,7 +5496,7 @@ export type ListChatItemsErrors = {
      */
     401: Error;
     /**
-     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     * 403: owner_only, a caller that is neither the machine owner nor a Shared Crew teammate (a person the owner let into this Kiro Crew): an app credential, or any other dashboard caller.
      */
     403: Error;
     /**
@@ -5509,6 +5615,70 @@ export type CreateChatMessageResponses = {
 };
 
 export type CreateChatMessageResponse = CreateChatMessageResponses[keyof CreateChatMessageResponses];
+
+export type ReopenChatData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The id GET /v1/crew/chats gave the chat while it was open.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/reopen';
+};
+
+export type ReopenChatErrors = {
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    404: Error;
+    /**
+     * 409: chat_busy, the chat is being closed, reopened or deleted by another request; try again after Retry-After seconds. chat_not_reopenable, the dashboard refuses to open it, such as a Bot's chat whose Bot is gone; a retry gets the same answer.
+     */
+    409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests.
+     */
+    503: Error;
+};
+
+export type ReopenChatError = ReopenChatErrors[keyof ReopenChatErrors];
+
+export type ReopenChatResponses = {
+    /**
+     * Success
+     */
+    200: ChatReopened;
+};
+
+export type ReopenChatResponse = ReopenChatResponses[keyof ReopenChatResponses];
 
 export type GetChatStreamData = {
     body?: never;

@@ -320,6 +320,40 @@ schema allows, and its JSON answer goes back to the agent, redacted. At most 16 
 app. The tools are listed only while your app is enabled, and a call to a disabled app is
 refused.
 
+### `ownerActions` — owner actions your tools may ask for
+
+```json
+"ownerActions": {
+  "kinds": ["host.attach", "host.check", "worktree.discard"],
+  "own": [
+    {
+      "name": "worktree.discard",
+      "verb": "discard",
+      "object": "a worktree and its uncommitted work",
+      "risk": "high",
+      "route": "/owner-actions/discard",
+      "args": ["worktree"],
+      "facts": ["worktree", "files"]
+    }
+  ]
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `kinds` | string[] | Every owner action your tools may ask for through `ctx.owner_actions.ask`: Kiro Crew's own (`host.attach`, `host.check`, `host.detach`, `host.forget`, `host.sign_in_code`, `host.attached_for_others`, `pod_sign_in.set_mode`, `pod_sign_in.set_key`, `pod_sign_in.remove_key`, `gateway.restart`, `gateway.cutover`) and the ones in `own`. At most 32 |
+| `own[].name` | string | Your own kind's id, such as `main.pull_build`. Not one of Kiro Crew's, and not under `host.`, `pod_sign_in.`, `gateway.` or `owner.` |
+| `own[].verb` | string | `choose`, `allow`, `discard`, `build`, `start`, `stop`, `change` or `register`. The owner reads Kiro Crew's sentence, `<your app> asks to <verb> <object>.`, then the facts |
+| `own[].object` | string | What the verb acts on, 1 to 60 characters |
+| `own[].risk` | string | `low` or `high`: how much is at stake, shown on the trust prompt. "Trust all tools" and a live YOLO answer either for the owner, as they answer any confirm-only ask |
+| `own[].route` | string | Your route Kiro Crew calls with `POST`, phase `check` then `perform` ([api-reference](api-reference.md#owner-actions-ctxowner_actions)) |
+| `own[].args` | string[] | The argument names a tool may pass. At most 10 |
+| `own[].facts` | string[] | The fact names your `check` phase returns and the card shows. At most 10 |
+
+The trust prompt lists each kind, its words and who may answer it, and installing
+approves them. An update that adds a kind or changes one of your own waits for the
+owner's approval on your app's page.
+
 ## Scheduling
 
 ### `crons` — Cron Job Definitions

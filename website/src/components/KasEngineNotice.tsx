@@ -82,6 +82,7 @@ export default function KasEngineNotice() {
         className="mx-3 md:mx-6 mt-4 mb-2"
         message={i18nT('pages.developer.kasBundleCard.status_unavailable')}
         report={reportForError(statusQuery.error)}
+        read
         askAgent
         onDismiss={() => setDismissedError(key)}
         testId="kas-engine-status-error"

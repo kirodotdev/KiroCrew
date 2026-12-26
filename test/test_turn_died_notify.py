@@ -128,6 +128,10 @@ class TestItNotifiesAHumanSession:
         assert note["body"] == "The chat stopped with an error. Open the chat to see what happened."
         assert note["priority"] == "default"
 
+    def test_it_names_the_transcript_resume_chat_reopens(self) -> None:
+        # The slot name alone names no transcript, so Resume chat would not find the saved chat.
+        assert _fire(key="chat-7-99")[0].get("history_key") == "dashboard:chat-7-99"
+
     def test_it_names_the_dying_slot_so_the_banner_scopes_to_it(self) -> None:
         # Without slot the banner gate strips the /chat?sid= query and matches
         # the bare /chat route, suppressing the banner on any chat page. The

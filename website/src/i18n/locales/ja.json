@@ -2607,6 +2607,26 @@
         "version": "バージョン {{semver}}",
         "version_label": "バージョン",
         "signin_timed_out": "サインインが完了しませんでした。もう一度サインインしてください。"
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "マシンを接続",
+          "host_check": "接続したマシンを確認",
+          "host_detach": "マシンの接続を解除",
+          "host_forget": "削除したマシンを忘れる",
+          "host_sign_in_code": "マシンのサインインコードを表示",
+          "host_attached_for_others": "ほかのアプリ用に接続したマシンを一覧表示",
+          "pod_sign_in_set_mode": "Pod のサインイン方法を選ぶ",
+          "pod_sign_in_set_key": "Pod のサインイン用キーを保存",
+          "pod_sign_in_remove_key": "Pod のサインイン用キーを削除",
+          "gateway_restart": "ゲートウェイを再起動",
+          "gateway_cutover": "ゲートウェイを別のチェックアウトに移す"
+        },
+        "heading": "このアプリのツールが頼めること",
+        "risk_low": "低リスク：「すべてのツールを信頼」または YOLO のとき自動で承認されます",
+        "risk_high": "高リスク：「すべてのツールを信頼」または YOLO のとき自動で承認されます",
+        "risk_owner_types": "あなたが入力します：どの承認モードも代わりに答えません",
+        "risk_no_question": "確認なしで実行"
       }
     },
     "artifactBody": {
@@ -5019,6 +5039,16 @@
       "tell_kiro_about_you": "あなたについて Kiro に教えてください",
       "your_role": "あなたの役割",
       "translucent_panels_short_desc": "上部のバーとメッセージ欄を曇りガラスのようにして、下の内容を透けて見せます。"
+    },
+    "pageIntro": {
+      "schedule_title": "はじめての方へ：スケジュールとは",
+      "schedule_body": "スケジュールは、決まった時刻にタスクを実行して結果を報告します。このウィンドウを閉じていても動きます。例：平日の毎朝 8:45 に、プルリクエストの概要を報告します。",
+      "schedule_body_while_running": "スケジュールは、Crew の実行中に、決まった時刻にタスクを実行して結果を報告します。例：平日の毎朝 8:45 に、プルリクエストの概要を報告します。",
+      "schedule_example_prompt": "平日の毎朝 8:45 に、オープン中のプルリクエストの概要を報告してください",
+      "set_up_in_chat": "チャットで設定する",
+      "turn_off": "ページガイドをオフにする",
+      "close": "このガイドを閉じる",
+      "save_failed": "選択を保存できませんでした。次回開いたときに、ページガイドをもう一度閉じてください。"
     },
     "pastedChip": {
       "collapse_paste": "ペーストを折りたたむ",
@@ -7535,6 +7565,24 @@
       "kind_schedule_create": "新しいスケジュール",
       "kind_schedule_update": "スケジュールの変更",
       "kind_secret_save": "シークレット",
+      "kind_owner_action": "オーナーの操作",
+      "owner_action_notice": {
+        "attach_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きできます。",
+        "attach_key_notice": "そこの Pod は {{user}} として動作し、そのユーザーのファイルを読み書きでき、Pod 用の Kiro API キーを受け取ります。"
+      },
+      "owner_action_pod_hint": "Pod は、このアプリの作業をする {{productName}} のコピーです。{{user}} は、そのマシンで Pod が使うアカウントです。",
+      "owner_action_undo_attach": "あとで取り消すには、このマシンの接続解除をアプリに頼んでください。",
+      "owner_action_undo_key": "あとで取り消すには、保存した Pod 用キーの削除をアプリに頼んでください。キーは接続したすべてのマシンから消えますが、すでに動いている Pod は再起動するまでそのキーでサインインし続けます。",
+      "owner_action_key_hint": "新しい Pod はそれぞれ、このキーのコピーを自分のマシンに保存し、それを使って Kiro にサインインします。Pod は、アプリの作業をする {{productName}} のコピーです。",
+      "owner_action_unanswered": "期限内に誰も答えないと、カードは期限切れになり、何も変わりません。",
+      "kind_owner_action_grant": "確認なしで許可しますか？",
+      "primary_owner_action_grant": "許可",
+      "primary_owner_action_revoke": "停止",
+      "kind_owner_action_revoke": "確認なしの許可をやめる",
+      "decline_owner_action_revoke": "許可を続ける",
+      "primary_owner_action": "今回のみ許可",
+      "primary_owner_action_lasting": "許可",
+      "decline_owner_action": "許可しない",
       "kind_setting_change": "設定",
       "kind_template_update": "Agent テンプレート",
       "kind_template_mcp_server": "MCP サーバー",
@@ -8999,6 +9047,16 @@
       "bots_made_hint": "アプリはこれらをチェックなしで Crew API から使えます。",
       "bots_none": "Bot はまだありません。",
       "bots_save": "Bot へのアクセスを保存",
+      "owner_grants_title": "確認なしで許可",
+      "owner_grant_attach": "{{glob}} に一致するマシンを接続",
+      "owner_grant_detach": "{{glob}} に一致するマシンを切り離す",
+      "owner_grant_detach_clean": "{{glob}} に一致するマシンを切り離し、その host-pods フォルダーを削除",
+      "owner_grant_mode": "ポッドを {{modes}} に切り替え",
+      "owner_grant_ends": "{{date}} に終了",
+      "owner_grant_uses": "残り回数: {{n}}",
+      "owner_grant_revoke": "取り消す",
+      "owner_grants_failed": "これらの許可を読み込めませんでした。ページを再読み込みしてもう一度お試しください。",
+      "owner_grant_revoke_failed": "この許可を停止できませんでした。もう一度お試しください。",
       "bots_saved": "保存しました。",
       "grants_reconsent_link_hosts": "リンクのホスト: チャットメッセージ内のこれらのサイトへのリンクを、アプリのホバーカードが見られるようにします。",
       "grants_reconsent_link_patterns": "テキストパターン: これらのパターンに一致するチャットのテキストを、アプリのホバーカードが見られるようにします。",
@@ -9080,6 +9138,7 @@
         "staged": "{{name}} の App Store 版はダウンロードと検証が完了しています。次に {{productName}} を再起動したときに、{{name}} は App Store 版に切り替わります。",
         "keeps_builtin_until": "それまではビルトインアプリのままです。",
         "keeps_builtin": "ビルトインアプリのままです。",
+        "unavailable_until": "App Store 版がインストールされるまで、このアプリは利用できず、予定された処理も実行されません。",
         "installed_needs_newer_host": "インストール済みの {{name}} には新しい {{productName}} が必要です。{{productName}} を更新してください。データは変更されていません。"
       },
       "grants_reconsent_composer_actions": "入力欄ボタン：入力欄の + メニューにこれらのボタンを追加できます。クリックするとアプリのテキストが下書きに挿入されます。アプリは下書きを見ることも送信することもできません。",
@@ -9133,7 +9192,8 @@
       "owner_ceilings_add_row": "行を追加",
       "owner_ceilings_remove_row": "行を削除",
       "owner_ceilings_ask_why": "エージェントに理由を聞く",
-      "owner_ceilings_ask_why_prompt": "これがどういうことか、手動でどう直せばよいかを説明してください。あなた自身はこのファイルを開くことも変更することもできません。{{message}}"
+      "owner_ceilings_ask_why_prompt": "これがどういうことか、手動でどう直せばよいかを説明してください。あなた自身はこのファイルを開くことも変更することもできません。{{message}}",
+      "owner_grant_for_app": "{{what}}（{{app}} のため）"
     },
     "appPage": {
       "loading_app": "アプリを読み込み中…",
@@ -13123,9 +13183,6 @@
         "pod_host_sign_in_desc_summary": "Dev Fleet のテストマシンは、独自のサインインがない限り、あなたとしてサインインします。そのチャットはあなたのプランに計上されます。",
         "visual_refresh": "ビジュアルリフレッシュ",
         "visual_refresh_desc": "作成中のダッシュボードの新しい見た目です。まだ何も変わりません。",
-        "background_compaction": "長い Kiro Agent チャットを前もって要約",
-        "background_compaction_desc": "{{productName}} が長いチャットの要約を前もって書くため、履歴を短くするためにチャットが止まることが減ります。スケジュールされたジョブは対象外です。",
-        "background_compaction_cost": "要約ごとにチャットのモデルへのリクエストが 1 回増え、クレジットを消費します。",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "「設定 > リモートクルー」の「Crew を追加」に、Kiro が管理するリモートマシンを加えます。その会社用サインインを使っている間は、このコンピューターのエージェントとチャットできません。",
         "app_browser_sdk": "アプリのブラウザーアクセス",
@@ -13148,7 +13205,7 @@
         "crew_reply_status": "返信の下にワーカーの状態",
         "crew_reply_status_desc": "conductor の最新の返信の下に、ワーカーの状況を 1 行で表示します。クリックするとワーカーが開きます。",
         "first_run_cards": "新しいチャットに 3 枚のスタートカード",
-        "first_run_cards_desc": "カードをクリックすると、そのテキストがすぐに送信されます。",
+        "first_run_cards_desc": "カードをクリックすると、そのテキストがすぐに送信されます。ページの用途を説明するページガイドも表示します。",
         "crew_api_data": "Crew API 経由のアーティファクト",
         "crew_api_data_desc": "対象: アーティファクト一覧、アーティファクトのバージョン一覧、そのコメント。ページを読み込めない場合はオフにしてください。",
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
@@ -17047,7 +17104,11 @@
         "default_session_folder_none": "なし（フォルダーなし）",
         "default_session_folder_deleted": "削除されたフォルダー",
         "default_session_folder_save_failed": "既定のフォルダーを保存できませんでした。もう一度お試しください。",
-        "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。"
+        "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。",
+        "background_compaction": "長いチャットをバックグラウンドで圧縮",
+        "background_compaction_desc": "{{productName}} が長いチャットの要約を前もって書くため、履歴を短くするためにチャットが止まることが減ります。スケジュールされたジョブは対象外です。",
+        "background_compaction_cost": "要約ごとにチャットのモデルへのリクエストが 1 回増え、クレジットを消費します。",
+        "failed_to_save_background_compaction": "バックグラウンド圧縮を保存できませんでした"
       },
       "computerUsePanel": {
         "more_title": "その他",
@@ -19043,6 +19104,7 @@
       },
       "sttSettings": {
         "language_auto": "言語を自動検出",
+        "language_auto_provider": "自動",
         "allow_microphone_access_to_show_device_names": "デバイス名を表示するためにマイクへのアクセスを許可",
         "aws_credentials_profile_for_transcribe_blank_def": "Transcribe の AWS 認証情報プロファイル（空白 = デフォルトチェーン）",
         "aws_profile_transcribe": "AWS プロファイル（Transcribe）",
@@ -23198,6 +23260,11 @@
       "pause": "一時停止",
       "resume": "再開",
       "stop": "停止",
+      "hide": "「{{productName}} に質問」を隠す",
+      "hide_only": "隠します。",
+      "stop_and_hide": "停止して隠します。",
+      "reopen_shortcut": "{{shortcut}} でもう一度開けます。",
+      "reopen_menu_bar": "メニューバーからもう一度開けます。",
       "new": "新規",
       "send": "送信",
       "state_failed": "{{productName}} に接続できません",

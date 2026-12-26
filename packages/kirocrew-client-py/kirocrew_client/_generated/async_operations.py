@@ -1217,7 +1217,7 @@ async def list_chats(
 ) -> m.ChatList | httpx.Response:
     """List the user's chats, metadata only
 
-    The user's live dashboard chats as metadata: never a message, a preview, an option, a tool's label or input, a path or a file, and no change to any chat. Amendments, 2026-12-06, proposed: (1) An app lists the user's live chats on this Kiro Crew, as metadata only, with the scope chats:list. (2) Never listed: an incognito or temporary chat, a chat another app owns, a chat a messaging channel started, and the short-lived chat a POST /v1/responses or POST /v1/chat/completions turn runs in. Workflow result tabs that reuse a closed chat's transcript are never listed. On a Kiro Crew where Shared Crew runs, only the chats whose recorded creator is the person who approved the grant. (3) A chat's title is written from its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while the grant's chat_titles is on, which it is unless the owner turned it off when approving. (4) Newest first by default, by created_at, then id. (5) One weak ETag covers the whole list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant. (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope's terms were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403 grant_paused and a revoked one 401 token_revoked, as on every route that serves an app. Amendment, 2026-12-08, proposed: (9) The list is paged with after, a chat id, and limit, 1 to 100 with no default; without limit a page runs to the end of the list, so a request with neither gets the whole list. A page starts past the place where this gateway last served the after chat, else past its place in the list, so a chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a gateway restart the read starts again. The one ETag covers every page.
+    The user's live dashboard chats as metadata: never a message, a preview, an option, a tool's label or input, a path or a file, and no change to any chat. Amendments, 2026-12-06, proposed: (1) An app lists the user's live chats on this Kiro Crew, as metadata only, with the scope chats:list. (2) Never listed: an incognito or temporary chat, a chat another app owns, a chat a messaging channel started, and the short-lived chat a POST /v1/responses or POST /v1/chat/completions turn runs in. Workflow result tabs that reuse a closed chat's transcript are never listed. On a Kiro Crew where Shared Crew runs, only the chats whose recorded creator is the person who approved the grant. (3) A chat's title is written from its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while the grant's chat_titles is on, which it is unless the owner turned it off when approving. (4) Newest first by default, by created_at, then id. (5) One weak ETag covers the whole list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant. (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope's terms were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403 grant_paused and a revoked one 401 token_revoked, as on every route that serves an app. Amendment, 2026-12-08, proposed: (9) The list is paged with after, a chat id, and limit, 1 to 100 with no default; without limit a page runs to the end of the list, so a request with neither gets the whole list. A page starts past the place where this gateway last served the after chat, else past its place in the list, so a chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a gateway restart the read starts again. The one ETag covers every page. Amendment, 2026-12-23, accepted on 2026-12-25: (10) A Shared Crew teammate is listed the live chats of every person, with titles, except the chats of (2) that are never listed. Each title is redacted, whatever the owner's setting. A title that may have been cut before it was saved is null for them: one of 80 characters or more, or one that holds an ellipsis character or a redaction placeholder. What the machine owner and an app are listed does not change.
     """
     result: m.ChatList | httpx.Response = await t.call(
         "GET",
@@ -1326,6 +1326,40 @@ async def update_chat(
     return result
 
 
+async def close_chat(
+    t: AsyncTransport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatClosed:
+    """Close one of the user's chats
+
+    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner closes an open chat the way the dashboard's close button does. The conversation moves to the chat history. Nothing is deleted, and this API has no route that deletes a chat. (2) A turn that runs in the chat is cancelled, and its stream ends with response.incomplete and status cancelled. A cron job's run in the job's chat belongs to the scheduler and goes on: its stream ends with response.incomplete and status incomplete. (3) Closing a chat that manages workers, a Crew Mode conductor or a Bot's own chat, also closes the workers it still manages: closed_workers names them, and failed_workers those that stayed open. (4) Closing a closed chat is 200 with already_closed true. (5) The chat id stays the same for a reopen, also after a gateway restart: keep it, since no route lists the closed chats. (6) A chat that was never saved, such as one opened in the dashboard and never used, leaves no history: once closed, its id is 404 not_found. (7) 503 instance_unavailable: the close did not finish, and the message says whether the chat is still open; or the id was not found while not every saved chat could be read, and nothing changed. The request has no body.
+    """
+    result: m.ChatClosed = await t.call(
+        "POST",
+        "/v1/crew/chats/{chat_id}/close",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatClosed},
+        errors={
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_chat_items(
     t: AsyncTransport,
     chat_id: str,
@@ -1338,7 +1372,7 @@ async def list_chat_items(
 ) -> m.ChatItemList:
     """Read one chat's messages and tool calls, paged
 
-    Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting.
+    Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7) added 2026-12-17, proposed: (1) The machine owner reads one chat's messages as message items, the user's and the assistant's text, and its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. No scope serves it to an app yet. (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now; any other id, an incognito or temporary chat's included, is 404 not_found, the same answer as an id nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads again after chat.turn.completed for the rest. When those rows cannot be told apart (a run holds the chat's linked cron session, a turn started or ended during the read, or the row the turn opened at is not in the transcript) the answer is 409 chat_busy with Retry-After: 5. (4) The texts are the chat's full texts, redacted as the dashboard sends them. Only the rows the chat draws as speech are listed as messages: system notices, sub-agent and workflow completion envelopes, replies with no visible text, the rows behind a cron tab's display floor, and the variants other than the shown one are left out. (5) An item id stays the same across reads. after is an item id of this chat; any other value is 400 invalid_request, as is a limit or order outside what the parameters allow. (6) A tool call is one mcp_call item at the place of its first row, whatever number of rows the call wrote in its turn. server_label is the MCP server that served the tool, or builtin for the agent's own tools; name is the tool's name, or its title when the agent sent none; arguments and output are the full texts the dashboard shows the owner, redacted as it redacts them. An approval is listed on its call: a refused call carries the refusal in error, and a refusal that names no call is an mcp_call of its own. A finished approval is not an mcp_approval_request item: that item's id is the instance-wide apr_ id, and the transcript keeps no link from a finished prompt to it (#53284). (7) Every item carries crew.ts, the ts of its row as the dashboard's chat rows carry it, copied unchanged, or null when the row has none; a tool call's is the ts of the row that opened it. An mcp_call also carries crew.tool_call_id, the call's meta.tool_call_id, or null when it names none. Only this route gives these fields; the chat stream does not. Amendment, 2026-12-17, proposed: (8) The machine owner's own dashboard session gets every text redacted as the dashboard redacts it for the owner, so the texts follow the owner's credential-redaction setting; every other caller, the owner's credential sent in Authorization included, gets them redacted in full, whatever the setting. Amendment, 2026-12-23, accepted on 2026-12-25: (9) A Shared Crew teammate reads the items of any chat GET /v1/crew/chats lists to them. Each saved row is redacted on its own, whatever the owner's setting. Of the crew fields of an mcp_call they get tool_call_id and ts; the fields that carry what the engine said of the call are null. A teammate is given no tool arguments or output: on every mcp_call they read arguments is empty and output is null, which does not mean that the call had none. Its name is the tool's recorded name, or tool when none was recorded, never the title of the call, and a refused call has the error refused with no reason, because the title of a shell call is its command. So a teammate reads which tool was called and whether the call was refused, not its arguments, command or refusal reason; the dashboard shows them more. Any other text of an mcp_call that holds the gateway's cut mark, tool_call_id included, is given as that mark alone. The chat's stream is not served to them: while a turn runs they read the items again for its reply once it has ended.
     """
     result: m.ChatItemList = await t.call(
         "GET",
@@ -1400,6 +1434,40 @@ async def create_chat_message(
             413: m.Error,
             415: m.Error,
             422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def reopen_chat(
+    t: AsyncTransport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.ChatReopened:
+    """Open one of the user's closed chats again
+
+    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: (1) The machine owner opens a closed chat again with its history, as the dashboard does from its older sessions. (2) The chat id is the one it had before the close. (3) Reopening an open chat is 200 with already_open true. (4) When the history is gone, the id is 404 not_found, the same answer as an id nobody made; no empty chat is made. (5) Workers that closed with a chat stay closed: each is reopened by its own id. (6) 503 instance_unavailable: the saved chat could not be read or opened, or the id was not found while not every saved chat could be read. A closed chat stays closed. The request has no body.
+    """
+    result: m.ChatReopened = await t.call(
+        "POST",
+        "/v1/crew/chats/{chat_id}/reopen",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ChatReopened},
+        errors={
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,

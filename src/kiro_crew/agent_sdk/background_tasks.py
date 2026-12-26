@@ -138,6 +138,9 @@ MAX_SESSIONS = 512
 DESCRIPTION_MAX = 200
 NOTICE_MAX = 300
 _ID_MAX = 256
+#: A wake's reason from KAS's ``notification-rewake``: a job's end once its start was
+#: taken for a job (:meth:`note_wake_start`), else a check-in.
+WAKE_REASON_REWAKE = "rewake"
 #: Queued job-wake origins kept per session; far past the gateway's job cap. Past it
 #: the oldest origin is dropped and its chat is told (``take_wake``).
 _WAKES_MAX = 256
@@ -721,6 +724,8 @@ class BackgroundTaskStore:
             sess.wake_starts += 1
             sess.wake_open += 1
         if wake.get("reason") is None:
+            if reason == WAKE_REASON_REWAKE:
+                reason = "job_end" if wake.get("task_id") else "check_in"
             wake["reason"] = "check_in" if wake.get("check_in") is True else reason
             if wake["reason"] != "job_end":
                 wake["task_id"] = None

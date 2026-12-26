@@ -1183,9 +1183,8 @@ def deploy(
         source_bucket = source_key = ""
         if ship_source:
             try:
-                source_bucket, source_key = source_mod.upload_source(
-                    tag, profile, region, **({"new_only": True} if create_only else {})
-                )
+                once: dict[str, Any] = {"new_only": True} if create_only else {}
+                source_bucket, source_key = source_mod.upload_source(tag, profile, region, **once)
             except source_mod.SourceKeyTaken as exc:
                 raise TagInUse(tag) from exc
     except Exception as exc:
@@ -1460,11 +1459,7 @@ def find_stack(
             return None
         missing = aws.map_missing_action(err)
         lead = f"could not query stack {stack_name(tag)}"
-        summary = (
-            f"{lead}: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
-            if missing
-            else ""
-        )
+        summary = f"{lead}: {aws.grant_remedy(missing, err)}" if missing else ""
         cause = err.strip()[:300]
         raise aws.AWSError(
             f"{summary} — {cause}" if summary else f"{lead}: {cause}",

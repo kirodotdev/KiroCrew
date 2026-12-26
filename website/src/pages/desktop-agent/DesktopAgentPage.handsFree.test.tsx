@@ -330,13 +330,29 @@ describe('desktop agent panel: the hands-free session', () => {
       fx.setRecording?.(false)
     })
     const face = await screen.findByTestId('desktop-agent-voice-failed')
-    expect(within(face).getAllByRole('button').map(b => b.textContent)).toEqual([i18nT('components.voiceDisabledModal.open_settings'), i18nT('components.chatInput.type_label')])
+    expect(within(face).getAllByRole('button').map(b => b.textContent)).toEqual([i18nT('components.voiceDisabledModal.open_settings'), i18nT('components.chatInput.type_label'), ''])
     // The line names the way out, not another try, which would fail the same way.
     expect(screen.getByTestId('desktop-agent-voice-error')).toHaveTextContent(i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings'))
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
     fireEvent.click(within(face).getByTestId('desktop-agent-voice-download'))
     expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path: expect.stringContaining('voice') })
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
+    expect(fx.startVoice).toHaveBeenCalledTimes(1)
+  })
+
+  it('the voice failed because its provider has no sign-in: the provider\'s words are the line, and Open settings stands in Retry\'s place', async () => {
+    await openSession()
+    const reason = 'Not signed in to Acme. Sign in with your Acme account to use it.'
+    act(() => {
+      fx.voiceError = reason
+      fx.voiceErrorCode = 'stt_provider_unavailable'
+      fx.setRecording?.(false)
+    })
+    const face = await screen.findByTestId('desktop-agent-voice-failed')
+    expect(within(face).getAllByRole('button').map(b => b.textContent)).toEqual([i18nT('components.voiceDisabledModal.open_settings'), i18nT('components.chatInput.type_label'), ''])
+    expect(screen.getByTestId('desktop-agent-voice-error')).toHaveTextContent(reason)
+    fireEvent.click(within(face).getByTestId('desktop-agent-voice-download'))
+    expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path: expect.stringContaining('voice') })
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
   })
 
@@ -350,7 +366,7 @@ describe('desktop agent panel: the hands-free session', () => {
     const retry = within(face).getByTestId('desktop-agent-voice-retry')
     expect(retry).toHaveAccessibleName(i18nT('pages.settings.computerUsePanel.retry'))
     // Retry, then Type instead: the reason's "try again" has its control first.
-    expect(within(face).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-voice-retry', 'desktop-agent-type-instead'])
+    expect(within(face).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-voice-retry', 'desktop-agent-type-instead', 'desktop-agent-hide'])
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
     retry.focus()
     fireEvent.click(retry)
@@ -479,7 +495,7 @@ describe('desktop agent panel: the hands-free session', () => {
     act(() => { view.store.dispatch(setVoicePlaying(true)) })
     const again = within(row).getByTestId('desktop-agent-stop-listening')
     expect(again).toHaveAttribute('data-desktop-agent-slot', 'stop-reading')
-    expect(within(row).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-stop-listening'])
+    expect(within(row).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-stop-listening', 'desktop-agent-hide'])
     fx.stopSpeaking.mockClear()
     bridge.reportState.mockClear()
     fireEvent.click(again)

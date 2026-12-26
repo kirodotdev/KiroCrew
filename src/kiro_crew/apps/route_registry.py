@@ -301,6 +301,27 @@ class RouteRegistry:
             for r in self._routes.get(app_name, ())
         )
 
+    async def call_owner_action(self, app_name: str, path: str, request: Any) -> web.Response:
+        """Run *app_name*'s exact ``POST`` route at *path* for core's owner action call.
+
+        *request* is core's own call object (``apps.owner_action_calls.OwnerActionCall``),
+        never a network request. Only the app's own registered route answers, behind the
+        same exception boundary as :meth:`dispatch`.
+        """
+        path = path if path.startswith("/") else f"/{path}"
+        ctx = self._contexts.get(app_name)
+        route = next(
+            (
+                r
+                for r in self._routes.get(app_name, ())
+                if r.method == "POST" and r.path == path and not r.has_params
+            ),
+            None,
+        )
+        if route is None or ctx is None:
+            return web.json_response({"error": "not found", "code": "not_found"}, status=404)
+        return await self._call_handler(app_name, route, request, ctx)
+
     async def _call_handler(
         self,
         app_name: str,

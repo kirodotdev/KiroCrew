@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,28 +59,23 @@ def digest(uid: str, stems: tuple[str, ...], sid: str) -> SessionDigest:
     # --- Kiro Crew transcripts: first_message + turns ---
     sessions_dir = data_home() / SESSIONS_DIR_NAME
 
-    # Collect all transcript files for this session, ordered oldest first:
-    # archive segments, then the live file, each with whether it is a segment.
-    transcript_files: list[tuple[Path, bool]] = []
-
-    for stem in stems:
-        # Listed and ordered as History lists them: the whole stem, then the
-        # stamp. _scan_transcript reads only the size-rotated ones.
-        try:
-            transcript_files.extend((p, True) for p in rotated_segment_paths(sessions_dir, stem))
-        except OSError:
-            logger.debug("digest: cannot list archive dir for %s", uid)
-
-        # Live transcript
-        live = sessions_dir / f"{stem}.jsonl"
-        if live.is_file():
-            transcript_files.append((live, False))
-
-    for path, segment in transcript_files:
-        fm, tc = _scan_transcript(path, segment=segment)
-        if not first_message and fm:
-            first_message = fm
-        turns += tc
+    # A rotation between the listing and the live file's read moves rows into a
+    # segment the listing does not name. It replaces the live file, so redo then;
+    # asking that file costs less than listing the archive again.
+    live = [sessions_dir / f"{stem}.jsonl" for stem in stems]
+    for _attempt in range(3):
+        before = [_replaced_by(path) for path in live]
+        first_message, turns = "", 0
+        for path, segments in _transcript_files(uid, sessions_dir, stems):
+            if segments is None:
+                fm, tc = _scan_transcript(path, segment=True)
+            else:
+                fm, tc = _scan_transcript(path, segments=segments)
+            if not first_message and fm:
+                first_message = fm
+            turns += tc
+        if [_replaced_by(path) for path in live] == before:
+            break
 
     # --- kiro-cli event log: images (and fallback turns) ---
     cli_dir = kiro_sessions_dir()
@@ -101,7 +97,92 @@ def digest(uid: str, stems: tuple[str, ...], sid: str) -> SessionDigest:
     )
 
 
-def _scan_transcript(path: Path, *, segment: bool = False) -> tuple[str, int]:
+def _replaced_by(path: Path) -> tuple[int, int] | None:
+    """What changes when *path* is replaced or grows; None when it cannot be asked."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_ino, stat.st_size
+
+
+def _transcript_files(
+    uid: str, sessions_dir: Path, stems: tuple[str, ...]
+) -> list[tuple[Path, tuple[Path, ...] | None]]:
+    """The session's transcript files, oldest first.
+
+    A segment comes with None; a live file comes with its own stem's segments.
+    """
+    found: list[tuple[Path, tuple[Path, ...] | None]] = []
+    for stem in stems:
+        # Listed and ordered as History lists them: the whole stem, then the
+        # stamp. _scan_transcript reads only the size-rotated ones.
+        segments: tuple[Path, ...] = ()
+        try:
+            segments = tuple(rotated_segment_paths(sessions_dir, stem))
+        except OSError:
+            logger.debug("digest: cannot list archive dir for %s", uid)
+        found.extend((p, None) for p in segments)
+
+        # Live transcript
+        live = sessions_dir / f"{stem}.jsonl"
+        if live.is_file():
+            found.append((live, segments))
+    return found
+
+
+def _is_rotation(head: str) -> bool:
+    """Whether a segment's first record *head* names a size rotation."""
+    try:
+        header = json.loads(head) if head.strip() else None
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(header, dict) and header.get("reason") == "rotate"
+
+
+def _message(line: str, path: Path) -> dict | None:
+    """*line* as a message record; None for blanks, malformed lines and headers."""
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        # Malformed line: skip, don't lose the rest. RecursionError too: a
+        # line nested past the interpreter's limit raises it from json.loads,
+        # and it is not a ValueError.
+        logger.debug("digest: skipping malformed line in %r", path)
+        return None
+    if not isinstance(record, dict) or record.get("_type") in ("metadata", "archive"):
+        return None
+    return record
+
+
+def _rotated_rows(segments: tuple[Path, ...]) -> Generator[dict]:
+    """The message records of the newest segment in *segments* that a rotation wrote.
+
+    Segments of any other reason after it (a rewind, a compact) are passed over:
+    they leave the rows that rotation moved where they were. One record at a
+    time; empty when there is no such segment or it cannot be read.
+    """
+    for seg in reversed(segments):
+        try:
+            with open(seg, "rb") as f:
+                records = bounded_records(f, seg, cap=_RECORD_CAP, label="digest")
+                if not _is_rotation(next(records, "")):
+                    continue
+                for line in records:
+                    record = _message(line, seg)
+                    if record is not None:
+                        yield record
+        except OSError:
+            logger.debug("digest: cannot read transcript %r", seg)
+        return
+
+
+def _scan_transcript(
+    path: Path, *, segment: bool = False, segments: tuple[Path, ...] = ()
+) -> tuple[str, int]:
     """Stream a transcript file and extract (first_user_message, user_turn_count).
 
     Skips metadata/archive header lines, and any record over ``_RECORD_CAP``
@@ -111,40 +192,35 @@ def _scan_transcript(path: Path, *, segment: bool = False) -> tuple[str, int]:
     reason holds rows the product discarded (a rewind, a regenerate) or copies
     of rows the live file keeps, and a damaged header proves neither. Never
     raises.
+
+    A live file's *segments* are its stem's archive segments. A rotation
+    publishes its segment before it replaces the live file, so a read between
+    finds the moved rows at the head of both. The live file's leading records
+    are skipped while they equal the newest rotated segment's records in order;
+    the first difference ends the skip, which after a finished rotation is the
+    first record. Rows repeated within one file still count.
     """
     first_msg = ""
     turn_count = 0
+    moved = _rotated_rows(segments)
 
     try:
         with open(path, "rb") as f:
             records = bounded_records(f, path, cap=_RECORD_CAP, label="digest")
-            if segment:
-                head = next(records, "")
-                try:
-                    header = json.loads(head) if head.strip() else None
-                except (ValueError, RecursionError):
-                    header = None
-                if not isinstance(header, dict) or header.get("reason") != "rotate":
-                    return "", 0
+            if segment and not _is_rotation(next(records, "")):
+                return "", 0
+            pending = None if segment else next(moved, None)
             for line in records:
-                line = line.strip()
-                if not line:
+                record = _message(line, path)
+                if record is None:
                     continue
-                try:
-                    record = json.loads(line)
-                except (ValueError, RecursionError):
-                    # Malformed line: skip, don't lose the rest. RecursionError
-                    # too: a line nested past the interpreter's limit raises it
-                    # from json.loads, and it is not a ValueError.
-                    logger.debug("digest: skipping malformed line in %r", path)
-                    continue
-
-                if not isinstance(record, dict):
-                    continue
-
-                # Skip metadata and archive header lines
-                if record.get("_type") in ("metadata", "archive"):
-                    continue
+                if pending is not None:
+                    if record == pending:
+                        # Also in the newest segment: the rotation is half done.
+                        pending = next(moved, None)
+                        continue
+                    pending = None
+                    moved.close()
 
                 if record.get("role") == "user":
                     content = record.get("content")
@@ -154,6 +230,8 @@ def _scan_transcript(path: Path, *, segment: bool = False) -> tuple[str, int]:
                             first_msg = _collapse_whitespace(content, 280)
     except OSError:
         logger.debug("digest: cannot read transcript %r", path)
+    finally:
+        moved.close()
 
     return first_msg, turn_count
 

@@ -412,8 +412,8 @@ async def test_resume_without_a_conversation_log_is_refused_by_the_route_and_the
 def test_the_resume_records_keep_their_fields() -> None:
     """``session_control`` builds and reads these by field name and by position."""
     assert ch.ResumeRefusal._fields == ("error", "code", "status")
-    assert ch.ResumeOutcome._fields == ("refusal", "slot", "already_live", "total")
-    assert ch.ResumeOutcome() == (None, None, False, 0)
+    assert ch.ResumeOutcome._fields == ("refusal", "slot", "already_live", "total", "generation")
+    assert ch.ResumeOutcome() == (None, None, False, 0, None)
 
 
 @pytest.mark.asyncio

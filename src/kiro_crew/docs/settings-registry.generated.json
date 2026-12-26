@@ -885,6 +885,16 @@
       "guidable": true
     },
     {
+      "id": "chat.compact-long-chats-in-the-background",
+      "label": "Compact long chats in the background",
+      "tab": "chat",
+      "route": "/settings/chat/advanced?highlight=key%3Asession.background_compaction",
+      "description": "Each summary is one extra request on the chat's model, which uses credits.",
+      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+      "configKey": "session.background_compaction",
+      "guidable": true
+    },
+    {
       "id": "chat.compaction-method",
       "label": "Compaction Method",
       "tab": "chat",
@@ -2191,20 +2201,11 @@
       "guidable": true
     },
     {
-      "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
-      "label": "Summarize long Kiro Agent chats ahead of time",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.summarize-long-kiro-agent-chats-ahead-of-time",
-      "description": "Each summary is one extra request on the chat's model, which uses credits.",
-      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
-      "guidable": true
-    },
-    {
       "id": "developer.three-starter-cards-on-a-new-chat",
       "label": "Three starter cards on a new chat",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
-      "hint": "A click on a card sends its text at once.",
+      "hint": "A click on a card sends its text at once. Also shows page guides, which say what a page is for.",
       "guidable": true
     },
     {
