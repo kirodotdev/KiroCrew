@@ -41,10 +41,27 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any, ClassVar  # noqa: F401 - the moved errors' annotations resolve here
 
 from kiro_crew import dbus_wire
-from kiro_crew.computer_use.types import MAX_TEXT_LIMIT, ComputerUseError
+from kiro_crew.computer_use.atspi_tree_errors import (  # noqa: F401 - the import path
+    DEFAULT_APP_LABEL,
+    ERR_APP_UNRESPONSIVE,
+    ERR_ELEMENT_GONE_GENERIC,
+    ERR_FRAME_AMBIGUOUS,
+    ERR_FRAMES_CUT,
+    ERR_NO_FRAME,
+    AtspiAppUnresponsive,
+    AtspiElementGone,
+    AtspiFrameAmbiguous,
+    AtspiFramesCut,
+    AtspiNoApplication,
+    AtspiNoFrame,
+    _AppError,
+)
+
+# Unused here and kept: a name this module imported keeps resolving on it (code-style.md).
+from kiro_crew.computer_use.types import MAX_TEXT_LIMIT, ComputerUseError  # noqa: F401
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
     BUS_NAME,
@@ -138,7 +155,6 @@ MAX_ACTIONS = 32
 #: ``GetState`` reply is unreadable rather than decoded bit by bit.
 STATE_WORDS = 2
 
-DEFAULT_APP_LABEL = "the application"
 
 # ---------------------------------------------------------------------------
 # Roles (``AtspiRole`` in at-spi2-core ``atspi-constants.h``)
@@ -327,26 +343,6 @@ SECURE_UNPROVEN = "unproven text"
 # Texts
 # ---------------------------------------------------------------------------
 
-ERR_NO_FRAME = (
-    "{app} publishes no accessibility tree for this window, so Kiro Crew cannot read its "
-    "controls or prove it has no password field. It cannot be read or captured; coordinate "
-    "clicks still work"
-)
-ERR_FRAME_AMBIGUOUS = (
-    "{app} has more than one window that matches this one equally well in its "
-    "accessibility tree, so Kiro Crew cannot tell which controls belong to it. Close the "
-    "other windows of {app}, then try again"
-)
-ERR_APP_UNRESPONSIVE = (
-    "{app} stopped answering accessibility requests, so its tree could not be read. Try "
-    "again when it responds"
-)
-ERR_ELEMENT_GONE_GENERIC = "the element is no longer in the application's tree"
-ERR_FRAMES_CUT = (
-    "the window of {app} was not among the windows Kiro Crew read: the desktop has more "
-    "apps or windows, hidden ones included, than one read takes in, or some did not "
-    "answer in time. Close some windows, then try again"
-)
 
 #: What the bus answers for a name nothing owns. The registry's name has no owner
 #: until the first accessible application starts it, and this client never starts it.
@@ -371,54 +367,6 @@ _BLANKED = {
     point: " "
     for point in (*range(0x00, 0x09), *range(0x0B, 0x20), 0x7F, 0xFFFC, *range(0xE000, 0xF900))
 }
-
-
-# ---------------------------------------------------------------------------
-# Errors
-# ---------------------------------------------------------------------------
-
-
-class _AppError(ComputerUseError):
-    template: ClassVar[str] = ""
-
-    def __init__(self, app: str = "") -> None:
-        self.app = app or DEFAULT_APP_LABEL
-        super().__init__(self.template.format(app=self.app))
-
-
-class AtspiNoFrame(_AppError):
-    """No AT-SPI frame of the window's pid matches the window."""
-
-    template = ERR_NO_FRAME
-
-
-class AtspiNoApplication(AtspiNoFrame):
-    """No application on the bus has the window's pid, so its process publishes no tree."""
-
-
-class AtspiFramesCut(AtspiNoFrame):
-    """No frame matched, and some applications or top-level children went unread."""
-
-    template = ERR_FRAMES_CUT
-
-
-class AtspiFrameAmbiguous(_AppError):
-    """Two frames of the window's pid match it equally well, so neither is taken."""
-
-    template = ERR_FRAME_AMBIGUOUS
-
-
-class AtspiAppUnresponsive(_AppError):
-    """The application stopped answering within the walk's bounds."""
-
-    template = ERR_APP_UNRESPONSIVE
-
-
-class AtspiElementGone(ComputerUseError):
-    """A re-read node is defunct, or its object or its application is gone from the bus."""
-
-    def __init__(self) -> None:
-        super().__init__(ERR_ELEMENT_GONE_GENERIC)
 
 
 # ---------------------------------------------------------------------------
