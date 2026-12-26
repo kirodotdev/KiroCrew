@@ -925,6 +925,31 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   It stays in the list, and a message wakes it. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
+- **"This".** Select some text or have a document open, and say "rewrite this" or "what
+  is in this file?". A small chip under the field says what goes along: **Selected
+  text**, or the name of the file, folder or web site. Click its **x** to leave it out.
+  From then on nothing new is added to that request until you send it, clear the field or press
+  **New**. Words that come back after a reload come back without chips.
+  Both go along only once you saw them: when you just speak, with the pointer elsewhere, the
+  agent looks at the window instead. Point at the ghost first to send them with what you say.
+  Kiro Crew reads them only as you open the panel, come back to it or ask, sends them with that one
+  request, and forgets them, also a few seconds after you leave the panel without a word. A selected password is never read, and a web address goes
+  without the part after the question mark. A file is read as it was last saved. Not
+  every app says both. TextEdit, Preview and Chrome do, but a single word selected on a
+  web page stays out, since it can be a password. VS Code names the file and
+  mostly not the selection. Kiro Crew does not see what stands beside a
+  text you select on a web page, so do not send a password or passphrase of several words that way: take
+  its chip away. Word and Excel name the
+  file but not what you selected in it, so say which part you mean. Safari names the page
+  but not the selected text, and only while the page, not the address field, has the
+  keyboard. Finder names neither the folder nor the files: say their names. With no chip,
+  the agent looks at the window itself.
+- **The shortest way.** The agent uses a connector when you have one for the job, then
+  files or a command, then the browser, and clicks in the app only when nothing shorter
+  does it. It leaves a message as a draft unless you said to send it, and moves files
+  to the Trash. These are instructions to the agent, not locks: your approval mode
+  decides what asks you first. **Pause** holds what it does in your apps, not a file change or a
+  command; **Stop** ends those too.
 - **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
   Computer Use on, the microphone or your shortcut starts listening, and the panel keeps listening across requests,
   also while it reads a reply aloud. The microphone stays on until listening ends.
@@ -1036,6 +1061,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   window once more right before each step: when that shows something else by then, such as the next song or another
   chat, it does not act and decides anew.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
+  A step outside an app says only its kind, such as **Read a file**, **Search the web**
+  or **Use Jira**; what it read or ran is in the chat.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says
   Paused or Stopped, so you can tell where it halted. The list keeps the newest step

@@ -12,7 +12,9 @@ predicate decides, and the hold runs on fakes whose poll never starts.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +34,7 @@ from kiro_crew.computer_use.types import AppRef
 from kiro_crew.computer_use.types_tools import TOOL_CLICK, TOOL_TYPE_TEXT
 from kiro_crew.config.section_builders import _build_computer_use_config
 from kiro_crew.config.sections_computer_use import ComputerUseDesktopAgentConfig
+from kiro_crew.dashboard import desktop_run
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
@@ -233,8 +236,24 @@ class _Panel:
         return resp.status, payload
 
 
+def _judges_no_plain_front(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a front app that names no listed app through: a test that gives none judges none."""
+    real = mod._allowed_now
+    monkeypatch.setattr(
+        mod,
+        "_allowed_now",
+        lambda front: front != mod.REFUSED_FRONT and front.ref is None or real(front),
+    )
+
+
+async def _begins(panel: _Panel, slot: Any, ask: Any) -> Any:
+    """As ``desktop_run.begin`` does with the ask of a turn's words."""
+    return await panel.agent.begin(slot, await panel.agent.judged(ask))
+
+
 @pytest_asyncio.fixture
-async def panel(held, facts) -> Any:
+async def panel(held, facts, monkeypatch) -> Any:
+    _judges_no_plain_front(monkeypatch)
     state = _State()
     who = _Who("owner")
     app = _app(who, state)
@@ -413,13 +432,13 @@ async def test_the_words_of_an_ask_start_its_run_with_what_is_so_then(
     panel.agent.front = MAIL_FRONT
     before = hold.snapshot()
     facts.facts = OFF
-    assert await panel.agent.begin(slot, asked) is None
+    assert await _begins(panel, slot, asked) is None
     facts.facts = replace(ON, screenshots=True)
     monkeypatch.setattr(mod, "preview_on", lambda: False)
-    assert await panel.agent.begin(slot, asked) is None
+    assert await _begins(panel, slot, asked) is None
     assert hold.snapshot() == before and slot._pending_context == []
     monkeypatch.setattr(mod, "preview_on", lambda: True)
-    run = await panel.agent.begin(slot, asked)
+    run = await _begins(panel, slot, asked)
     assert run == hold.snapshot() and run.state == hold_mod.RUN_RUNNING
     [entry] = slot._pending_context
     assert "Front app: Notes" in entry["content"]
@@ -427,7 +446,7 @@ async def test_the_words_of_an_ask_start_its_run_with_what_is_so_then(
     # An ask that a Stop overtook takes nothing over, also while a newer run goes on.
     hold.stop()
     newer = hold.start_run(body["session_key"])
-    assert await panel.agent.begin(slot, asked) is None and hold.snapshot() == newer
+    assert await _begins(panel, slot, asked) is None and hold.snapshot() == newer
 
 
 @pytest.mark.asyncio
@@ -877,38 +896,51 @@ def test_the_routing_rule_asks_for_the_persons_language() -> None:
     assert "For a closed chat use search_chat_history" in rule
 
 
-def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
+def test_the_request_entry_names_the_app_window_and_screen_mode(monkeypatch) -> None:
+    _judges_no_plain_front(monkeypatch)
     long_title = "w" * 300
     text = mod.request_entry_text(
-        mod.FrontApp("Pages", "com.apple.Pages", window_title=f"a\nb {long_title}"),
+        mod.prompt_front(
+            mod.FrontApp("Pages", "com.apple.Pages", window_title=f"a\nb {long_title}")
+        ),
         screenshots=True,
     )
     lines = text.split("\n")
     assert lines[0] == mod.DESKTOP_AGENT_REQUEST_PREFIX
-    assert lines[2] == "Front app: Pages"
-    window = lines[3][len("Front window: ") :]
+    assert lines[2] == mod.DESKTOP_AGENT_QUESTIONS
+    assert lines[3] == "Front app: Pages"
+    window = lines[4][len("Front window: ") :]
     assert window.startswith("a b ") and len(window) == mod.TITLE_MAX_CHARS
     assert window.endswith("…")
-    assert lines[4] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
-    assert lines[5:] == [
+    assert lines[6] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
+    assert lines[1] == mod.DESKTOP_AGENT_ROUTES
+    assert lines[5] == mod.DESKTOP_AGENT_NOTHING_WENT_ALONG
+    assert lines[7:] == [
         mod.DESKTOP_AGENT_SESSIONS_ROUTING,
         mod.DESKTOP_AGENT_DRAWING,
         mod.DESKTOP_AGENT_HELPERS,
     ]
-    assert "when the person asks" in lines[6] and "for no other answer" in lines[6]
+    assert "when the person asks" in lines[8] and "for no other answer" in lines[8]
 
 
 def test_the_request_entry_with_no_app_says_unknown() -> None:
-    text = mod.request_entry_text(None, screenshots=False)
+    text = mod.request_entry_text(mod.prompt_front(None), screenshots=False)
     assert "Front app: unknown" in text and "Front window: unknown" in text
 
 
-def test_a_credential_in_the_window_title_never_reaches_the_entry() -> None:
+@pytest.mark.parametrize("lead", ["", "w" * (mod.TITLE_MAX_CHARS - 12)])
+def test_a_credential_in_the_window_title_never_reaches_the_entry(monkeypatch, lead) -> None:
+    """The whole title is redacted, and only then cut: a cut token is known to nobody."""
+    _judges_no_plain_front(monkeypatch)
     text = mod.request_entry_text(
-        mod.FrontApp("Terminal", "com.apple.Terminal", window_title=SAMPLE_SLACK_BOT_TOKEN),
+        mod.prompt_front(
+            mod.FrontApp(
+                "Terminal", "com.apple.Terminal", window_title=f"{lead} {SAMPLE_SLACK_BOT_TOKEN}"
+            )
+        ),
         screenshots=False,
     )
-    assert SAMPLE_SLACK_BOT_TOKEN not in text
+    assert SAMPLE_SLACK_BOT_TOKEN[:9] not in text
     assert "Front app: Terminal" in text
 
 
@@ -926,11 +958,37 @@ def test_a_refused_entry_is_seated_without_the_window_title(monkeypatch) -> None
         return built(target, text, *args)
 
     monkeypatch.setattr(chat_handlers, "_build_pending_context_entry", screen)
-    front = mod.FrontApp("Notes", "com.apple.Notes", window_title="Secret window")
+    _judges_no_plain_front(monkeypatch)
+    front = mod.prompt_front(mod.FrontApp("Notes", "com.apple.Notes", window_title="Secret window"))
     assert mod._seat_request(slot, front, screenshots=False) is True
     assert len(seen) == 2
     content = str(slot._pending_context[0]["content"])
     assert "Secret window" not in content and "Front window: unknown" in content
+
+
+def test_nothing_goes_around_the_one_way_to_a_prompt() -> None:
+    """A front app itself is no text for a model, and no other code makes what is."""
+    with pytest.raises(TypeError):
+        mod.request_entry_text(mod.FrontApp("Notes", "com.apple.Notes"), screenshots=False)  # type: ignore[arg-type]
+    tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8"))
+    made: dict[str, set[str]] = {"PromptFront": set(), "AppName": set(), "window_title": set()}
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for node in ast.walk(fn):
+                # A bare ``PromptFront()`` names nothing.
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.keywords:
+                    made.get(node.func.id, set()).add(fn.name)
+                if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "AppName":
+                    made["AppName"].add(fn.name)
+                if isinstance(node, ast.Attribute) and node.attr == "window_title":
+                    made["window_title"].add(fn.name)
+    assert made == {
+        "PromptFront": {"prompt_front"},
+        "AppName": {"prompt_front"},
+        # Judged by it, and read from the window list and the window.
+        "window_title": {"prompt_front", "_allowed_now", "read_front_context", "read_front_app"},
+    }
+    assert "AppName(" not in inspect.getsource(desktop_run)
 
 
 # ── stop, pause, resume ──
@@ -1048,7 +1106,7 @@ async def test_a_stop_with_no_run_open_ends_no_work_of_an_earlier_one(
     _s, state = await panel.call("POST", f"{BASE}/stop")
     assert (state["run"]["state"], "helpers" in state["run"]) == ("stopped", False)
     slot = panel.state._slots[second["slot"]]
-    assert await panel.agent.begin(slot, slot._desktop_ask) is None
+    assert await _begins(panel, slot, slot._desktop_ask) is None
 
 
 @pytest.mark.asyncio
@@ -1062,7 +1120,7 @@ async def test_computer_use_turned_off_and_on_ends_an_ask_that_waits(
     _s, asked = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-1"})
     mod.computer_use_turned_off()
     slot = panel.state._slots[asked["slot"]]
-    assert await panel.agent.begin(slot, slot._desktop_ask) is None
+    assert await _begins(panel, slot, slot._desktop_ask) is None
 
 
 @pytest.mark.asyncio
@@ -1070,11 +1128,11 @@ async def test_an_ask_takes_no_run_from_a_chat_whose_turn_works(panel: _Panel) -
     _s, one = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-1"})
     _s, two = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-2", "new": True})
     first, second = (panel.state._slots[asked["slot"]] for asked in (one, two))
-    assert await panel.agent.begin(first, first._desktop_ask) is not None
+    assert await _begins(panel, first, first._desktop_ask) is not None
     turn = asyncio.get_running_loop().create_future()
     first._task = turn  # type: ignore[assignment]
     before = panel.agent.hold.snapshot()
-    assert await panel.agent.begin(second, second._desktop_ask) is None
+    assert await _begins(panel, second, second._desktop_ask) is None
     assert panel.agent.hold.snapshot() == before
     first._task = None
     turn.cancel()
@@ -1087,7 +1145,7 @@ async def test_a_run_makes_its_chat_the_panels_and_only_a_newer_panel_joins_it(
     _s, one = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-1"})
     _s, two = await panel.call("POST", f"{BASE}/ask", {"send_id": "desktop-2", "new": True})
     first = panel.state._slots[one["slot"]]
-    await panel.agent.begin(first, first._desktop_ask)
+    await _begins(panel, first, first._desktop_ask)
     assert (await panel.call("GET", BASE))[1]["slot"] == one["slot"] != two["slot"]
     panel.agent.hold.turn_left_helpers(panel.agent.hold.snapshot().run_id)
     # An older panel stops the run when its words are not sent: the sub-agents would go too.
@@ -1368,9 +1426,7 @@ def desk(monkeypatch: pytest.MonkeyPatch) -> Any:
     holder = SimpleNamespace(svc=_Svc([], {}), on=True, refused=False)
     monkeypatch.setattr(enable_state, "load_state", lambda: {})
     monkeypatch.setattr(enable_state, "is_enabled", lambda _s=None: holder.on)
-    monkeypatch.setattr(
-        enable_state, "load_policy_config", lambda _s=None: SimpleNamespace(bot_name="")
-    )
+    monkeypatch.setattr(enable_state, "load_policy_config", lambda _s=None: policy.PolicyConfig())
     monkeypatch.setattr(service, "get_shared_service", lambda: holder.svc)
     monkeypatch.setattr(
         policy,

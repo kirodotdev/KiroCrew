@@ -159,6 +159,20 @@ export interface DesktopAgentState {
   run: DesktopAgentRun
 }
 
+/** What "this" can mean in the app a summon named: whether text is selected there, and
+ *  the name of the document or site, or ''. The texts stay with the gateway, under `id`. */
+export interface DesktopAgentContext {
+  id: string
+  selection: boolean
+  /** Only the start of the selected text fits. */
+  cut?: boolean
+  /** The text selected, or the one it lies in, is larger than goes along. */
+  too_long?: boolean
+  document: string
+  /** Which summon read it. */
+  read: number
+}
+
 /** The duplex voice providers this edition has (none in core), and the one the owner picked. */
 export interface DuplexVoiceChoice {
   chosen: string
@@ -305,11 +319,14 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     // send every composer uses. Its 409 is an answer, not a failure.
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
     summonDesktopAgent: (fresh = false) =>
-      post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
+      post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string; context?: DesktopAgentContext } | null }>,
+    /** Drop what a summon found selected or open: the panel closed with no words. */
+    forgetDesktopAgentContext: (read: number) => post('/api/computer-use/desktop-agent/summon', { forget: read }).then(j) as Promise<unknown>,
     /** `sendId`: the id the words go out under next. Their own turn starts the run. `clicked`:
-     *  the person did not say them, such as a card's answer, so no fast run takes them. */
-    askDesktopAgent: async (fresh: boolean, sendId: string, clicked?: boolean): Promise<DesktopAgentAskResult> => {
-      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true })
+     *  the person did not say them, such as a card's answer, so no fast run takes them.
+     *  *context*: what the panel showed of the front app and the person left in. */
+    askDesktopAgent: async (fresh: boolean, sendId: string, clicked?: boolean, context?: DesktopAgentContext): Promise<DesktopAgentAskResult> => {
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true, ...(context && { context: { id: context.id, selection: context.selection, document: context.document !== '' } }) })
       if (r.status === 409) {
         const body: unknown = await r.json().catch(() => null)
         const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined

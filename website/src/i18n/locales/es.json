@@ -24125,7 +24125,12 @@
       "live_voice_stopped": "La conversación en directo se detuvo. Empieza a escuchar de nuevo para usar la voz a texto de Ajustes → Voz.",
       "listening_ended": "Se dejó de escuchar",
       "status_speaking": "Leyendo en voz alta",
-      "voice_failed": "Falló la entrada de voz"
+      "voice_failed": "Falló la entrada de voz",
+      "context": "Va con tu solicitud",
+      "context_selection": "Texto seleccionado",
+      "context_selection_cut": "Inicio del texto seleccionado",
+      "context_selection_too_long": "Selección omitida: demasiado texto",
+      "context_leave_out": "No incluir {{name}}"
     },
     "step": {
       "an_app": "una app",
@@ -24139,7 +24144,20 @@
       "press_a_key": "Pulsar una tecla en {{app}}",
       "set_value": "Rellenar un campo en {{app}}",
       "scroll": "Desplazarse en {{app}}",
-      "perform_action": "Usar un control en {{app}}"
+      "perform_action": "Usar un control en {{app}}",
+      "read_file": "Leer un archivo",
+      "edit_file": "Cambiar un archivo",
+      "run_command": "Ejecutar un comando",
+      "search_web": "Buscar en la web",
+      "read_page": "Leer una página web",
+      "browser": "Usar el navegador",
+      "helper": "Trabajar con un ayudante",
+      "reminder": "Usar recordatorios",
+      "memory": "Usar la memoria",
+      "draw": "Dibujar en la pantalla",
+      "own": "Usar {{productName}}",
+      "connector": "Usar {{app}}",
+      "tool": "Usar una herramienta"
     },
     "shortcut": {
       "error_reserved": "Otro atajo ya usa esta combinación",

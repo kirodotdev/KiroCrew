@@ -24125,7 +24125,12 @@
       "live_voice_stopped": "Conversazione dal vivo interrotta. Riavvia l’ascolto per usare la trascrizione vocale di Impostazioni → Voce.",
       "listening_ended": "Ascolto interrotto",
       "status_speaking": "Lettura ad alta voce",
-      "voice_failed": "Input vocale non riuscito"
+      "voice_failed": "Input vocale non riuscito",
+      "context": "Va con la tua richiesta",
+      "context_selection": "Testo selezionato",
+      "context_selection_cut": "Inizio del testo selezionato",
+      "context_selection_too_long": "Selezione esclusa: troppo testo",
+      "context_leave_out": "Non includere {{name}}"
     },
     "step": {
       "an_app": "un’app",
@@ -24139,7 +24144,20 @@
       "press_a_key": "Premi un tasto in {{app}}",
       "set_value": "Compila un campo in {{app}}",
       "scroll": "Scorri in {{app}}",
-      "perform_action": "Usa un controllo in {{app}}"
+      "perform_action": "Usa un controllo in {{app}}",
+      "read_file": "Leggi un file",
+      "edit_file": "Modifica un file",
+      "run_command": "Esegui un comando",
+      "search_web": "Cerca sul web",
+      "read_page": "Leggi una pagina web",
+      "browser": "Usa il browser",
+      "helper": "Lavora con un aiutante",
+      "reminder": "Usa i promemoria",
+      "memory": "Usa la memoria",
+      "draw": "Disegna sullo schermo",
+      "own": "Usa {{productName}}",
+      "connector": "Usa {{app}}",
+      "tool": "Usa uno strumento"
     },
     "shortcut": {
       "error_reserved": "Un’altra scorciatoia usa già questa combinazione",

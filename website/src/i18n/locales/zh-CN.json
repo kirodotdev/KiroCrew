@@ -23065,7 +23065,12 @@
       "live_voice_stopped": "实时对话已停止。重新开始聆听，即可使用“设置 → 语音”中的语音转文字。",
       "listening_ended": "聆听已停止",
       "status_speaking": "正在朗读",
-      "voice_failed": "语音输入失败"
+      "voice_failed": "语音输入失败",
+      "context": "随请求一起发送",
+      "context_selection": "所选文字",
+      "context_selection_cut": "所选文字的开头",
+      "context_selection_too_long": "未附上所选内容：文字太多",
+      "context_leave_out": "不附带 {{name}}"
     },
     "step": {
       "an_app": "某个应用",
@@ -23079,7 +23084,20 @@
       "press_a_key": "在 {{app}} 中按键",
       "set_value": "在 {{app}} 中填写字段",
       "scroll": "在 {{app}} 中滚动",
-      "perform_action": "在 {{app}} 中使用控件"
+      "perform_action": "在 {{app}} 中使用控件",
+      "read_file": "读取文件",
+      "edit_file": "修改文件",
+      "run_command": "运行命令",
+      "search_web": "搜索网页",
+      "read_page": "阅读网页",
+      "browser": "使用浏览器",
+      "helper": "与助手协作",
+      "reminder": "使用提醒",
+      "memory": "使用记忆",
+      "draw": "在屏幕上绘制",
+      "own": "使用 {{productName}}",
+      "connector": "使用 {{app}}",
+      "tool": "使用工具"
     },
     "shortcut": {
       "error_reserved": "已有其他快捷键使用此组合",

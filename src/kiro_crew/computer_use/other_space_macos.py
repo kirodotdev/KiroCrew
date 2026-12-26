@@ -283,7 +283,8 @@ def _refused_in_the_list(pid: int, seen: "set[int]") -> "str | None":
 
 
 def _text_now(window: Any, name: str) -> "str | None":
-    """The text attribute *name* of *window*: ``""`` without one, ``None`` when not read.
+    """The text attribute *name* of *window*: ``""`` without one, ``None`` when not read, also
+    for one that is too long to be.
 
     In a read scope of its own: a timeout earlier in the call would leave it unasked.
     """
@@ -293,7 +294,10 @@ def _text_now(window: Any, name: str) -> "str | None":
         if err != macos_ffi.AX_ERR_SUCCESS:
             return None
         known = macos_ffi.cf_is(value, macos_ffi.type_ids().string)
-        return macos_ffi.cf_string_value(value) if known else ""
+        try:
+            return macos_ffi.cf_string_value(value) if known else ""
+        except macos_ffi.TextTooLong:
+            return None
 
 
 def _allowed(title: "str | None") -> "bool | None":

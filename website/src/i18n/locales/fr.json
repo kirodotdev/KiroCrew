@@ -24125,7 +24125,12 @@
       "live_voice_stopped": "Conversation en direct arrêtée. Relance l’écoute pour utiliser la reconnaissance vocale de Paramètres → Voix.",
       "listening_ended": "Écoute arrêtée",
       "status_speaking": "Lecture à voix haute",
-      "voice_failed": "Échec de la saisie vocale"
+      "voice_failed": "Échec de la saisie vocale",
+      "context": "Joint à ta demande",
+      "context_selection": "Texte sélectionné",
+      "context_selection_cut": "Début du texte sélectionné",
+      "context_selection_too_long": "Sélection omise : texte trop long",
+      "context_leave_out": "Ne pas joindre {{name}}"
     },
     "step": {
       "an_app": "une app",
@@ -24139,7 +24144,20 @@
       "press_a_key": "Appuyer sur une touche dans {{app}}",
       "set_value": "Remplir un champ dans {{app}}",
       "scroll": "Défiler dans {{app}}",
-      "perform_action": "Utiliser une commande dans {{app}}"
+      "perform_action": "Utiliser une commande dans {{app}}",
+      "read_file": "Lire un fichier",
+      "edit_file": "Modifier un fichier",
+      "run_command": "Exécuter une commande",
+      "search_web": "Rechercher sur le Web",
+      "read_page": "Lire une page Web",
+      "browser": "Utiliser le navigateur",
+      "helper": "Travailler avec un assistant",
+      "reminder": "Utiliser les rappels",
+      "memory": "Utiliser la mémoire",
+      "draw": "Dessiner sur l’écran",
+      "own": "Utiliser {{productName}}",
+      "connector": "Utiliser {{app}}",
+      "tool": "Utiliser un outil"
     },
     "shortcut": {
       "error_reserved": "Un autre raccourci utilise déjà cette combinaison",

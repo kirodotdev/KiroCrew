@@ -23595,7 +23595,12 @@
       "live_voice_stopped": "Live-Gespräch beendet. Starte das Zuhören neu, um die Spracherkennung aus Einstellungen → Sprache zu nutzen.",
       "listening_ended": "Zuhören beendet",
       "status_speaking": "Wird vorgelesen",
-      "voice_failed": "Spracheingabe fehlgeschlagen"
+      "voice_failed": "Spracheingabe fehlgeschlagen",
+      "context": "Geht mit deiner Anfrage mit",
+      "context_selection": "Markierter Text",
+      "context_selection_cut": "Anfang des markierten Texts",
+      "context_selection_too_long": "Auswahl ausgelassen: zu viel Text",
+      "context_leave_out": "{{name}} weglassen"
     },
     "step": {
       "an_app": "einer App",
@@ -23609,7 +23614,20 @@
       "press_a_key": "Eine Taste in {{app}} drücken",
       "set_value": "Ein Feld in {{app}} ausfüllen",
       "scroll": "In {{app}} scrollen",
-      "perform_action": "Ein Steuerelement in {{app}} verwenden"
+      "perform_action": "Ein Steuerelement in {{app}} verwenden",
+      "read_file": "Eine Datei lesen",
+      "edit_file": "Eine Datei ändern",
+      "run_command": "Einen Befehl ausführen",
+      "search_web": "Im Web suchen",
+      "read_page": "Eine Webseite lesen",
+      "browser": "Den Browser verwenden",
+      "helper": "Mit einem Helfer arbeiten",
+      "reminder": "Erinnerungen verwenden",
+      "memory": "Das Gedächtnis verwenden",
+      "draw": "Auf den Bildschirm zeichnen",
+      "own": "{{productName}} verwenden",
+      "connector": "{{app}} verwenden",
+      "tool": "Ein Tool verwenden"
     },
     "shortcut": {
       "error_reserved": "Ein anderes Tastenkürzel nutzt diese Kombination schon",

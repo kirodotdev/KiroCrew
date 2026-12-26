@@ -56,8 +56,13 @@ async def _work_left(state: Any, slot: Any, session_key: str) -> "bool | None":
 async def turn_over(state: Any, slot: Any) -> None:
     """*slot*'s turn ended: end its run, or leave it to the helpers still at work."""
     from kiro_crew.computer_use.desktop_agent import hold
+    from kiro_crew.computer_use.desktop_agent.identity import DESKTOP_AGENT_ORIGIN
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import drop_request
 
+    # A turn that ended before its prompt was made leaves its request's entry to no other.
+    if slot._origin == DESKTOP_AGENT_ORIGIN:
+        drop_request(slot)
     held = hold.get_hold()
     session_key = effective_session_key(slot)
     run = held.snapshot()
