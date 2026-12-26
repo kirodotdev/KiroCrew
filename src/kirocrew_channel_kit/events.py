@@ -29,7 +29,7 @@ call that names the bot behind a request's events key. Everything else is here:
   occurrence ``_meta`` (``Source.meta``), which the MAC covers.
 
 Event data is the source's own flat strings, untouched here; it reaches the host's
-delivery path, which treats it as outside text, as the ``events_poll`` tool's did.
+delivery path, which treats it as outside text.
 """
 
 from __future__ import annotations

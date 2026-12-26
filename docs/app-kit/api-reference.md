@@ -340,7 +340,7 @@ it, not inside an `error` object.
 
 ### Connection calls
 
-Level 116. Your app can call tools on a Connection the person already has (Settings →
+Level 117. Your app can call tools on a Connection the person already has (Settings →
 Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
 Name each tool on each Connection in the manifest:
 
@@ -3268,9 +3268,10 @@ The outcome your tool's caller reads:
 | `state` | Meaning |
 |---|---|
 | `done` | Performed. `result` is the action's answer (`{"saved": true}` only, for a secret) |
+| `approved` | The owner said yes and the end is not known. With no `code` it is still being done and the chat's next turn reads how it ended; if nothing comes (no chat shows the session, as for a sub-agent with no tab), check before you ask again. With `code` `outcome_unknown` it may or may not have been done: your route took the call and did not answer within 60 seconds, or Kiro Crew was stopped. Check before you ask again |
 | `asked` | The owner was asked and the tool did not wait (`wait=False`). Carries `request_id` |
 | `declined` | The owner said no. Do not ask again in this turn |
-| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). The question stays an hour and a later yes still acts. Carries `request_id` |
+| `owner_no_answer` | The wait ended (your tool's timeout less 15 s, at most the tool approval timeout). The question stays an hour and a later yes still acts. Carries `request_id`, unless Kiro Crew itself did not answer |
 | `owner_absent` | No owner to ask here: a sub-agent, a scheduled run, a background turn. `message` says which grant would cover it, or that none can |
 | `refused` | Not done. `code` says why: `unknown_kind`, `kind_not_declared`, `not_owner_chat`, `caller_unattributable`, `invalid_argument` (an argument the kind does not take, or a value of the wrong shape), `no_approval_surface`, `needs_dashboard`, `facts_changed`, or the action's own code (`target_not_granted`, `not_this_app`, `unknown_host`, `launch_job_kept`...) |
 
@@ -4314,6 +4315,7 @@ slots.send(state, slot, "Start with the README.")
 | `reserve(state, slot)` | task or `None` | Mark an idle slot busy for the calling task while it validates, so other starters queue. Released when the task ends, and anything queued meanwhile is started |
 | `discard_queued(slot)` | `None` | Drop queued messages, unconsumed steers, steers held for the turn's next tool call (each sender is told, as a hard stop tells it) and a pending synthesis |
 | `stop_turn(state, slot)` | bool | Drop queued work, stop the running turn cooperatively (not while the session compacts), then cancel it (async). Whether a turn was running |
+| `start_now(state, slot)` | dict | Start the turn Shared Crew's fair admission holds queued on your slot now, above the limit that holds it (async, level 116), as the owner's Start now button does. Answers the body `POST /api/chat/slots/{slot}/start-now` answers: `{"started": true, "forced", "start_now": {"in_use", "max"}, "work"}` (`forced: false` when fair admission admitted it first), or `{"error", "code"}` with `code` `not_queued` (nothing waits, the turn already started or is parked behind its own running turn, or admission is off), `start_now_limit` (two turns already started early host-wide, or another app's early start still runs: all apps together hold at most one), `memory_floor` or `runtime_error`. A slot that is not your live one answers `code: slot_not_found` and nothing is started. That route refuses your app token; this is the only way in |
 | `archive(state, slot)` | bool | Close the slot the way a tab's close button does (async): its AutoNudge loop retired, its turn ended, its transcript saved as closed and its session torn down, by the Gateway's own close. `False` when that close did not commit; the Gateway has then put the slot back where it could. A running turn is cancelled and waited for first (level 21): one that outlives the wait, or a turn the queue started on the slot during it, keeps the slot registered and open, nothing is closed, and the answer is `False`, so retry once the turn ends. A slot-close hook your app registered runs |
 | `transcript(state, key)` | list | The live slot's rows, else the saved ones when the saved transcript records your app as its owner (async). Raw: redact them (`ctx.scrub`) before you serve them |
 | `append_log_entry(state, key, action, data)` | `SlotLogAppend` | Append one entry of your app's own to the crew log of your live slot *key* (async, level 30): the slot's append-only session record, kept beside its turns and out of the agent's reach. The entry's type is `app:<your app>/<action>` and it is signed with your app's name; you name only the *action*, a plain name (letters, digits, `.`, `_`, `-`) of at most 64 characters, and *data*, a JSON object. Answers from the writer's own completion of this one append, never by looking for an equal entry: `landed` with the `entry` the writer wrote (`action`, `data`, `time` in epoch milliseconds, `unit`, `seq`), or `landed=False` when the completion does not say (the writer had not started it after 5 seconds, when it is dropped and never lands, or it found no log to write to), so read before you append the same fact again. A slot that is not yours, one bound to a channel thread's session, or one whose live log belongs to another slot raises `ChatSlotRefused`, recorded in the security event log under your app. `ChatSlotLogError` names the rest in `code`: `crew_log_unavailable` (no live slot or session yet, or the crew log is off), `entry_too_large` (over one 64 KiB log line; nothing is written), `rate_limited` (your app's appends draw on one budget of 1 MiB, refilled at 16 KiB a second, each charged at least 512 bytes; `retry_after` is the seconds to wait, and the refusal is recorded too), `not_recorded` (the writer refused this append, so it is not in the log; send it again) and `crew_log_unreadable`. Every string key and value of *data* is redacted before it is written (credential- and exfiltration-URL-shaped text is replaced), and the size limit applies to the redacted entry. A bad *action* or *data*, including *data* nested deeper than 32 levels or keys that collide once redacted, raises `ValueError` |
@@ -4339,7 +4341,8 @@ yours), and every call that acts on a slot raises
 `ChatSlotRefused` (a `PermissionError`) for any other slot: a person's chat, a core
 session, another app's slot, or an unscoped chat someone opened under your key.
 `send`, `reserve`, `set_title`, `stop_turn` and `arm_nudge` also refuse a slot object
-that is not the live slot under its key, such as one kept after `archive`. Each refusal
+that is not the live slot under its key, such as one kept after `archive`. `start_now`
+raises nothing: it answers `slot_not_found` for any slot that is not your live one. Each refusal
 of a level-24 call (an agent that runs as a Bot or cannot be checked, a legacy key, a slot
 or session that is not yours, the "Auto (decision model)" arm) is recorded once in the
 security event log, as the matching dashboard route records it. A

@@ -649,6 +649,18 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/artifacts/{slug}/assets/{name}"): RouteAccess(
         "artifacts.canvas_asset.read", UNSTABLE
     ),
+    # Machine owner only (dashboard/handlers/bots_missing.py); 403 for anyone else, a
+    # request the instance pane relays included. Putting back also brings back old keys.
+    ("GET", "/api/security/bots-missing"): RouteAccess("security.bots_missing.read", UNSTABLE),
+    ("POST", "/api/security/bots-missing/put-back"): RouteAccess(
+        "security.bots_missing.put_back", UNSTABLE
+    ),
+    ("POST", "/api/security/bots-missing/undo"): RouteAccess(
+        "security.bots_missing.undo", UNSTABLE
+    ),
+    ("POST", "/api/security/bots-missing/keep"): RouteAccess(
+        "security.bots_missing.keep", UNSTABLE
+    ),
     # Machine owner only (dashboard/handlers/yolo_ack.py); 403 for anyone else.
     ("GET", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.read", UNSTABLE),
     # Machine owner only; writes the owner's yolo_ack.json record.

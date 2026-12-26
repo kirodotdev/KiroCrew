@@ -1,2 +1,2 @@
-#53226
-permissions.connectionCalls, POST /api/apps/<name>/connections/<slug>/call and ctx.connection_call: the gateway calls the Connection tools the owner approved for the app, with the sign-in Crew holds, which never reaches the app.
+#55496
+`ctx.chat_slots.start_now(state, slot)`: Shared Crew's Start now on the app's own queued chat slot, through the same service path as `POST /api/chat/slots/{slot}/start-now` and answering its JSON body; all apps together hold at most 1 of the host-wide 2 forced turns (a second answers `start_now_limit`), and a slot that is not the app's own live slot answers `slot_not_found`.

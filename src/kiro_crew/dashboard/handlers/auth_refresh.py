@@ -343,6 +343,16 @@ def _audit(
 # --- Public handlers ---------------------------------------------------------
 
 
+def _admitted_teammate(request: web.Request) -> bool:
+    """``teammate_access.is_shared_crew_teammate``; False when it cannot answer."""
+    try:
+        from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+
+        return bool(is_shared_crew_teammate(request))
+    except Exception:  # noqa: BLE001 -- unknown is not admitted
+        return False
+
+
 async def api_auth_me(request: web.Request) -> web.Response:
     """Return the authenticated user's identity and cookie expiry timestamps.
 
@@ -426,7 +436,6 @@ async def api_auth_me(request: web.Request) -> web.Response:
         # answer, and unknown must read as not-authorized so a caller waiting on
         # this keeps its prompt rather than dropping one on no evidence.
         owner_ok = False
-
     return web.json_response(
         {
             "user_id": user_id,
@@ -449,6 +458,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
             # (``shared_crew.teammate_rules``), so the dashboard offers no control
             # the gateway would refuse. Empty for the machine owner.
             "owner_only_actions": [] if owner_ok else owner_only_actions(),
+            # Whether the gateway admits this caller as a Shared Crew teammate now, the
+            # owner gate's own test (``teammate_access.is_shared_crew_teammate``): a
+            # chat's own YOLO row is offered to one in a session.
+            "teammate_admitted": not owner_ok and _admitted_teammate(request),
             # The viewer's Shared Crew principal, as the auth middleware derived
             # it (``shared_crew.identity``): id, kind and display label only.
             # Unknown when no verified evidence named a person.

@@ -328,6 +328,43 @@ class TestUpdateApp:
         assert calls == expected, calls
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("cancelled_in", ["install", "stop", "install, and stop fails"])
+    async def test_a_cancelled_registry_update_to_self_managed_still_cleans_up(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancelled_in: str
+    ) -> None:
+        # A retry reads the app as self-managed already and would skip the cleanup.
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path)
+        calls: list[str] = []
+        loop = asyncio.get_running_loop()
+
+        async def _self_managed_install(name: str, **kwargs: Any) -> dict[str, Any]:
+            calls.append("install")
+            assert register_external_app(
+                APP, "2.0.0", "Coverage Test App", resources="app", lifecycle="gateway"
+            ).ok
+            if cancelled_in != "stop":
+                raise asyncio.CancelledError()
+            return {"ok": True, "name": name}
+
+        def _stop(_name: str) -> None:
+            calls.append("stop")
+            if cancelled_in == "stop":
+                loop.call_soon_threadsafe(update.cancel)
+            elif cancelled_in != "install":
+                raise OSError("not stopped")
+
+        monkeypatch.setattr(routes_mod, "install_from_registry", _self_managed_install)
+        monkeypatch.setattr(routes_mod, "deregister_app", _deregister_into(calls))
+        monkeypatch.setattr(routes_mod, "stop_app_backend", _stop)
+
+        update = asyncio.create_task(routes_mod._reinstall_from_registry(APP, APP))
+        await asyncio.wait({update}, timeout=30)
+        assert update.cancelled()
+        cleaned_up = ["stop"] if "fails" in cancelled_in else ["stop", "deregister"]
+        assert calls == ["install", *cleaned_up], calls
+
+    @pytest.mark.asyncio
     async def test_registry_update_failure_leaves_a_disabled_app_stopped(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

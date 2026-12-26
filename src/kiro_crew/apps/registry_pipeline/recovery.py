@@ -12,12 +12,14 @@ import asyncio
 import logging
 import os
 import re
+import stat
 import time
 import uuid
 from pathlib import Path
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.registry_pipeline import _FACADE
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.loader import config_dir
 
 logger = logging.getLogger(_FACADE)
@@ -208,9 +210,8 @@ def _restore_moved_aside(
     that forgets this leaves the user's only edited copy as a `.stale-*` sibling that
     the retention sweep later deletes.
 
-    TWO RENAMES, NO RECURSIVE DELETE, so it is callable from anywhere: awaiting is
-    unsound during cancellation (``RuntimeError: Event loop is closed``), and a
-    synchronous ``rmtree`` of a large checkout stalls the loop thread. The replacement
+    TWO RENAMES, NO RECURSIVE DELETE, so it is callable from anywhere: a synchronous
+    ``rmtree`` of a large checkout stalls the loop thread. The replacement
     is renamed to a ``.partial-*`` sibling for :func:`_sweep_stale_checkouts`, which
     owns both the ``stale`` and ``partial`` prefixes.
     """
@@ -219,7 +220,7 @@ def _restore_moved_aside(
     if pkg_dir.exists():
         discarded = pkg_dir.with_name(f"{pkg_dir.name}.partial-{uuid.uuid4().hex[:8]}")
         try:
-            pkg_dir.rename(discarded)
+            rename_with_retry(pkg_dir, discarded)
         except OSError as exc:
             # Cannot clear the destination, so the restore rename below would collide.
             # Leave both trees in place and say where the copy is.
@@ -229,13 +230,84 @@ def _restore_moved_aside(
             )
             return
     try:
-        moved_aside.rename(pkg_dir)
+        rename_with_retry(moved_aside, pkg_dir)
         log_lines.append(f"Restored the previous checkout after {reason}")
     except OSError as exc:
         log_lines.append(
             f"WARNING: could not restore the previous checkout from "
             f"{moved_aside.name}: {exc}; it is retained there for manual recovery"
         )
+
+
+#: What :func:`_slot_identity` answers when it could not look. No checkout has it.
+_UNREADABLE_SLOT = (-1, -1)
+
+
+def _slot_identity(slot: Path) -> tuple[int, int] | None:
+    """Which checkout stands at *slot* now, kept across a rename; ``None`` for none.
+
+    An empty directory is none: a clone fills it in place, under the same identity.
+    A slot that cannot be read is :data:`_UNREADABLE_SLOT`, never none.
+    """
+    try:
+        found = os.stat(slot, follow_symlinks=False)
+        if stat.S_ISDIR(found.st_mode):
+            with os.scandir(slot) as entries:
+                if next(entries, None) is None:
+                    return None
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _UNREADABLE_SLOT
+    return found.st_dev, found.st_ino
+
+
+def _set_aside_unrecorded_clone(
+    slot: Path, before: tuple[int, int] | None, log_lines: list[str]
+) -> None:
+    """Set aside a checkout an update that did not complete left at *slot*.
+
+    *before* is :func:`_slot_identity` from before the update. With nothing to restore
+    (no checkout stood there, or one of another repository), the new clone would stay
+    beside the record of the installed version. When either look failed, the checkout
+    may be the one that stood there before, so it is left in place.
+    """
+    now = _slot_identity(slot)
+    if _UNREADABLE_SLOT in (before, now):
+        log_lines.append(f"WARNING: could not tell which checkout is at {slot}; left it there")
+        return
+    if now is None or now == before:
+        return
+    try:
+        rename_with_retry(slot, slot.with_name(f"{slot.name}.partial-{uuid.uuid4().hex[:8]}"))
+        log_lines.append("Set aside the new checkout: the update did not complete")
+    except OSError as exc:
+        log_lines.append(f"WARNING: could not set aside the new checkout at {slot}: {exc}")
+
+
+def _undo_unfinished_source(
+    slot: Path, moved_aside: Path | None, before: tuple[int, int] | None, *, set_aside_new: bool
+) -> list[str]:
+    """Undo what an install that did not complete left at *slot*; the log lines.
+
+    Puts *moved_aside* back, then, for *set_aside_new*, sets aside a new clone that
+    nothing replaced. Runs in a worker, and never raises: the install's own outcome is
+    the one to report.
+    """
+    messages: list[str] = []
+    try:
+        _restore_moved_aside(moved_aside, slot, messages, "the install did not complete")
+        if set_aside_new:
+            _set_aside_unrecorded_clone(slot, before, messages)
+    except Exception:  # noqa: BLE001 - never mask the outcome being returned
+        # WARNING, not debug: a restoration that could not run is a possible data
+        # loss, so it has to be visible in the log the user sees.
+        logger.warning("could not restore the moved-aside checkout at %s", slot, exc_info=True)
+        messages.append(
+            "WARNING: the previous checkout could not be restored; recover it "
+            "from the .stale-* sibling directory"
+        )
+    return messages
 
 
 # The sweep removes .stale-* / .partial-* siblings under app-sources that are

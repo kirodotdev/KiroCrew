@@ -53,11 +53,13 @@ to its span bound. Other held text is committed through the credential plan.
 A unit decided while still running (a private-key block with no
 END past its bound) is replaced and the stream drops input to that unit's end
 (:func:`discard_run`). A header, cookie or command-line value still running past its
-hold bound is replaced too, and the stream drops the rest of its line, or the rest
-of the text once that line names a private-key block (:func:`line_drop_tail`). From a
-line drop on the stream also keeps its look-behind as the whole text is read
-(:func:`stream_left`), and every read of a window is joined with a read of it after
-that one, so a value paired with the end of the dropped line is masked. Each
+hold bound is replaced too, and the stream drops the rest of its line (one the decoded
+reading holds to its decoded line end or its JSON string's closing quote, an escaped
+member's value to that quote: ``stream.discard``), or the rest of the text once what it
+drops names a private-key block (:func:`line_drop_tail`). From such a drop on the stream
+also keeps its look-behind as the whole text is read (:func:`stream_left`), and every
+read of a window is joined with a read of it after that one, so a value paired with the
+end of the dropped text is masked. Each
 committed window is read after the raw text that
 preceded it and before the raw text after it (:func:`look_behind`), as the whole text
 reads it. A read that fails
@@ -404,7 +406,7 @@ def credential_plan(
         _load()
         read = _exempting_tokens(_read(text), defer_token_param, token_param_prefixes)
         hits = _secrets_of(read)
-        spans = [(h.start, h.end, _tag(h.rule_id)) for h in hits]
+        spans = [(h.start, h.end, h.quote + _tag(h.rule_id) + h.quote) for h in hits]
         warnings = [_warning(h.rule_id, h.end - h.start) for h in hits]
         rules = {h.start: (old_rule(h.rule_id), "") for h in hits}
         return spans, warnings, rules
@@ -436,10 +438,10 @@ class StreamRead:
     armour_blocks: tuple[tuple[int, int], ...] = ()
     #: ``(start, end)`` of each Secret hit the read decided, in buffer offsets.
     secrets: tuple[tuple[int, int], ...] = ()
-    #: The drop is the line drop of a header, cookie or command-line value replaced
-    #: at its hold bound (``headers._held``), and nothing that runs further: never
-    #: set with a drop to the end of the text. ``seen`` is what that line drop has
-    #: read so far for :func:`line_drop_tail`.
+    #: The drop is that of a value replaced at its hold bound (``model.HELD_TAILS``: a
+    #: header, cookie or command-line value's line, ``headers._held``, or a JSON string
+    #: value's rest), and nothing that runs further: never set with a drop to the end of
+    #: the text. ``seen`` is what that drop has read so far for :func:`line_drop_tail`.
     held: bool = False
     seen: str = ""
 
@@ -599,9 +601,10 @@ def stream_read(
             return _joined_stream_read(context, buf, boundary, armour_from, kept)
     try:
         _load()
-        from kiro_crew.security.redaction_structured.model import IDENTIFIER, SECRET, TAIL_LINE
+        from kiro_crew.security.redaction_structured.model import HELD_TAILS, IDENTIFIER, SECRET
         from kiro_crew.security.redaction_structured.stream import (
             TAIL,
+            kept_from,
             open_after_runs,
             span_tail,
         )
@@ -651,10 +654,10 @@ def stream_read(
             tag=_tag(tail_hit.rule_id),
             armour_blocks=blocks,
             secrets=secrets,
-            held=tail == TAIL_LINE,
+            held=tail in HELD_TAILS,
             seen=seen,
         )
-    cut = n if boundary else _tail_cut(buf, base, n - TAIL)
+    cut = n if boundary else _tail_cut(buf, base, kept_from(read.window, TAIL))
     undecided = open_from is not None
     if open_from is not None:
         cut = min(cut, open_from)
@@ -847,8 +850,13 @@ def _join(
         # key ID after its secret), which this read of the window alone does not see.
         if any(start < cut for start, _ in hits):
             window = buf[:cut]
-            with look_behind(context, window, armour_from, kept=kept):
-                spans = redaction._credential_redaction_plan(window, token_param_prefixes=())[0]
+            # Read as the stream reads its window, at any length.
+            suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
+            try:
+                with look_behind(context, window, armour_from, kept=kept):
+                    spans = redaction._credential_redaction_plan(window, token_param_prefixes=())[0]
+            finally:
+                redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
             # The plan's spans are sorted and disjoint: only the last one starting at or
             # before a hit can cover it.
             starts = [a for a, _, _ in spans]
@@ -955,15 +963,16 @@ def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
 
 
 def line_drop_tail(tail: str, seen: str, buf: str) -> tuple[str, str]:
-    """``(tail, seen)`` for the next :func:`discard_run` over ``buf``: a line drop
-    takes the rest of the text once the line it drops names a private-key block
-    (:func:`.stream.line_tail`, which *seen* belongs to); any other tail stays."""
-    from kiro_crew.security.redaction_structured.model import TAIL_LINE
+    """``(tail, seen)`` for the next :func:`discard_run` over ``buf``: a held value's drop
+    (a line drop, or one to the end of its JSON string) takes the rest of the text once
+    the text it drops names a private-key block (:func:`.stream.line_tail`, which *seen*
+    belongs to); any other tail stays."""
+    from kiro_crew.security.redaction_structured.model import HELD_TAILS
     from kiro_crew.security.redaction_structured.stream import discard, line_tail
 
-    if tail != TAIL_LINE:
+    if tail not in HELD_TAILS:
         return tail, seen
-    return line_tail(seen, buf[: discard(tail, 0, buf)[0]])
+    return line_tail(seen, buf[: discard(tail, 0, buf)[0]], tail)
 
 
 def stream_left(
@@ -979,7 +988,9 @@ def stream_left(
 
 
 def stream_context_max() -> int:
-    """How much raw emitted text a stream keeps for :func:`look_behind`."""
+    """The least raw emitted text a stream keeps for :func:`look_behind`: it keeps
+    ``stream.CONTEXT`` characters as its JSON strings decode (``stream.kept_from``),
+    which is at least as many as written."""
     from kiro_crew.security.redaction_structured.stream import CONTEXT
 
     return CONTEXT

@@ -28,6 +28,10 @@ rounds*). The comment ends with the round and what the run read.
   changed. A new item on a part of your patch you did not touch (no changed line within
   10 lines) does not block, unless it is about security, a crash, data loss or a removed
   guard.
+- **From round 3:** a GPT finding on a rule with `blocking: true` no longer blocks for the
+  flag alone. The adjudicator weighs its harm against the fix, except for a permission, an
+  approval or the sandbox. Do not wait for it: fix or answer the finding in the round it
+  comes up.
 - **After round 5:** only those four classes block. Every other item is a `- LATER` line,
   but an open item in a file you did not change since the last review still blocks.
 - **Rebase with nothing open:** no model runs and the verdict carries over.

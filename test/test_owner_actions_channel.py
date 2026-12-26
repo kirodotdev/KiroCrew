@@ -154,6 +154,15 @@ def test_a_question_a_channel_would_cut_is_not_asked_there(flow_ready, monkeypat
     assert _PRESS["asked"] == [] and len(flow_ready) == 1
 
 
+def test_a_yes_on_the_channel_whose_action_raised_is_not_known(flow_ready, monkeypatch) -> None:
+    async def perform(*_args: Any) -> tuple[int, dict]:
+        raise RuntimeError("cut")
+
+    monkeypatch.setattr(executor, "perform", perform)
+    out = _ask()
+    assert out["state"] == flow.APPROVED and out["code"] == flow.OUTCOME_UNKNOWN
+
+
 def test_a_deny_on_the_channel_is_declined(flow_ready) -> None:
     _PRESS["answer"] = False
     assert _ask()["state"] == flow.DECLINED and len(flow_ready) == 1
@@ -295,7 +304,7 @@ def test_a_late_yes_on_the_channel_acts_and_tells_the_asking_chat(flow_ready, mo
     assert role == "notice" and queued in content
     # The channel's owner prompt is pressed by the machine owner, named by their subject.
     assert queued.startswith("[Owner action] The owner (")
-    assert ") said yes on telegram after the tool" in queued
+    assert ") said yes on telegram, and it ended after the tool" in queued
     assert f"request {req.id}" in queued and queued.endswith("It was done.")
 
 

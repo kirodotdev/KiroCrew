@@ -1326,13 +1326,15 @@ class _LockedRuntime(FakeRuntime):
         self.waiting = 0
         self.wire: list[str] = []
 
-    async def send_response(self, request_id, result, *, withdrawal_check=None):
+    async def send_response(self, request_id, result, *, withdrawal_check=None, on_written=None):
         self.waiting += 1
         async with self.lock:
             self.waiting -= 1
             if withdrawal_check is not None:
                 withdrawal_check()  # under the lock, in the write's critical section
             self.responses.append((request_id, result))
+            if on_written is not None:
+                on_written(b"")
             self.wire.append(f"answer:{result['outcome']['outcome']}")
 
     async def send_notification(self, method, params):

@@ -35,6 +35,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_steer_decision_strips``, ``_steer_delivery_ids``, ``_steer_owner_origin``,
 ``_steer_possibly_delivered``,
 ``_steer_retract``, ``_steer_rpc_in_flight``, ``_steer_segment_cut``, ``_steer_send_ids``,
+``_steer_teammate_origin``,
 ``_steer_user_origin``, ``_subagent_deliveries_inflight``,
 ``_subagents_inline_collected``, ``_synthesis_armers``,
 ``_synthesis_completion_turns``, ``_synthesis_final_turn_ran``, ``_synthesis_inflight``,
@@ -42,7 +43,9 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_out_of_memory``, ``_turn_owner_sent``, ``_turn_retries``,
-``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``,
+``_turn_row``, ``_turn_run_from_channel``, ``_turn_steered``, ``_turn_teammate_sent``,
+``_turn_teammate_who``, ``_turn_contributors``, ``_row_senders``, ``_turn_steer_holds``,
+``_turn_pre_steer``,
 ``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_queue_seen``, ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
@@ -450,6 +453,11 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # that turn may read a peer crew's sessions (`_turn_owner_sent` below).
     # Absent means NOT the owner, which fails closed.
     self._steer_owner_origin = {}
+    # Who, when a Shared Crew teammate's own dashboard request sent it (the owner
+    # gate admitted it, the machine owner did not send it; `turn_sender.Senders`), in
+    # the same lockstep. The requeue reads it for `directive_teammate_origin`. Absent
+    # or empty means not a teammate, which fails closed.
+    self._steer_teammate_origin = {}
     # Whether a CHANNEL steer has been admitted into the turn this slot is
     # running. Set by `steer_into_running_turn(channel_origin=True)` at
     # admission -- before its RPC, since the client can inject the text and the
@@ -560,6 +568,22 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # session reads (`handlers_instances_crew_reads`), whose peer transcripts
     # only the owner may see.
     self._turn_owner_sent = False
+    # Whether the RUNNING turn is a Shared Crew teammate's in a session (not a
+    # Bot's chat): it gets the owner's turn rights (`deny_override.turn_is_owners`,
+    # the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session")
+    # but not `_turn_owner_sent`, so a crew-scoped read and `crew=` dispatch stay the
+    # owner's. Set and cleared exactly where `_turn_owner_sent` is, with who sent it
+    # (`_turn_teammate_who`), which each tool call checks is still admitted.
+    self._turn_teammate_sent = False
+    self._turn_teammate_who = ()
+    # Every teammate whose words the running turn runs, whoever opened it.
+    self._turn_contributors = ()
+    # Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``):
+    # a Continue or Regenerate of the row runs their words again.
+    self._row_senders = {}
+    # The running turn's steers not refused so far (``turn_sender.steer_reached``).
+    self._turn_steer_holds = {}
+    self._turn_pre_steer = None
     # One of a Bot's own check-ins; set at the turn's open, cleared at every exit.
     self._turn_goal_checkin = False
     # Set by every outermost turn's open, so it describes the turn running now.

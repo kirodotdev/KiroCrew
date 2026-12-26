@@ -11,6 +11,8 @@
  * - ?scene=settings  the preview's own row in Settings > Developer > Feature Previews.
  * - ?scene=page  the whole chat page (the REAL ChatPage): sidebar, start screen and message box.
  * - ?scene=schedule  the page guide on the REAL SchedulePage, without jobs.
+ * - ?scene=german  the whole chat page with German chosen, while Crew's answer is still the set written for English.
+ * ?suggestions=en|de  with `page` or `german`: Crew serves a stand-in set written for that language (`en` also chooses English).
  * ?theme=dark|light
  */
 import { configureStore } from '@reduxjs/toolkit'
@@ -20,6 +22,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 
 import { initI18n } from '../src/i18n/all'
+import { LanguageContext, type LanguageContextValue } from '../src/i18n/LanguageProvider'
 import { store, type RootState } from '../src/store'
 import chatReducer from '../src/store/chatSlice'
 import dashboardReducer from '../src/store/dashboardSlice'
@@ -40,7 +43,13 @@ localStorage.setItem('mc-color-theme', 'kiro')
 localStorage.setItem(PREVIEW_FIRST_RUN_CARDS, '1')
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
-const scene = params.get('scene')
+const german = params.get('scene') === 'german'
+// The German scene is the whole page; every line below reads it as `page`.
+const scene = german ? 'page' : params.get('scene')
+// The language Crew's stand-in set is written for; the German scene starts with the old, English one.
+const writtenFor = params.get('suggestions') ?? (german ? 'en' : null)
+// The scene's own choice of language ('' is Auto), stated to the page below; the stored choice is neither read for it nor written.
+const choice = german ? 'de' : writtenFor ? 'en' : ''
 const realFetch = globalThis.fetch.bind(globalThis)
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -56,11 +65,14 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
 }) as typeof globalThis.fetch
 Object.assign(api, { suggestions: async () => {
   if (scene === 'failed') throw new Error('capture: suggestions down')
-  const suggestions = scene === 'crew' ? ['Review my open pull requests', 'Plan this week\'s release', 'Find flaky tests in my repo'] : []
-  return { suggestions, generated_at: 1, stale: false }
+  const suggestions = writtenFor === 'de'
+    ? ['Meine offenen Pull Requests prüfen', 'Das Release dieser Woche planen', 'Instabile Tests in meinem Repo finden']
+    : scene === 'crew' || writtenFor ? ['Review my open pull requests', 'Plan this week\'s release', 'Find flaky tests in my repo'] : []
+  return { suggestions, generated_at: 1, stale: false, ...(writtenFor ? { language: writtenFor } : {}) }
 } })
 
-await initI18n()
+const drawnIn = (await initI18n(choice || undefined)).language
+const languageValue: LanguageContextValue = { language: choice, resolved: drawnIn, detected: drawnIn, setLanguage: () => {}, syncFailed: false, catalogFailed: false }
 
 // The whole page: the real ChatPage on one connected, empty chat, as `chatpage-scroll-shell.tsx` preloads it.
 const ChatPage = scene === 'page' ? (await import('../src/pages/ChatPage')).default : null
@@ -85,7 +97,7 @@ const pageStore = configureStore({
 
 createRoot(document.getElementById('root')!).render(
   <Provider store={ChatPage ? pageStore : store}><MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <ThemeProvider>
+    <ThemeProvider><LanguageContext.Provider value={languageValue}>
       {ChatPage ? (
         <div id="page" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}><ChatPage /></div>
       ) : scene === 'schedule' ? (
@@ -104,7 +116,7 @@ createRoot(document.getElementById('root')!).render(
           <WelcomeView setInput={() => {}} onSend={scene === 'offline' ? undefined : () => {}} chatKey="capture" />
         </div>
       )}
-    </ThemeProvider>
+    </LanguageContext.Provider></ThemeProvider>
   </QueryClientProvider></MemoryRouter></Provider>,
 )
 

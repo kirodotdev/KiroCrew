@@ -65,7 +65,8 @@ def _when(body: dict[str, Any], now: float) -> dict[str, Any] | str:
         seconds = body["in_seconds"]
         if type(seconds) is not int:
             return "in_seconds must be a whole number."
-        due = now + seconds
+        # Bounded before it is added: a huge whole number does not fit a float.
+        due = now + max(-1, min(seconds, LATEST_SECS + 1))
     else:
         try:
             moment = datetime.fromisoformat(str(body["at"]).replace("Z", "+00:00"))
