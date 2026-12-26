@@ -63,6 +63,13 @@ def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
     return not teammate_in_session(request, slot) or not still_admitted(sender_of(request))
 
 
+def _still_acting(request: web.Request, slot: Any) -> bool:
+    """``deny_override.teammate_still_acting``, read at the write."""
+    from kiro_crew.dashboard.deny_override import teammate_still_acting
+
+    return teammate_still_acting(request, slot)
+
+
 def _press_caller(request: web.Request) -> str:
     """The audit caller of an All chats press: the pill, and a teammate's own subject.
 
@@ -261,7 +268,9 @@ async def save_widening(
     return True
 
 
-def begin_pick(state: Any, slot: Any, *, own: bool = False) -> Pick:
+def begin_pick(
+    state: Any, slot: Any, *, own: bool = False, still: Callable[[], bool] | None = None
+) -> Pick:
     """Mark that a mode pick for *slot*'s session started, before its first write.
 
     An All chats request in flight compares this per-session count with the one
@@ -271,10 +280,17 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False) -> Pick:
     Normal (``chat_trust_restart``). Returns the undo for a pick that
     is refused: it takes the provisional mark back once every pick sharing it was
     refused, unless one took effect since (:func:`note_own_pick`), and whose
-    ``is_newest()`` says no newer pick in the chat began (:func:`after_pick`).
+    ``is_newest()`` says no newer pick in the chat began (:func:`after_pick`) and, with
+    *still*, that it still answers yes: a teammate's pick passes
+    ``deny_override.teammate_still_acting`` there, so every fence the pick's writes
+    already ask (after each of their waits) ends it once their access does.
     """
     if slot is None:
-        return _begin_unnamed_pick(state)
+        pick = _begin_unnamed_pick(state)
+        if still is not None:
+            newest = pick.is_newest
+            pick.is_newest = lambda: newest() and still()
+        return pick
     gens = _pick_gens(state)
     claims = _press_claims(state)
     key = _session_of(slot)
@@ -305,7 +321,11 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False) -> Pick:
             held = None  # a pick that took effect set it: this one never takes it back
 
     def _newest() -> bool:
-        return gens.get(key, 0) == mine and claims.get(key, 0) == claimed
+        return (
+            gens.get(key, 0) == mine
+            and claims.get(key, 0) == claimed
+            and (still is None or still())
+        )
 
     def _undo() -> None:
         # The provisional mark goes once no pick that set or shared it is left,
@@ -846,6 +866,16 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
             if shown != current:
                 return await _changed_response(current)
         expected = shown if isinstance(shown, str) else None
+        if not _still_acting(request, pressed):
+            # The checks above ran before the lock: a revoke or a close meanwhile ends it.
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": "only the machine owner can change this",
+                    "code": "all_chats_owner_only",
+                },
+                status=403,
+            )
         if mode == ALL_CHATS_OFF:
             return await _press_off(state, pressed, expected, caller=_press_caller(request))
         return await _press_all_chats(

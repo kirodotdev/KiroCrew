@@ -404,7 +404,15 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         else None
     )
     # Before this pick's first write: an All chats press in flight yields to it.
-    undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+    # A teammate's pick ends at its next fence once their access ends or the chat closes.
+    still = (
+        (lambda: teammate_still_acting(request, slot))
+        if owner_set and _shared_crew_teammate(request)
+        else None
+    )
+    undo_pick = mode_scope.begin_pick(state, slot, own=owner_set, still=still)
     answer = await mode_scope.before_pick(
         state,
         mode,
@@ -417,6 +425,8 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     if answer is not None:
         if answer.status != 200:
             undo_pick()
+            if still is not None and not still():
+                return teammate_access_ended()
         return answer
     try:
         answer = await apply_approval_mode(
@@ -438,6 +448,8 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
     else:
         undo_pick()
+        if still is not None and not still():
+            return teammate_access_ended()
     return answer
 
 

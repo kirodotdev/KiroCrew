@@ -1179,6 +1179,34 @@ def note_refused() -> Any:
     )
 
 
+def teammate_still_acting(request: Any, slot: Any = None) -> bool:
+    """Whether a Shared Crew teammate's write may still land now: their access is live
+    (``turn_sender.still_admitted``) and, when *slot* is the session they act from, it is
+    still open and still one (:func:`teammate_in_session`). The one recheck every write a
+    teammate causes runs at the write itself, after whatever lock or await it waited on
+    since the route admitted them. True for a request that is no teammate's. Never
+    raises; unreadable is no."""
+    try:
+        from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+        from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
+
+        if not is_shared_crew_teammate(request):
+            return True
+        if not still_admitted(sender_of(request)):
+            return False
+        if slot is None:
+            return True
+        app = getattr(request, "app", None)
+        state = app.get("state") if app is not None else None
+        open_slots = getattr(state, "_slots", None)
+        if isinstance(open_slots, dict) and open_slots.get(getattr(slot, "key", None)) is not slot:
+            return False
+        return teammate_in_session(request, slot)
+    except Exception:  # noqa: BLE001 -- unreadable keeps the write from landing
+        logger.warning("could not recheck a teammate's write", exc_info=True)
+        return False
+
+
 async def note_or_refusal(
     state: Any, request: Any, run_id: str, *also: str, arrived: Any = None
 ) -> Any:
@@ -1192,17 +1220,23 @@ async def note_or_refusal(
     mine = turn_sender.sender_of(request)
     noted = await note_asking(state, request, run_id, *also, arrived=arrived)
     # Before the save's own failure: a stop that goes on unnoted must not go for them.
-    if mine and not turn_sender.still_admitted(mine):
-        from aiohttp import web
-
-        return web.json_response(
-            {
-                "error": "your access to this Crew ended, so nothing was delivered",
-                "code": "teammate_access_ended",
-            },
-            status=403,
-        )
+    if mine and not teammate_still_acting(request):
+        return teammate_access_ended()
     return None if noted else note_refused()
+
+
+def teammate_access_ended() -> Any:
+    """403 for a teammate's request whose access ended (or whose session closed) while it
+    waited between the route's check and its write (:func:`teammate_still_acting`)."""
+    from aiohttp import web
+
+    return web.json_response(
+        {
+            "error": "your access to this Crew ended, so nothing was changed",
+            "code": "teammate_access_ended",
+        },
+        status=403,
+    )
 
 
 async def note_asking(

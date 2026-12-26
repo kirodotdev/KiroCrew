@@ -571,8 +571,11 @@ class TestAChannelRunsEndReachingTheChat:
             root_session_key="",
             parent_session_key="dashboard:chat-1",
             _deny_follows_chat_mode=follows,
+            done=False,
         )
         state.subagents._agents[key] = run
+        # The real manager's lookup, which a steer reads before noting a teammate.
+        state.subagents.get = state.subagents._agents.get
         return run
 
     async def _spawn(self, state, key: str) -> frozenset[str]:

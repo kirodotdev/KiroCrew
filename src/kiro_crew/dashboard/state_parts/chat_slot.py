@@ -166,7 +166,6 @@ class _ChatSlot:
         "_attribution",
         "_participants",
         "_participants_dropped",
-        "_participants_unread",
         "_created_by_sid",
         "_saved_created_by",
         "_unconfirmed_creator",
@@ -566,7 +565,6 @@ class _ChatSlot:
     _attribution: Any
     _participants: list[dict[str, Any]]
     _participants_dropped: dict[str, Any]
-    _participants_unread: bool
     _created_by_sid: str
     _saved_created_by: str
     _unconfirmed_creator: str

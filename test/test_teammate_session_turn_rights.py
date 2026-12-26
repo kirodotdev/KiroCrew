@@ -1061,3 +1061,97 @@ async def test_a_revoked_teammates_all_chats_press_is_refused(tmp_path, monkeypa
     assert resp.status == 403
     assert json.loads(resp.text)["code"] == "all_chats_owner_only"
     press.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_all_chats_press_revoked_while_it_waits_writes_nothing(
+    tmp_path, monkeypatch
+) -> None:
+    """Their access was checked before the press waited on the All chats lock; a revoke
+    meanwhile is checked again at the write (``deny_override.teammate_still_acting``)."""
+    from kiro_crew.dashboard import chat_handlers, mode_scope, yolo_migration
+    from kiro_crew.shared_crew import ssm_invites
+
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    request = _mocked(state, teammate=True, path="/api/chat/all-chats-mode")
+
+    async def _body(_request):
+        return {"mode": "trust", "slot": "s1"}, None
+
+    wrote: list[str] = []
+
+    async def _write(mode, **_kw):
+        wrote.append(mode)
+        return True
+
+    monkeypatch.setattr(chat_handlers, "read_bounded_json", _body)
+    monkeypatch.setattr(mode_scope.chat_yolo, "scope", lambda: mode_scope.chat_yolo.SCOPE_OFF)
+    monkeypatch.setattr("kiro_crew.approval_mode_policy.session_mode_permitted", lambda _m: True)
+    monkeypatch.setattr("kiro_crew.config.loader.overlay_pins", lambda *_a: False)
+    monkeypatch.setattr(yolo_migration, "cancel", lambda: True)
+    monkeypatch.setattr(mode_scope, "_write_default", _write)
+    lock = mode_scope._all_chats_lock(state)
+    await lock.acquire()
+    press = asyncio.ensure_future(mode_scope.api_all_chats_mode(request))
+    await asyncio.sleep(0)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    ssm_invites._cache.pop(TEAMMATE_INVITE)  # type: ignore[union-attr]
+    lock.release()
+    resp = await press
+    assert resp.status == 403, resp.text
+    assert wrote == []
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_default_save_revoked_while_it_waits_writes_nothing(
+    tmp_path, monkeypatch
+) -> None:
+    """Checked again under the config lock, right before the write."""
+    from kiro_crew.dashboard.handlers import files as files_mod
+    from kiro_crew.shared_crew import ssm_invites
+
+    path = tmp_path / "config.json"
+    path.write_text("{}", encoding="utf-8")
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("s1")
+    app = _as_teammate(state)
+    app.router.add_put("/api/dashboard/config-test", files_mod.api_dashboard_config)
+    from kiro_crew.dashboard.handlers import agents as agents_mod
+
+    real_lock = agents_mod._get_config_lock
+
+    class _RevokingLock:
+        async def __aenter__(self):
+            ssm_invites._cache.pop(TEAMMATE_INVITE, None)  # type: ignore[union-attr]
+            return await real_lock().__aenter__()
+
+        async def __aexit__(self, *exc):
+            return await real_lock().__aexit__(*exc)
+
+    monkeypatch.setattr(agents_mod, "_get_config_lock", lambda: _RevokingLock())
+    with patch("kiro_crew.config.loader.config_path", return_value=path):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.put(
+                "/api/dashboard/config-test", json={"default_approval_mode": "trust", "slot": "s1"}
+            )
+            answer = await resp.json()
+    assert resp.status == 403, answer
+    assert "default_approval_mode" not in path.read_text(encoding="utf-8")
+
+
+def test_a_teammates_pick_ends_at_its_next_fence_once_their_access_ends(tmp_path) -> None:
+    """The pick's own fence (``Pick.is_newest``), which its writes ask after each wait,
+    also asks the teammate recheck, so a revoke during a pick's save ends it there."""
+    from kiro_crew.dashboard import mode_scope
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    admitted = [True]
+    pick = mode_scope.begin_pick(state, slot, own=True, still=lambda: admitted[0])
+    assert pick.is_newest() is True
+    admitted[0] = False
+    assert pick.is_newest() is False
+    every = mode_scope.begin_pick(state, None, still=lambda: admitted[0])
+    assert every.is_newest() is False

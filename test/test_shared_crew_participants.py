@@ -245,7 +245,9 @@ def test_people_lists_a_persisted_writer_after_a_restart(state, monkeypatch):
     assert (bob["first_seen_at"], bob["last_seen_at"], bob["sessions_created"]) == (None, None, 0)
 
 
-def test_an_unreadable_or_non_person_stored_entry_reads_as_nobody():
+def test_an_unreadable_or_non_person_stored_entry_names_nobody_and_counts_one_dropped():
+    """It draws no initials; each counts as one more dropped person, which the next save
+    keeps, so a restart never reads a damaged list as empty."""
     slot = _PartSlot("parts-damaged")
     parts.restore_from_metadata(
         slot,
@@ -266,15 +268,13 @@ def test_an_unreadable_or_non_person_stored_entry_reads_as_nobody():
         },
     )
     assert sorted(_ids(slot)) == sorted([BOB.id, ALICE.id, CAROL.id])
-    assert parts.dropped(slot) == 0
+    assert parts.dropped(slot) == 3
     parts.restore_from_metadata(slot, {"participants": ["a", "list"]})
     assert parts.ordered(slot) == []
-    assert (
-        codec.encode(
-            slot, folds=codec.SaveFolds(memory_mode=slot.memory_mode, created_at=slot.created_at)
-        ).get("participants")
-        is None
-    )
+    assert parts.dropped(slot) == 1
+    assert codec.encode(
+        slot, folds=codec.SaveFolds(memory_mode=slot.memory_mode, created_at=slot.created_at)
+    ).get("participants") == {"entries": [], "dropped_ids": [], "dropped_more": 1}
 
 
 def test_the_slot_projection_carries_participants(state):

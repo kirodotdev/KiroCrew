@@ -458,6 +458,11 @@ async def grant_from_card(
         return refuse(
             request, op, refusal, "this tool cannot be always allowed now", 409, ref=card_ref
         )
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+    if not teammate_still_acting(request):
+        # The owner gate above ran before the read just awaited: a revoke ends it here.
+        return teammate_access_ended()
     return await save_grant(
         request,
         card_ref,

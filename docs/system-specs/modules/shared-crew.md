@@ -965,7 +965,12 @@ saved, ahead of a failed save; a target the route refuses anyway (a missing or f
 run, a run nobody here knows, a Kiro Workflows run the router does not hold at all
 (`holds_run`), an answered question, a rerun of a run that is gone) is refused
 as the route refuses it, noting nobody, and a route rechecks what its own wait could
-change before the effect (a Kiro Workflows start: the chat still open, no Pause all). A sender with no entry in the list is added by the principal id
+change before the effect (a Kiro Workflows start: the chat still open, no Pause all). Every write a teammate causes after a lock or an await (the All chats press, the
+new-chat default save, a chat's own pick and Approve for me, a card's "Always allow this
+tool", a new chat's seed) asks `deny_override.teammate_still_acting` at the write: their
+access is live and the session they act from is still open and one; a pick asks it in
+its own fence (`mode_scope.begin_pick`'s `still`). A saved participants entry that cannot
+be read counts as one more dropped person, which the next save keeps. A sender with no entry in the list is added by the principal id
 `turn_sender.sender_of`'s `provider:subject` keys (`turn_sender.note_senders`), which the
 byline counts in its "+N"; past the list's 32 entries and 256 kept ids
 (`participants.MAX_PARTICIPANTS`, `MAX_DROPPED_IDS`) a sender adds to its plain count,

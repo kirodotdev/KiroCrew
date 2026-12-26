@@ -1046,6 +1046,11 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         await _stack.enter_async_context(_slot_switch_session_lock(session_key))
         if _slot_replaced_while_queued(state, slot, name, request, "chat.slot_approve_for_me"):
             return slot_not_found()
+        from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+        if not teammate_still_acting(request):
+            # Admitted before the two locks above: a revoke meanwhile ends it.
+            return teammate_access_ended()
         provider = state.sessions.get_provider(session_key)
         if isinstance(provider, AcpProvider):
             backend = provider.capabilities.backend
@@ -1090,7 +1095,12 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
         if loading is not None:
             return loading
         # Before this pick's first write: an All chats press in flight yields to it.
-        undo_pick = mode_scope.begin_pick(state, slot, own=enabled)
+        undo_pick = mode_scope.begin_pick(
+            state,
+            slot,
+            own=enabled,
+            still=(lambda: teammate_still_acting(request)) if subject else None,
+        )
         keys = approve_for_me_keys(state)
         was_on = session_key in keys
         if was_on == enabled:

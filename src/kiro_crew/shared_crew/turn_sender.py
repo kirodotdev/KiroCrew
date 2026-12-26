@@ -579,11 +579,11 @@ def _names_someone_else(slot: Any, owner_id: str) -> bool:
     (``dashboard.tailscale.allowed_logins``), which is how main lets the owner in over
     Tailscale then. Raises on a list it cannot read."""
     from kiro_crew.shared_crew.owner import owner_principal_ids
-    from kiro_crew.shared_crew.participants import SLOT_UNREAD_ATTR, _dropped, ordered
+    from kiro_crew.shared_crew.participants import _dropped, ordered
     from kiro_crew.shared_crew.preview import preview_enabled
 
     ids, more = _dropped(slot)
-    if ids or more or getattr(slot, SLOT_UNREAD_ATTR, False) is True:
+    if ids or more:
         return True
     owner = owner_principal_ids(owner_id)
     others = [person for person in ordered(slot) if person.get("id") not in owner]

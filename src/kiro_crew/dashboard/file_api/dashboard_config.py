@@ -819,6 +819,23 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         synced = True
         try:
             async with _get_config_lock():
+                if default_writer:
+                    from kiro_crew.dashboard.deny_override import teammate_still_acting
+
+                    named = body.get("slot")
+                    from_slot = (
+                        request.app["state"]._slots.get(named) if isinstance(named, str) else None
+                    )
+                    if not teammate_still_acting(request, from_slot):
+                        # Checked before the waits above; a revoke or a close meanwhile
+                        # ends it, at the write.
+                        return web.json_response(
+                            {
+                                "error": "Only the machine owner can set the approval mode for new chats",
+                                "code": "default_approval_mode_owner_only",
+                            },
+                            status=403,
+                        )
                 durable = "default_approval_mode" in updates
                 await asyncio.to_thread(
                     update_config_locked, mutate=_apply_dashboard_updates, fsync=durable

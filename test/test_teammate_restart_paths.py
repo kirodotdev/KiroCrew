@@ -1355,3 +1355,19 @@ async def test_a_rerun_of_a_run_nobody_holds_notes_nobody(monkeypatch) -> None:
     publish_teammate(req)
     assert await launch_on_arrival(handler, noted=_rerun_chat)(req) == "not found"
     assert deny_override.teammate_wrote_in_slot(state, chat) is False
+
+
+def test_an_unreadable_entry_is_still_counted_after_the_next_save() -> None:
+    """It is counted as one more dropped person, which the saved list keeps."""
+    chat = _chat(creator=owner_principal())
+    _wrote(chat, owner_principal())
+    value = participants.metadata_value(chat)
+    assert value is not None
+    value["entries"].append({"principal": "garbled"})
+    restored = _chat(creator=owner_principal())
+    participants.restore_from_metadata(restored, {"participants": value})
+    again = _chat(creator=owner_principal())
+    participants.restore_from_metadata(
+        again, {"participants": participants.metadata_value(restored)}
+    )
+    assert turn_sender.may_hold_teammates(again) is True

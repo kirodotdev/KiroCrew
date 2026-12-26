@@ -87,6 +87,13 @@ def _teammate_seeder(request: Any, slot: Any) -> str:
         return ""
 
 
+def _still_acting(request: Any, slot: Any) -> bool:
+    """``deny_override.teammate_still_acting``, read at the seed's write."""
+    from kiro_crew.dashboard.deny_override import teammate_still_acting
+
+    return teammate_still_acting(request, slot)
+
+
 def _audit_teammate_seed(teammate: str, slot: Any, mode: str) -> None:
     """Record a teammate's new chat taking the default under their own name. Never raises."""
     try:
@@ -147,6 +154,8 @@ async def seed_new_chat(
                 return ""
         if clamp_session_mode(mode) != mode:
             return "policy"
+        if teammate and not _still_acting(request, slot):
+            return ""
         from kiro_crew.dashboard.slot_approval_seed import seed_slot_approval
 
         # Only the owner's own browser create, or a teammate's in a session, reaches here
@@ -195,7 +204,10 @@ async def _seed_approve_for_me(
         ):
             return ""
         try:
-            turned_on = await approve_for_me_on(state, slot)
+            # Checked again after the waits above, at the write: a revoke ends it.
+            turned_on = (not teammate or _still_acting(request, slot)) and await approve_for_me_on(
+                state, slot
+            )
         finally:
             saved.release()
         if teammate and turned_on:
