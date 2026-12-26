@@ -157,6 +157,8 @@ export interface AppAdoptionRow {
   state: 'pending' | 'staged' | 'blocked' | 'adopted'
   /** Present only while `state` is `'pending'` (the last transient failure) or `'blocked'`. */
   reason?: AdoptionReasonCode
+  /** Beside `reason`, when this Kiro Crew ships no copy of the app that could run until then. */
+  copyGone?: boolean
   /** Present only once adopted, for a record whose source is the pinned repository.
    *  Copied from the wheel's pin, never from the app's manifest. */
   legacyNav?: { route: string; icon: string }

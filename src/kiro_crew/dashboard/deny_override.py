@@ -1505,7 +1505,8 @@ def stop_following_chat_mode(state: Any, agent_id: str) -> None:
 
     Its deny refusals then stand as a run's own (:func:`spawned_child_deny_pass`),
     the chat's session overrides stop reaching it, and a card it already shows grants
-    nothing (the pass's commit reads the flag again).
+    nothing (the pass's commit reads the flag again). Each such steer also ends every yes
+    to a call the run asked for before it (``LateApprovals.note_redirected``).
     """
     agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
     info = agents.get(agent_id)
@@ -1516,6 +1517,9 @@ def stop_following_chat_mode(state: Any, agent_id: str) -> None:
         # For good: a refused steer pending now (``turn_sender.run_steer_refused``) does
         # not bring it back.
         info._pre_steer = (pre[0], False)
+    late = getattr(info, "_late_approvals", None)
+    if late is not None:
+        late.note_redirected()
 
 
 def key_may_be_overridden(key: str) -> bool:

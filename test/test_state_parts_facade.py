@@ -514,6 +514,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_disk_tab_files": ("value", "{}"),
     "_disk_older_rebases": ("value", "0"),
     "_rotation_owed": ("value", "False"),
+    "_rotation_retry_at": ("value", "0.0"),
     "_disk_older_generation": ("value", "0"),
     "_disk_tail_ts": ("value", "None"),
     "_disk_window_len": ("value", "0"),

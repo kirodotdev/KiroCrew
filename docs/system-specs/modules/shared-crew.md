@@ -236,6 +236,13 @@ bearer link (`_caller_bounds` lends no lifetime), and `/api/auth/me` reports
 `auth_method: tailnet_direct`. A `Tailscale-User-*` header is never read here.
 Browsers get the refusal as a page, everything else as JSON.
 
+The owner's own request through `tailscale serve` takes the same owner shape without
+a token (`tailnet_serve_owner.admit`: kernel-proved daemon client whose holding process the proof names (macOS), `whois` login on the
+allowlist and equal to the owner's login, trust opted in and readable, a connection serve reached over its HTTP handler, not the machine's own address, no sign-in link, valid session cookie or app credential, no internal secret), so
+the MagicDNS name signs the owner in as the direct address does. A teammate or a
+tagged node behind serve still presents a token. Detail:
+[dashboard-token-auth § tailscale serve](dashboard-token-auth.md#tailscale-serve-the-owner-needs-no-token).
+
 `whois` is not run per HTTP request. It runs once per connection and is cached per
 `ip:port` for `WHOIS_TTL_SECS` (30 s; a failure for 2 s; at most
 `WHOIS_CACHE_MAX_ENTRIES` entries). A WebSocket upgrade always asks again, and an
@@ -269,7 +276,8 @@ Supported topologies:
 |---|---|---|
 | Direct tailnet listener (off by default), Linux | yes, by stable user id | `whois`, no token |
 | Direct tailnet listener, macOS and Windows | yes (code path, unverified on those systems) | same |
-| `tailscale serve` to loopback, Linux with `tailscaled` as root, macOS with the standalone Tailscale app's root network extension | yes, by login | token plus derived set |
+| `tailscale serve` to loopback, Linux with `tailscaled` as root | yes, by login | token plus derived set |
+| `tailscale serve` to loopback, macOS with the standalone Tailscale app's root network extension | yes, by login | token plus derived set; no token for the owner's own login on another device while `tailnet_direct` is on ([dashboard-token-auth § tailscale serve](dashboard-token-auth.md#tailscale-serve-the-owner-needs-no-token)) |
 | `tailscale serve` to loopback, Windows, Linux with a non-root `tailscaled`, a macOS daemon running as the gateway's user, the macOS App Store build | no, Unattributed | token plus derived set |
 | Widened bind reached on a tailnet address | yes, by login, attribution only | token |
 
@@ -717,6 +725,25 @@ is the Computer Use live stream, which goes only to host-owner sockets
 `{"enabled": false}`, so their tab hides the Terminal, and every other Terminal
 route refuses them with `owner_only`. A test fails when a Terminal route is
 registered outside those prefixes.
+
+Of the Crew API's chat routes (`/v1/crew/chats…`) a teammate is served two reads
+(`dashboard/crew_api_teammate.py`, `test_crew_api_teammate_chats.py`):
+`GET /v1/crew/chats` and one chat's `/items`. A chat's `/stream` answers them
+`403 owner_only`, so a client reads the items again for a turn's reply once it has ended.
+
+- **Which chats.** The live chats of every person, as the dashboard shows them. An
+  incognito or temporary chat, an app's, a channel's and an API turn's short-lived chat
+  are not listed, and an id that is not listed is the same 404 as an unknown one. Where
+  the list served each chat is kept apart from the owner's (`_teammate_places`), so an
+  id a teammate was served tells the owner nothing.
+- **What they carry.** Each saved row is redacted on its own, whatever the owner's
+  setting. A tool call's `output` is null and its `arguments` are empty, which does not
+  mean the call had none. A call's `name` is the tool's recorded name, or `tool`,
+  never its title, and a refused call's `error` is `refused`: a shell call's title is
+  its command. The dashboard shows a teammate more than this. Any other text of a call that holds a cut mark, its id included, is
+  that mark alone. A chat title that may
+  have been cut (`crew_api_chat_rows.maybe_cut`) is null. The fields the dashboard does not send a teammate (`crew_tool_data.FIELDS`) are null.
+- **How long.** Each request is judged anew.
 
 `/api/managed-environments/*` is owner-only for teammates through
 `teammate_access.is_owner_only_for_teammates`; `/api/cloud/*` refuses a teammate on a

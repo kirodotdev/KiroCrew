@@ -805,6 +805,9 @@ class SubagentInfo:
     _usage_limit_wait: bool = False
     # True while the run waits for its own background jobs to end: the stall flag skips it.
     _jobs_wait: bool = False
+    # The run's approval cards its turns went on from, and the yeses it has not used
+    # (``late_approvals.LateApprovals``), while it executes.
+    _late_approvals: Any = None
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).

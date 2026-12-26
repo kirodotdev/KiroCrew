@@ -5021,6 +5021,16 @@
       "your_role": "你的角色",
       "translucent_panels_short_desc": "让内容透过顶栏和消息框显示出来，像磨砂玻璃。"
     },
+    "pageIntro": {
+      "schedule_title": "第一次来？了解什么是计划",
+      "schedule_body": "计划会按设定的时间运行任务并向你汇报结果，即使此窗口已关闭。例如：每个工作日 8:45 汇报你的拉取请求概况。",
+      "schedule_body_while_running": "计划会在 Crew 运行期间按设定的时间运行任务并向你汇报结果。例如：每个工作日 8:45 汇报你的拉取请求概况。",
+      "schedule_example_prompt": "每个工作日 8:45 向我汇报我未关闭的拉取请求概况",
+      "set_up_in_chat": "在聊天中设置一个",
+      "turn_off": "关闭所有页面指南",
+      "close": "关闭此指南",
+      "save_failed": "无法保存你的选择。请在下次访问时再次关闭页面指南。"
+    },
     "pastedChip": {
       "collapse_paste": "折叠粘贴内容",
       "expand_paste": "展开粘贴内容",
@@ -9081,6 +9091,7 @@
         "staged": "{{name}} 的 App Store 版本已下载并验证。下次 {{productName}} 重启时，{{name}} 会切换到该版本。",
         "keeps_builtin_until": "在此之前，它仍是内置应用。",
         "keeps_builtin": "它仍是内置应用。",
+        "unavailable_until": "App Store 版本安装完成之前，此应用不可用，它的定时任务也不会运行。",
         "installed_needs_newer_host": "已安装的 {{name}} 需要更新的 {{productName}}。请更新 {{productName}}；你的数据不受影响。"
       },
       "grants_reconsent_composer_actions": "输入框按钮：允许应用在输入框的 + 菜单中添加这些按钮。点击后会把应用的文字插入你的草稿；应用看不到草稿，也不能发送。",
@@ -13149,7 +13160,7 @@
         "crew_reply_status": "回复下方的执行者状态",
         "crew_reply_status_desc": "conductor 最新回复下方用一行说明其执行者在做什么。点一下即可打开执行者。",
         "first_run_cards": "新聊天显示三张入门卡片",
-        "first_run_cards_desc": "点击卡片会立即发送卡片上的文字。",
+        "first_run_cards_desc": "点击卡片会立即发送卡片上的文字。还会显示页面指南，说明页面的用途。",
         "crew_api_data": "通过 Crew API 读取产物",
         "crew_api_data_desc": "包括：产物列表、产物的版本列表和评论。页面加载失败时，请关闭此项。",
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
@@ -19042,6 +19053,7 @@
       },
       "sttSettings": {
         "language_auto": "自动检测语言",
+        "language_auto_provider": "自动",
         "allow_microphone_access_to_show_device_names": "允许麦克风访问以显示设备名称",
         "aws_credentials_profile_for_transcribe_blank_def": "用于 Transcribe 的 AWS 凭证配置（留空 = 默认链）",
         "aws_profile_transcribe": "AWS 配置（Transcribe）",
@@ -23179,6 +23191,11 @@
       "pause": "暂停",
       "resume": "恢复",
       "stop": "停止",
+      "hide": "隐藏“问问 {{productName}}”",
+      "hide_only": "隐藏。",
+      "stop_and_hide": "停止并隐藏。",
+      "reopen_shortcut": "可用 {{shortcut}} 再次打开。",
+      "reopen_menu_bar": "可从菜单栏再次打开。",
       "new": "新建",
       "send": "发送",
       "state_failed": "无法连接 {{productName}}",

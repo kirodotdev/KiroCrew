@@ -5205,6 +5205,16 @@
       "your_role": "Votre rôle",
       "translucent_panels_short_desc": "Laisse le contenu transparaître à travers la barre du haut et la zone de message, comme du verre dépoli."
     },
+    "pageIntro": {
+      "schedule_title": "Première visite\u202f? Ce qu’est une planification",
+      "schedule_body": "Une planification exécute une tâche à heures fixes et te rend compte du résultat, même quand cette fenêtre est fermée. Exemple\u202f: un point sur tes pull requests chaque jour ouvré à 8 h 45.",
+      "schedule_body_while_running": "Une planification exécute une tâche à heures fixes et te rend compte du résultat tant que Crew est en cours d’exécution. Exemple\u202f: un point sur tes pull requests chaque jour ouvré à 8 h 45.",
+      "schedule_example_prompt": "Chaque jour ouvré à 8 h 45, fais-moi un point sur mes pull requests ouvertes",
+      "set_up_in_chat": "En créer une dans le chat",
+      "turn_off": "Désactiver les guides de page",
+      "close": "Fermer ce guide",
+      "save_failed": "Impossible d’enregistrer ton choix. Ferme à nouveau le guide de page à ta prochaine visite."
+    },
     "pastedChip": {
       "collapse_paste": "Réduire le contenu collé",
       "expand_paste": "Développer le contenu collé",
@@ -9429,6 +9439,7 @@
         "staged": "La version de l’App Store de {{name}} est téléchargée et vérifiée. {{name}} y passe au prochain redémarrage de {{productName}}.",
         "keeps_builtin_until": "D’ici là, elle reste une app intégrée.",
         "keeps_builtin": "Elle reste une app intégrée.",
+        "unavailable_until": "Tant que sa version de l’App Store n’est pas installée, cette app n’est pas disponible et aucune de ses tâches planifiées ne s’exécute.",
         "installed_needs_newer_host": "La version installée de {{name}} nécessite une version plus récente de {{productName}}. Mets à jour {{productName}} ; tes données restent inchangées."
       },
       "grants_reconsent_composer_actions": "Boutons de l'éditeur : permet à l'app d'ajouter ces boutons au menu + de l'éditeur. Un clic insère le texte de l'app dans ton brouillon ; l'app ne peut ni voir le brouillon ni l'envoyer.",
@@ -13833,7 +13844,7 @@
         "crew_reply_status": "État des exécutants sous la réponse",
         "crew_reply_status_desc": "Une ligne sous la dernière réponse d’un conductor indique ce que font ses exécutants. Un clic ouvre Exécutants.",
         "first_run_cards": "Trois cartes de départ dans un nouveau chat",
-        "first_run_cards_desc": "Un clic sur une carte envoie son texte aussitôt.",
+        "first_run_cards_desc": "Un clic sur une carte envoie son texte aussitôt. Affiche aussi des guides de page, qui disent à quoi sert une page.",
         "crew_api_data": "Artefacts via la Crew API",
         "crew_api_data_desc": "Concerne : la liste des artefacts, la liste des versions d'un artefact et ses commentaires. Désactive-le si l'une de ces pages ne se charge pas.",
         "kas_subagents_permissions": "Un sous-agent exécute sans approbation seulement ce que son chat exécute sans approbation. Une liste denyByDefault s’applique toujours, même si le shell est préapprouvé.",
@@ -19988,6 +19999,7 @@
       },
       "sttSettings": {
         "language_auto": "Détecter automatiquement la langue",
+        "language_auto_provider": "Auto",
         "allow_microphone_access_to_show_device_names": "Autorisez l'accès au microphone pour afficher les noms des périphériques",
         "aws_credentials_profile_for_transcribe_blank_def": "Profil d'identifiants AWS pour Transcribe (vide = chaîne par défaut)",
         "aws_profile_transcribe": "Profil AWS (Transcribe)",
@@ -24251,6 +24263,11 @@
       "pause": "Pause",
       "resume": "Reprendre",
       "stop": "Arrêter",
+      "hide": "Masquer « Demander à {{productName}} »",
+      "hide_only": "Masquer.",
+      "stop_and_hide": "Arrêter et masquer.",
+      "reopen_shortcut": "Rouvre-le avec {{shortcut}}.",
+      "reopen_menu_bar": "Rouvre-le depuis la barre des menus.",
       "new": "Nouveau",
       "send": "Envoyer",
       "state_failed": "Impossible de joindre {{productName}}",

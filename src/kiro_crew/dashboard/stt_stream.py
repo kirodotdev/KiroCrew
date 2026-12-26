@@ -15,7 +15,7 @@ import importlib as _importlib
 import json
 import logging
 import sys as _sys
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from aiohttp import WSMsgType, web
 
@@ -60,8 +60,13 @@ from kiro_crew.dashboard.stt_stream_wire import (
 from kiro_crew.dashboard.ws_heartbeat import LagTolerantWebSocketResponse
 from kiro_crew.extras import install_hint
 from kiro_crew.metrics import voice as voice_metrics
+from kiro_crew.provider_checks import one_line
 from kiro_crew.sel import sel
-from kiro_crew.transcribe import _ProfileCredentialResolver, availability_detail
+from kiro_crew.transcribe import (
+    CODE_PROVIDER_UNAVAILABLE,
+    _ProfileCredentialResolver,
+    availability_detail,
+)
 
 # Streaming-path dep. Declared in Config + setup.cfg, but keep the module
 # importable without it so a stale-env gateway still starts and cli_doctor
@@ -214,6 +219,7 @@ async def _drive_helper_session(
     label: str,
     capped: bool = True,
     relayed_codes: frozenset[str] | None = None,
+    refusal: Callable[[], Awaitable[tuple[str, str] | None]] | None = None,
 ) -> None:
     """Run one started-on-demand helper session to its end; see :func:`_run_apple_session`.
 
@@ -225,7 +231,25 @@ async def _drive_helper_session(
     *relayed_codes* are the ``error`` event codes sent to the client as they
     are, read from ``RELAYED_SESSION_ERROR_CODES`` at call time when omitted;
     any other code, or none, is sent as ``stt_session_failed``.
+    ``stt_provider_unavailable`` among them takes the event's ``message`` and
+    ``account`` as the provider's reason and what to sign in to, each one short line.
+    *refusal* asks an edition's provider for those two when its session does not start
+    or takes no more audio. None, when it can run, leaves the general failure.
     """
+    error_sent = False
+
+    async def send_failure(general: str, code: str) -> None:
+        """Say why the provider cannot run now, or *general* when it does not say."""
+        nonlocal error_sent
+        why = await refusal() if refusal is not None else None
+        if error_sent:
+            return  # the session's own error went out while the provider was asked
+        error_sent = True
+        if why is None:
+            await _send_error(ws, general, code)
+        else:
+            await _send_error(ws, why[0], CODE_PROVIDER_UNAVAILABLE, account=why[1])
+
     try:
         problem = await session.start()
     except BaseException:
@@ -246,14 +270,17 @@ async def _drive_helper_session(
         # Logged as well as sent: the audit trail records only `outcome=error`, and
         # an operator reading gateway.log for a silent microphone needs the reason.
         logger.warning("%s streaming session did not start: %s", label, problem)
-        await _send_error(ws, problem, start_failure_code())
-        await _close_and_end_audit(ws, caller, outcome="error")
-        if endpointer is not None:
-            await endpointer.aclose()
+        try:
+            await send_failure(problem, start_failure_code())
+        finally:  # a request cancelled while the provider is asked is audited too
+            await _close_and_end_audit(ws, caller, outcome="error")
+            if endpointer is not None:
+                await endpointer.aclose()
         return
 
     async def relay() -> None:
         """Forward helper events to the client until the helper's stream ends."""
+        nonlocal error_sent
         async for event in session.events():
             kind = event.get("type")
             if kind == "error":
@@ -275,8 +302,13 @@ async def _drive_helper_session(
                 # A provider that owns its session limit ends the session at it:
                 # that is the cap reached, audited the way core's own cap is.
                 _claim_fatal("timeout" if relayed == _CODE_MAX_DURATION else "error")
-                if not ws.closed:
-                    await _send_error(ws, msg_text, relayed)
+                if not ws.closed and not error_sent:
+                    error_sent = True
+                    account = ""
+                    if relayed == CODE_PROVIDER_UNAVAILABLE:
+                        msg_text = one_line(event.get("message"), 200) or ""
+                        account = one_line(event.get("account"), 80) or ""
+                    await _send_error(ws, msg_text, relayed, account=account)
                     try:
                         await ws.close()
                     except Exception:
@@ -290,7 +322,8 @@ async def _drive_helper_session(
             # tell me..."), and the frontend re-joins accumulated finals with a
             # space of its own, so passing it through yields double spaces.
             redacted = redacted.strip()
-            if endpointer is not None:
+            # Words of a session that failed are incomplete: nothing judges them.
+            if endpointer is not None and fatal_outcome != "error":
                 # Note BEFORE the awaited send, matching the AWS handler: a live
                 # partial means the user is still speaking, and doing this after
                 # `await send_json` would let a slow send delay invalidation.
@@ -379,7 +412,9 @@ async def _drive_helper_session(
                     # through the write side instead of the read side.
                     logger.warning("%s streaming helper stopped accepting audio", label)
                     _claim_fatal("error")
-                    await _send_error(ws, "speech helper stopped", _CODE_SESSION_FAILED)
+                    if endpointer is not None:
+                        endpointer.note_speech()  # no verdict goes out while it asks
+                    await send_failure("speech helper stopped", _CODE_SESSION_FAILED)
                     return
             elif msg.type == WSMsgType.TEXT:
                 if len(msg.data) > _MAX_TEXT_FRAME_BYTES:

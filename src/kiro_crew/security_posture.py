@@ -934,6 +934,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A deferred approval: the call's title in its tool row, its SEL row and the prompt
         # about its answer, as permission_prompt.py redacts it.
         "dashboard/chat_turn/approval_defer.py",
+        # The same prompt's call name, for the chat and for a sub-agent's run.
+        "dashboard/deferred_approvals.py",
+        "late_approvals.py",
         "dashboard/chat_turn/builtin_tools_notice.py",
         "dashboard/chat_turn/deny_chokepoints.py",
         "dashboard/chat_turn/eager_spawn.py",

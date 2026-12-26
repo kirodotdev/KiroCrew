@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard import deferred_approvals
@@ -24,7 +23,6 @@ from kiro_crew.dashboard.grant_answers import (
     swept_by_yolo,
 )
 from kiro_crew.dashboard.state import (
-    APPROVAL_ANSWERED_RECOVERY_PREFIX,
     parse_cls_meta,
     row_mid,
 )
@@ -57,8 +55,6 @@ if TYPE_CHECKING:
 
 #: What the agent reads as the reason its call did not run yet.
 _WAITING_REASON = "waiting for approval"
-#: The most of a call's own text the prompt about its answer repeats.
-_ANSWER_INPUT_MAX = 2000
 
 
 async def _defer_approval(
@@ -279,22 +275,12 @@ def _named_call(event: Any, card: _OpenApproval, asked: list[str]) -> str:
     The first line is what the page shows as approved, so it is this question's own title.
     The next names the call by the questions *asked* about it before: the agent knows it
     by its command, not by the folder it was then asked about.
-    The card of an AWS access call shows the account and role the host found, which are the
-    person's to read, so that call is named by the arguments the agent gave.
     """
-    from kiro_crew.aws_vend import state as aws_state
-
     title = _redact_display_text(event.title or "")
     if asked:
         title = f"{title}\nIt is a further question about this call: {' · '.join(asked)}"
     shown = str(card.meta.get("tool_input") or "")
-    if aws_state.is_access_call(event):
-        shown = _redact_display_text(
-            json.dumps(aws_state.call_arguments(event) or {}, ensure_ascii=False)
-        )
-    if not shown or shown == title or len(shown) > _ANSWER_INPUT_MAX:
-        return title
-    return f"{title}\n{shown}"
+    return deferred_approvals.call_text(event, title, shown, _redact_display_text)
 
 
 async def _finish_deferred(
@@ -413,7 +399,12 @@ async def _keep_deferred(
     # Each yes keeps its own hour: this click answers one question, not the earlier ones.
     for asked, yes in (*earlier, (key, answer)):
         deferred_approvals.keep_late_answer(chat, asked, yes)
-    return answer, _answer_text(named, allowed, reason)
+    return answer, deferred_approvals.answer_text(
+        named,
+        allowed,
+        written=_redact_display_text(reason),
+        by_person=not answer.by_mode,
+    )
 
 
 def _session_stopped(turn: _ChatTurn) -> bool:
@@ -472,24 +463,6 @@ async def _trust_reads(state: Any, slot: Any) -> None:
     from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
 
     await recheck_step_approvals()
-
-
-def _answer_text(named: str, allowed: bool, reason: str) -> str:
-    """What the agent is told about the answer to the call *named*."""
-    if allowed:
-        return (
-            f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
-            f"The person approved the call that was waiting for approval:\n{named}\n\n"
-            "It has not run. If you have not made it again since, make the same call now, "
-            "with exactly the same arguments, then finish the work that waited for it. If "
-            "it already ran, do not run it again."
-        )
-    why = f"\nThey wrote: {_redact_display_text(reason)}\n" if reason else " "
-    return (
-        f"{APPROVAL_ANSWERED_RECOVERY_PREFIX}\n"
-        f"The person rejected the call that was waiting for approval:\n{named}\n\n"
-        f"It did not run.{why}Do not make it again."
-    )
 
 
 async def _pass_on_answer(
