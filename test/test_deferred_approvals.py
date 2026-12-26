@@ -246,6 +246,29 @@ async def test_a_yes_after_the_turn_starts_one_that_can_use_it(prompts: list) ->
     assert [request for request, _ in _answered(record.then, "approve_tool")] == ["req-9"]
 
 
+@pytest.mark.asyncio
+async def test_a_call_of_several_steps_holds_up_only_the_step_that_waits() -> None:
+    record = await run_turn(_own_turn(events=[_ask(), _AFTER, _DONE]))
+    [notice] = [call.args[0] for call in record.calls("steer")]
+    assert "no part of it ran" in notice
+    assert "do the others now, in calls of their own" in notice
+    # Where every call asks, the agent cannot see which step the card is about.
+    assert "it is the one that deletes something or cannot be undone" in notice
+    # A split must not become a second card, or a way around the first one.
+    assert "do not put the step that waits in any other call" in notice
+    assert "do not look for another way to do it" in notice
+
+
+def test_a_yes_does_not_repeat_the_steps_done_meanwhile() -> None:
+    told = deferred_approvals.answer_text("make deploy", True)
+    nothing, rest, exact = (
+        told.index("If nothing it does is left to do, do not run it again."),
+        told.index("make one call for only the steps that are left."),
+        told.index("In every other case make the same call now, with exactly the same arguments"),
+    )
+    assert nothing < rest < exact, "the exact call is what is left when no other case fits"
+
+
 def _channel_joins(slot: Any) -> None:
     """What a linked channel's message steered into the running turn leaves on the chat."""
     slot._turn_channel_narrowed = True

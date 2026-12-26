@@ -2657,7 +2657,8 @@ alike, while `agent.tool_approval_timeout_secs` holds its default; when the owne
 another value the run waits each card out. With no answer by then:
 
 - The call is refused for now with cause `approval_deferred` (SEL reason `approval_deferred`),
-  whose text says the card is open and nobody refused the call, and the run goes on. The
+  whose text says the card is open, nobody refused the call and its other steps can go on in
+  calls of their own, and the run goes on. The
   approver keeps waiting in a task of its own, with its own window (2 h), so the card, its
   Slack post, its crew-log pair and every surface that answers it are unchanged. The same call
   made again meanwhile draws no second card.
