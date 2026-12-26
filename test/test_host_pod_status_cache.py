@@ -73,7 +73,9 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
     view = _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
     assert view["mode"] == "bundle"
     runs, sessions = (a - b for a, b in zip(transport.counts(), before))
-    assert (runs, sessions) == (1, 1), "one up: the start call and the bundle's forward"
+    # One start call and the bundle's forward; a handout port another process took first
+    # is retried on another port, one more run (#59645).
+    assert sessions == 1 and runs in (1, 2), ("one up: the start call and the forward", runs)
 
     _wait_up(sdk, jid, clock)
     assert _run(sdk.pod(jid, "status", POD))["phase"] == "up"
