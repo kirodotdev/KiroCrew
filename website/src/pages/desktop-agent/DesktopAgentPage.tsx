@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { MicOff } from 'lucide-react'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -14,11 +14,11 @@ import { pendingQuestionFor } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
 import { panelStatusKey, useDesktopAgentPanel } from './useDesktopAgentPanel'
 import { ghostMood, markMood, markWordKey, type GhostMood } from './desktopAgentIsland'
-import { orbRing, orbSlot, trayFace, type OrbState } from './orbRuling'
+import { iconMark, orbRing, orbSlot, trayFace, type OrbState } from './orbRuling'
 import { IslandHead, Mark, OPEN_RUN, RestOrb, useCapsulePress } from './DesktopAgentOrb'
 import { AWAY_ATTR } from '../../components/pressArm'
 import { actAs } from './desktopAgentActs'
-import { OrbButton, SurfaceGhost } from './DesktopAgentGhost'
+import { OrbButton, SurfaceGhost, type GhostLife } from './DesktopAgentGhost'
 import { PauseControl, StopButton } from './DesktopAgentSlot'
 import { FIELD_FACE_GRANTS, FieldRow } from './DesktopAgentFieldRow'
 import { HideTipContext, HideTipLine, useHideTip } from './DesktopAgentHide'
@@ -26,17 +26,16 @@ import { KeptRow, VoiceBar } from './DesktopAgentVoiceRow'
 import { buttonIn, faceRuling, faceState } from './faceRuling'
 import DesktopAgentSurface from './DesktopAgentSurface'
 import PermissionsCard, { useGrantsNeedPerson } from './PermissionsCard'
-import { ApprovalCard, ApprovalNotices, approvalSaid } from './DesktopAgentApproval'
+import { answerLost, ApprovalCard, ApprovalNotices, approvalSaid } from './DesktopAgentApproval'
 import { Reply, StepList } from './DesktopAgentStepList'
 import { stepLabel } from './desktopAgentSteps'
 import { useIslandDocument, useIslandFit, type IslandSize } from './useIslandWindow'
 import { islandEnding, useIslandView } from './useIslandView'
 import { useDesktopAgentOpen } from './useDesktopAgentOpen'
-import { useOrbReveal } from './useOrbReveal'
+import { useAttention } from './useAttention'
+import { useAppRelaunch } from '../../hooks/useAppRelaunch'
+import type { KeptGrantAnswers } from '../settings/ComputerUseSetupStatus'
 import { useFocusCarry } from './useFocusCarry'
-
-/** Whether *to*, the element taking the keys, is outside the panel's surface. */
-const leavesPanel = (to: EventTarget | null) => !(to instanceof Element && to.closest('[data-desktop-agent-surface]'))
 
 /** Status keys that say the agent cannot run here at all. */
 const UNAVAILABLE_KEYS = new Set(['desktopAgent.panel.computer_use_off', 'desktopAgent.panel.status_unavailable'])
@@ -73,13 +72,13 @@ function usePanelInputMarks() {
  * whose window keeps its center on a new size (no `pinsPanelOrigin`), the
  * surface keeps the window's center instead, as it did.
  *
- * - At rest it is the orb (`RestOrb`), with the button that hides the panel
- *   beside it on a hover or while the panel has the keyboard; summoned, the typing face or a
- *   listening face (`FieldRow`).
+ * - Unless the person attends to it (`useAttention`), it is one round icon
+ *   (`RestOrb`) in every state, and its ring, pose and mark say what goes on.
+ * - Attended with nothing to show, the icon has the button that hides the panel
+ *   beside it; asked for, or with words kept, it is the typing face or a listening
+ *   face (`FieldRow`).
  * - A live run is a one-row face around the orb (`Mark`), with Stop first.
- *   A hover or a Tab into the working face reveals its newest step
- *   (`useOrbReveal`, on the frame around the surface); Pause is on the
- *   opened run's head row.
+ *   Pause is on the opened run's head row.
  * - The run face opens into the island: the steps, Stop and the field, whose
  *   words steer the run.
  * - A card the run waits on is a face of its own, grown out of the orb with
@@ -112,10 +111,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // corner; on an older one, whose window keeps its center, the surface grows
   // from the center too.
   const pinned = bridge?.pinsPanelOrigin === true
-  // A hands-free session stays on screen across runs: a finished run's face
-  // gives way to the listening face rather than hiding the panel.
-  const { isOpen: sessionOpen, pulse } = panel.handsFree
-  const hide = useCallback(() => { if (!sessionOpen()) bridge?.hidePanel() }, [bridge, sessionOpen])
+  const { pulse } = panel.handsFree
 
   useEffect(() => { document.title = i18nT('desktopAgent.ask') }, [])
 
@@ -123,11 +119,12 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const question = useAppSelector(s => (slot ? pendingQuestionFor(s.chat.pendingQuestions, slot) : null))
   const questionNotice = useAppSelector(s => {
     const notices = s.chat.restoredQuestionNotices
-    return Boolean(slot && notices && Object.prototype.hasOwnProperty.call(notices, slot))
+    return slot && notices && Object.prototype.hasOwnProperty.call(notices, slot) ? notices[slot].message : ''
   })
   // A run the person stopped waits on no card here any more.
   const cards = Boolean(slot) && !panel.cardsEnded
-  const cardUp = cards && (Boolean(approval.pendingApproval) || question != null || questionNotice)
+  const cardUp = cards && (Boolean(approval.pendingApproval) || question != null || questionNotice !== '')
+  const noticeShows = cards ? questionNotice : ''
   // The card face: one card at a time, the approval first. A question's
   // notice alone shows on the opened run.
   const cardFace = cards && (approval.pendingApproval ? 'approval' : question ? 'question' : null)
@@ -137,7 +134,8 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // its time once it is (`AWAY_ATTR`), Enter sends no draft nobody saw, and an
   // ending stays unread. An app from before `onPanelShown` says only the way out
   // (a 0.17.0 preview that runs on as its gateway is updated): there the first
-  // press or key is the way back, and what that input does is still unseen.
+  // press, key or move of the pointer is the way back, and what that input does
+  // is still unseen.
   const [shows, setShows] = useState(shownAtFirst)
   useEffect(() => {
     let back: ReturnType<typeof setTimeout> | undefined
@@ -147,13 +145,16 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     const hidden = bridge?.onPanelHidden?.(() => { clearTimeout(back); setShows(false) })
     const input = () => { clearTimeout(back); back = setTimeout(() => setShows(true), 0) }
     const told = new AbortController()
-    if (hidden && !shown) for (const type of ['pointerdown', 'keydown'] as const) window.addEventListener(type, input, { capture: true, signal: told.signal })
+    if (hidden && !shown) for (const type of ['pointerdown', 'pointermove', 'keydown'] as const) window.addEventListener(type, input, { capture: true, signal: told.signal })
     return () => { shown?.(); hidden?.(); told.abort(); clearTimeout(back) }
   }, [bridge])
   const inView = shows && fit.placed
   // The question's request outlives its card, which an approval can take off the screen.
   const questionRequest = useQuestionRequest()
   const grantsShow = useGrantsNeedPerson(panel.summons)
+  // What an Allow or a Restart answered, for as long as the page: the icon has no card.
+  const grantAnswers = useState<KeptGrantAnswers[0]>({})
+  const relaunch = useAppRelaunch()
 
   const hasFeed = feed.steps.length > 0 || !!feed.reply
   const statusKey = panelStatusKey(state, live, listening, hasFeed, panel.stopping, panel.speaking)
@@ -182,11 +183,19 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const voiceFailed = Boolean(panel.voiceError) && !listening && !live
   const failed = voiceFailed && panel.mode === 'voice' && !panel.text.trim() && !panel.fieldAsked
   const voiceFailedFace = faceRuling(faceState('pill', panel, { failed })).field?.line === 'failed'
-  // The typing face holds nothing but an empty field: losing the keys folds it
-  // to the orb. A grant the person must turn on keeps it open with its card,
-  // as when Open System Settings takes the keys, and so does a reply being
-  // read, whose stop is on it.
-  const foldable = !panel.text && !listening && !panel.speaking && !alert && !panel.liveVoiceStopped && !unavailable && !panel.micBlocked && !panel.voiceOff && !grantsShow
+  // An answer that did not go through while only the icon showed: its notice goes
+  // after eight seconds, this once it was read.
+  const lost = answerLost(approval)
+  const [missed, setMissed] = useState({ text: '', read: false })
+  const unread = missed.read ? '' : missed.text
+  // Something is not right: the icon says that there is something to read.
+  // A run's row has no room for what the voice or a grant needs: the icon says it once the run is over.
+  const idleNote = live ? '' : (panel.micBlocked ? i18nT('desktopAgent.panel.allow_mic') : panel.voiceOff) || grantsShow
+  const warning = Boolean(alert || panel.liveVoiceStopped || unavailable || noticeShows || idleNote || unread)
+  // With no run, a face with only an empty field to show is no more than the icon.
+  const empty = !panel.text && !listening && !panel.speaking && !warning && !approval.approvalNotice && !missed.text
+  const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked, live, hovers: pinned })
+  const { attended, hold } = attention
 
   const view = useIslandView({
     live,
@@ -198,13 +207,13 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     request: feed.request ?? '',
     reason: state?.run.reason ?? '',
     failure,
-    alert: alert || panel.liveVoiceStopped,
+    alert: alert || panel.liveVoiceStopped || unread,
     cardUp,
     cardFace: Boolean(cardFace),
     summons: panel.summons,
-    foldable,
-    still,
-    hide,
+    attended,
+    held: attention.held,
+    empty,
   })
 
   // Escape closes the opened island, above the panel's own Escape (which
@@ -224,87 +233,103 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const face = view.view
   const opened = face === 'island'
   const { carryField, orb: orbRef, handlers: keys } = useFocusCarry(panel.fieldRef)
-  // An empty typing face folds as its field, or a control beside it, loses the
-  // keys to something outside the panel; read as of the newest render, since
-  // the blur may come while a newer face commits.
-  const folds = useRef(false)
-  folds.current = face === 'pill' && foldable && !voiceFailedFace
-  const { fold, unfold } = view
-  const onLeave = useCallback((e: FocusEvent) => { if (folds.current && leavesPanel(e.relatedTarget)) fold() }, [fold])
+  // A press on the icon opens the face of its state: the run, or typing.
   const { focusField } = panel
-  const openTyping = useCallback(() => {
-    unfold()
-    focusField()
-  }, [unfold, focusField])
-  // A switch to typing (Command+D on the orb at rest) asks for the field.
+  const runs = live || view.ending !== null
+  const { expand } = view
+  const openRun = useCallback(() => { hold(); expand() }, [hold, expand])
+  const openIcon = useCallback(() => {
+    if (runs) { openRun(); return }
+    hold()
+    if (!listening) focusField()
+  }, [hold, runs, openRun, listening, focusField])
+  // A switch to typing (Command+D on the icon) asks for the field.
   const { mode } = panel
-  useLayoutEffect(() => { if (mode === 'typing') unfold() }, [mode, unfold])
+  const [wasMode, setWasMode] = useState(mode)
+  if (wasMode !== mode) {
+    setWasMode(mode)
+    if (mode === 'typing') hold()
+  }
   // One press for the run's face and for its copy while it changes face: it
   // opens the island, and nothing else. Words the session kept go only by
   // their own Send, which takes its own press.
-  const capsulePress = useCapsulePress(view.expand, inView)
-  const coverPress = useMemo(() => ({ mark: view.expand }), [view.expand])
+  const capsulePress = useCapsulePress(openRun, inView)
+  const coverPress = useMemo(() => ({ mark: openRun, orb: openIcon }), [openRun, openIcon])
 
   // The run's face has its key where it has no button that opens the run, and
   // on every other run's face too. Off a field, whose own keys these are.
-  const { expand } = view
   useEffect(() => {
     if (face !== 'mark') return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== OPEN_RUN.key || e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
       e.preventDefault()
-      expand()
+      openRun()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [face, expand])
+  }, [face, openRun])
 
   const markShows = markMood(mood, view.ending)
+  const icon = face === 'orb'
+  if (lost && lost !== missed.text) setMissed({ text: lost, read: false })
+  else if (missed.text && !missed.read && !icon && view.shown) setMissed({ ...missed, read: true })
+  else if (missed.read && icon && !lost) setMissed({ text: '', read: false })
+  // A card calls from the icon until the person's Stop is on its way.
+  const calls = Boolean(cardFace) && !(live && (panel.stopping || mood === 'stopped'))
   let ghost: GhostMood
-  if (face === 'orb') ghost = 'idle'
-  else if (face === 'pill') ghost = voiceFailedFace ? 'stopped' : listening ? (panel.speaking ? 'speaking' : 'listening') : 'idle'
+  if (face === 'pill') ghost = voiceFailedFace ? 'stopped' : listening ? (panel.speaking ? 'speaking' : 'listening') : 'idle'
   else if (face === 'mark') ghost = markShows
-  else ghost = cardUp ? 'waiting' : markMood(mood, ran)
+  else if (face === 'island') ghost = cardUp ? 'waiting' : markMood(mood, ran)
+  else ghost = calls ? 'waiting' : warning && !live && !view.ending && !listening ? 'stopped' : listening && !live ? (panel.speaking ? 'speaking' : 'listening') : view.ending || live ? markShows : 'idle'
   // A Stop on its way: this panel's, or one the State reports for the live run.
   const stopping = live && (panel.stopping || mood === 'stopped')
-  // The working face's reveal, and the resting orb's. The frame hears it, so the pointer over the
-  // still copy the surface shows while the face grows still counts.
-  // Of the runs only one that runs, with nothing of its own to say, reveals.
-  const revealed = faceRuling(faceState('mark', panel, { stopping, revealed: true })).run
-  const reveal = useOrbReveal(inView && ((face === 'orb' && pinned) || (face === 'mark' && panel.run === 'running' && revealed?.line === 'step')), face === 'orb')
   // The button that hides the panel is on this face, as each face draws it.
-  const hides = face === 'orb' ? pinned && !panel.sendsHeard : faceRuling(faceState(opened ? 'opened' : face, panel, { notDone: view.ending === 'not-done' })).hide
+  const hides = icon ? pinned && !live && !panel.sendsHeard : faceRuling(faceState(opened ? 'opened' : face, panel, { notDone: view.ending === 'not-done' })).hide
   const hideTip = useHideTip(inView && hides, face)
   const orb: OrbState = {
     live,
     sending: panel.sending,
     paused: panel.run === 'paused',
     stopping,
-    card: cardUp,
+    card: icon ? calls : cardUp,
     listening,
     hearing: panel.handsFree.hearing,
     speaking: panel.speaking,
-    ending: live ? null : face === 'mark' ? view.ending : opened ? ran : null,
+    ending: live ? null : opened ? ran : view.ending,
     unread: view.unread,
     voiceFailed,
     listeningStopped: Boolean(panel.listeningEnded),
   }
-  const ring = face === 'orb' ? 'none' : orbRing(orb)
+  // The microphone must not be missed: while it is on, the icon says so, and an
+  // ending nobody has read says itself once the listening is over. Words still
+  // written down go by themselves, so they are on their way.
+  const ring = icon && panel.sendsHeard && !live && !listening ? 'sending' : orbRing(icon && listening ? { ...orb, ending: null } : orb)
+  const mark = icon ? iconMark(orb, { warning, draft: panel.text !== '' }) : 'none'
+  const life: GhostLife = !inView || stopping ? 'none' : ghost === 'waiting' ? 'call' : orb.paused ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
   // The menu bar item's face, taken in the render that rules it, so the
   // state report that carries it goes with the live state it belongs to. A
   // badge comes only once the surface shows the face it is of, so an ending
   // read as it shows puts none there first.
-  const menuBar = trayFace(orb)
+  const menuBar = trayFace({ ...orb, card: calls })
   if (panel.tray !== menuBar && (menuBar === 'rest' || view.shown)) panel.setTray(menuBar)
   // A question's card says the question it opens at, once, as it comes: its
   // answers so far are read then, and not again as the person gives more.
-  const asked = opened && cardFace === 'question' && question ? questionKeyOf(question) : ''
+  const asked = cardFace === 'question' && question ? questionKeyOf(question) : ''
   const [questionSaid, setQuestionSaid] = useState({ of: '', text: '' })
   if (questionSaid.of !== asked) setQuestionSaid({ of: asked, text: question ? question.questions[openQuestion(question.questions, question.draftAnswers)]?.question ?? '' : '' })
-  const cardSaid = !opened || !cardFace ? '' : cardFace === 'approval' ? approvalSaid(approval) : questionSaid.text
+  const cardSaid = !cardFace ? '' : cardFace === 'approval' ? approvalSaid(approval) : questionSaid.text
+  // What the icon's warning is about, or an answer that did not land, for a
+  // screen reader: on a face the notice says itself.
+  const unanswered = unread || question && questionRequest.failure?.id === questionKeyOf(question) && questionRequest.failure.message
+  const { heard } = panel.handsFree
+  const keptSaid = heard ? `${i18nT('desktopAgent.panel.not_sent_dropped')} ${i18nT('desktopAgent.panel.take_heard_words', { words: heard })}` : ''
+  const noteSaid = icon ? unanswered || alert || panel.liveVoiceStopped || keptSaid || panel.voiceRefused?.words || noticeShows || idleNote : ''
   const slotHolds = orbSlot(orb)
   const lastStep = feed.steps.at(-1)
   const stepNow = lastStep && !view.stale ? stepLabel(lastStep) : ''
+  // While the microphone is on the status line says that, so how a run ended comes with its words.
+  const endSays = [listening && view.ending ? i18nT(markWordKey(mood, false, view.ending)) : '', view.caption].filter(Boolean).join(' · ')
+  const stepSays = live ? stepNow : endSays
   const pauseControl = <PauseControl panel={panel} />
 
   // A card's head row holds the run's Stop, with its word, while the run is
@@ -352,13 +377,13 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const extras = (
     <>
       {cards && !cardFace && questionNotice && <div className={below}>{questionCard}</div>}
-      {cards && !cardFace && <div className={`${below} empty:hidden`}><ApprovalNotices approval={approval} /></div>}
+      {cards && !cardFace && <div className={`${below} empty:hidden`}><ApprovalNotices approval={approval} missed={missed.text} /></div>}
 
       {/* A grant the agent still needs, from the summon on. No hand-off: the
           request field's unsent words (`panel.text`), as for the notices
           below. */}
       <div className={`${below} empty:hidden`}>
-        <PermissionsCard onlyWhenNeeded compact handoff={false} className="w-full shrink-0" />
+        <PermissionsCard onlyWhenNeeded compact kept={{ answers: grantAnswers, relaunch }} handoff={false} className="w-full shrink-0" />
       </div>
 
       {/* No hand-off on any of these: the request field's unsent words
@@ -409,7 +434,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         data-card={cardFace}
       >
         {cardFace === 'approval' ? <ApprovalCard key={approval.approvalKey} approval={approval} panel={panel} lead={lead} /> : questionCard}
-        <ApprovalNotices approval={approval} />
+        <ApprovalNotices approval={approval} missed={missed.text} />
         {extras}
         {/* The voice goes on under a card: its stop, and words it kept. */}
         {card.voice && <div className="shrink-0 border-t border-border"><VoiceBar panel={panel} row={card.voice} /></div>}
@@ -417,15 +442,15 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
       </div>
     )
   } else if (face === 'orb') {
-    content = <RestOrb panel={panel} revealed={reveal.shown} closes={hides} onOpen={openTyping} orbRef={orbRef} />
+    content = <RestOrb panel={panel} revealed={attended && hides} closes={hides} label={i18nT(runs ? 'desktopAgent.panel.steps' : 'desktopAgent.ask')} note={listening ? i18nT('desktopAgent.panel.status_listening') : undefined} act={runs ? 'open' : 'ask'} onOpen={openIcon} orbRef={orbRef} />
   } else if (face === 'mark') {
-    content = <Mark panel={panel} view={view} slot={slotHolds} status={status} step={stepNow} stopping={stopping} still={still} press={capsulePress} revealed={reveal.shown} alert={alert} orbRef={orbRef} />
+    content = <Mark panel={panel} view={view} onOpen={openRun} slot={slotHolds} status={status} step={stepNow} stopping={stopping} press={capsulePress} alert={alert || missed.text} orbRef={orbRef} />
   } else if (opened) {
     content = (
       // Its height cap takes the room it keeps to (`roomStyle`), so the step
       // list gives up its height first and scrolls.
       <div className="flex max-h-[min(360px,var(--da-room-h,360px))] w-[min(340px,var(--da-room-w,340px))] flex-col" data-testid="desktop-agent-island">
-        <IslandHead panel={panel} view={view} slot={slotHolds} status={ran ? i18nT(markWordKey(mood, false, ran)) : status} said={!listening} step={stepNow} stopping={stopping} control={pauseControl} orbRef={orbRef} />
+        <IslandHead panel={panel} view={view} slot={slotHolds} status={ran ? i18nT(markWordKey(mood, false, ran)) : status} said={!listening} stopping={stopping} control={pauseControl} orbRef={orbRef} />
         {/* Until the new request's own rows come, the feed is the run's before. */}
         {!view.stale && feed.steps.length > 0 && <StepList feed={feed} live={live} run={panel.run} still={still} />}
         {!view.stale && feed.reply && <Reply feed={feed} slot={slot} />}
@@ -440,7 +465,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     let orbControl: ReactNode = null
     if (buttonIn(field, 'orb')) {
       orbControl = field?.line === 'speaking'
-        ? <OrbButton label={i18nT('desktopAgent.panel.steps')} onPress={view.expand} act="open" expanded={false} orbRef={orbRef} testId="desktop-agent-orb" />
+        ? <OrbButton label={i18nT('desktopAgent.panel.steps')} onPress={openRun} act="open" expanded={false} orbRef={orbRef} testId="desktop-agent-orb" />
         : <OrbButton label={i18nT('components.chatInput.type_label')} onPress={panel.toggleMode} act="type" orbRef={orbRef} testId="desktop-agent-orb" />
     }
     content = (
@@ -450,7 +475,6 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
       <div
         className="relative flex max-h-[min(360px,var(--da-room-h,360px))] max-w-[min(340px,var(--da-room-w,340px))] flex-col"
         onMouseDown={e => { if (!(e.target as Element).closest('button, input, a, [role="button"]')) e.preventDefault() }}
-        onBlur={onLeave}
         data-testid="desktop-agent-island"
       >
         <FieldRow panel={panel} failed={voiceFailedFace} fieldRef={carryField} orbRef={orbRef} atLeast={grantsShow ? FIELD_FACE_GRANTS : 0} />
@@ -474,20 +498,20 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     >
       <h1 className="sr-only">{i18nT('desktopAgent.ask')}</h1>
       <div className="sr-only" role="status" data-testid="desktop-agent-status">{status}</div>
-      {/* A card's request or question, said once as the card comes; the run's
-          status line above stays. */}
+      {/* A card's request or question, said once as the card comes, on the icon
+          too; the run's status line above stays. */}
       <div className="sr-only" aria-live="polite" data-testid="desktop-agent-card-said">{cardSaid}</div>
-      <div className={`absolute top-0 ${pinned ? 'left-0' : 'left-1/2 -translate-x-1/2'}`} style={fit.placed ? undefined : UNPLACED} data-testid="desktop-agent-frame" data-placed={fit.placed ? 'true' : 'false'} {...reveal.handlers} {...keys}>
-        {/* A run's ending fades the whole surface before the panel hides. A
-            session keeps the panel, so its ending gives way to the listening
-            face in the one motion of a change, with no fade. */}
+      {/* Each new step's words, also when they are the last one's, then what the
+          run that ended says, whatever is on screen: the icon has no words. */}
+      <div className="sr-only" aria-live="polite" data-testid="desktop-agent-step-said">{stepSays && <span key={live ? lastStep?.id : ''}>{stepSays}</span>}</div>
+      <div className="sr-only" aria-live="polite" data-testid="desktop-agent-note-said">{noteSaid}</div>
+      <div className={`absolute top-0 ${pinned ? 'left-0' : 'left-1/2 -translate-x-1/2'}`} style={fit.placed ? undefined : UNPLACED} data-testid="desktop-agent-frame" data-placed={fit.placed ? 'true' : 'false'} {...attention.handlers} {...keys}>
         <DesktopAgentSurface
           face={face}
           fit={fit}
-          still={still}
-          ghost={<SurfaceGhost mood={ghost} still={still} bob={face === 'mark' && ghost === 'working'} pulse={pulse} ring={ring} level={panel.handsFree.level} summons={panel.summons} />}
+          still={still || !inView}
+          ghost={<SurfaceGhost mood={ghost} still={still || !inView} life={life} mark={mark} light={icon && !attended} pulse={pulse} ring={ring} level={panel.handsFree.level} summons={panel.summons} />}
           coverPress={coverPress}
-          fading={view.fading && !panel.handsFree.open}
           onShow={view.show}
         >
           <HideTipContext.Provider value={hideTip}>{content}</HideTipContext.Provider>

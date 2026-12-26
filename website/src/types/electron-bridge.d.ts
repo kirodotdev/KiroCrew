@@ -272,7 +272,7 @@ declare global {
 
   /** The menu bar item's face, the app's closed list
    *  (`runtime/desktop-agent/tray-face.js`). */
-  type DesktopAgentTrayFace = 'rest' | 'done' | 'notdone'
+  type DesktopAgentTrayFace = 'rest' | 'done' | 'notdone' | 'needs' | 'mic'
 
   /** The desktop agent's bridge (`electron/` desktop agent owner): its
    *  shortcut, the panel window, the microphone and the tray Stop. macOS

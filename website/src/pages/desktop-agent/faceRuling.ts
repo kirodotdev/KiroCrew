@@ -4,12 +4,14 @@
  * has an order of its own and nothing on screen is lost as the panel changes
  * from one to the next. Pure, so the faces and their tests read the same one.
  *
+ * Every face but the orb shows only while the person attends to the panel
+ * (`useAttention`).
+ *
  * What a run's row says, the first that applies: a Stop on its way, a pause,
- * the person's words on their way, the newest step as it lands, the step a
- * hover reveals, the state word, or how the run ended. Kept words are not in
+ * the person's words on their way, the newest step, or how the run ended. Kept words are not in
  * that order: they have a row of their own under all the others, on every
- * face but the orb at rest, so they are read in full for the 8 s they are
- * kept and take nothing's place.
+ * face but the orb, so they are read in full for the 8 s they are
+ * kept and take nothing's place. The orb pulses as they come.
  *
  * What always holds, whatever the face:
  * - A live run has its Stop, which says its word in every row, above all
@@ -25,7 +27,7 @@
  *   button that hides the panel (`hide`), at the end of its first row in a
  *   group of its own. With it no row holds more than three: New leaves the
  *   request's row while the field holds words, whose Send is there then, and
- *   is back with the empty field. The faces: the orb at rest, the request's row,
+ *   is back with the empty field. The faces: the orb with no run, the request's row,
  *   and a run that did not get done. A live run's place for it is Stop's,
  *   words that go by themselves once written down keep the panel as a run does, and
  *   a card waits for its answer.
@@ -36,7 +38,7 @@
  */
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
 
-/** The faces, as they are drawn: the orb at rest, the request's row, a run's
+/** The faces, as they are drawn: the orb, the request's row, a run's
  *  one row, the opened run, and a card the run waits on. */
 export type FaceName = 'orb' | 'pill' | 'mark' | 'opened' | 'card'
 
@@ -47,7 +49,7 @@ export type FaceButton = 'orb' | 'stop' | 'resume' | 'pause' | 'voice-stop' | 's
 
 /** What a row says in its words' place. */
 export type FaceLine =
-  | 'none' | 'stopping' | 'paused' | 'sending' | 'caption' | 'step' | 'status' | 'ending'
+  | 'none' | 'stopping' | 'paused' | 'sending' | 'step' | 'status' | 'ending'
   | 'speaking' | 'heard' | 'failed' | 'field'
 
 export interface FaceRow {
@@ -74,12 +76,6 @@ export interface FaceState {
   stopping: boolean
   /** The person's words are on their way. */
   sending: boolean
-  /** The current run's newest step has just landed (`IslandViewState.caption`). */
-  caption: boolean
-  /** A hover or a Tab reveals the working face. */
-  revealed: boolean
-  /** Reduced motion: the ring holds still, so the state shows as a word. */
-  still: boolean
   /** A run that is over left steps or a reply: New leaves them. */
   over: boolean
   /** The run on this face is over and did not get done. */
@@ -105,10 +101,7 @@ function runLine(s: FaceState): FaceLine {
   if (!s.live) return 'ending'
   if (s.stopping) return 'stopping'
   if (s.paused) return 'paused'
-  if (s.sending) return 'sending'
-  if (s.caption) return 'caption'
-  if (s.revealed) return 'step'
-  return s.still ? 'status' : 'none'
+  return s.sending ? 'sending' : 'step'
 }
 
 /** The voice's own row: its stop, then the level bars. A paused run's shows
@@ -142,8 +135,8 @@ export function faceRuling(s: FaceState): FaceRuling {
       const voice = voiceRow(s)
       if (s.live && voice && !paused) {
         // The voice's stop stands in the run's row, and the words on their
-        // way take the bars' room. A hover reveals nothing there.
-        return { run: row(runLine({ ...s, revealed: false }), ['stop', 'voice-stop'], voice.bars && !s.sending), voice: null, field: null, kept, hide: false }
+        // way take the bars' room.
+        return { run: row(runLine(s), ['stop', 'voice-stop'], voice.bars && !s.sending), voice: null, field: null, kept, hide: false }
       }
       return { run: row(runLine(s), [s.live && 'stop', paused && 'resume', 'orb']), voice, field: null, kept, hide: !s.live && !s.sendsHeard && s.notDone }
     }
@@ -167,7 +160,7 @@ export function faceRuling(s: FaceState): FaceRuling {
 export const buttonIn = (from: FaceRow | null, button: FaceButton): boolean => from?.buttons.includes(button) === true
 
 /** The state *panel* and what its face knows (*known*) give the ruling. */
-export function faceState(face: FaceName, panel: DesktopAgentPanel, known: Partial<Pick<FaceState, 'stopping' | 'caption' | 'revealed' | 'still' | 'failed' | 'notDone'>> = {}): FaceState {
+export function faceState(face: FaceName, panel: DesktopAgentPanel, known: Partial<Pick<FaceState, 'stopping' | 'failed' | 'notDone'>> = {}): FaceState {
   const { live, feed, handsFree } = panel
   return {
     face,
@@ -176,9 +169,6 @@ export function faceState(face: FaceName, panel: DesktopAgentPanel, known: Parti
     paused: panel.run === 'paused',
     stopping: false,
     sending: panel.sending,
-    caption: false,
-    revealed: false,
-    still: false,
     over: !live && (feed.steps.length > 0 || !!feed.reply),
     notDone: false,
     sendsHeard: panel.sendsHeard,

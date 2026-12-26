@@ -41,6 +41,10 @@ const fx = vi.hoisted(() => ({
   placed: true as boolean | null,
   /** The face waits out of view for the window's room. */
   held: false,
+  /** The person attends to the panel, and asked for it, whatever the pointer
+   *  and the keys do: these cases are about the faces. false leaves it to the
+   *  page's own `useAttention`, whose panel is an icon until then. */
+  attends: true,
   /** How the fake's next start fails, as the engine can for a microphone that
    *  opened with no audio track: it reports the error and records nothing, or
    *  it rejects. */
@@ -167,6 +171,10 @@ vi.mock('../pages/desktop-agent/useIslandWindow', async importOriginal => {
   const own = await importOriginal<typeof import('../pages/desktop-agent/useIslandWindow')>()
   return { ...own, useIslandFit: (...args: Parameters<typeof own.useIslandFit>) => { const fit = own.useIslandFit(...args); return { ...fit, placed: fx.placed ?? fit.placed, ...(fx.held ? { held: true, check: () => ({ held: true, clamp: null, box: null }) } : undefined) } } }
 })
+vi.mock('../pages/desktop-agent/useAttention', async importOriginal => {
+  const own = await importOriginal<typeof import('../pages/desktop-agent/useAttention')>()
+  return { ...own, useAttention: (...args: Parameters<typeof own.useAttention>) => { const attention = own.useAttention(...args); return fx.attends ? { ...attention, attended: true, held: true } : attention } }
+})
 vi.mock('../components/pressArm', async importOriginal => ({
   ...(await importOriginal<typeof import('../components/pressArm')>()),
   usePressArm: () => ({ ref: () => {}, press: (act: () => void) => act, beside: (act: () => void) => act, ready: () => true, carried: () => false, armed: true, round: 0, held: false }),
@@ -274,6 +282,11 @@ export const commandD = () => press({ key: 'd', code: 'KeyD', metaKey: true })
 export const ready = () => waitFor(() => expect(panel()).toHaveAttribute('data-ready', 'true'))
 /** The face the panel shows: `orb`, `pill`, `mark` or `island`. */
 export const viewIs = (view: string) => waitFor(() => expect(panel()).toHaveAttribute('data-view', view))
+/** The panel is the icon, and a run is live behind it. */
+export const iconRuns = async () => {
+  await waitFor(() => expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'working'))
+  expect(panel()).toHaveAttribute('data-view', 'orb')
+}
 /** A primary press and release on *el* and no `click`, as when the browser drops it. */
 export const pressOn = (el: Element) => { fireEvent.pointerDown(el, { pointerId: 1, button: 0 }); fireEvent.pointerUp(el, { pointerId: 1, button: 0 }) }
 /** Opens the run's mark into the island: by its orb, or by the face's own key
@@ -317,6 +330,7 @@ export function resetDesktopAgentPageCase() {
   fx.voiceError = null
   fx.placed = true
   fx.held = false
+  fx.attends = true
   fx.startFails = null
   fx.approval = {}
   fx.handleApprovalAction.mockReset()

@@ -9271,8 +9271,68 @@ loop. Each change of the run or its session pushes
 gets none. The frame carries no pixels and no window text beyond the app name.
 
 **The panel** (`website/src/pages/desktop-agent/`) shows one of four faces
-(`useIslandView`): the orb it rests as, the input row, a run's one-row face and the
+(`useIslandView`): the icon, the input row, a run's one-row face and the
 opened run, on a transparent window that takes the size of what it shows.
+
+**The icon, and when a face shows.** While the person does not attend to the panel it is
+one round icon of 36 pt and nothing else, in every state: no words, no field, no button
+and no card. The repository owner decided this; it takes the place of the Stop that
+was in view through a whole run. One hook rules it (`useAttention`, `attended`), and
+every other rule reads that. The person attends while
+- the pointer is over the panel: from `REVEAL_IN_MS` (120 ms) after it came until
+  `REVEAL_OUT_MS` (450 ms) after it left, over the still copy of a face too, since the
+  handlers sit on the frame around the surface. A touch is a press, not a hover. On an older shell, whose
+  window keeps its center (no `pinsPanelOrigin`), a hover opens nothing, since the face would bring Stop
+  under a pointer that aims at the ghost: there a press does;
+- they hold it (`held`): a summons for the field, a press on the icon or on a run's face, a
+  focus they moved there with Tab, or a field they press or type in (a field also takes the
+  focus by itself as it comes back, which is no attention). It is let go once the keys
+  left the window for `KEYS_BACK_MS` (100 ms, in which the shell brings back those a Tab past
+  the last stop took out), as a request goes on its way, and `KEYS_WAIT_MS` (2.5 s) after a summons whose
+  keys never came. A press on a button holds nothing, so the panel closes behind a pointer
+  that pressed Stop and left. A focus the panel moves (`focusIsCarried`) or the window gives
+  back (`focusIsReturned`) holds nothing.
+
+Hidden, or behind a locked screen, nobody attends, and a pointer or a focus counts only as it
+comes anew. A summons for the field holds at once, since the shell sends it
+before `desktop-agent:panel-shown` and gives the window the keys: the field is there for the first
+words, out of view until the window took its size. No face comes under a button held down, so a quick click on
+the icon stays a click on it. The hook never moves the focus and never asks the shell for the keys. As the
+attention ends the panel closes to the icon, an opened run and a field with words included;
+the words stay in the field and are back with the next hover, press or summons.
+
+What the icon says it says by its shape (`orbRuling.ts`), each state by the ring around the
+ghost, by the ghost's pose and motion, or by a small mark at its lower right (`iconMark`, the
+first that applies):
+
+| The mark | What it says |
+|---|---|
+| a bell | an approval or a question waits; the ghost waves and the ring beats, both again every 1.8 s, until it is answered or a Stop is on its way |
+| a microphone, or a speaker | the panel listens, or reads a reply aloud; while the microphone is on it comes before an ending nobody read, which shows once the listening is over |
+| two bars | the run is paused |
+| a check, a square, a red triangle | the run is done, stopped or not done |
+| an amber triangle | something is wrong, or a permission is off: a send that was refused, a voice that failed, Computer Use turned off, a blocked microphone, a notice of a question that went, an answer that did not go through (its notice goes after 8 s, the mark once it was read). The words are on the face |
+| a dot | the field keeps words that were not sent |
+
+A run that works, a send on its way and a Stop on its way have their ring alone. A done or not
+done ending stays until its face or the opened run was on screen, so nobody misses it; once it was
+read and left, the icon rests. A stop is the person's own act, before the first step too: its mark goes after `STOPPED_MS`
+(4 s). The panel never hides by itself.
+
+A press, Space or Enter on the icon opens the face of its state: the run, the card, else the
+field. A card is thus never under a key or a click before the person asked to see it, and no
+focus goes to a button of it. Stop is reachable at every moment of a live run: the
+shortcut and the menu bar's Stop are the shell's and need no face, where the person has them on, and a hover or a press brings the panel's own. Tab onto the icon opens
+the run's row with the keys still on its orb, and Stop is the next stop: the keys never go to it by themselves. A screen reader loses nothing to the icon: the
+status, each new step, a card's question, how a run ended, what a warning is about and an answer that did not land are read from live regions of the page
+that no face carries (`DesktopAgentPage.tsx`), and the icon is a button with a name, whose description says that the microphone is on, during a run too.
+
+The icon is alive (`DesktopAgentGhost.tsx`): at rest the ghost floats, blinks and now and then looks
+the other way over a light that breathes and goes around the edge; at work it leans into a quicker
+move behind which a light follows the arc; done, it jumps once. Every move is one
+`transform` or `opacity` of an HTML element, which the compositor plays, so the page's own thread
+rests. Nothing moves while the panel is hidden or behind a locked screen, and nothing moves under
+reduced motion, where every state still differs by its ring, pose and mark.
 
 **Hiding the panel.** The person takes it off the screen in three ways, each only
 while nothing is live: its own button (`HideButton`, a small cross named `Hide Ask Kiro
@@ -9280,12 +9340,11 @@ Crew`), Escape while the panel has the keyboard, and the menu bar's item, which 
 `Hide Ask Kiro Crew` while the panel is on screen with nothing live
 ("The menu bar item", below). An orb at rest has not got the keys and hears no
 Escape, so the pointer needs a way of its own. `faceRuling` says which faces have the
-button (`hide`): the orb at rest, every form of the input row, and a run that did not
-get done, whose face stays until it is opened. A live run has none, since its Stop has
-that place, and neither has a card, which waits for its answer, an ending that goes by
-itself, or the opened run, which closes to one of the others. At rest it stands in the
-slot, where a run has its Stop, and shows while the pointer is over the panel or the
-panel has the keyboard (`useOrbReveal` with `anyFocus`); else it is `sr-only`, after the
+button (`hide`): the orb with no run, every form of the input row, and a run that did not get
+done. A live run has none, since its Stop has
+that place, and neither has a card, which waits for its answer, an ending whose face goes as the attention does, or the opened run, which closes to one of the others. With no run it stands in the
+slot beside the icon, where a run has its Stop, and shows while the person attends to the
+panel; else it is `sr-only`, after the
 orb in the order, so Tab and a screen reader reach it. An older app whose window keeps its
 center (no `pinsPanelOrigin`) has none at rest: the face would grow both ways there and
 bring it under a pointer that rests on the ghost. The face grows right for it, from
@@ -9375,17 +9434,7 @@ A face that changed and kept its size swaps at once. A fade the surface takes ba
 (`DesktopAgentSurface` `Fade`): framer-motion's `stop` writes the opacity it sampled
 back to the element on the next frame, after the surface set its own, so a face put
 out of view would show again at that value; `cancel` returns a face to out of view
-and a copy to full view. A run's ending fades the whole surface out before the
-panel hides (`DesktopAgentSurface` `fading`, 300 ms, `MARK_FADE_MS`; at once under
-reduced motion). A hands-free session keeps the panel, so there its ending does not
-fade: it gives way to the listening face in the one motion of a change. A summons
-that takes the fade back holds the surface where the fade stood while the copy of the
-face it ended with fades out over the new face and the surface moves, and while the
-new face waits for room; once nothing moves, the surface comes back up from there in
-the same motion. So what the screen shows of the ended face only falls, from what the
-last frame showed to nothing, and never comes back in full for a frame. A surface the
-fade took to nothing shows no copy of that face: it takes the new face and its box at
-once, and comes up with them. The ghost and the surface's edge sit on the surface, not on a
+and a copy to full view. The ghost and the surface's edge sit on the surface, not on a
 face, so the ghost stays in the same spot the whole way. The surface sits at the
 window's top left with one corner radius for every face, 18 pt (half the orb), so a
 one-row face is a capsule and the orb a circle. Every face
@@ -9404,13 +9453,12 @@ speech comes in, a filled one while a reply is read aloud, a quarter arc that tu
 while a send is on its way and a three-quarter arc while the run works, a dashed amber
 ring while it is paused, a dashed muted one that turns while a Stop is on its way, a
 full muted one once stopped, a green one that draws closed once done, a red one when
-not done or when the voice failed, and a 3 pt ring that beats twice when a card
-comes. It is lucide's `Circle` drawn at 36 pt (`DesktopAgentGhost.tsx` `OrbRing`), so
+not done or when the voice failed, and a 3 pt ring that beats twice, again and again, while a card
+waits. It is lucide's `Circle` drawn at 36 pt (`DesktopAgentGhost.tsx` `OrbRing`), so
 each length in `desktopAgentIsland.css` is in its 1.5 pt units. Under reduced motion
 each ring rests in a still form. The ghost's pose
 (`desktopAgentIsland.ts` `GHOST_POSE`) is pose-2 at rest, pose-6 while listening,
-pose-1 while a reply is read aloud, pose-5 at work (bobbing 1.5 pt over 2.4 s inside
-the orb, still under reduced motion), pose-4 paused, pose-7 stopped or not done,
+pose-1 while a reply is read aloud, pose-5 at work, pose-4 paused, pose-7 stopped or not done,
 pose-3 done, and pose-8 while a card waits on the person. A new pose dissolves in over
 the one it replaces (`DesktopAgentGhost.tsx` `Pose`, 0.18 s, from .85 of its size): the
 two add up (`plus-lighter`, in the art's own group) until the old one has faded out,
@@ -9432,14 +9480,10 @@ plus New while the field is empty and there is a last chat to leave; in voice mo
 face, 340 pt, and then scrolls; its left edge stays, so the text never slides. The
 field's width is read after each layout, with what shares its row (Send comes with
 the first word), so words typed, pasted, heard or given back by a refused send all
-take the wide face the same way (`DesktopAgentFieldRow.tsx` `FieldRow`). When
-its field, or a control beside it, loses the keys to something outside the panel while the
-face holds nothing
-but an empty field (no words, no listening, no notice, no grant card waiting on the
-person, as after Open System Settings takes the keys), it folds to the orb, with no
-timer: the panel rests as the orb (`RestOrb`, named `Ask Kiro Crew`), the idle ghost
-alone in a 36 pt circle, until the person hides it (above) or a summons, and a press, Space or Enter on it
-opens typing, never the microphone. The field takes the keys with no scroll
+take the wide face the same way (`DesktopAgentFieldRow.tsx` `FieldRow`). As the keys
+leave the panel it folds to the icon with its words kept (above), unless the pointer is over it. The icon (`RestOrb`) is named
+`Ask Kiro Crew`, or `Steps` while a run is live or just ended, and a press, Space or Enter on it
+never opens the microphone. The field takes the keys with no scroll
 (`preventScroll`), and so does every control the keys are carried to; the surface and
 the page around it clip and never scroll (`overflow: clip`), so no focus and no
 `scrollIntoView` in a face slides the ghost or Stop out of view while a face is larger
@@ -9448,8 +9492,7 @@ list). The typing face, the listening faces and a failed voice's are one row wit
 field (`FieldRow`): the field stays the same element through a change between them, so
 the keys, the caret and a word being composed stay in it. Where other words stand in its
 place (a reply read aloud, a failed voice) it is off the screen (`sr-only`, marked
-`OUT_OF_VIEW`) and still takes what is typed. A face with words keeps them when it loses the
-keys, and a listening face never folds. The field's focus cue is the surface's own
+`OUT_OF_VIEW`) and still takes what is typed. The field's focus cue is the surface's own
 edge (the ring color, its halo inside the edge), drawn only while the field holds a
 keyboard-style focus (`:has([data-desktop-agent-field]:focus-visible)`,
 `desktopAgentIsland.css`); any other control inside keeps its own ring, for the
@@ -9492,43 +9535,29 @@ never a pressed toggle; its tooltip is the native one (`title`, the same words a
 name), which the system draws outside the panel's small window, where the in-page
 hint would be cut by the window's edge. New shows its word beside its icon on the
 typing face and in the opened run's head row.
-A send folds it to the run's one-row face (`DesktopAgentOrb.tsx` `Mark`): the orb with
+A send closes it to the icon, whose ring turns. Attended, a run shows its one-row face
+(`DesktopAgentOrb.tsx` `Mark`): the orb with
 its ring, Stop in the slot for the whole live span, a send still on its way included
 (its words stay beside Stop until the send is answered, then leave in the surface's
 one motion as it shrinks to what stays), and in column C the
-newest step's words for 4 s (`STEP_CAPTION_MS`), one line with an ellipsis, heard as
-each lands (`aria-live=polite`), and never a step of the run before: from a send until
+newest step's words, one line with an ellipsis, or the status words before the first.
+Each step is heard as it lands, on the icon too (`desktop-agent-step-said`, `aria-live=polite`), and never a step of the run before: from a send until
 `ask` has readied the chat the feed is still that run's (`useIslandView` `stale`), so
 until then no step shows as the new run's, is announced or spins in its list. Every face of a run, live or ended, says that a press
 on its orb opens the run: a small chevron after its words (`DesktopAgentGhost.tsx`
-`OpenCue`, `aria-hidden`, since the orb's name and `aria-expanded` say the same), at
-rest as well as revealed, and at the first line's end when a done run's reply shows.
-It is no control, so the row keeps its one control beside Stop. Between steps the
-face is the orb, Stop with its word and the chevron, 130 pt wide; under reduced motion the ring holds
-still and the state word shows in column C. A paused run shows Stop with its word, `Paused · {step}`, and Resume, a text button, at the far
+`OpenCue`, `aria-hidden`, since the orb's name and `aria-expanded` say the same), and at the first line's end when a done run's reply shows.
+It is no control, so the row keeps its one control beside Stop. A paused run shows Stop with its word, `Paused · {step}`, and Resume, a text button, at the far
 end, the step only in full: the dot and the step are one box that does not break,
 and one that would start a line of its own is left out before the paint
 (`PausedWords`), so the face says `Paused` alone, as wide as that word, never a step
 cut short of its object (the chevron opens the run, where the step is in full); and a Stop on its way shows `Stopping` with Stop busy (a small spinner,
 lucide's `Loader2`, in the slot, which keeps its box). Stop comes first in the DOM and the
 orb last, so Stop is the first tab stop; the orb (`Steps`, `aria-expanded=false`)
-sits at the face's top left by position. The working face reveals on a hover or a Tab
-into it (`useOrbReveal`, whose handlers sit on the frame around the surface, so the
-pointer over the still copy the surface shows while the face grows still counts):
-`REVEAL_IN_MS` (120 ms) after the pointer comes onto it, until `REVEAL_OUT_MS`
-(450 ms) after it leaves, and while a focus is inside it that the Tab key moved there
-and that shows as a keyboard focus (`:focus-visible`). A Tab past the last stop, or a
+sits at the face's top left by position. A Tab past the last stop, or a
 Shift+Tab before the first, takes the focus out of the page, and the shell brings it
 back to the other end (Stop, or the orb) in a later task; that Tab counts until its
-key comes up, so the focus it brings back reveals the face too, and the order stays
-Stop, the orb. A press, a touch and a focus a program gives reveal nothing,
-and the hook never moves the focus or asks the shell for the keys. Revealed, the face
-shows the newest step (or the status words before the first), then the chevron; the
-reveal only adds words after Stop, never a control, so Stop and the orb keep their
-boxes and the working face holds those two controls alone. Pause is on the opened
-run's head row. Only
-a run that runs, with no Stop or send on its way and no voice's stop in its row,
-reveals. A press anywhere on the face but its controls (Stop, Resume,
+key comes up, so the face stays through it, and the order stays
+Stop, the orb. Pause is on the opened run's head row. A press anywhere on the face but its controls (Stop, Resume,
 Stop listening and the Send control for kept words: each takes its own press), that
 is the orb, the words or the room between them, or on its
 still copy while the face changes (below), opens the island on its release
@@ -9540,7 +9569,7 @@ held. Not on `click`, which the browser drops when what is under the pointer cha
 between the press and the release; the orb is the face's keyboard control, and
 the ghost's art takes no pointer events.
 A face that waits for room lies under a layer that takes the presses meant for it. A press
-already held as it comes ends on the control it began on, as when the reveal grows the
+already held as it comes ends on the control it began on, as when a step's words grow the
 face under a press on Stop, and a press on the copy of Stop is Stop's, which has one place
 on every face of a live run (`DesktopAgentSurface` `takePresses`, `stopUnder`). The words
 of a run's face take no pointer events, so the pointer is on the face, which stays, and
@@ -9548,10 +9577,9 @@ its leave is always told; a control that goes with the pointer on it counts as a
 What each face says and which controls it holds is one pure function of the panel's
 state and the face, `faceRuling` (`faceRuling.ts`); every face renders from it and none
 has an order of its own. What a run's row says is the first that applies: a Stop on its
-way (`Stopping`), a pause (`Paused`), the person's words on their way, the newest step as
-it lands, the step a hover reveals, the state word under reduced motion, or how the run
+way (`Stopping`), a pause (`Paused`), the person's words on their way, the newest step, or how the run
 ended. Kept words are not in that order: they have a row of their own under all the
-others (`KeptRow`), on every face but the orb at rest, and change none of them. Four rules hold on
+others (`KeptRow`), on every face but the orb, and change none of them. Four rules hold on
 every face. A live run has its Stop. A microphone that is on, or a reply being read
 aloud, has a stop of its own (`VoiceStop`: two buttons, so a press begun on one never does the other's, as Pause and Resume are: Stop reading while a reply is read, then Stop
 listening), never the run's. Kept words show `Not sent` and their Send. And a row holds
@@ -9562,7 +9590,7 @@ words, else New once a run left steps or a reply, and the switch or, in its plac
 voice's stop. With the button that hides the panel no row holds more than three.
 
 The voice's stop stands in a live run's own row: both stops keep their whole word, the
-level bars stand between the two while they fit, a hover reveals nothing,
+level bars stand between the two while they fit,
 and the ghost is no button. While the run is paused and once it is
 over, the voice has a row under the run's (`VoiceBar`, `desktop-agent-voice-bar`), and
 the orb stays a button. Under a card, an approval and a question alike, that row is the
@@ -9579,19 +9607,17 @@ the run is over, the glyph of how it ended and New), the status words in `--mute
 and the orb (`Steps`, `aria-expanded=true`), which closes it. The chevron ends the row,
 pointing up (`OpenCue` `open`), and the orb's button is that whole row under its other
 controls (`OrbButton` `wide`), so a press anywhere on it closes the run; the second click
-of a double-click, whose first changed the face, is no press on an orb. The row has an sr-only
-`aria-live=polite` region that reads each new step's words while the run is live, the
-face's one announcer for steps (the status line says the status words); then the steps in 26 pt
+of a double-click, whose first changed the face, is no press on an orb. Then come the steps in 26 pt
 rows, their glyphs in column B and their words in column C, with the current step
 shown once, with its spinner, and no control in a step row; then, under a hairline, the field, whose words
 steer into the running turn so the person can guide the run. The orb or Escape close
 it back to the one-row face, and Escape never stops a run. An approval or question
-card is a face of its own (`data-card`) that grows out of the orb by itself, under the
+card is a face of its own (`data-card`) that opens from the calling icon as the person attends, under the
 unmoved head row with Stop in the slot, and holds until it is answered; a card taller
 than the room scrolls only its body under that head row, so Stop stays in view. One card at a
-time, the approval first; the ghost waves (pose-8) and the ring beats twice. Once it
+time, the approval first; the ghost waves (pose-8) and the ring beats. Once it
 is answered, the panel goes back to the run's face, or to the opened run if the
-person had it open. An error during a run opens the island once. A Pause or Resume that did not go through is
+person had it open. An error during a run opens the island once while the person attends. A Pause or Resume that did not go through is
 an error of the live run alone (`controlFailed`): once the run is over nothing is left to
 pause, so the line goes and the run ends as it ended. A run that ends done
 or stopped by the person shows the one-row face with the done or stopped pose and a
@@ -9601,20 +9627,11 @@ column C, three lines at most
 row: `desktopAgentSteps` `replyWords` runs the parsers `AssistantMessage` runs, in its
 order, so inline thinking, a choice marker such as `[OPTIONS: a | b]`, a discussion
 card's marker and steering acknowledgments never show in the caption or the island's
-reply) for 8 s (`REPLY_CAPTION_MS`, which waits while the pointer is over the face or
-the person's focus is inside it, the fade included: a hold that comes while the face
-fades takes the fade back, and the whole time runs again once neither is; a focus the panel
-moves there itself, as when Stop leaves with the keys (`carryFocus`), does not hold
-it; the face follows both while the run is live too, so an ending that comes under a
-pointer or a focus already there is held and read as it comes, and a window that moved
-away from a still pointer, or a face that shrank from under it, is not; and a hold ends with the ending's face, so one a card
-or the opened run took the place of waits for nobody once it is back, `useEndingHold`), then fades and hides the panel (the view changes
-in the render the run ended in, so no frame shows the input row between); one that ended
+reply) for as long as the person attends; one that ended
 not done (the run's own error, its last step failed with no Stop from the person,
 Computer Use turned off) keeps the stopped pose, a warning triangle in the slot (the
 menu bar's `notdone` art, since a cross in a disc reads as a close button), `Not done` and
-then the step that failed in `--muted`, in full up to three lines as a reply is, until the
-person opens it or summons the panel. The opened run's head row shows the same glyph and
+then the step that failed in `--muted`, in full up to three lines as a reply is. The opened run's head row shows the same glyph and
 word while the microphone is on too, where the status line says Listening. The caption is the reply, or the failed step's
 words when no reply came after that step (`replyLast`), never an error (`useIslandView`): an error shown as a run ends (the
 run's own, as a chat that could not be read, or a capture's, the voice's
@@ -9623,13 +9640,11 @@ inline `ErrorNotice` at the words column (`Mark`, `desktop-agent-ending-error`),
 most three lines, as the reply over it (`line-clamp-3`), with the whole text as its tooltip and in the page
 for a screen reader, and in full in the opened run. A capture's error
 leaves the ending as the run made it. An ending is unread (`useIslandView`
-`unread`) from when it shows until the person hovers, presses or focuses its face (a
-focus the panel moves there, or the window gives back, does not count) or opens the run; one the opened run shows
-(its steps and reply, not a card's own face, `cardFace`) is read as it comes. All of it goes by one rule (`seen`):
+`unread`) from when it comes until its one-row face or the opened run (its steps and reply, not a card's own face, `cardFace`) was
+on screen; under a person who attends it is read as it comes. All of it goes by one rule (`seen`):
 the panel is in view and its surface shows that very face, which it says in every commit (`DesktopAgentSurface`
-`onShow`), so a face that waits for the window's room reads and holds nothing, and a run closed
-before it showed stays unread; a badge comes to the menu bar item only with that word too. A done or not done one
-stays unread after its face is gone, until a summons, a new run or a way out of that run, and the menu bar item keeps its badge for it meanwhile (below).
+`onShow`), so a face that waits for the window's room reads nothing, and a run closed
+before it showed stays unread; a badge comes to the menu bar item only with that word too. An unread one stays so until then, or until a summons, a new run or a way out of that run, and the icon keeps its mark and the menu bar item its badge meanwhile.
 An ending is of the run on screen only: New, another chat, another request or a chat whose rows went takes the badge
 with it, and a run that starts takes the one before with it, so each of several runs in one chat is judged by itself (`endedRun`), and the next summons shows the input; a read of the history that stamps the same request anew does not.
 A summons while an ending is unread opens the ended run with its field; any other
@@ -10096,34 +10111,32 @@ or the whole field when it no longer starts with them. One residual: a
 stays in the tray and the shortcut stays a stop request until the next report lands;
 it fails toward a stop.
 
-**The menu bar item.** The tray's item shows an ending the person has not seen as a
-face, a second channel beside the panel for a person who does not see it
-(`runtime/desktop-agent/tray-face.js` `createTrayFace`). A live run, a waiting card,
-listening and reading aloud have no face of their own: the panel cannot hide while a
-run is live, so the orb's ring shows each of them. Each badged face is the crew mark
-with one small badge in place of its top-right head, and the two badges have their
+**The menu bar item.** The tray's item shows what must not be missed as a
+face, a second channel beside a panel that has no words until the person attends to it
+(`runtime/desktop-agent/tray-face.js` `createTrayFace`): a card that waits, a microphone
+that is on, and an ending not seen yet. A live run and reading aloud have no face of their
+own: the panel cannot hide while a run is live, so the icon's ring shows it. Each badged face is the crew mark
+with one small badge in place of its top-right head, and the badges have their
 own outlines, so the faces differ by shape and never by color alone: `rest` (no
-badge), `done` (a check) and `notdone` (a triangle with `!`). Each is a template image
+badge), `done` (a check), `notdone` (a triangle with `!`), `needs` (a bell) and `mic` (a microphone). Each is a template image
 (`agent-<face>Template.png` beside `main.js`), so macOS draws it in the menu bar's
-own color, and the tooltip names it: `Kiro Crew`, then `Kiro Crew: Done` or `Not
-done`, after `app.name`; `rest` is the item's own `trayTemplate.png`. An image that did not load changes nothing and
+own color, and the tooltip names it: `Kiro Crew`, then `Kiro Crew: Done`, `Not
+done`, `Needs you` or `Microphone on`, after `app.name`; `rest` is the item's own `trayTemplate.png`. An image that did not load changes nothing and
 is not counted as shown, so the next report tries it again (`tray-face.js` `apply`).
 The item keeps its menu, its click and its width; off macOS nothing changes. The page
-rules the face (`orbRuling.ts` `trayFace`): `rest` while a run is live or a card is
-up, after the run too (the card's own face shows the card alone, so an ending before it
-stays unread), else an unread ending, a done one as `done` and a not done one as `notdone`,
+rules the face (`orbRuling.ts` `trayFace`): `needs` while a card is
+up, after the run too, else `mic` while the panel listens, beside a run too, else `rest` while a run is
+live, else an unread ending, a done one as `done` and a not done one as `notdone`,
 and else `rest`. The triangle means only an unread ending that did not finish: a voice
-failure (`voiceFailed`) shows `rest`, and the panel's orb alone shows it, with its red ring
-and slashed microphone. A stopped ending, listening and reading aloud show `rest` too: the
-microphone indicator and the panel show those. Every state report carries the face
+failure (`voiceFailed`) shows `rest`, and the panel's icon alone shows it, with its red ring
+and warning mark. A stopped ending and reading aloud with no microphone on show `rest` too. Every state report carries the face
 (`desktop-agent:state`'s `tray`, a closed list, `reportedTrayFace`): a missing or
 unknown one reads as `rest`. The shell keeps the last one and puts it on the item each time the
 tray rebuilds, so a tray made again gets it back (`index.js` `faceNow`). While the
 agent cannot show the panel and nothing is live the face is `rest`, while a lost
 panel's run waits for the shell's stop it is `rest` too, and a panel document that
 goes away takes its face with it. An ending stays unread, and keeps its badge, until
-the person hovers, presses or focuses the face that shows it or opens the run; a done
-or not done one stays unread after its face is gone, until a summons, a new run or a way out of that run (New, another chat, its rows gone). One
+the face that shows it or the opened run was on screen, or until a summons, a new run or a way out of that run (New, another chat, its rows gone). One
 that comes while the opened run shows its steps and reply is read as it comes, and so is
 one under a card's own face once that face gives way to the opened run.
 The tray's Ask shows the panel and, with nothing live, acts as the shortcut does;
@@ -10163,11 +10176,10 @@ covers it (`tellShown`). Chromium's own visibility cannot say it: with the windo
 two the page marks itself out of view (`AWAY_ATTR` on its root, `inView`): every card's
 buttons wait their half second again once it is back, whatever brought it, and an ending
 that comes meanwhile stays unread. Nothing the person left there acts for them: a pointer or
-a focus on the run's face neither sees nor holds an ending and no longer reveals the
-step, and a press still down is let go; each counts again only as it comes anew. A page that loads meanwhile is told
+a focus on the panel opens no face, and a press still down is let go; each counts again only as it comes anew. A page that loads meanwhile is told
 on its first report, and before the window took its first size it is out of view too, so
 Enter sends no restored draft nobody saw. An app that says it was hidden and has no `onPanelShown` (the 0.17.0
-previews from rc.4 on, which can run on under an updated gateway) is in view again from the person's first press or
+previews from rc.4 on, which can run on under an updated gateway) is in view again from the person's first press, move of the pointer or
 key, which itself still counts as unseen; one that says neither counts as in view. Each notice also drops a press still
 waiting for the document to load (`panel-window.js` `drop`), and the preload drops a
 press it kept for the page's first subscriber when the notice arrives first. The panel ends its listening on it
@@ -10177,15 +10189,10 @@ microphone status opens nothing, and one whose microphone or audio is still open
 records nothing (`wanted`, below). A reply read aloud stops with it while a hands-free session
 listens or a start that opens one is out (`handsFreeListening`), also while its next
 sentence loads or is still on its way. With no session a reply
-plays on, as it does when a finished run's face fades and hides the panel. A
+plays on. A
 document that reports listening while the window is hidden or the screen is locked
 (a press it heard only after either) is told the same. Short of hiding, the panel
-rests as the orb: an empty typing face folds to it when the field loses the keys to
-something outside the surface, and a listening face never folds (above). An ending
-the person has not seen keeps its badge on the menu bar item after the face that
-showed it fades and the window hides (the menu bar item, above). A run that ends while
-the person has it open stays open, with its field in use, and its time to fade starts as
-they close it (`useIslandView`'s `fades`).
+is the icon while nobody attends to it (above), and no timer hides it.
 
 **The Ask app** (`website/electron/native/ask-app/`). No build ships it now: the owner
 decided on 2026-12-22 that Kiro Crew must not install a second app that the person was
@@ -10407,8 +10414,9 @@ open a session instead of one capture; with Computer Use off they start one plai
 capture into the field, as with voice off, because a session listens to the room, and
 without streaming they do too, because only a stream's endpoints end an utterance (a
 batch capture would never end one). A session stays open across
-turns, and while it is open the panel does not hide after a run ends; it goes back to
-the listening face. That face is the orb with the listening ring, Stop listening in
+turns; after a run ends it goes back to listening. While nobody attends the icon says that
+the microphone is on, by the listening ring, the pose and the microphone mark, and so does the menu bar item; the face
+comes with a hover or a press. That face is the orb with the listening ring, Stop listening in
 the slot, and the level bars where the words will come; until words come, the bars are that
 line's width, with the field over them taking none of its own (its unseen placeholder
 holds no room), and they and the ring follow the microphone's level, a session's or one
@@ -10429,7 +10437,7 @@ name, so it is said once; the slashed microphone in the slot is for a failed
 voice and a session that stopped listening alone, never a control, and voice off
 and a blocked microphone put nothing there, since the line under the face says
 each with its own icon; the voice
-switch is not on a listening face and stays on Command+D, which on the orb at rest opens the field for typing, and the orb's own press
+switch is not on a listening face and stays on Command+D, which on the icon opens the field for typing, and the orb's own press
 switches to typing, except while a reply is read aloud, when the orb is `Steps` and
 opens the run the reply answers; `stopListening`; outside a session it stops a plain capture as a
 draft; while a reply is read aloud, also while its next sentence loads
@@ -10964,8 +10972,8 @@ line with its action on the next line at the right end, Allow as the
 card's primary pill and Allowed as a check with the word, its lines under the row's
 words, and the face it sits on at least 300 pt wide (`FIELD_FACE_GRANTS`;
 `useGrantsNeedPerson` sizes the row above it from the card's own read). It shows from
-a summon on, under every face but the orb and a run's one-row face: an empty
-typing face that folds to the orb takes the card with it, and a focus, a reported change
+a summon on, under every face but the orb and a run's one-row face: a
+typing face that closes to the icon takes the card with it and leaves the warning mark (the page keeps what an Allow or a Restart answered, so its way out is there again), and a focus, a reported change
 or the next summon still reads the grants again (`useGrantsNeedPerson`). The rows read the desktop app's own readings through
 `computer-use:grant-state`, never the probe child's, when the card mounts, on window
 focus, on each summon of the panel, after an Allow, and on each

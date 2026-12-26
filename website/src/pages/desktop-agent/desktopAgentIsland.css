@@ -64,6 +64,8 @@ html[data-desktop-agent-island] [data-ring="hearing"] circle {
   r: calc((15.5px - var(--da-ring-w, 2px) / 2) / 1.5);
   transition: stroke-width 80ms linear, r 80ms linear;
 }
+html[data-desktop-agent-island] [data-ring="listening"] circle,
+html[data-desktop-agent-island] [data-ring="hearing"] circle,
 html[data-desktop-agent-island] [data-ring="speaking"] circle {
   fill: var(--accent-subtle);
 }
@@ -104,4 +106,67 @@ html[data-desktop-agent-island] [data-ring="hearing"][data-still="true"] circle 
   stroke-width: 1.3333px;
   r: 9.6667px;
   transition: none;
+}
+
+/* The light around the resting icon, inside its edge. */
+html[data-desktop-agent-island] [data-desktop-agent-light] > i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+html[data-desktop-agent-island] [data-desktop-agent-light] > [data-tint] {
+  /* Softly round: lit from the upper left, in its own shade at the lower right. */
+  background:
+    radial-gradient(circle at 34% 18%, color-mix(in srgb, white 22%, transparent), transparent 46%),
+    radial-gradient(circle at 32% 22%, transparent 30%, color-mix(in srgb, var(--accent) 26%, transparent) 105%);
+}
+html[data-desktop-agent-island] [data-desktop-agent-light] > [data-glow] {
+  background: radial-gradient(circle, transparent 50%, color-mix(in srgb, var(--accent) 42%, transparent) 72%);
+}
+html[data-desktop-agent-island] [data-desktop-agent-light] > [data-glint] {
+  background: conic-gradient(transparent 0 58%, color-mix(in srgb, var(--accent) 85%, transparent) 84%, transparent 92%);
+  mask: radial-gradient(circle, transparent 16.2px, black 16.8px);
+}
+
+/* At work a soft light runs behind the arc, inside the ring: a run's row has no
+   round edge to hold it. */
+html[data-desktop-agent-island] [data-comet] {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 90deg, transparent 0 35%, color-mix(in srgb, var(--accent) 55%, transparent) 74%, transparent 78%);
+  mask: radial-gradient(circle, transparent 7px, black 14.5px 15px, transparent 15.6px);
+}
+
+/* Closed eyes over the resting pose's own two, at 22 pt. */
+html[data-desktop-agent-island] [data-desktop-agent-blink] > i {
+  position: absolute;
+  top: 6.3px;
+  left: 4.6px;
+  width: 3.4px;
+  height: 4.2px;
+  background: linear-gradient(white 55%, black 55% 75%, white 75%);
+}
+html[data-desktop-agent-island] [data-desktop-agent-blink] > i + i {
+  left: 8.6px;
+}
+
+/* The icon's mark: a disc with a rim of the surface around it, cut out of
+   what is behind. A draft kept is a small dot, no disc. */
+html[data-desktop-agent-island] [data-desktop-agent-mark] {
+  width: 12.5px;
+  height: 12.5px;
+  color: var(--bg-elevated);
+  background: var(--accent);
+  box-shadow: 0 0 0 1.25px var(--bg-elevated);
+}
+html[data-desktop-agent-island] [data-desktop-agent-mark="ok"] { background: var(--ok); }
+html[data-desktop-agent-island] [data-desktop-agent-mark="danger"] { background: var(--danger); }
+html[data-desktop-agent-island] [data-desktop-agent-mark="warn"] { background: var(--warn); }
+html[data-desktop-agent-island] [data-desktop-agent-mark="muted"] { background: var(--muted); }
+html[data-desktop-agent-island] [data-desktop-agent-mark="draft"] {
+  right: 5.5px;
+  bottom: 5.5px;
+  width: 6px;
+  height: 6px;
 }

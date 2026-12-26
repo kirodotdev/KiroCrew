@@ -30,7 +30,7 @@ The agent has two speeds:
 The person stays in control:
 
 - The panel shows every action as it happens.
-- Stop is always visible.
+- Stop is always one press away, and is drawn as the person points at the panel (settled point 8, as built).
 - Pressing the shortcut again stops a run.
 - The person's own input to the driven app pauses the run.
 - Screenshots never leave the Mac unless the person turns on one switch.
@@ -109,12 +109,14 @@ The repository owner decided the following points. This RFC designs within them.
    - The panel window is pinned at its left edge, so every face grows right and down from the orb, and the orb and Stop never move.
    - The menu bar item shows a badge for an ending the person has not seen. A live run, or a card waiting on the person, has no badge there: the panel stays on screen with its ring or its card.
 
+   As built since, on the owner's direction that the panel shows no text box while the mouse is not on it and is a good-looking, animated small icon: the panel is the 36 pt icon alone, in every state, until the person points at it, presses it, moves the keyboard to it or asks for it with the shortcut. The icon's ring, pose and a small mark say what goes on. Stop, the newest step, the cards and the reply show on that attention, a card no longer opens by itself, and Stop is reachable at every moment by the shortcut and the menu bar, where they are on, and by a hover. The menu bar item shows a card that waits and a microphone that is on as well as an unread ending. This reverses "Stop beside it for the whole run" above, and "always-visible Stop" in point 1 and in goal 4.
+
 ## Goals
 
 1. Summon from any app with one shortcut, then speak or type.
 2. Plan: the operator's normal agent with the 11 tools, in one desktop chat that shows in History.
 3. Realtime: short tasks that fit finish in a few seconds, with no new tool and no bypass of `_dispatch`.
-4. The person always sees what is happening and can stop it: each action as it happens, an always-visible Stop, the shortcut pressed again, and a pause when they take over.
+4. The person always sees what is happening and can stop it: each action as it happens, an always-visible Stop, the shortcut pressed again, and a pause when they take over. As built since: the icon always shows that a run works, and Stop is always one press away (the shortcut or the menu bar) but is drawn only while the person attends to the panel (settled point 8).
 5. Screenshots stay on the Mac unless the person turns on the switch.
 6. No permission prompt except from the person's click on a step. Setup never operates System Settings for the person.
 7. The design fits the existing seams:
@@ -198,7 +200,7 @@ The panel loads a compact single-chat route from the dashboard SPA, next to the 
 
 - one input row: the field, a mic state indicator, and a mode chip (Auto, Plan or Realtime);
 - a step feed underneath;
-- Stop, which is always visible while a run or turn is live;
+- Stop, while a run or turn is live (settled point 8 says when it is drawn);
 - New.
 
 Command+D switches between voice and typing, matching the letter that the layout types. Enter sends. An Esc pressed inside the panel while nothing is running hides the panel.

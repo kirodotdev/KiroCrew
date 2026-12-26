@@ -13,16 +13,16 @@
  * card that comes takes none, and the keys wait for the face after it. A
  * question's Next or arrow that turns off gives them to an arrow that is on.
  * The grants card's controls give them to the field, as soon as one turns
- * off. Keys the panel carries to an ending's orb neither hold its time to
- * hide nor see it; the person's own Tab there does both. Each press here is
- * a key's, the Tab that brought the keys then Enter, which a button takes as
+ * off. Keys the panel carries hold nothing: once a request is on its way or
+ * the run ends, the panel is the icon again, and only the person's own Tab
+ * opens it. Each press here is a key's, the Tab that brought the keys then Enter, which a button takes as
  * a click, unless the test says a pointer pressed. The field's own carry and
  * the input switch's are `DesktopAgentPage.orb.test.tsx`'s; a run row's
  * controls are `DesktopAgentOrb.test.tsx`'s.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { bridge, endDesktopAgentPageCase, fx, mount, openIsland, panelHidden, panelShown, press, ready, reply, resetDesktopAgentPageCase, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, endDesktopAgentPageCase, fx, iconRuns, mount, openIsland, press, ready, reply, resetDesktopAgentPageCase, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import { api } from '../../api/client'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { appendSlotMessage, resolveNativeApprovalRows, setQuestionCard, setVoicePlaying, startServerTurn } from '../../store/chatSlice'
@@ -98,19 +98,14 @@ async function keepWords() {
 }
 
 describe('desktop agent panel: the keys stay on the run\'s face', () => {
-  it('a Tab into the working face reveals it with no Pause: Stop, then the orb', async () => {
+  it('the working face has no Pause: Stop, then the orb', async () => {
     mount(state('running'))
     await viewIs('mark')
     press({ key: 'Tab', code: 'Tab' })
     act(() => { screen.getByTestId('desktop-agent-stop').focus() })
     const face = screen.getByTestId('desktop-agent-mark-face')
-    await waitFor(() => expect(face).toHaveAttribute('data-revealed', 'true'))
     expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
     expect(within(face).getAllByRole('button').map(b => b.dataset.testid)).toEqual(['desktop-agent-stop', 'desktop-agent-mark'])
-    // A lock over the panel ends the reveal, and the unlock does not bring it back.
-    act(() => panelHidden())
-    act(() => panelShown())
-    expect(face).toHaveAttribute('data-revealed', 'false')
   })
 
   it('Resume gives them to the orb, once no control holds the slot', async () => {
@@ -163,95 +158,46 @@ describe('desktop agent panel: the keys stay on the run\'s face', () => {
   })
 })
 
-describe('desktop agent panel: the keys the panel carries to an ending\'s orb', () => {
-  const DONE = { ...state('idle'), run: { state: 'idle' as const, reason: 'done', target_app: '' } }
-  const STOPPED = state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })
-  const face = () => screen.getByTestId('desktop-agent-mark-face')
-  /** The menu bar item's face the newest state report carried. */
-  const trayFace = () => (bridge.reportState.mock.calls.at(-1)?.[0] as { tray?: string } | undefined)?.tray
-
-  /** A live run with a step, so the run's face stays to show how it ended. */
-  async function runWithStep() {
-    const view = mount(state('running'))
-    await viewIs('mark')
-    act(() => { view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) })) })
-    return view
-  }
-
-  /** The ending's time to hide runs out: the face fades, then the panel hides. */
-  function fadesAndHides() {
-    act(() => { vi.advanceTimersByTime(8_000) })
-    expect(face()).toHaveAttribute('data-fading', 'true')
-    expect(bridge.hidePanel).not.toHaveBeenCalled()
-    act(() => { vi.advanceTimersByTime(300) })
-    expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
-  }
-
-  it('Stop pressed with the pointer, which then leaves the face: the stopped face still fades and the panel hides', async () => {
-    let answerStop: (s: typeof STOPPED) => void = () => {}
-    vi.spyOn(api, 'stopDesktopAgent').mockImplementation(() => new Promise(resolve => { answerStop = resolve }))
-    await runWithStep()
-    const stop = screen.getByTestId('desktop-agent-stop')
-    fireEvent.pointerEnter(face())
-    fireEvent.pointerDown(stop, { pointerId: 1, button: 0 })
-    act(() => { stop.focus() })
-    fireEvent.click(stop)
-    fireEvent.pointerLeave(face())
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      await act(async () => { answerStop(STOPPED) })
-      act(() => { vi.advanceTimersByTime(0) })
-      expect(face()).toHaveAttribute('data-ending', 'stopped')
-      expect(document.activeElement).toBe(screen.getByTestId('desktop-agent-mark'))
-      fadesAndHides()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('Stop, which a Tab gave the keys, leaves as the run ends done: the done face fades and stays unread', async () => {
-    const view = await runWithStep()
+describe('desktop agent panel: the keys the panel carries to the icon', () => {
+  it('after a request sent by a key the icon has them and stays an icon; the person\'s own Tab opens the run, and Enter there answers nothing', async () => {
+    fx.attends = false
+    const view = mount(state('idle'))
+    await ready()
+    act(() => shortcut())
+    await viewIs('pill')
+    type('add milk')
+    fireEvent.keyDown(screen.getByTestId('desktop-agent-field'), { key: 'Enter', code: 'Enter' })
+    await viewIs('orb')
+    await keysOn('desktop-agent-orb')
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    await viewIs('orb')
     press({ key: 'Tab', code: 'Tab' })
-    act(() => { screen.getByTestId('desktop-agent-stop').focus() })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      act(() => {
-        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
-        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
-      })
-      act(() => { vi.advanceTimersByTime(0) })
-      expect(face()).toHaveAttribute('data-ending', 'done')
-      expect(document.activeElement).toBe(screen.getByTestId('desktop-agent-mark'))
-      expect(trayFace()).toBe('done')
-      fadesAndHides()
-      expect(trayFace()).toBe('done')
-    } finally {
-      vi.useRealTimers()
-    }
+    act(() => { screen.getByTestId('desktop-agent-orb').blur() })
+    act(() => { screen.getByTestId('desktop-agent-orb').focus() })
+    await viewIs('mark')
+    await keysOn('desktop-agent-mark')
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
   })
 
-  it('the person\'s own Tab onto the ended face\'s orb sees it and holds it, and a Tab away lets it go', async () => {
-    const view = await runWithStep()
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      act(() => {
-        view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
-        view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, DONE)
-      })
-      act(() => { vi.advanceTimersByTime(0) })
-      expect(trayFace()).toBe('done')
-      const orb = screen.getByTestId('desktop-agent-mark')
-      press({ key: 'Tab', code: 'Tab' })
-      act(() => { orb.focus() })
-      expect(trayFace()).toBe('rest')
-      act(() => { vi.advanceTimersByTime(8_300) })
-      expect(face()).not.toHaveAttribute('data-fading', 'true')
-      expect(bridge.hidePanel).not.toHaveBeenCalled()
-      act(() => { orb.blur() })
-      fadesAndHides()
-    } finally {
-      vi.useRealTimers()
-    }
+  it('a card that comes to the icon takes none: Enter and Space on it open the card, and answer nothing', async () => {
+    fx.attends = false
+    const view = mount(state('running'))
+    await iconRuns()
+    act(() => { screen.getByTestId('desktop-agent-orb').focus() })
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1') }))
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD }))
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-icon-mark')).toHaveAttribute('data-mark', 'needs'))
+    expect(screen.queryByTestId('desktop-agent-approval')).toBeNull()
+    for (const key of ['Enter', ' ', 'y', 'Escape']) press({ key })
+    expect(screen.queryByTestId('desktop-agent-approval')).toBeNull()
+    // A button takes the key as a click.
+    fireEvent.click(screen.getByTestId('desktop-agent-orb'), { detail: 0 })
+    await screen.findByTestId('desktop-agent-approval')
+    expect(document.activeElement).not.toBe(screen.getByTestId('desktop-agent-allow'))
+    for (const key of ['Enter', ' ']) press({ key })
+    expect(fx.handleApprovalAction).not.toHaveBeenCalled()
   })
 })
 
@@ -396,8 +342,7 @@ describe('desktop agent panel: the keys a press gives to the field', () => {
       view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
       view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle'))
     })
-    act(() => shortcut())
-    await viewIs('island')
+    // The run was read on its face, so a summons is for the next request.
     act(() => shortcut())
     await viewIs('pill')
     keyPress(screen.getByTestId('desktop-agent-new'))

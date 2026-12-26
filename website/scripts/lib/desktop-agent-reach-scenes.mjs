@@ -21,7 +21,7 @@ export const keepTo = (page, height) => page.evaluate(h => {
   sheet.textContent = `[data-desktop-agent-face] { max-height: ${h}px; overflow: auto; }`
 }, height)
 
-export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, RUNNING, REQUEST, LAUNCHED, READ, TYPE_CARD, OVERRIDE_ROWS, SLOT }) {
+export function reachScenes({ assert, agentState, listen, viewIs, openField, speechPosts, RUNNING, REQUEST, LAUNCHED, READ, TYPE_CARD, OVERRIDE_ROWS, SLOT }) {
   /** The approvals the page sent. */
   let allowed = 0
   const words = 'Milk, eggs, bread, butter, apples, rice, coffee, tea, flour and sugar for the week. '
@@ -197,7 +197,7 @@ export function reachScenes({ assert, agentState, listen, viewIs, speechPosts, R
         for (const lang of LANGS) {
           for (const [code, way] of [['stt_session_failed', 'retry'], ['stt_model_missing', 'download']]) {
             await page.reload({ waitUntil: 'domcontentloaded' })
-            await viewIs(page, 'pill')
+            await openField(page)
             const streams = ctl.stt.length
             await listen(page)
             for (let waited = 0; ctl.stt.length === streams && waited < 10_000; waited += 100) await page.waitForTimeout(100)

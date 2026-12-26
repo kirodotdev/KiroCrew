@@ -20,7 +20,7 @@ import { sessionRuns, wavBase64 } from './desktop-agent-voice-scenes.mjs'
 function readRow() {
   const at = id => [...document.querySelectorAll(`[data-testid="${id}"]`)].find(el => !el.closest('[inert]')) ?? null
   const [face, stop, word, voice, name, bars, room, cue] = ['mark-face', 'stop', 'stop-word', 'stop-listening', 'stop-name', 'bars', 'bars-room', 'open-cue'].map(id => at(`desktop-agent-${id}`))
-  const said = at('desktop-agent-caption') ?? at('desktop-agent-chip-word')
+  const said = at('desktop-agent-chip-word')
   if (!face || !stop || !word || !voice || !name || !room || !cue) return { missing: [face, stop, word, voice, name, room, cue].map(Boolean) }
   const box = el => el.getBoundingClientRect()
   const [f, s, v] = [face, stop, voice].map(box)
@@ -43,7 +43,6 @@ function readRow() {
 export function stopsScenes(kit) {
   const { assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKED, SLOT, onSlot, viewIs, listen, sttOpened, speechPosts, synthesized, call } = kit
   const sessionRun = sessionRuns(kit)
-  const caption = page => page.getByTestId('desktop-agent-mark-face').getByTestId('desktop-agent-caption')
   /** Each language in turn, at 1x and at 2x, with *cell* driving the page into
    *  each state it reads. */
   async function eachLanguage(page, name, cell) {
@@ -71,12 +70,11 @@ export function stopsScenes(kit) {
     console.log(name, got.length, 'cells')
   }
   let step = 0
-  /** The run's row between steps, with a step where *steps*, and under
-   *  reduced motion, whose state word takes the step's place. */
+  /** The run's row with its newest step, with another as it lands where
+   *  *steps*, and under reduced motion. */
   const states = (page, ctl, steps, voice = async () => {}) => async read => {
     await voice()
-    await caption(page).waitFor({ state: 'detached', timeout: 10_000 })
-    await read('between steps')
+    await read('its newest step')
     if (steps) await stepLands(page, ctl, read)
     await voice()
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -86,9 +84,7 @@ export function stopsScenes(kit) {
   async function stepLands(page, ctl, read) {
     step += 1
     ctl.push('chat_message', onSlot(call(`s${step}`, 'computer_click', { app: 'Notes' }, true)))
-    await caption(page).waitFor({ timeout: 5_000 })
-    await read('a step')
-    await caption(page).waitFor({ state: 'detached', timeout: 10_000 })
+    await read('a step that lands')
   }
   const listening = { state: agentState(), streaming: true, view0: 'pill', shot: false, once: true }
   return [
@@ -185,11 +181,10 @@ export function stopsScenes(kit) {
       act: async (page, ctl) => {
         await sessionRun(page, ctl, [REQUEST, LAUNCHED, READ, CLICKED])
         await speakIn(page, 'ru')
-        await caption(page).waitFor({ state: 'detached', timeout: 10_000 })
       },
       check: async page => {
         const row = await page.evaluate(`(${readRow})()`)
-        assert('both stops say their whole word', row.stop && row.voice && row.words === null, JSON.stringify(row))
+        assert('both stops say their whole word', row.stop && row.voice && (row.words.shown === 0 || row.words.shown >= 24), JSON.stringify(row))
       },
     },
   ]

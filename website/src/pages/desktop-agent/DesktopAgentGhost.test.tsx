@@ -7,6 +7,7 @@
  * status, and a line that runs out, not drawn under reduced motion.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useMemo } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { GHOST_POSE_URLS } from '../../components/GhostPoses'
 import { i18nT } from '../../i18n/t'
@@ -14,6 +15,17 @@ import { OrbRing, SurfaceGhost, TakeHeard, hearingWidth } from './DesktopAgentGh
 import { FOLLOW_UP_MS } from './handsFree'
 
 const motion = vi.hoisted(() => ({ reduced: false }))
+const pulses = vi.hoisted(() => vi.fn())
+vi.mock('framer-motion', async original => {
+  const real = await original<typeof import('framer-motion')>()
+  return {
+    ...real,
+    useAnimationControls: () => {
+      const controls = real.useAnimationControls()
+      return useMemo(() => ({ ...controls, start: (...args: Parameters<typeof controls.start>) => { pulses(); return controls.start(...args) } }), [controls])
+    },
+  }
+})
 vi.mock('../../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 describe('SurfaceGhost', () => {
@@ -37,15 +49,60 @@ describe('SurfaceGhost', () => {
     expect(spot).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('bobs at work, and holds still under reduced motion', () => {
-    const view = render(<SurfaceGhost mood="working" still={false} bob />)
-    expect(screen.getByTestId('desktop-agent-ghost-bob')).toBeInTheDocument()
-    view.rerender(<SurfaceGhost mood="working" still bob />)
-    expect(screen.queryByTestId('desktop-agent-ghost-bob')).toBeNull()
+  it('moves with its state, and holds still under reduced motion', () => {
+    const life = () => screen.getByTestId('desktop-agent-ghost-body').dataset.desktopAgentLife
+    const view = render(<SurfaceGhost mood="working" still={false} life="work" />)
+    expect(life()).toBe('work')
+    view.rerender(<SurfaceGhost mood="waiting" still={false} life="call" />)
+    expect(life()).toBe('call')
+    view.rerender(<SurfaceGhost mood="waiting" still life="call" />)
+    expect(life()).toBe('none')
+  })
+
+  it('pulses once for each count, and not again as the panel shows after it was hidden', () => {
+    pulses.mockClear()
+    const view = render(<SurfaceGhost mood="listening" still={false} pulse={0} />)
+    view.rerender(<SurfaceGhost mood="listening" still={false} pulse={1} />)
+    expect(pulses).toHaveBeenCalledTimes(1)
+    view.rerender(<SurfaceGhost mood="listening" still pulse={1} />)
+    view.rerender(<SurfaceGhost mood="listening" still={false} pulse={1} />)
+    expect(pulses).toHaveBeenCalledTimes(1)
+    view.rerender(<SurfaceGhost mood="listening" still={false} pulse={2} />)
+    expect(pulses).toHaveBeenCalledTimes(2)
+  })
+
+  it('at rest it looks the other way for a moment now and then, and blinks; still, it does neither', () => {
+    vi.useFakeTimers()
+    try {
+      const mood = () => screen.getByTestId('desktop-agent-ghost').dataset.mood
+      const view = render(<SurfaceGhost mood="idle" still={false} life="rest" light />)
+      expect(mood()).toBe('idle')
+      expect(document.querySelector('[data-desktop-agent-blink]')).not.toBeNull()
+      act(() => { vi.advanceTimersByTime(3_900) })
+      expect(mood()).toBe('listening')
+      act(() => { vi.advanceTimersByTime(1_400) })
+      expect(mood()).toBe('idle')
+      view.rerender(<SurfaceGhost mood="idle" still life="rest" light />)
+      expect(document.querySelector('[data-desktop-agent-blink]')).toBeNull()
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(mood()).toBe('idle')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['needs', 'paused', 'done', 'stopped', 'notdone', 'warning', 'mic', 'speaking', 'draft'] as const)('the mark %s has a shape of its own, whole inside the icon, and is no word', mark => {
+    render(<SurfaceGhost mood="idle" still mark={mark} light />)
+    const badge = screen.getByTestId('desktop-agent-icon-mark')
+    expect(badge).toHaveAttribute('data-mark', mark)
+    expect(badge.textContent).toBe('')
+    expect(badge).toHaveClass('right-1', 'bottom-1')
+    expect(badge.querySelector('svg') === null).toBe(mark === 'draft')
+    expect(screen.getByTestId('desktop-agent-ghost-spot')).toHaveAttribute('aria-hidden', 'true')
   })
 
   it('a new pose dissolves in over the one it replaces, which stays until it has faded out', async () => {
-    const view = render(<SurfaceGhost mood="working" still={false} bob />)
+    const view = render(<SurfaceGhost mood="working" still={false} life="work" />)
     const before = screen.getByTestId('desktop-agent-ghost')
     view.rerender(<SurfaceGhost mood="done" still={false} />)
     const poses = screen.getByTestId('desktop-agent-ghost-poses')
@@ -79,7 +136,7 @@ describe('SurfaceGhost', () => {
   it('the art is never drawn anew when the work starts or ends', () => {
     const view = render(<SurfaceGhost mood="working" still={false} />)
     const art = screen.getByTestId('desktop-agent-ghost')
-    view.rerender(<SurfaceGhost mood="working" still={false} bob />)
+    view.rerender(<SurfaceGhost mood="working" still={false} life="work" />)
     expect(screen.getByTestId('desktop-agent-ghost')).toBe(art)
     view.rerender(<SurfaceGhost mood="working" still={false} />)
     expect(screen.getByTestId('desktop-agent-ghost')).toBe(art)

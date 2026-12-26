@@ -8,7 +8,7 @@
  * Permissions card under the field while a grant is missing, listening, a run's
  * one-row face (the orb with its ring, Stop in the slot beside it, the newest
  * step's words), that face paused, the opened run with its steps, an approval and
- * a question that open it by themselves, that question locked from the person's
+ * a question that open it, that question locked from the person's
  * Stop while the stop is on its way, a security-rule override card, a streamed
  * reply, the opened run's head row once the run is over (with New), the face a
  * run ends with (done with its reply, stopped, not done with a refused step), the
@@ -17,7 +17,7 @@
  * the words Reading aloud (`panel-speaking`), and the opened run over a session
  * keeps words heard as one Send control under its head row (`panel-island-heard`).
  * After them, the orb's frames (`lib/desktop-agent-orb-scenes.mjs`): the orb the
- * panel rests as, a run between steps, that face revealed by a hover, its Tab
+ * panel rests as, the icon in each state with nobody there, a run's face under a hover, its Tab
  * order with keys alone, Sending, Voice failed, an approval in its first 0.5 s,
  * and the compact question card's variants. Then the voice faces and what the
  * keys, the pointer and the scroll do as a face changes
@@ -43,8 +43,9 @@
  * (`permission-guide-error-<theme>.png`).
  * Last, the videos: one run on the one surface (`island-transitions.webm`, and
  * `.mp4` when ffmpeg is on PATH or at `FFMPEG`): the typing face, a send that
- * folds it to the run's face, that face opened to the run and closed again, an
- * approval that opens it by itself, and the face the finished run leaves; a
+ * closes it to the run's face, that face opened to the run and closed again, an
+ * approval that opens under the pointer, the face the finished run leaves, and
+ * the icon it rests as once the pointer left; a
  * hands-free session (`hands-free-panel`): the shortcut opens listening, the
  * words heard fill the field, the utterance that names the agent goes as a
  * request, the run answers, the session listens on, and two Escapes close it;
@@ -271,11 +272,47 @@ function paintBackdrop(page, theme) {
   }, BACKDROP[theme])
 }
 
+/** A pointer that rests on the panel, so it shows its faces: these frames are of
+ *  the faces, and with nobody there the panel is the icon alone. One that goes
+ *  off the panel for the shot leaves the face up; `leave` ends it. */
+function attend(page) {
+  return page.addInitScript(() => {
+    const frame = () => document.querySelector('[data-testid="desktop-agent-frame"]')
+    window.__attends = true
+    addEventListener('pointerout', e => { if (window.__attends && frame()?.contains(e.target) && !frame().contains(e.relatedTarget)) e.stopImmediatePropagation() }, true)
+    let at = { clientX: 0, clientY: 0 }
+    addEventListener('mousemove', e => { at = { clientX: e.clientX, clientY: e.clientY } }, true)
+    setInterval(() => { if (window.__attends) frame()?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', ...at })) }, 50)
+  })
+}
+/** That pointer goes, and the keys with it: the panel is the icon. */
+async function leave(page) {
+  await page.evaluate(() => { window.__attends = false })
+  await page.mouse.move(PANEL.width - 1, PANEL.height - 1)
+  await page.evaluate(() => {
+    document.activeElement?.blur()
+    dispatchEvent(new Event('blur'))
+    document.querySelector('[data-testid="desktop-agent-frame"]').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+  })
+  await viewIs(page, 'orb')
+}
+const comeBack = page => page.evaluate(() => { window.__attends = true })
+/** A press on the icon asks for the field, which a warning shows by itself. */
+async function openField(page) {
+  await page.locator('[data-testid="desktop-agent-panel"][data-ready="true"], [data-testid="desktop-agent-state-error"]').first().waitFor({ timeout: 20_000 })
+  await page.waitForTimeout(300)
+  await page.evaluate(() => document.querySelector('[data-view="orb"] [data-testid="desktop-agent-orb"]')?.click())
+  await viewIs(page, 'pill')
+}
+/** The newest step's words, as the page says them on every face. */
+const stepSaid = (page, text = '') => page.waitForFunction(want => { const said = document.querySelector('[data-testid="desktop-agent-step-said"]')?.textContent; return said && said.includes(want) }, text, { timeout: 10_000 })
+
 /**
  * The panel page for *scene*. `routes` answers paths beyond the boot set
  * first. `ctl.setState` answers the State with *next* from now on and pushes
  * it on the socket, as the gateway does; `ctl.push` sends any socket frame,
  * and `ctl.history` is the chat's rows (and any other field) a later read of it answers.
+ * `unattended` leaves the panel to a scene that shows it with nobody there.
  * `ctl.stt` holds the speech streams the panel opened (`/api/ws/stt`), each
  * told `ready` as it opens; `ctl.hear` sends a frame on the newest.
  */
@@ -329,8 +366,10 @@ async function openPanel(context, base, theme, scene) {
       Object.assign(detail, more)
     },
   }
+  if (!scene.unattended) await attend(page)
   await page.goto(`${base}/desktop-agent`, { waitUntil: 'domcontentloaded' })
   await page.getByTestId('desktop-agent-panel').waitFor({ timeout: 20_000 })
+  if (scene.view0 === 'pill') await openField(page)
   if (scene.view0) await viewIs(page, scene.view0)
   return { page, ctl }
 }
@@ -413,14 +452,14 @@ async function showQuestion(page, ctl) {
   ctl.push('question_card', QUESTION)
   await page.getByTestId('desktop-agent-question').getByText('Which note should I add it to?').waitFor({ timeout: 5_000 })
 }
-/** Ends the live run with *next* and waits for the face it leaves. The State
+/** Ends the live run with *next* and waits for the face, or the icon's mark, it leaves. The State
  *  goes again each second until that face shows: a push made before the
  *  page's socket opened reaches no one. The chat's rows are in first: a run
  *  that ends before the page has any step of it leaves no face. */
 async function endRun(page, ctl, next, ending) {
   for (let waited = 0; ctl.reads() === 0 && waited < 20_000; waited += 100) await page.waitForTimeout(100)
   await page.waitForTimeout(400)
-  const face = page.locator(`[data-testid="desktop-agent-mark-face"][data-ending="${ending}"]`)
+  const face = page.locator(`[data-testid="desktop-agent-mark-face"][data-ending="${ending}"], [data-testid="desktop-agent-icon-mark"][data-mark="${ending.replace('-', '')}"]`)
   for (let tries = 0; tries < 10; tries += 1) {
     ctl.setState(next)
     if (await face.waitFor({ timeout: 1_000 }).then(() => true, () => false)) return
@@ -554,11 +593,11 @@ const PANEL_SCENES = [
     running: true,
     rows: [REQUEST, LAUNCHED, READ, CLICKING],
     view0: 'mark',
-    act: async page => { await page.getByTestId('desktop-agent-caption').waitFor({ timeout: 5_000 }) },
+    act: page => stepSaid(page, 'Click in Notes'),
     check: async page => {
       assert('the status line reads Working in Notes', (await statusOf(page)) === 'Working in Notes', await statusOf(page))
       assert('the working ghost', (await ghostMoodOf(page)) === 'working')
-      assert('the newest step in the caption', (await captionText(page)).includes('Click in Notes'), await captionText(page))
+      assert('the newest step on the row', (await page.getByTestId('desktop-agent-chip-word').innerText()).includes('Click in Notes'))
       await assertDangerStop(page)
       assert('a mark, not a panel', (await page.getByTestId('desktop-agent-frame').boundingBox()).width <= 320)
     },
@@ -915,7 +954,10 @@ const PANEL_SCENES = [
       ctl.push('voice_chunk', { slot: SLOT, request_id: synthesized[0].request_id, audio: wavBase64(30), audioMime: 'audio/wav' })
       ctl.history([ASK_CALCULATOR, OPENED, PRESSED, ANSWER])
       ctl.push('chat_done', { slot: SLOT, ts: stamp })
-      ctl.setState(agentState({ state: 'idle', reason: 'done' }, { speak_replies: true }))
+      // The ending is read, and the reading aloud goes on.
+      await endRun(page, ctl, agentState({ state: 'idle', reason: 'done' }, { speak_replies: true }), 'done')
+      await leave(page)
+      await comeBack(page)
       await viewIs(page, 'pill')
       await page.locator('[data-testid="desktop-agent-stop-listening"][data-desktop-agent-slot="stop-reading"]').waitFor({ timeout: 10_000 })
       await page.getByTestId('desktop-agent-speaking-words').waitFor({ timeout: 5_000 })
@@ -1377,7 +1419,7 @@ async function recordPanel(browser, base, scene, theme = 'light') {
 async function saveVideo(rec, name) {
   const video = rec.page.video()
   const frames = await assertFramesFollow(rec.page, assert, name)
-  console.log(`${name}: ${frames.frames} frames read, ${frames.fading} with an ending fading, the widest slack ${JSON.stringify(frames.worst)}, the faintest ghost ${JSON.stringify(frames.faintest)}`)
+  console.log(`${name}: ${frames.frames} frames read, the widest slack ${JSON.stringify(frames.worst)}, the faintest ghost ${JSON.stringify(frames.faintest)}`)
   await rec.page.close()
   await rec.context.close()
   const raw = await video.path()
@@ -1439,7 +1481,7 @@ async function transitionsVideo(browser, base) {
     await hold(450)
     ctl.push('chat_message', onSlot(row))
   }
-  await page.getByTestId('desktop-agent-caption').getByText('Click in Notes').waitFor({ timeout: 5_000 })
+  await stepSaid(page, 'Click in Notes')
   await settle(900)
 
   // The mark opens to the island, and the ghost closes it back.
@@ -1450,7 +1492,7 @@ async function transitionsVideo(browser, base) {
   await viewIs(page, 'mark')
   await settle(800)
 
-  // An approval opens the island by itself; once allowed, it is the mark again.
+  // An approval opens the island under the pointer; once allowed, it is the mark again.
   ctl.push('chat_message_update', { slot: SLOT, tool_call_id: 'c3', meta: CLICKED.meta })
   ctl.push('chat_message', onSlot(TYPE_CARD))
   await viewIs(page, 'island')
@@ -1471,6 +1513,8 @@ async function transitionsVideo(browser, base) {
   ctl.push('chat_done', { slot: SLOT, ts: stamp })
   ctl.setState(agentState({ state: 'idle', reason: 'done' }))
   await page.locator('[data-testid="desktop-agent-mark-face"][data-ending="done"]').waitFor({ timeout: 10_000 })
+  await settle(1600)
+  await leave(page)
   await settle(1600)
   await saveVideo(rec, 'island-transitions')
 }
@@ -1533,6 +1577,11 @@ async function handsFreeVideo(browser, base) {
   ctl.setState(agentState({ state: 'idle', reason: 'done' }))
   await page.locator('[data-testid="desktop-agent-mark-face"][data-ending="done"]').waitFor({ timeout: 10_000 })
   assert('the reply under the mark', (await captionText(page)).includes('84'))
+  await settle(1400)
+  await leave(page)
+  await settle(1400)
+  assert('the icon says that the microphone is on', (await page.getByTestId('desktop-agent-icon-mark').getAttribute('data-mark')) === 'mic')
+  await comeBack(page)
   await viewIs(page, 'pill')
   await page.waitForFunction(() => document.querySelector('[data-testid="desktop-agent-ghost"]')?.getAttribute('data-mood') === 'listening', null, { timeout: 10_000 })
   assert('the panel stays up', (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 0)
@@ -1546,14 +1595,12 @@ async function handsFreeVideo(browser, base) {
   assert('listening closed', (await statusOf(page)) !== 'Listening')
   assert('still shown', (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 0)
   await settle(1600)
-  const frames = await saveVideo(rec, 'hands-free-panel')
-  // The reply's ending, giving way to the listening face, was read.
-  assert('hands-free-panel: frames show the ending fading', frames.fading > 0, String(frames.fading))
+  await saveVideo(rec, 'hands-free-panel')
 }
 
 /** Every panel frame: the faces above, then the orb's. */
 const KIT = {
-  assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKED, OVERRIDE_ROWS, QUESTION, SLOT, onSlot, panelOf, viewIs, listen, sttOpened, speechPosts, endRun, CLICKING, openIsland, assertDangerStop, TYPE_CARD, showQuestion, said, synthesized, call,
+  assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKED, OVERRIDE_ROWS, QUESTION, SLOT, onSlot, panelOf, viewIs, listen, sttOpened, speechPosts, endRun, CLICKING, openIsland, assertDangerStop, TYPE_CARD, showQuestion, said, synthesized, call, openField, stepSaid, leave, comeBack,
 }
 const ALL_PANEL_SCENES = [
   ...voiceScenes(KIT),
@@ -1565,7 +1612,7 @@ const ALL_PANEL_SCENES = [
   ...hideScenes(KIT),
   ...orbScenes({
     assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKING, CLICKED, TYPE_CARD, OVERRIDE_ROWS, QUESTION, SLOT, onSlot,
-    panelOf, viewIs, ghostMoodOf, listen, sttOpened, speechPosts, endRun, REFUSED_ROWS, said, call, assertDangerStop,
+    panelOf, viewIs, ghostMoodOf, listen, sttOpened, speechPosts, endRun, REFUSED_ROWS, said, call, assertDangerStop, stepSaid,
   }),
 ]
 

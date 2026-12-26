@@ -330,16 +330,24 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
   )
 }
 
+/** Why the last answer did not go through, or '': an error, or a request that
+ *  no longer waits for it (`useToolApproval`'s status). */
+export function answerLost({ approvalNotice: notice, approvalNoticeKind: kind }: Approval): string {
+  if (!notice || (kind !== 'error' && kind !== 'status')) return ''
+  return kind === 'status' && typeof notice === 'string' ? notice : i18nT('desktopAgent.panel.answer_not_sent')
+}
+
 /** Why the last answer did not land, or what it did: under the card while it
  *  waits, and on the run's face once it is gone. Nothing at all without a
  *  notice, so the box around it stays empty and holds no width on the face.
+ *  *missed*: one that came and went while only the icon showed.
  *  The error is the panel's own sentence, which reads in full on two or three
  *  lines in every shipped language. */
-export function ApprovalNotices({ approval }: { approval: Approval }) {
+export function ApprovalNotices({ approval, missed }: { approval: Approval; missed: string }) {
   const { approvalNotice: notice, approvalNoticeKind: noticeKind } = approval
   // The chat's own words for it name a console this window does not have.
   const failed = noticeKind === 'error' && notice ? i18nT('desktopAgent.panel.answer_not_sent') : null
-  const settled = noticeKind !== 'error' && notice ? notice : null
+  const settled = notice ? noticeKind !== 'error' && notice : missed
   if (!failed && !settled) return null
   return (
     // No hand-off: the request field's unsent words (`panel.text`); the hand-off

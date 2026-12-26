@@ -109,14 +109,14 @@ export function sessionRunsDone(kit) {
   return async (page, ctl) => {
     const rows = [REQUEST, LAUNCHED, READ, CLICKED, said('Added milk to your groceries note.')]
     await sessionRuns(kit)(page, ctl, rows)
-    await page.getByTestId('desktop-agent-caption').waitFor({ timeout: 10_000 })
+    await kit.stepSaid(page)
     ctl.push('chat_done', { slot: SLOT, ts: rows.at(-1).ts })
     await endRun(page, ctl, agentState({ state: 'idle', reason: 'done' }), 'done')
   }
 }
 
 export function voiceScenes(kit) {
-  const { assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKED, OVERRIDE_ROWS, QUESTION, SLOT, onSlot, panelOf, viewIs, listen, sttOpened, speechPosts, endRun, CLICKING, openIsland, assertDangerStop, TYPE_CARD, showQuestion, said } = kit
+  const { assert, agentState, RUNNING, REQUEST, LAUNCHED, READ, CLICKED, OVERRIDE_ROWS, QUESTION, SLOT, onSlot, panelOf, viewIs, listen, sttOpened, speechPosts, endRun, CLICKING, openIsland, assertDangerStop, TYPE_CARD, showQuestion, said, stepSaid } = kit
   const sessionRun = sessionRuns(kit)
   const sessionRunDone = sessionRunsDone(kit)
   const field = page => page.getByTestId('desktop-agent-field')
@@ -170,7 +170,7 @@ export function voiceScenes(kit) {
         await viewIs(page, 'mark')
         await sendOver(page)
         for (const row of [REQUEST, LAUNCHED, READ, CLICKING]) ctl.push('chat_message', onSlot(row))
-        await page.getByTestId('desktop-agent-caption').getByText('Click in Notes').waitFor({ timeout: 5_000 })
+        await stepSaid(page, 'Click in Notes')
         await openIsland(page)
         // Words with no name, and no question before them: kept for a press.
         keepWords(ctl)
@@ -348,7 +348,7 @@ export function voiceScenes(kit) {
       check: async page => {
         const words = (await page.getByTestId('desktop-agent-chip-word').innerText()).trim()
         assert('the words on their way', words === 'Now read the list back to me', words)
-        assert('no step of the run before', (await page.getByTestId('desktop-agent-caption').count()) === 0)
+        assert('no step of the run before', (await page.getByTestId('desktop-agent-step-said').textContent()) === '')
       },
     },
     {
@@ -646,6 +646,7 @@ export function voiceScenes(kit) {
         })
         // The keys, then the press, are Stop listening's: they go to the switch,
         // which stands past the surface's edge until the surface grew to it.
+        await page.keyboard.press('Tab')
         await page.getByTestId('desktop-agent-stop-listening').evaluate(el => el.focus())
         await page.keyboard.press('Enter')
         await page.getByTestId('desktop-agent-mode').waitFor({ timeout: 5_000 })
@@ -659,19 +660,21 @@ export function voiceScenes(kit) {
       shot: false,
       state: RUNNING,
       rows: [REQUEST, LAUNCHED, READ, CLICKED],
-      view0: 'mark',
+      unattended: true,
+      view0: 'orb',
       act: async (page, ctl) => {
         await page.locator('[data-testid="desktop-agent-panel"][data-live="true"]').waitFor({ timeout: 10_000 })
         await page.waitForTimeout(600)
-        const box = await page.getByTestId('desktop-agent-mark-face').boundingBox()
         // On the orb, which stays as the run ends, so no new enter comes with the ending.
-        await page.mouse.move(box.x + 18, box.y + 18)
+        await page.mouse.move(18, 18)
+        await viewIs(page, 'mark')
         await endRun(page, ctl, agentState({ state: 'idle', reason: 'done' }), 'done')
-        await page.waitForTimeout(9_000)
+        await page.waitForTimeout(5_000)
         assert('the ending stays under the pointer', (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 0 && (await panelOf(page).getAttribute('data-view')) === 'mark')
         assert('and is read', (await page.evaluate(() => window.__desktopAgentFixture.reports.at(-1).tray)) === 'rest')
-        await page.mouse.move(box.x + 60, 390)
-        await page.waitForFunction(() => window.__desktopAgentFixture.hidden === 1, null, { timeout: 12_000 })
+        await page.mouse.move(60, 390)
+        await viewIs(page, 'orb')
+        assert('read and left, the icon rests, on the screen', (await page.getByTestId('desktop-agent-icon-mark').count()) === 0 && (await page.evaluate(() => window.__desktopAgentFixture.hidden)) === 0)
       },
     },
     {
