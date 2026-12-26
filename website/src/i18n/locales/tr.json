@@ -20808,7 +20808,7 @@
         "feature_observe_mode": "Gözlem modu yalıtımı",
         "feature_observe_mode_description": "Paylaşılan kanallarda yalnızca sizden ve izin verilen kişilerden gelen mesajları kaydeder.",
         "feature_os_sandbox": "İşletim sistemi düzeyinde korumalı alan",
-        "feature_os_sandbox_description": "Linux ve macOS'te Docker, GPG, gcloud ve Azure kimlik bilgisi dosyalarınızı ajanların çalıştırdığı programlardan gizler; standart düzey AWS, SSH, kube veya GitHub CLI kimlik bilgisi dosyalarınızı gizlemez, sıkı düzey ise gizler.",
+        "feature_os_sandbox_description": "Linux ve macOS'te Docker, GPG, gcloud ve Azure kimlik bilgisi dosyalarınızı ajanların çalıştırdığı programlardan gizler; standart düzey AWS, SSH, kube ve GitHub CLI kimlik bilgisi dosyalarınızı bu programlar için okunabilir bırakabilir, sıkı düzey ise bunları gizler.",
         "feature_sel_audit": "SEL denetim günlüğü",
         "feature_sel_audit_description": "Güvenlik olaylarının kurcalanmayı belli eden bir günlüğünü tutar ve olayları iletmeden önce kimlik bilgilerini maskeler.",
         "feature_sensitive_paths": "Hassas yol engelleme",

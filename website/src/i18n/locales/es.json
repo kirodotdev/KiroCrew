@@ -19018,7 +19018,7 @@
         "feature_observe_mode": "Aislamiento del modo de observación",
         "feature_observe_mode_description": "En canales compartidos, solo registra mensajes tuyos y de personas permitidas.",
         "feature_os_sandbox": "Sandbox a nivel del sistema operativo",
-        "feature_os_sandbox_description": "En Linux y macOS, oculta tus archivos de credenciales de Docker, GPG, gcloud y Azure a los programas que ejecutan los agentes; el nivel estándar no oculta tus archivos de credenciales de AWS, SSH, kube o GitHub CLI, y el nivel estricto sí.",
+        "feature_os_sandbox_description": "En Linux y macOS, oculta tus archivos de credenciales de Docker, GPG, gcloud y Azure a los programas que ejecutan los agentes; el nivel estándar puede dejar legibles tus archivos de credenciales de AWS, SSH, kube y GitHub CLI, y el nivel estricto los oculta.",
         "feature_sel_audit": "Registro de auditoría SEL",
         "feature_sel_audit_description": "Guarda un registro a prueba de manipulaciones de los eventos de seguridad y oculta las credenciales antes de reenviar eventos.",
         "feature_sensitive_paths": "Bloqueo de rutas sensibles",

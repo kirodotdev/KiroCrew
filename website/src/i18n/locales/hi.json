@@ -18551,7 +18551,7 @@
         "feature_observe_mode": "ऑब्ज़र्व मोड आइसोलेशन",
         "feature_observe_mode_description": "शेयर किए गए चैनलों में सिर्फ़ तुम्हारे और अनुमत लोगों के संदेश रिकॉर्ड करता है।",
         "feature_os_sandbox": "OS-स्तरीय सैंडबॉक्स",
-        "feature_os_sandbox_description": "Linux और macOS पर, एजेंट जो प्रोग्राम चलाते हैं उनसे तुम्हारी Docker, GPG, gcloud और Azure क्रेडेंशियल फ़ाइलें छिपाता है; मानक स्तर तुम्हारी AWS, SSH, kube या GitHub CLI क्रेडेंशियल फ़ाइलें नहीं छिपाता, और सख़्त स्तर छिपाता है।",
+        "feature_os_sandbox_description": "Linux और macOS पर, एजेंट जो प्रोग्राम चलाते हैं उनसे तुम्हारी Docker, GPG, gcloud और Azure क्रेडेंशियल फ़ाइलें छिपाता है; मानक स्तर तुम्हारी AWS, SSH, kube और GitHub CLI क्रेडेंशियल फ़ाइलें उन प्रोग्रामों के लिए पढ़ने योग्य छोड़ सकता है, और सख़्त स्तर उन्हें छिपाता है।",
         "feature_sel_audit": "SEL ऑडिट लॉगिंग",
         "feature_sel_audit_description": "सुरक्षा घटनाओं का छेड़छाड़ पकड़ने वाला लॉग रखता है और घटनाएँ आगे भेजने से पहले क्रेडेंशियल छिपाता है।",
         "feature_sensitive_paths": "संवेदनशील पाथ रोकना",
