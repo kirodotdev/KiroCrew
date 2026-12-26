@@ -611,6 +611,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )
+from conftest_resets_resource_status import _forget_pending_wsl_drive_read  # noqa: E402,F401
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
     _reset_restart_pending_holds,
