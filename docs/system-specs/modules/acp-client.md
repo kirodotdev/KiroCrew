@@ -5081,6 +5081,9 @@ with background jobs on read such a turn. Design record:
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
   check. On native Windows the loop is put in words (`sections.windows_cron_section`).
+  KAS reports a job's end and no line it prints, so to act on such a line (a server is
+  ready, an error) the model starts a second job that searches the first one's log file
+  and ends on that line; its end is the wake.
   A run's text adds that the run waits for every job, that a turn started while a job
   still runs ends without text, and that the full report is written once, when no job
   runs. A sub-agent's own line on waiting says the same. The `wait` tool's
