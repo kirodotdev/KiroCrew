@@ -1174,7 +1174,7 @@ async def test_a_teammates_all_chats_press_revoked_while_it_plans_writes_nothing
     async def _body(_request):
         return {"mode": mode, "slot": "s1"}, None
 
-    def _cancel_then_revoke(still=None) -> bool:
+    def _cancel_then_revoke(still=None, undo=None) -> bool:
         ssm_invites._cache.pop(TEAMMATE_INVITE, None)  # type: ignore[union-attr]
         return True
 

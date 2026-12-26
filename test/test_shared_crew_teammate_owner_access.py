@@ -509,7 +509,13 @@ async def test_a_teammate_reads_the_owners_bot_roster(state, who: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["trust", "trust_reads", "normal"])
-async def test_an_ssm_guest_sets_a_sessions_approval_mode(state, sel_log, mode) -> None:
+async def test_an_ssm_guest_sets_a_sessions_approval_mode(
+    state, sel_log, mode, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the pick asks it again at each fence.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
     slot = state.get_or_create_slot(SLOT, origin=SlotOrigin.USER)
     async with TestClient(TestServer(_app(state, "ssm"))) as client:
         resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": SLOT})

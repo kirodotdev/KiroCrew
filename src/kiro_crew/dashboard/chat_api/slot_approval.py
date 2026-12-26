@@ -458,13 +458,6 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     return answer
 
 
-def _not_waiting() -> web.Response:
-    return web.json_response(
-        {"ok": False, "error": "the approval is no longer waiting", "code": "approval_not_waiting"},
-        status=409,
-    )
-
-
 async def apply_approval_mode(
     state: DashboardState,
     *,
@@ -563,7 +556,14 @@ async def apply_approval_mode(
         # re-indexing state._slots. A pick past its fence (a newer one, a teammate
         # whose access ended) ends nothing either.
         if still_live is not None and not still_live():
-            return _not_waiting()
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": "the approval is no longer waiting",
+                    "code": "approval_not_waiting",
+                },
+                status=409,
+            )
         await asyncio.to_thread(safety_override().deactivate, "dashboard")
 
     if still_live is not None and mode != "yolo" and not still_live():

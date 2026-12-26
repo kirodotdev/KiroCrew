@@ -247,8 +247,8 @@ async def test_a_dropped_entry_or_one_named_by_id_asks(records) -> None:
 async def test_only_an_unreadable_list_asks_where_nothing_is_named(
     records, setup, _floor_monkeypatch
 ) -> None:
-    """A list or a run record that cannot be read, or one missing on the way, may hide a
-    teammate, so it asks. A chat that names no list at all is as on main."""
+    """A list or a run record that cannot be read may hide a teammate, so it asks. No
+    chat, or a record missing on the way, names no list at all: as on main."""
     chat = _chat(creator=owner_principal())
     _wrote(chat, owner_principal())
     slots = [chat]
@@ -266,7 +266,7 @@ async def test_only_an_unreadable_list_asks_where_nothing_is_named(
         _floor_monkeypatch.setattr(participants, "ordered", broken)
     else:
         records("r0", parent_session="subagent:gone", conversation_key="")
-    assert await _continued(_state(*slots)) is (setup == "no-chat")
+    assert await _continued(_state(*slots)) is (setup in ("no-chat", "missing-parent-record"))
 
 
 @pytest.mark.asyncio

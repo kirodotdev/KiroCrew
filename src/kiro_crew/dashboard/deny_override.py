@@ -1130,8 +1130,9 @@ def _run_origin(state: Any, session_key: str) -> str:
 def _chats_of_run(agents: Any, run_id: str) -> set[str]:
     """The sessions that started the spawn trees of run *run_id* and of its conversation's
     first run, each read up through every sub-agent that spawned it, from the live run, or
-    its record when this process holds none. Raises ``LookupError`` for a record that
-    cannot be read: the ancestry is unknown, never empty. BLOCKING (record reads)."""
+    its record when this process holds none; ``""`` among them for one not found on the
+    way. Raises ``LookupError`` for a record that is there but cannot be read: the
+    ancestry is unknown, never empty. BLOCKING (record reads)."""
     from kiro_crew.subagent_persistence import read_state
 
     def link(run: str) -> tuple[str, str]:
@@ -1143,8 +1144,10 @@ def _chats_of_run(agents: Any, run_id: str) -> set[str]:
             )
         record = read_state(run)
         if record is None:
-            # Unreadable or gone: unknown, never an empty ancestry.
-            raise LookupError(f"run record {run} cannot be read")
+            if _record_present(run):
+                # There but unreadable: unknown, never an empty ancestry.
+                raise LookupError(f"run record {run} cannot be read")
+            record = {}  # no record: no chat found on the way, as on main
         return str(record.get("parent_session") or ""), str(record.get("conversation_key") or "")
 
     def chat(run: str) -> str:
@@ -1157,6 +1160,19 @@ def _chats_of_run(agents: Any, run_id: str) -> set[str]:
 
     root = link(run_id)[1].partition(":")[2] or run_id
     return {chat(run_id), chat(root)}
+
+
+def _record_present(run_id: str) -> bool:
+    """Whether run *run_id*'s ``state.json`` is on disk (True when that cannot be told).
+    BLOCKING."""
+    from kiro_crew.subagent_persistence_state import _agent_dir
+
+    try:
+        return (_agent_dir(run_id) / "state.json").exists()
+    except ValueError:
+        return False  # no folder such an id could name
+    except OSError:
+        return True
 
 
 def chats_of_run(state: Any, run_id: str) -> set[str]:
