@@ -4895,7 +4895,8 @@ later push keeps the pass, and no model runs, until one of these is true:
 - The goal changed.
 - The author changed more than 100 lines **and** more than half as many lines as the
   judged patch has (`STAY_LINES`, `STAY_SHARE`). The count runs from the head that was
-  judged, not from the last push, so many small pushes add up.
+  judged, not from the last push, so many small pushes add up. A changed binary file has
+  no lines to count, so it counts as over the limit.
 
 A `BLOCK` is not remembered: the next push is judged in full. An override counts as a pass
 of that head, on the same two conditions, so a maintainer states one decision once and not
