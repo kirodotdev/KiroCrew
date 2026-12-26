@@ -99,6 +99,18 @@ def wildcard_bot_turn_limit(orch: Any) -> int:
     return max(1, (live.snapshot() or orch._cfg).slack.trusted_bot_turn_limit)
 
 
+def _takes_kept_bot_id(wanted: dict[str, Any], names: frozenset[str]) -> list[str]:
+    """The servers of *names* in *wanted* that sign in on a WeCom bot id a server of
+    *wanted* outside *names* runs on. Blocking (a ``secret://`` id is read)."""
+    from kiro_crew.channel_host.app_previews import entry_bot_id
+
+    def bot_id(spec: Any) -> str:
+        return entry_bot_id(spec.env) if spec.policy_member == "wecom" else ""
+
+    kept = {bot_id(s) for n, s in wanted.items() if n not in names} - {""}
+    return [n for n, s in wanted.items() if n in names and bot_id(s) in kept]
+
+
 def running_turn(orch: Any, session_key: str) -> asyncio.Future[Any] | None:
     """The turn *session_key*'s chat runs now, or None: no dashboard, no open
     chat, or one that runs none. Its end is when a held message is tried again;
@@ -308,7 +320,7 @@ async def _start_channel_host(
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
         return
-    from kiro_crew.channel_host.app_previews import held_back, previews_on
+    from kiro_crew.channel_host.app_previews import SAME_BOT_TWICE, held_back, previews_on
 
     global started_with_preview, started_previews
     root = getattr(orch, "_cfg", None)
@@ -475,6 +487,10 @@ async def _start_channel_host(
         nonlocal held
         held = await asyncio.to_thread(held_back, specs, on, PREVIEW_NAME, orch, dict(running))
         specs = [s for s in specs if s.name not in held]
+        # An entry left out above (held, or with no tokens) is still configured: the
+        # group it belongs to is not known whole, so no group's state is inferred
+        # orphaned and dropped (``grouping.clear_stale``) until it runs again.
+        parsed = parsed and len(specs) == len(servers)
         denied = await asyncio.to_thread(
             lambda: {s.name for s in specs if not permitted(s.policy_member)}
         )
@@ -847,6 +863,12 @@ async def _start_channel_host(
                     n: picked.get(n, s) for n, s in old.items() if n not in names or n in picked
                 }
                 wanted.update(picked)
+                # A named WeCom server may not sign in on a bot id a server this apply
+                # keeps still runs on: WeCom would move the connection and stop the
+                # other one. It is held until that one lets the id go.
+                for name in await asyncio.to_thread(_takes_kept_bot_id, wanted, names):
+                    wanted.pop(name, None)
+                    held[name] = SAME_BOT_TWICE
                 entries = {
                     **{n: e for n, e in host_entries.items() if n not in names},
                     **{n: e for n, e in entries.items() if n in names},

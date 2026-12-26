@@ -385,6 +385,21 @@ async def revoked_mid_upload(run: Run) -> None:
     assert len(run.fake.sent("aibot_upload_media_init")) == 1
 
 
+async def revoked_send_and_download(run: Run) -> None:
+    # A call already past the Guard asks the grant again before it writes.
+    await run.fake.callback(_file(run, "m20", "report.pdf", b"%PDF report"))
+    await run.delivered()
+    await run.tool("set_posting", HARNESS, allowed=False)
+    with pytest.raises(ToolError, match="not allowed now"):
+        await run.tool("send_message", conversation="u:alice", text="hi")
+    assert run.fake.sent("aibot_send_msg") == []
+    with pytest.raises(ToolError, match="policy allows now"):
+        await run.tool("download_file", file_id=wecom_server.file_id("m20", 0))
+    assert not (run.work / kit_files.RECEIVED).exists() or not any(
+        (run.work / kit_files.RECEIVED).iterdir()
+    )
+
+
 async def takeover(run: Run) -> None:
     await run.fake.kick()
     # Written once the client's reconnect loop has ended: it will not fight.
@@ -460,6 +475,7 @@ ROWS: list[tuple[str, list[str], dict[str, str], Scenario]] = [
     ("file_out", ["alice"], {}, file_out),
     ("takeover", ["alice"], {}, takeover),
     ("revoked_mid_upload", ["alice"], {}, revoked_mid_upload),
+    ("revoked_send_and_download", ["alice"], {}, revoked_send_and_download),
     ("refused_shown", ["alice"], {}, refused_shown),
     ("hears_nobody", [], {}, hears_nobody),
     (

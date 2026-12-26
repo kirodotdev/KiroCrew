@@ -80,7 +80,7 @@ for (const theme of ['dark', 'light']) {
   check(`${theme} form: Secret`, (await page.getByTestId('bot-channel-secret').count()) === 1)
   check(`${theme} form: no conversations`, (await page.getByTestId('bot-channel-allow_conversations').count()) === 0)
   check(`${theme} form: no owner id`, (await page.getByTestId('bot-channel-owner_id').count()) === 0)
-  check(`${theme} form: says how to find the ID`, /Leave this empty, save, then message this Bot in WeCom/.test(await page.getByTestId('bot-channel-dialog').textContent()))
+  check(`${theme} form: says how to find the ID`, /Leave this empty, save, then message this Bot in WeCom. Your ID shows up on this WeCom row/.test(await page.getByTestId('bot-channel-dialog').textContent()))
   await page.getByTestId('bot-channel-bot_id').fill('aib-1')
   await page.getByTestId('bot-channel-secret').fill('s3cret')
   check(`${theme} form: saves with nobody listed`, await page.getByTestId('bot-channel-save').isEnabled())
@@ -152,7 +152,7 @@ for (const theme of ['dark', 'light']) {
   page = await botPage(theme, read([{ ...ROW, credentials_rejected: true }]))
   const refused = page.getByTestId('bot-channel-wecom')
   await refused.waitFor()
-  check(`${theme} credentials: says so`, /refused this Bot ID or Secret\. Open it, fix both, then save\./.test(await refused.textContent()))
+  check(`${theme} credentials: says so`, /refused this Bot ID or Secret\. Open it, check the Bot ID and Secret, then save\./.test(await refused.textContent()))
   await shot(page, `06-credentials-rejected-${theme}`)
   await page.close()
 

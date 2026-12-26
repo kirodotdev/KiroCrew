@@ -362,3 +362,16 @@ def test_a_held_row_names_the_bot_that_runs_on_the_bot_id(tmp_path: Path) -> Non
     servers["wecom-zed"]["bots"] = ["not", "a", "map"]
     [row] = bot_channels.connections_for(servers, "Momo", "momo", tmp_path, applied, held=held)
     assert row["held_by"] == "wecom-zed"
+
+
+def test_a_named_restart_holds_a_wecom_server_on_a_bot_id_a_kept_one_runs_on() -> None:
+    from kiro_crew.channel_host.boot import _takes_kept_bot_id
+
+    a_old = _spec("wecom-a", _entry("wecom", WECOM_BOT_ID="aib-x"))
+    b_new = _spec("wecom-b", _entry("wecom", WECOM_BOT_ID="aib-x"))
+    slack = _spec("slack-c", _entry("slack"))
+    # Only B restarts; A keeps running on X, so B waits.
+    wanted = {"wecom-a": a_old, "wecom-b": b_new, "slack-c": slack}
+    assert _takes_kept_bot_id(wanted, frozenset({"wecom-b"})) == ["wecom-b"]
+    # Both restart together: the host's own check (held_back) decides then.
+    assert _takes_kept_bot_id(wanted, frozenset({"wecom-a", "wecom-b"})) == []

@@ -85,6 +85,8 @@ CREDENTIALS_REJECTED = "credentials_rejected"
 UNREACHABLE = "unreachable"
 #: The longest one file's fetch and decrypt may take.
 FETCH_LIMIT_S = 120.0
+#: What a write says when Kiro Crew's grant or policy went while the call ran.
+NOT_ALLOWED_NOW = "not allowed now: Kiro Crew's policy stopped this bot from posting here"
 #: What download_file says of a file it no longer holds.
 NO_LONGER_HERE = "This file is no longer here. Ask the sender to send it again."
 #: How long the reconnect must keep failing before the Bots page says WeCom cannot be
@@ -521,8 +523,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         "to this bot before. An error means WeCom did not confirm it, not that it was lost."
     )
     async def send_message(ctx: Context, conversation: str, text: str) -> dict[str, Any]:
-        model_bot(keys, ctx)
-        await push(conversation, _text(text, WECOM_MAX_REPLY_BYTES))
+        bot = model_bot(keys, ctx)
+        body = _text(text, WECOM_MAX_REPLY_BYTES)
+        # The Guard asked at dispatch; the grant may have gone during its policy wait.
+        if not await posting.may_write(bot, conversation):
+            raise ToolError(NOT_ALLOWED_NOW)
+        await push(conversation, body)
         return {"conversation": conversation}
 
     def folder_of(bot: str) -> Path:
@@ -558,15 +564,14 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             raise ToolError(str(exc)) from None
         # The Guard asked at dispatch; the host may have revoked the grant since. Asked
         # again before any byte leaves, and before the uploaded file is posted.
-        refused = "not allowed now: Kiro Crew's policy stopped this bot from posting here"
         if not await posting.may_write(bot, conversation):
-            raise ToolError(refused)
+            raise ToolError(NOT_ALLOWED_NOW)
         try:
             media_id = await client.upload_media(data, "file", target.name)
         except WeComUploadError as exc:
             raise ToolError(str(exc)) from None
         if not await posting.may_write(bot, conversation):
-            raise ToolError(refused)
+            raise ToolError(NOT_ALLOWED_NOW)
         if not await client.send_file_proactive(chatid, media_id):
             raise ToolError(
                 "WeCom did not confirm the file message; it may still have arrived, so do "
@@ -590,8 +595,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             raise ToolError(NO_LONGER_HERE)
         meta, data = found
         conversation = str(meta.get("conversation") or "")
-        if posting.conversation_ok is not None and not await posting.conversation_ok(conversation):
-            raise ToolError("this file is not in a conversation the policy allows")
+        # The grant and the policy, asked again before the bytes reach the work dir.
+        if not await posting.may_write(bot, conversation):
+            raise ToolError("this file is not in a conversation the policy allows now")
         name = f"{kit_files.safe_name(file_id)}-{kit_files.safe_name(str(meta.get('name') or ''))}"
         try:
             got = await anyio.to_thread.run_sync(

@@ -1102,3 +1102,27 @@ class TestStartsFromNow:
             gates.save(_together())
             await boot.apply_config()
             assert not any(p.exists() for p in group_marks)
+
+
+@pytest.mark.asyncio
+async def test_an_entry_held_back_keeps_its_groups_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Slack entry held for its preview is still configured: no group's saved state
+    is inferred orphaned and dropped while it is out."""
+    from kiro_crew.channel_host import app_previews, grouping
+
+    infers: list[bool] = []
+    real = grouping.clear_stale
+
+    def spy(*args: Any, infer: bool = True, **kwargs: Any) -> None:
+        infers.append(infer)
+        real(*args, infer=infer, **kwargs)
+
+    monkeypatch.setattr(grouping, "clear_stale", spy)
+    monkeypatch.setattr(
+        app_previews, "held_back", lambda specs, *a, **k: {"slack-nana": app_previews.PREVIEW_OFF}
+    )
+    async with _running(monkeypatch, tmp_path, _together()):
+        pass
+    assert infers and not any(infers)
