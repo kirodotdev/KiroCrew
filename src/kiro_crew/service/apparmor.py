@@ -154,7 +154,7 @@ def _resolve_trusted(name: str) -> str | None:
             ):
                 continue  # symlink escaped the trusted set
             info = resolved.stat()
-        except OSError:
+        except (OSError, RuntimeError):  # RuntimeError: a symlink loop before 3.13
             continue
         if info.st_uid != 0:
             continue  # not root-owned
@@ -202,7 +202,12 @@ def parser_version(parser: str) -> tuple[int, int] | None:
     """``(major, minor)`` of ``apparmor_parser``, or None if it cannot be read."""
     try:
         proc = subprocess.run(
-            [parser, "--version"], capture_output=True, text=True, encoding="utf-8", timeout=10
+            [parser, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",  # a stray byte must not crash status or install
+            timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -212,10 +217,43 @@ def parser_version(parser: str) -> tuple[int, int] | None:
     return (int(match.group(1)), int(match.group(2)))
 
 
+class BlockedReason(str):
+    """A ``should_install`` reason for a host that needs the profile but cannot get it."""
+
+
+def parser_remedy(then: str = "run the same command again") -> str:
+    """The fix for an unusable parser.
+
+    It names no command: the operator may have used the bundled CLI path, a port
+    override or an app path that needs checking, so the caller says what to do next.
+    """
+    return (
+        "Install or upgrade the apparmor package (apparmor_parser 4.x or newer), "
+        f"then {then}."
+    )
+
+
+_STATUS_REMEDY = parser_remedy("install the launcher profile")
+
+
+def skipped_outcome(reason: str) -> ProfileOutcome:
+    """The outcome for ``should_install`` saying no: not needed, or needed but blocked."""
+    if isinstance(reason, BlockedReason):
+        return ProfileOutcome(
+            False,
+            f"AppArmor profile cannot be installed: {reason}. {parser_remedy()}",
+            ok=False,
+        )
+    return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+
+
 def should_install() -> tuple[bool, str]:
     """Whether this host needs the profile, plus a reason to print either way.
 
     Ordered cheapest-first so a non-Ubuntu host does no subprocess work at all.
+    A host that restricts user namespaces but has no usable parser returns a
+    :class:`BlockedReason`, so callers can tell "needed but cannot be done" from
+    "not needed".
     """
     if not apparmor_is_active():
         return (False, "AppArmor is not an active LSM on this kernel")
@@ -227,15 +265,17 @@ def should_install() -> tuple[bool, str]:
         )
     parser = parser_path()
     if parser is None:
-        return (False, "apparmor_parser is not installed")
+        return (False, BlockedReason("apparmor_parser is not installed"))
     version = parser_version(parser)
     if version is None:
-        return (False, f"could not read the version of {parser}")
+        return (False, BlockedReason(f"could not read the version of {parser}"))
     if version[0] < _MIN_PARSER_MAJOR:
         return (
             False,
-            f"apparmor_parser {version[0]}.{version[1]} is older than "
-            f"{_MIN_PARSER_MAJOR}.x, which the 'userns' rule requires",
+            BlockedReason(
+                f"apparmor_parser {version[0]}.{version[1]} is older than "
+                f"{_MIN_PARSER_MAJOR}.x, which the 'userns' rule requires"
+            ),
         )
     return (True, f"AppArmor {version[0]}.{version[1]} with userns restricted")
 
@@ -514,7 +554,7 @@ def install(
     """
     needed, reason = should_install()
     if not needed:
-        return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+        return skipped_outcome(reason)
     parser = parser_path()
     version = parser_version(parser) if parser else None
     if parser is None or version is None:  # pragma: no cover - should_install covers
@@ -1254,7 +1294,7 @@ def install_launcher(
     """
     needed, reason = should_install()
     if not needed:
-        return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+        return skipped_outcome(reason)
 
     target = exec_path or default_exec_path()
     if not target:
@@ -1340,6 +1380,14 @@ def uninstall_launcher(sudo_run) -> ProfileOutcome:
     return ProfileOutcome(True, f"AppArmor profile removed from {LAUNCHER_PROFILE_PATH}")
 
 
+def _parser_blocker() -> str:
+    """``should_install``'s reason, read only when status is about to give advice.
+
+    The parser check runs a subprocess, so a covered launch never pays for it.
+    """
+    return should_install()[1]
+
+
 def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     """Whether the current launch is covered by the launcher profile, plus detail.
 
@@ -1354,11 +1402,23 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     target = exec_path or default_exec_path()
     if attached is None:
         if not target:
+            # The service profile needs the same parser, so name it first.
+            first = (
+                f"The AppArmor profile cannot be installed yet: {blocked}. "
+                "Install or upgrade the apparmor package (apparmor_parser 4.x or newer) first. "
+                if isinstance(blocked := _parser_blocker(), BlockedReason)
+                else ""
+            )
             return (
                 False,
                 "no launcher profile is installed, and $APPIMAGE is not set so this "
-                "is not an AppImage launch. Use `kirocrew service install` to "
+                f"is not an AppImage launch. {first}Use `kirocrew service install` to "
                 "confine the gateway as a systemd unit.",
+            )
+        if isinstance(blocked := _parser_blocker(), BlockedReason):
+            return (
+                False,
+                f"no launcher profile can be installed: {blocked}. {_STATUS_REMEDY}",
             )
         return (
             False,
@@ -1370,6 +1430,14 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     resolved, problem = validate_exec_path(target)
     current = str(resolved) if resolved is not None else target
     if attached != current:
+        if isinstance(blocked := _parser_blocker(), BlockedReason):
+            return (
+                False,
+                f"the installed launcher profile attaches to {attached}, but this app is "
+                f"running from {current}, so the profile does not apply"
+                + (f" ({problem})" if problem else "")
+                + f", and a new one cannot be installed: {blocked}. {_STATUS_REMEDY}",
+            )
         return (
             False,
             f"the installed launcher profile attaches to {attached}, but this app "

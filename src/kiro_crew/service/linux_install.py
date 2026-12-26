@@ -491,6 +491,10 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
         raise ServiceInstallError(refusal)
 
     needs_profile, profile_reason = apparmor.should_install()
+    skipped = None if needs_profile else apparmor.skipped_outcome(profile_reason)
+    # A later failure raises before the outcome is returned, so each error carries
+    # the blocked-parser warning: the operator still has it to fix afterwards.
+    blocked_note = f"\n{skipped.message}" if skipped and not skipped.ok else ""
 
     def _unit_snapshot() -> object:
         try:
@@ -518,7 +522,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             f"{UNIT_PATH} is owned by root.\n"
             f"   sudo install said: {(write_res.stderr or write_res.stdout).strip()}\n"
             "   Without sudo rights, keep `kirocrew gateway` running under tmux or\n"
-            "   screen instead, or ask an administrator for sudo access."
+            "   screen instead, or ask an administrator for sudo access." + blocked_note
         )
 
     # Seed the operator-editable overrides file (create-if-absent), so a later
@@ -528,24 +532,20 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     # Before daemon-reload/enable/restart: a path-attached profile applies at the
     # kernel's own execve() time, so it must already be loaded or the first
     # gateway process (and everything it forks) comes up unprofiled.
-    profile_outcome = (
-        install_apparmor_profile(_current_uid(user))
-        if needs_profile
-        else apparmor.ProfileOutcome(False, f"AppArmor profile not needed: {profile_reason}")
-    )
+    profile_outcome = install_apparmor_profile(_current_uid(user)) if skipped is None else skipped
 
     reload_res = _systemctl("daemon-reload")
     if reload_res.returncode != 0:
         raise ServiceInstallError(
             f"`sudo systemctl daemon-reload` failed: "
-            f"{(reload_res.stderr or reload_res.stdout).strip()}"
+            f"{(reload_res.stderr or reload_res.stdout).strip()}" + blocked_note
         )
 
     enable_res = _systemctl("enable", f"{SERVICE_NAME}.service")
     if enable_res.returncode != 0:
         raise ServiceInstallError(
             f"`sudo systemctl enable` failed: "
-            f"{(enable_res.stderr or enable_res.stdout).strip()}"
+            f"{(enable_res.stderr or enable_res.stdout).strip()}" + blocked_note
         )
 
     # Clear the unit's failed state and start counter first (best-effort): an
@@ -565,7 +565,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             # execs, so a wrapper's delegated binary can still be denied and land
             # here. Name SELinux where the unit has actually failed rather than
             # leave the operator with only a journalctl command.
-            + selinux_start_failure_hint()
+            + selinux_start_failure_hint() + blocked_note
         )
 
     return profile_outcome

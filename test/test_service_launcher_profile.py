@@ -766,6 +766,8 @@ class TestLauncherStatusTellsTheTruth:
     def _restricted(monkeypatch, aa):
         monkeypatch.setattr(aa, "apparmor_is_active", lambda: True)
         monkeypatch.setattr(aa, "userns_restricted", lambda: True)
+        # A usable parser, so status never runs the host's own apparmor_parser.
+        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
 
     def test_unaffected_host_is_reported_as_fine(self, monkeypatch):
         from kiro_crew.service import apparmor as aa

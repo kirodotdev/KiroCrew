@@ -8,6 +8,7 @@ the unit start.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,6 +77,94 @@ class TestAppArmorGate:
         needed, reason = aa.should_install()
         assert needed is False
         assert "older than 4.x" in reason
+
+    @pytest.mark.parametrize(
+        ("kwargs", "text"),
+        [
+            ({"parser": None}, "apparmor_parser is not installed"),
+            ({"version": (3, 1)}, "older than 4.x"),
+            ({"version": None}, "could not read the version"),
+        ],
+    )
+    def test_restricted_host_without_usable_parser_is_a_failure(self, monkeypatch, kwargs, text):
+        """Needed but impossible must not read as "not needed" or exit 0."""
+        aa = self._gate(monkeypatch, **kwargs)
+        needed, reason = aa.should_install()
+        assert needed is False
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: None)
+        nop = None
+        outcomes = (
+            aa.install_launcher(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+            aa.install(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+        )
+        for outcome in outcomes:
+            assert outcome.ok is False
+            assert "not needed" not in outcome.message
+            assert text in outcome.message
+            assert "apparmor package" in outcome.message
+        status_ok, status = aa.launcher_status("/opt/kiro/App.AppImage")
+        assert status_ok is False
+        assert "apparmor package" in status
+        assert "Run `kirocrew sandbox install-profile`" not in status
+        # No target (a CLI user): the prerequisite is named before the service advice.
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        _, bare = aa.launcher_status(None)
+        assert bare.index("apparmor package") < bare.index("kirocrew service install")
+        # A moved app has a stale attachment; the prerequisite is still named.
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/old/App.AppImage")
+        monkeypatch.setattr(aa, "validate_exec_path", lambda p, **k: (p, None))
+        stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")
+        assert stale_ok is False
+        assert "apparmor package" in stale
+        assert "then install the launcher profile" in stale
+
+    def test_install_remedy_says_to_repeat_the_command(self, monkeypatch):
+        """An install cannot know how it was started, so it never names a bare command."""
+        aa = self._gate(monkeypatch, parser=None)
+        nop = None
+        for outcome in (
+            aa.install(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+            aa.install_launcher(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+        ):
+            assert "run the same command again" in outcome.message
+            assert "`kirocrew" not in outcome.message
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+    def test_parser_symlink_loop_reads_as_not_installed(self, monkeypatch, tmp_path):
+        """Python 3.12 raises RuntimeError for a loop; it must not crash status."""
+        from kiro_crew.service import apparmor as aa
+
+        (tmp_path / "apparmor_parser").symlink_to(tmp_path / "apparmor_parser")
+        monkeypatch.setattr(aa, "_TRUSTED_BIN_DIRS", (str(tmp_path),))
+        assert aa._resolve_trusted("apparmor_parser") is None
+
+    def test_parser_version_survives_non_utf8_output(self, monkeypatch):
+        from kiro_crew.service import apparmor as aa
+
+        def fake_run(*_a, **kw):
+            raw = b"AppArmor parser version 4.0.1 \xff\n"
+            out = raw.decode(kw["encoding"], kw.get("errors", "strict"))
+            return subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+
+        monkeypatch.setattr(aa.subprocess, "run", fake_run)
+        assert aa.parser_version("/usr/sbin/apparmor_parser") == (4, 0)
+
+    def test_status_of_a_covered_launch_skips_the_parser_check(self, monkeypatch):
+        aa = self._gate(monkeypatch)
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/opt/kiro/App.AppImage")
+        monkeypatch.setattr(aa, "validate_exec_path", lambda p, **k: (p, None))
+
+        def no_probe():
+            raise AssertionError("parser probed for a covered launch")
+
+        monkeypatch.setattr(aa, "should_install", no_probe)
+        assert aa.launcher_status("/opt/kiro/App.AppImage")[0] is True
+
+    def test_unrestricted_host_stays_not_needed(self, monkeypatch):
+        aa = self._gate(monkeypatch, sysctl="0", parser=None)
+        outcome = aa.install_launcher(None, None, None, 1000, 1000, "/opt/kiro/App.AppImage")
+        assert outcome.ok is True
+        assert "not needed" in outcome.message
 
     def test_proceeds_when_every_condition_holds(self, monkeypatch):
         aa = self._gate(monkeypatch)
