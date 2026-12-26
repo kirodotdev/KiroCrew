@@ -30,7 +30,7 @@ import stat
 import subprocess as subprocess_mod
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -775,6 +775,32 @@ def _pi_hidden_tool_exposure(tools: list[str]) -> dict[str, str] | None:
             return None
         out.update((glob, "hidden") for glob in globs)
     return out
+
+
+def pi_unhideable_servers(switched_off: Collection[tuple[str, str]]) -> frozenset[str]:
+    """The servers of *switched_off* with an entry pi has no spelling to hide.
+
+    The handoff leaves each one out whole (:func:`pi_mcp_handoff_payload`), so the array
+    it is written from does not mount it either.
+    """
+    return frozenset(
+        server for server, tool in switched_off if _pi_hidden_tool_exposure([tool]) is None
+    )
+
+
+def pi_spec_servers(agent: str) -> list[dict[str, Any]]:
+    """The servers *agent*'s spec puts in any pi session, for a check with no session.
+
+    What ``AcpClient._broker_only_spec_mounts`` keeps of the same translation: a server
+    pi cannot narrow is left out whole, and so is one that acts for a single session,
+    which only a member mount can carry.
+    """
+    from kiro_crew.acp.session_mcp import session_mcp_projection
+    from kiro_crew.providers.mirrors.identity import identity_bound_crew_servers
+
+    projection = session_mcp_projection(agent)
+    left_out = pi_unhideable_servers(projection.disabled_tools) | identity_bound_crew_servers()
+    return [e for e in projection.servers if e.get("name") not in left_out]
 
 
 def new_pi_mcp_handoff_key() -> bytes:

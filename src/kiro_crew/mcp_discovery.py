@@ -1191,6 +1191,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.mcp_discovery_sse import (  # noqa: F401
         SSE_FALLBACK_STATUSES,
         SseChannel,
+        note_transport,
         open_sse_channel,
     )
     from kiro_crew.mcp_entry import (  # noqa: F401

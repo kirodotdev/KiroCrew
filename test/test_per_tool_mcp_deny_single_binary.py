@@ -598,20 +598,24 @@ class TestOpencodeDeniesInForce:
         assert "lost = settle_opencode_denies(session, self._config_content)" in source
         assert source.count("read_back.denies_in_force = ") == 1
 
-    def test_a_narrowed_server_and_the_control_plane_are_withheld(self, agents_dir):
+    def test_a_relayed_harness_keeps_a_narrowed_server_and_the_control_plane(self, agents_dir):
         _write_spec(
             agents_dir,
             {
                 "narrowed": {"command": "/bin/x", "disabledTools": ["danger"]},
                 "kirocrew-core": {"command": "/x", "disabledTools": ["spawn_run"]},
+                "odd": {"command": "/bin/z", "disabledTools": ["danger_[ab]*"]},
                 "plain": {"command": "/bin/y"},
             },
-            ["@narrowed", "@kirocrew-core", "@kirocrew-cron", "@plain"],
+            ["@narrowed", "@kirocrew-core", "@kirocrew-cron", "@odd", "@plain"],
         )
         projection = goose_projection("kirocrew")
-        assert set(_names(projection)) == {"plain", "kirocrew-cron"}
+        assert set(_names(projection)) == {"plain", "narrowed", "kirocrew-core", "kirocrew-cron"}
         assert projection.denied_tools == frozenset()
-        assert projection.unhonoured_servers == {"narrowed", "kirocrew-core"}
+        assert projection.hidden_tools == {("narrowed", "danger"), ("kirocrew-core", "spawn_run")}
+        # A pattern the relay cannot match withholds its server.
+        assert projection.unhonoured_servers == {"odd"}
+        assert dict(projection.withheld_servers) == {"odd": "tool_limit"}
 
     def test_a_zero_tools_spec_carries_the_total_ban(self, agents_dir):
         """``"tools": []`` must reach the client on goose too, as it does on opencode."""
@@ -619,10 +623,10 @@ class TestOpencodeDeniesInForce:
         assert session_mcp.session_mcp_projection("kirocrew").zero_tools is True
         assert goose_projection("kirocrew").zero_tools is True
 
-    def test_a_stub_of_a_narrowed_server_is_not_re_added(self, agents_dir):
+    def test_a_stub_of_a_withheld_server_is_not_re_added(self, agents_dir):
         _write_spec(
             agents_dir,
-            {"narrowed": {"command": "/bin/x", "disabledTools": ["danger"]}},
+            {"narrowed": {"command": "/bin/x", "disabledTools": ["danger_[ab]*"]}},
             ["@narrowed"],
         )
         stub = {"name": "narrowed", "command": "/opt/stub", "args": [], "env": []}

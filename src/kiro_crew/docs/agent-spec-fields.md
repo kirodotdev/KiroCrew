@@ -208,8 +208,8 @@ Four cases, and the difference between them is the whole answer:
   `translated`, `no-channel`, `withheld`); and `AgentConfigMirror.rulings` is
   abstract, so a new backend cannot inherit silence.
 - **`pi` has no mirror, so its spec fields have no field-by-field ruling.**
-  Its broker stubs reach the session, but the spec's own `mcpServers` and per-tool
-  deny set are not projected. Its card names `autoApprove`,
+  The spec's own `mcpServers` and per-tool deny set reach the session through Crew's
+  gate extension, beside the broker stubs. Its card names `autoApprove`,
   `permissions.defaultMode`, `availableModels` and `hooks` as not sent, since no
   route carries them. `model` still reaches it through
   `session/set_config_option` (`agent_sdk/backends_models.py`,
@@ -233,8 +233,9 @@ when the harness asks permission for them (`acp/client_permissions.py`,
 `claude_code.py` puts its deny rules in the settings file instead,
 `opencode.py` hands its rules back as `harness_deny_rules` for the client to seed
 into the harness's own `permission` config, and `goose.py`, `deepseek.py`,
-`copilot.py` and `antigravity.py` return an empty deny set and withhold the
-whole server, which `base.py` calls out on `SessionProjection` itself. A
+`copilot.py`, `strands.py` and `antigravity.py` return an empty deny set and name the
+pairs in `hidden_tools`, which Crew's relay keeps out of the harness's reach
+(`acp/mcp_relay_launch.py`). A
 mirrored backend's broker stubs are placed by the mirror rather than
 appended afterwards: `AcpClient._pooled_mcp_servers` is inert for a mirror.
 That way a single withhold rule covers the whole array instead of an unnarrowed
@@ -249,15 +250,15 @@ underneath.
 | Harness (`acp_backend`) | Mirror | Delivered | Translated | Not delivered, with the class |
 |---|---|---|---|---|
 | `claude` | `claude_code.py` | `mcpServers` [1]; `availableModels`, `permissions.defaultMode`, in `settings.local.json` [2]; `model` over `session/set_config_option` | `tools` → the array's allowlist [3], and the session's `tools` option of built-ins for an agent Crew does not write (below the table); `disabledTools` → `permissions.deny` rules (`mcp__<server>__<tool>`, each name written as Claude Code writes it, any character outside `[A-Za-z0-9_-]` as `_`), so a narrowed server stays MOUNTED; an `excludedTools` entry `@builtin/<Name>` naming a Claude Code built-in as Claude Code spells it (a plain name, letters, digits and `_`, starting with a capital letter: `@builtin/Workflow`) → a bare `<Name>` rule there, so that one Claude Code built-in is off and the others stay | `autoApprove` — gate-preserving; `prompt` — context-instead, and outside a Bot's session also `_meta.systemPrompt` for a named agent, filled as the block renders it ([claude-code-provider](../../../docs/system-specs/modules/claude-code-provider.md)); `resources` — no-reader [6]; `hooks` — no channel; `toolsSettings` — no channel [11] |
-| `codex` | `codex.py` | `mcpServers`, narrowed three ways [4]; `model` [5] | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, except Crew's control plane [7] | `availableModels` — harness-owns-the-vocabulary; `permissions.defaultMode` — fixed-by-governance (`mode=read-only`); `autoApprove` — gate-preserving; `prompt` — context-instead; `resources` — no-reader [6]; `hooks` — no channel; `toolsSettings` — no channel [11] |
+| `codex` | `codex.py` | `mcpServers`, narrowed three ways [4]; `model` [5] | `tools` → the array's allowlist [3]; `disabledTools` → hidden by Crew's relay, server kept mounted; on Crew's control plane the call is refused instead [7] | `availableModels` — harness-owns-the-vocabulary; `permissions.defaultMode` — fixed-by-governance (`mode=read-only`); `autoApprove` — gate-preserving; `prompt` — context-instead; `resources` — no-reader [6]; `hooks` — no channel; `toolsSettings` — no channel [11] |
 | `opencode` | `opencode.py` | `mcpServers`, no transport filter; `model` [5] | `tools` → the array's allowlist [3]; `disabledTools` → a `deny` rule in the seeded `permission` config, server kept mounted; withheld whole only when a lower config source outranks the rule [7]; `hooks` → fired by Crew's turn loop | as `codex` except `hooks`, with `permissions.defaultMode` fixed at `ask` and read back off the harness's own resolved config |
 | `mimocode` | `mimocode.py` (its own projection, the same rules as `opencode`) | as `opencode` | as `opencode`, except `hooks` | as `opencode`, with the config seeded through `MIMOCODE_CONFIG_CONTENT` and read back from `mimo debug config`; `hooks` — withheld, because some of the harness's own tools never ask, so a hook fired from the permission request would miss them; `resources` and `toolsSettings` — withheld |
-| `goose` | `goose.py` | `mcpServers`, the one channel measured as a round trip rather than as an accepted element; `model` [5] | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7]; `hooks` → fired by Crew's turn loop | as `codex` except `hooks`, with `permissions.defaultMode` carried as `GOOSE_MODE` in the child's environment |
-| `copilot` | `copilot.py` | `mcpServers` (with stdio also carried in its launch file); the harness-advertised model choice | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7] | `permissions.defaultMode` → fixed by `allow_all=off`; `prompt`, `resources`, `autoApprove` and `hooks` withheld |
-| `antigravity` | `antigravity.py` | `mcpServers` through the session array; `model` and `thinking_level` config options | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7] | `permissions.defaultMode` → fixed by `mode=default`; `prompt`, `resources`, `autoApprove` withheld; `hooks` — no channel: Crew's turn loop fires every event but `preToolUse`, because file reads run without a permission request; `toolsSettings` — no channel [11] |
-| `pi` | none | — | — | no projection of the spec — kind `broker-only` [8]; `model` and `prompt` still arrive [9] |
-| `deepseek` | `deepseek.py` | `mcpServers` through the session array; `model` through the lane profile before `session/new` | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7] | `availableModels`, `autoApprove`, `permissions.defaultMode`, `prompt`, `resources` and `hooks` withheld |
-| `strands` | `strands.py` | `mcpServers`, by the `--mcp-config` launch file, never the wire [10]; `model`, as the `--model` launch argument [10] | `tools` → the array's allowlist [3]; `disabledTools` → the server is withheld whole, control plane included [7]; `hooks` → fired by Crew's turn loop | `availableModels` — no vocabulary advertised; `autoApprove` and `permissions.defaultMode` — gate-preserving (Crew's gate module asks for every call); `prompt` — context-instead [10]; `resources` — no-reader [6]; `toolsSettings` — no channel [11] |
+| `goose` | `goose.py` | `mcpServers`, the one channel measured as a round trip rather than as an accepted element; `model` [5] | `tools` → the array's allowlist [3]; `disabledTools` → hidden by Crew's relay, server kept mounted [7]; `hooks` → fired by Crew's turn loop | as `codex` except `hooks`, with `permissions.defaultMode` carried as `GOOSE_MODE` in the child's environment |
+| `copilot` | `copilot.py` | `mcpServers` (with stdio also carried in its launch file); the harness-advertised model choice | `tools` → the array's allowlist [3]; `disabledTools` → hidden by Crew's relay, server kept mounted [7] | `permissions.defaultMode` → fixed by `allow_all=off`; `prompt`, `resources`, `autoApprove` and `hooks` withheld |
+| `antigravity` | `antigravity.py` | `mcpServers` through the session array; `model` and `thinking_level` config options | `tools` → the array's allowlist [3]; `disabledTools` → hidden by Crew's relay, server kept mounted [7] | `permissions.defaultMode` → fixed by `mode=default`; `prompt`, `resources`, `autoApprove` withheld; `hooks` — no channel: Crew's turn loop fires every event but `preToolUse`, because file reads run without a permission request; `toolsSettings` — no channel [11] |
+| `pi` | none | `mcpServers` through the gate extension's handoff file [8] | `tools` → the handoff's allowlist [3]; `disabledTools` → `hidden` there [8] | the rest of the spec — kind `broker-only`; `model` and `prompt` still arrive [9] |
+| `deepseek` | `deepseek.py` | `mcpServers` through the session array; `model` through the lane profile before `session/new` | `tools` → the array's allowlist [3]; `disabledTools` → hidden by Crew's relay, server kept mounted [7] | `availableModels`, `autoApprove`, `permissions.defaultMode`, `prompt`, `resources` and `hooks` withheld |
+| `strands` | `strands.py` | `mcpServers`, by the `--mcp-config` launch file, never the wire [10]; `model`, as the `--model` launch argument [10] | `tools` → the array's allowlist [3]; `disabledTools` → hidden by Crew's relay, server kept mounted [7]; `hooks` → fired by Crew's turn loop | `availableModels` — no vocabulary advertised; `autoApprove` and `permissions.defaultMode` — gate-preserving (Crew's gate module asks for every call); `prompt` — context-instead [10]; `resources` — no-reader [6]; `toolsSettings` — no channel [11] |
 
 **An empty `tools` list is a second, stronger case of the "allowlist" row.** `tools:
 []` reads as "mount nothing" for the MCP array on every mirror, same as any other
@@ -404,17 +405,17 @@ kiro-cli loads the file on disk, so there anything in it is refused as before.
    reason (`RESOURCES_NO_READER`); `goose` rules it `withheld` too, with a reason
    saying no channel is advertised for them. See the note
    below the table.
-7. `codex` and `opencode` keep a narrowed CONTROL-PLANE server mounted;
-   withholding `kirocrew-core` would leave the session unable to report back at
-   all. `codex` refuses the call at the permission request
+7. Every mirror keeps a narrowed server mounted, Crew's own included. `codex`
+   refuses a control-plane call at the permission request
    (`AcpClient._deny_spec_disabled_tool`); `opencode` hides the tool with a
-   `deny` rule in its own `permission` config. `goose` withholds it: a per-call
-   refusal is reachable, but goose's own `permission.yaml` can pre-approve a tool
-   so it never asks, and the agent can write that file mid-session.
+   `deny` rule in its own `permission` config. Everywhere else the server starts
+   through Crew's relay (`acp/mcp_relay_launch.py`), which leaves the tool out of the
+   server's list and answers a call that names it. An entry that is a pattern the relay
+   cannot match (a character class, `**`) withholds its server whole instead.
 8. `pi` accepts the array, stores it on its session state and never hands it to
-   the pi process, so a projection written into it would report Crew's tools as
-   mounted on a session where none can be called. A `disabledTools` entry still
-   binds there: a server pi is handed with a tool switched off (in the spec or in
+   the pi process, so Crew's gate extension carries the same servers in through a
+   per-session handoff file. A `disabledTools` entry binds
+   there: a server pi is handed with a tool switched off (in the spec or in
    `~/.kiro/settings/mcp.json`) carries that tool as `hidden` in its pi
    `toolExposure`, so pi neither declares it nor lets a call reach it. pi matches
    only `*`, so an entry with `?` or a character class withholds the server whole.
@@ -545,7 +546,7 @@ call.
 How far a per-tool MCP restriction survives is declared separately, as
 `per_tool_deny` on the projection record (`registry.py`, `PerToolDeny`):
 `settings-file` on `claude`, `opencode` and `mimocode`, `per-call` on `codex`, and
-`whole-server` on `goose`, `deepseek`, `copilot`, `strands` and
+`relay` on `goose`, `deepseek`, `copilot`, `strands` and
 `antigravity`. This declaration tells you which form to expect before a session
 runs; it is not itself the enforcement.
 
@@ -563,16 +564,14 @@ is the part worth knowing before you switch:
   mounts the whole server everywhere else, so a spec that pins one tool of a
   server widens to that server's siblings on every mirrored harness. If that matters,
   the restriction has to be `disabledTools`, not a narrow `tools` ref.
-- **A per-tool restriction can cost the whole server on `goose`, `deepseek`,
-  `codex`, `copilot`, `strands` and `antigravity`.**
-  `per_tool_deny` on the projection record says which of three forms you get
-  BEFORE a session runs. `settings-file` on `claude`, `opencode` and `mimocode` keeps the
-  server mounted and the harness refuses the tool; on `opencode`, a lower config
-  source that already names the tool can outrank Crew's rule, and that server is
-  withheld. `whole-server` on `goose`, `deepseek`, `copilot`, `strands` and
-  `antigravity` drops the server. `per-call` on `codex` keeps the control
-  plane mounted and refuses its tool calls; a narrowed third-party server is
-  withheld whole because codex can approve a `readOnlyHint` tool internally.
+- **A per-tool restriction switches off that tool alone, on every harness.**
+  `per_tool_deny` on the projection record says how. `settings-file` on `claude`,
+  `opencode` and `mimocode`: the harness refuses the tool. `per-call` on `codex`: Crew
+  refuses a call to its own control plane, and its relay hides a third-party server's
+  tool. `relay` on `goose`, `deepseek`, `copilot`, `strands` and `antigravity`: Crew's
+  relay hides the tool. Two cases still withhold the server whole, and the session's MCP
+  report names it: a lower `opencode` config source that outranks Crew's rule, and an
+  entry that is a pattern the harness's channel cannot match, such as `delete_[ab]*`.
 - **A whole-server exclusion travels as the server's absence.** An
   `excludedTools` entry, a `managedToolPolicy.excludeServers` entry or a
   `permissions` deny that withholds a server whole (the opt-outs under Ownership
@@ -989,7 +988,7 @@ installed version's runtime (`with_managed_launch`):
 | Template | Merged by | Reaches |
 |---|---|---|
 | `kirocrew` (default), `kirocrew-worker` | mount-only only: a request from either is recorded once under `kirocrew` with `mount_only: true` (Settings > Developer > Agent MCP servers records `kirocrew-dashboard` and `kirocrew-debug` there too, sending no entry: `template_server_request.MANAGED_MOUNT_ONLY_SETS` names the two the gateway builds the managed entry for) (a plain addition, and any addition under the worker, is refused with `DEFAULT_REASON`, because the MCP page's own add approves every tool). `spec_rebuild.rebuild_agent_config` merges it with `template_mcp_additions.reconcile_default_spec`, stamps the entry `x-kirocrew-card-addition` (the managed refresh keeps that stamp on an opt-in managed entry such as `kirocrew-dashboard`, `managed_mcp.refresh_managed_servers`), and removes a stamped entry and its bare `@server` refs once its record is gone (the card's Undo) unless an MCP page scope launches that name (`page_launched_names`: a `command` or `url`, not a toggle stub), keeping per-tool refs; `sync_shared_server_refs` never writes the bare `@server` grant for it | the default agent and, through its mirror, the worker; every harness that runs a spec's servers |
-| the conductors (`kirocrew-conductor` and its `kirocrew-ledger-conductor` alias, `kirocrew-pipeline-conductor`, `kirocrew-security-conductor`) | `conductor_agents._merge_template_additions`, right after `_conductor_mcp_servers` | every harness that runs a spec's servers (not pi, whose projection is broker-only); the alias reads and writes its successor's record |
+| the conductors (`kirocrew-conductor` and its `kirocrew-ledger-conductor` alias, `kirocrew-pipeline-conductor`, `kirocrew-security-conductor`) | `conductor_agents._merge_template_additions`, right after `_conductor_mcp_servers` | every harness; the alias reads and writes its successor's record |
 | every other template Kiro Crew writes (the heartbeat, the background agents, a Bot's own service templates) | not covered: refused (`BUILT_IN_REASON`, `CREWMATE_REASON`) | — |
 | any template Kiro Crew does not write (third-party, hand-written) | at spawn, never into its file (`merge_at_spawn`): `harness.kas.resolve_projected_spec` and `session_mcp._session_spec_and_snapshot_for` | only `ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN` (KAS, claude, codex). **Not kiro-cli**: it loads `--agent` from disk with no per-session channel for a whole spec, and Crew never writes a spec it does not own, so `addition_support` answers unsupported with a reason the card shows |
 

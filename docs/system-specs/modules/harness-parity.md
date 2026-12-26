@@ -119,15 +119,12 @@ activates it by `session/set_mode`). Claude, Codex and DeepSeek confirm the
 exact spec consumed by their MCP projection after session creation or load
 (Claude's projection must also be governed). pi confirms the same way with no
 mirror: the consumed spec is the parse its member mounts and zero-tool answer
-come from (`AcpClient._mirrorless_member_mounts`). A pi crewmate DM session
-carries its spec's own MCP servers too, the same set a mirrored harness builds
-from the same spec, held to the spec's `tools` allowlist; a server with a
-switched-off tool is withheld whole, because pi has no per-call deny channel to
-refuse the switched-off tool while keeping the server. Any other pi session (the
-main chat, a worker it opens) carries only Crew's own control plane (`kirocrew-core`,
-`kirocrew-cron`) from that set, when its spec's `tools` names them or the agent has no
-spec file Crew can use (missing or refused), with its own identity and under the same
-whole-server withhold. On a member session pi's
+come from (`AcpClient._mirrorless_member_mounts`). Every pi session
+carries its spec's own MCP servers, the same set a mirrored harness builds
+from the same spec, held to the spec's `tools` allowlist. A switched-off tool is
+hidden in the handoff's `toolExposure` and its server stays; only a server narrowed by
+a pattern pi cannot spell (`acp.harness.pi.pi_unhideable_servers`) is withheld whole.
+On a member session pi's
 pooled stubs pass the spec's `tools` allowlist, as a mirror's do. strands is outside every
 member-facing set (`ACP_BACKENDS_MEMBER_CAPABILITIES`, `ACP_BACKENDS_MEMBER_DISPATCH`,
 `ACP_BACKENDS_MEMBER_PANEL`, `ACP_BACKENDS_MATE_WORKER_KIT`): a member or worker
@@ -217,8 +214,8 @@ projection, so the worker's array carried the Bot's server and the worker
 called it. pi is in the kit set on its own live capture too
 (`pi/worker-kit-live.jsonl`): the handoff for the worker's key carried the Bot's
 server (the same resolve with no key carried none), and the worker called it
-through the gate. pi is in none of the three limit sets: it has no per-tool deny
-channel, so a limited worker is refused there before spawn, and a worker whose kit
+through the gate. pi is in none of the three limit sets: no worker capture shows a
+single-tool limit held there, so a limited worker is refused before spawn, and a worker whose kit
 cannot be read or whose limits it cannot carry is refused by its array's own read
 rather than run as plain chat. deepseek builds its array through the same projection but is outside
 `ACP_BACKENDS_MATE_WORKER_KIT` until a live capture of a worker session lands, so

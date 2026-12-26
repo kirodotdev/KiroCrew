@@ -895,7 +895,7 @@ class TestTheRuntimeCallSitesAreWired:
         """Three facts, one session: the wire carries the narrowed array; the report
         says the narrowed array was sent (not the pre-filter roster); the guard judges
         refs against the narrowed array, so a ref satisfied only by a dropped element
-        is reported. codex's harness drops an ``sse`` element its adapter did not
+        is reported. codex's harness drops an ``http`` element its adapter did not
         advertise, which is the narrowing this uses.
         """
         from contextlib import ExitStack
@@ -913,12 +913,17 @@ class TestTheRuntimeCallSitesAreWired:
         rt._process = proc
         rt._pid = 4242
         rt._initialized = True
-        # stdio only -- so the sse element below is one the harness drops.
+        # stdio only -- so the http element below is one the harness drops.
         rt._agent_capabilities = {"mcpCapabilities": {"http": False, "sse": False}}
 
         # The caller's roster: one element the wire will carry, one it will not.
         kept = {"name": "kept", "type": "stdio", "command": "x", "args": [], "env": []}
-        dropped = {"name": "dropped", "type": "sse", "url": "http://127.0.0.1:1/sse", "headers": []}
+        dropped = {
+            "name": "dropped",
+            "type": "http",
+            "url": "http://127.0.0.1:1/mcp",
+            "headers": [],
+        }
         # A spec whose refs name BOTH: ``@kept`` resolves on the wire, ``@dropped``
         # resolves only against the pre-filter roster -- which is the mistake.
         spec = {"tools": ["@kept", "@dropped"], "mcpServers": {}}

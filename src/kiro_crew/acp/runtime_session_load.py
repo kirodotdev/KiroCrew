@@ -75,11 +75,11 @@ from kiro_crew.acp.runtime_session_create import (
     _merge_start_phases,
 )
 from kiro_crew.acp.runtime_session_setup import (
+    _as_sent,
     _disable_check_scope,
     _drop_withdrawn_stubs,
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
-    _with_runtime_ipc_pickups,
     registry_record_waits,
 )
 from kiro_crew.acp.session_frame_queue import set_parked
@@ -468,10 +468,10 @@ async def load_session(
         )
     _add_start_phase(compose_steps, "session_load.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
-    if mirror_used:
+    if mirrored is not None:
         # Once, on the array as it will be sent: the member entries above replace
-        # same-name projected ones, so issuing before them left those unserved.
-        mcp_servers = _with_runtime_ipc_pickups(self, mcp_servers, stub_token)
+        # same-name projected ones, so finishing it before them left those out.
+        mcp_servers = _as_sent(self, mcp_servers, mirrored)
     # Narrowed by the host for the same reason session/new is, and it matters
     # MORE here: session/load re-initializes the session's servers, so a
     # rejected array does not just fail to add tools -- it takes them away from

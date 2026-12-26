@@ -152,7 +152,7 @@ import re
 import shutil
 import subprocess as subprocess_mod
 import tomllib
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -487,7 +487,9 @@ def _codex_started_mcp_servers(
 
 
 def drop_config_transport_clashes(
-    servers: list[dict[str, Any]], env_overrides: Mapping[str, str] | None
+    servers: list[dict[str, Any]],
+    env_overrides: Mapping[str, str] | None,
+    as_stdio: Collection[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(kept, left_out)``: *servers* split on each element whose name the user's
     codex ``config.toml`` defines with the other transport, unless Kiro Crew serves
@@ -502,7 +504,9 @@ def drop_config_transport_clashes(
     always kept, so no entry of the file takes its name's place. A project's
     ``.codex/config.toml`` is not read. Read at every session start, as codex
     reads its config. *env_overrides* is the runtime's ``extra_env``
-    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
+    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). *as_stdio* names the
+    remote elements that will start as Crew's relay, a stdio launch
+    (:func:`~kiro_crew.acp.mcp_relay_launch.relayed_remotes`). Blocking.
     """
     root = codex_transcripts.codex_home(env_overrides)
     if root is None or not servers:
@@ -512,7 +516,8 @@ def drop_config_transport_clashes(
     left_out: list[dict[str, Any]] = []
     for element in servers:
         name = codex_name(str(element.get("name") or ""))
-        key = "command" if str(element.get("type") or "stdio") == "stdio" else "url"
+        stdio = str(element.get("type") or "stdio") == "stdio" or element.get("name") in as_stdio
+        key = "command" if stdio else "url"
         entry = configured.get(name)
         if entry is None or key in entry or name in KIROCREW_BIN_MCP_SERVERS:
             kept.append(element)

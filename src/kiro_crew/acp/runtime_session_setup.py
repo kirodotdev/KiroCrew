@@ -49,6 +49,7 @@ from kiro_crew.acp.mcp_ref_guard import (
     warn_unresolved_server_refs,
     warn_unset_env_placeholders,
 )
+from kiro_crew.acp.mcp_relay_launch import relay_elements, relayed_remotes
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.runtime_start import _SESSION_NEW_TIMEOUT, _resolve_start_collect_timeout
 from kiro_crew.acp.session_handle import AcpRuntimeError, AcpSessionHandle
@@ -367,16 +368,18 @@ class _MirroredSessionMcp(NamedTuple):
     ``denied_tools`` is the driver obligation: the ``(server, tool)`` pairs this
     session's spec switched off, spelled as the backend registers them, refused at
     the approval request because this transport has no wire channel for a per-tool
-    restriction. ``stub_token`` names this session's brokered servers to gatewayd.
-    ``derived_spec_snapshot`` is the generation the array was built from, typed
-    loosely so this module stays clear of :mod:`kiro_crew.agent` and its config
-    import chain.
+    restriction. ``hidden_tools`` is the part of them Crew's relay keeps out of the
+    harness's reach (:func:`_as_sent`). ``stub_token`` names this session's brokered
+    servers to gatewayd. ``derived_spec_snapshot`` is the generation the array was built
+    from, typed loosely so this module stays clear of :mod:`kiro_crew.agent` and its
+    config import chain.
     """
 
     servers: list[dict[str, Any]]
     denied_tools: frozenset[tuple[str, str]]
     stub_token: str
     derived_spec_snapshot: Any
+    hidden_tools: frozenset[tuple[str, str]] = frozenset()
     ref_spec: Any = None
     """The agent spec as the unresolved-ref detector reads it, or ``None``.
 
@@ -1041,7 +1044,12 @@ async def _mirrored_session_mcp(
     if self.acp_backend == ACP_BACKEND_CODEX:
         # After the bridge: its shim is a stdio element under the server's own name.
         servers, left_out = await asyncio.to_thread(
-            drop_config_transport_clashes, servers, self._extra_env
+            drop_config_transport_clashes,
+            servers,
+            self._extra_env,
+            relayed_remotes(
+                servers, backend=self.acp_backend, hidden_tools=projection.hidden_tools
+            ),
         )
         # A left-out shim's bridge goes now: its name is no Connection of this session.
         gone = [
@@ -1132,6 +1140,7 @@ async def _mirrored_session_mcp(
     return _MirroredSessionMcp(
         servers=servers,
         denied_tools=projection.denied_tools,
+        hidden_tools=projection.hidden_tools,
         stub_token=stub_token,
         derived_spec_snapshot=projection.derived_spec_snapshot,
         ref_spec=ref_spec,
@@ -1141,6 +1150,22 @@ async def _mirrored_session_mcp(
         builtin_tools=projection.builtin_tools,
         spec_dropped=spec_dropped,
         withheld=withheld,
+    )
+
+
+def _as_sent(
+    runtime: AcpRuntime, servers: list[dict[str, Any]], mirrored: _MirroredSessionMcp
+) -> list[dict[str, Any]]:
+    """*servers*, a mirrored host's finished array, as it goes on the wire.
+
+    Create and resume call it once, after the member entries are appended: each element
+    gets its agent-socket pickup, then Crew's relay goes in front of the ones that need it
+    (:mod:`kiro_crew.acp.mcp_relay_launch`), as the client path does.
+    """
+    return relay_elements(
+        _with_runtime_ipc_pickups(runtime, servers, mirrored.stub_token),
+        backend=runtime.acp_backend,
+        hidden_tools=mirrored.hidden_tools,
     )
 
 

@@ -96,27 +96,25 @@ class PerToolDeny(str, Enum):
 
     ``mcpServers.<name>.disabledTools`` is a RESTRICTION a user writes, and the
     dashboard's ordinary tool-off action writes it. How much of it survives the trip
-    to a backend is a property of the transport, and the three members below are the
-    three states that exist -- each one observable in what the projection returns,
-    which is what lets a test hold the declaration to the behaviour rather than to
-    its own prose.
+    to a backend is a property of the transport, and the members below are the states
+    that exist -- each one observable in what the projection returns, which is what
+    lets a test hold the declaration to the behaviour rather than to its own prose.
 
     This is a DECLARATION, not a requirement. Per-tool MCP deny is not something
     every provider can offer, and this folder's thesis is that an honest "this
     transport cannot carry it" beats a projection that quietly drops it. What a
-    reader needs is to know WHICH of the three they are getting before a session
-    runs.
+    reader needs is to know WHICH of them they are getting before a session runs.
 
-    Three members rather than the one flag its shipped reader branches on
+    More members than the one flag its shipped reader branches on
     (``doctor_checks.mcp`` acts on ``WHOLE_SERVER`` alone), and the reason is the
-    drift test rather than a future renderer: the three states are told apart by two
-    INDEPENDENT observations -- whether a narrowed server stays mounted, and whether
-    the projection hands the client a deny set -- so the test catches claude
-    silently ceasing to write its deny rules and codex silently ceasing to hand over
-    its pairs. A boolean cannot express either: both would read false and stay
-    false while the behaviour changed underneath. A reader that renders all three
-    (the per-provider ability card) is a consumer this serves, not the reason it has
-    three members.
+    drift test rather than a future renderer: the states are told apart by INDEPENDENT
+    observations -- whether a narrowed server stays mounted, whether the projection
+    hands the client a deny set, and whether it names the tool for the relay -- so the
+    test catches claude silently ceasing to write its deny rules and codex silently
+    ceasing to hand over its pairs. A boolean cannot express either: both would read
+    false and stay false while the behaviour changed underneath. A reader that renders
+    each (the per-provider ability card) is a consumer this serves, not the reason for
+    the members.
 
     Each member also declares its COST: whether switching ONE tool off there can
     withhold a whole server (:attr:`costs_whole_server`). The cost is the second
@@ -141,14 +139,20 @@ class PerToolDeny(str, Enum):
     #: refuses the tool. The one reach that costs exactly the tool it names.
     SETTINGS_FILE = ("settings-file", False)
     #: No per-tool slot on the wire, but the backend asks permission per MCP call
-    #: with an identity Crew can match, so Crew refuses the call itself. The narrowed
-    #: server may stay mounted where that channel is complete. Costly all the same:
-    #: it stays per tool on Crew's OWN servers and withholds any other server whole,
-    #: so a reader with a third-party server meets the whole-server accident.
-    PER_CALL = ("per-call", True)
-    #: No channel at all -- neither a rule the harness reads nor a per-call identity
-    #: Crew can match. The only faithful action is WITHHOLDING the whole server, so
-    #: the restriction costs availability rather than being silently dropped.
+    #: with an identity Crew can match, so Crew refuses the call itself. That channel is
+    #: complete for Crew's OWN servers only (codex runs a tool its server annotates as
+    #: harmless without asking), so on any other server the tool is kept out of reach by
+    #: the relay as well.
+    PER_CALL = ("per-call", False)
+    #: Neither a rule the harness reads nor a call identity Crew can rest a refusal on,
+    #: so Crew's relay stands in front of the server (``acp.mcp_relay_launch``): it leaves
+    #: the tool out of every listing and answers a call that names it. The server stays
+    #: mounted with its other tools.
+    RELAY = ("relay", False)
+    #: No channel at all, the relay included. The only faithful action is WITHHOLDING
+    #: the whole server, so the restriction costs availability rather than being silently
+    #: dropped. No harness here declares it; one added before its servers start through
+    #: the relay does, and every surface that warns of the cost follows.
     WHOLE_SERVER = ("whole-server", True)
 
 
@@ -248,8 +252,8 @@ PROJECTIONS: dict[str, McpProjection] = {
         reason="antigravity.py -- the session/new mcpServers array, with a stdio server "
         "observed reaching Antigravity 1.4.4 and being asked server/discover and "
         "tools/list. A completed authenticated tool call was not available on the "
-        "recording host, so no narrower per-call deny claim is made",
-        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+        "recording host, so no per-call deny claim is made",
+        per_tool_deny=PerToolDeny.RELAY,
     ),
     ACP_BACKEND_KIRO: McpProjection(
         kind=ProjectionKind.NATIVE,
@@ -278,9 +282,8 @@ PROJECTIONS: dict[str, McpProjection] = {
         # No wire slot and no file of Crew's, but codex asks session/request_permission
         # per MCP call carrying rawInput.server/tool, so the CLIENT refuses a
         # switched-off tool (AcpClient._deny_spec_disabled_tool). Complete for Crew's
-        # control plane, which is why that stays mounted; a third-party server is
-        # withheld instead, since its readOnlyHint tools are approved inside codex
-        # without ever asking.
+        # control plane. codex approves a third-party server's readOnlyHint tools without
+        # ever asking, so there the relay keeps the tool out of its reach too.
         per_tool_deny=PerToolDeny.PER_CALL,
     ),
     ACP_BACKEND_KAS: McpProjection(
@@ -333,10 +336,8 @@ PROJECTIONS: dict[str, McpProjection] = {
             "state, and never hands it to the pi process, so the array is not the "
             "channel. Crew's own gate extension is: the launch writes the session's "
             "composition -- the member mounts, the pooled broker stubs "
-            "_pooled_mcp_servers appends for a backend outside MIRRORS, and, for a "
-            "crewmate DM session or a crewmate's worker session, the servers the "
-            "agent spec declares (_broker_only_spec_mounts), of which any other "
-            "session takes only Crew's control plane -- to an "
+            "_pooled_mcp_servers appends for a backend outside MIRRORS, and the servers "
+            "the agent spec declares (_broker_only_spec_mounts) -- to an "
             "owner-only handoff file bound to the session nonce and sealed with a key only "
             "that spawn's environment carries "
             "(acp.harness.pi.pi_mcp_handoff_payload), and the extension registers each "
@@ -345,14 +346,13 @@ PROJECTIONS: dict[str, McpProjection] = {
             "test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl shows the server "
             "asked initialize/tools/list/tools/call, the call gated by "
             "session/request_permission first, and the result reaching the turn. So a pi "
-            "crewmate session holds Crew's pooled tools and the spec's own servers, "
-            "reachably, held to the spec's tools allowlist. What it does not hold is a "
-            "server with a switched-off tool: pi has no per-call deny channel, so such a "
-            "server is withheld whole rather than narrowed. Any other server the handoff "
-            "carries, an ordinary session's pooled stubs included, has each switched-off "
-            "tool set hidden in its toolExposure, which pi registers but neither declares "
-            "nor lets a call reach, or is left out whole when pi cannot spell the entry "
-            "(pi_mcp_handoff_payload). A same-named server in pi's "
+            "session holds Crew's pooled tools and the spec's own servers, reachably, a "
+            "crewmate's held to the spec's tools allowlist. Each server the handoff "
+            "carries has each switched-off tool set hidden in its toolExposure, which pi "
+            "registers but neither declares nor lets a call reach, or is left out whole "
+            "when pi cannot spell the entry (pi_mcp_handoff_payload). A server that "
+            "speaks only the older sse transport starts through Crew's relay "
+            "(ACP_BACKENDS_MCP_SSE_RELAY). A same-named server in pi's "
             "own mcp.json outranks an extension's registration; the extension refuses "
             "that name's tools"
         ),
@@ -381,16 +381,15 @@ PROJECTIONS: dict[str, McpProjection] = {
         "that does not exist, before the request: acp.mcp_startable leaves the element "
         "out and the session's MCP report names it as failed "
         "(ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP)",
-        # WHOLE-SERVER, and it stays that way until two things hold. goose puts the pair
+        # RELAY rather than a per-call refusal. goose puts the pair
         # on the wire as _meta.goose.toolCall.{extensionName,toolName}, and asks for
         # every MCP call under GOOSE_MODE=approve, so a per-call refusal is reachable.
         # It is not SAFE yet: (a) the refusal must trust only that _meta pair and refuse
         # when it is absent, never the model-authored rawInput; and (b) goose's own
         # permission.yaml can pre-approve a tool so it never asks, and the agent's shell
-        # can write that file mid-session, so the sandbox must deny writes to goose's
-        # config directory. Until both land, a narrowed server is withheld whole, Crew's
-        # own control plane included (providers/mirrors/goose.py::goose_projection).
-        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+        # can write that file mid-session. The relay needs neither to hold
+        # (providers/mirrors/goose.py::goose_projection).
+        per_tool_deny=PerToolDeny.RELAY,
     ),
     ACP_BACKEND_DEEPSEEK: McpProjection(
         kind=ProjectionKind.MIRROR,
@@ -400,13 +399,13 @@ PROJECTIONS: dict[str, McpProjection] = {
         "asked by dsh itself). Until this mirror the backend was BROKER_ONLY: it held "
         "Crew's pooled stubs but not the servers its own agent spec declares. One hazard "
         "rides along, in mcp-stdio-rollback-live.jsonl: an element whose command cannot "
-        "start fails the WHOLE session rather than being dropped. Crew answers the "
-        "commonest cause, a command that does not exist, before the request: "
-        "acp.mcp_startable leaves the element out and the session's MCP report names it "
-        "as failed (ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP)",
-        # No per-call deny path is verified for this harness, so a narrowed server is
-        # withheld whole, the direction that cannot leave a switched-off tool reachable.
-        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+        "start fails the WHOLE session rather than being dropped. A command that does "
+        "not exist is left out before the request and named as failed on the session's "
+        "MCP report (ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP), and the relay answers in the "
+        "place of any other server that does not come up "
+        "(ACP_BACKENDS_MCP_FAILURE_ENDS_START)",
+        # No per-call deny path is verified for this harness, so none is relied on.
+        per_tool_deny=PerToolDeny.RELAY,
     ),
     ACP_BACKEND_COPILOT: McpProjection(
         kind=ProjectionKind.MIRROR,
@@ -417,9 +416,8 @@ PROJECTIONS: dict[str, McpProjection] = {
         "end to end in test/fixtures/acp_frames/copilot/mcp-stdio-mount-live.jsonl "
         "(initialize, tools/list and tools/call asked by the harness itself, the call "
         "gated by session/request_permission first)",
-        # No per-call deny path is verified for this harness, so a narrowed server is
-        # withheld whole, the direction that cannot leave a switched-off tool reachable.
-        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+        # No per-call deny path is verified for this harness, so none is relied on.
+        per_tool_deny=PerToolDeny.RELAY,
     ),
     ACP_BACKEND_STRANDS: McpProjection(
         kind=ProjectionKind.MIRROR,
@@ -430,9 +428,8 @@ PROJECTIONS: dict[str, McpProjection] = {
         "(acp/harness/strands.py) with the CLI's own MCP discovery off. Measured end to end "
         "in test/fixtures/acp_frames/strands/mcp-stdio-mount-live.jsonl (the call gated by "
         "session/request_permission first)",
-        # No per-call deny path is verified for this harness, so a narrowed server is
-        # withheld whole, the direction that cannot leave a switched-off tool reachable.
-        per_tool_deny=PerToolDeny.WHOLE_SERVER,
+        # No per-call deny path is verified for this harness, so none is relied on.
+        per_tool_deny=PerToolDeny.RELAY,
     ),
     ACP_BACKEND_MIMOCODE: McpProjection(
         kind=ProjectionKind.MIRROR,

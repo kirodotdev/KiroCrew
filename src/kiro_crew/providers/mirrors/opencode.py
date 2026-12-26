@@ -51,6 +51,7 @@ import re
 from collections.abc import Collection
 from typing import Any, Mapping
 
+from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT
 from kiro_crew.acp.session_mcp import (
     CONTROL_PLANE_SERVERS,
     SessionMcpProjection,
@@ -382,6 +383,51 @@ def place_single_binary_array(
             continue
         out.append(without_stdio_tag(dict(stub)))
     return out
+
+
+def relayed_projection(
+    projection: SessionMcpProjection,
+    *,
+    label: str,
+    stub_elements: Collection[Mapping[str, Any]] = (),
+    session_key: str = "",
+    channel_id: str = "",
+    session_token: str = "",
+) -> SessionProjection:
+    """The whole session projection of a harness that takes no per-tool rule from Crew.
+
+    One owner for goose, DeepSeek, Copilot, Strands and Antigravity. The array is placed
+    as :func:`place_single_binary_array` places it. A server with a tool switched off
+    stays mounted, Crew's own control plane included, and the pair goes into
+    ``hidden_tools``: the client starts that server through Crew's relay, which keeps the
+    tool out of the harness's reach (:mod:`kiro_crew.acp.mcp_relay_launch`). Only a
+    server with a pattern the relay cannot match is withheld whole.
+    """
+    # circular import: the relay's launch module reads the backend sets through this
+    # package's importers.
+    from kiro_crew.acp.mcp_relay_launch import hideable_tools
+
+    hidden, unhonoured = hideable_tools(projection.disabled_tools)
+    out = place_single_binary_array(
+        projection,
+        label=label,
+        unhonoured=unhonoured,
+        stub_elements=stub_elements,
+        session_key=session_key,
+        channel_id=channel_id,
+        session_token=session_token,
+    )
+    return SessionProjection(
+        params={"mcpServers": out},
+        disabled_servers=projection.disabled_servers,
+        restricted_servers=unhonoured,
+        unhonoured_servers=unhonoured,
+        hidden_tools=hidden,
+        zero_tools=projection.zero_tools,
+        derived_spec_snapshot=projection.derived_spec_snapshot,
+        agent_spec=projection.agent_spec,
+        withheld_servers=tuple((name, WITHHELD_TOOL_LIMIT) for name in sorted(unhonoured)),
+    )
 
 
 def opencode_projection(

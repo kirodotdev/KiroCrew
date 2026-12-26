@@ -558,6 +558,43 @@ ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP = frozenset(
     }
 )
 
+# Backends that have no client for the older HTTP+SSE transport, so Crew's relay
+# (``acp.mcp_relay_launch``) stands between them and a server that speaks only that.
+# MEASURED on each with one such server beside a streamable HTTP one, whose tools
+# worked: codex and pi start the session without the server and name it nowhere, and
+# goose and deepseek refuse a ``session/new`` that types an element ``sse``. claude,
+# opencode and mimocode find the transport themselves; kiro-cli and KAS read their
+# servers from their own files.
+ACP_BACKENDS_MCP_SSE_RELAY = frozenset(
+    {ACP_BACKEND_CODEX, ACP_BACKEND_GOOSE, ACP_BACKEND_DEEPSEEK, ACP_BACKEND_PI}
+)
+
+# Backends that connect to such a server only when its element is typed ``sse``: MEASURED
+# on copilot and strands, which leave an untyped one out of the session without a word
+# and list and call its tools once it is typed. An MCP entry seldom says which transport
+# its address speaks, so Crew types the element (``acp.mcp_relay_launch``).
+ACP_BACKENDS_MCP_SSE_BY_TYPE = frozenset({ACP_BACKEND_COPILOT, ACP_BACKEND_STRANDS})
+
+# Backends that refuse the whole ``session/new`` when one server of its array does not
+# come up, so the user gets no chat at all for one broken server. MEASURED on deepseek
+# with a server that answers 500, one that answers 401, a refused connection, a process
+# that exits at once, one that never answers and one whose file does not exist: each
+# time the start failed, and the working server beside it was lost with it. Crew's relay
+# starts every server of such a session (``acp.mcp_relay_launch``) and answers in the
+# place of one that did not come up, with no tools.
+ACP_BACKENDS_MCP_FAILURE_ENDS_START = frozenset({ACP_BACKEND_DEEPSEEK})
+
+# Backends that start a chat past a server that fails, but wait for one that never
+# answers for longer than a user waits. MEASURED with a process that reads its input and
+# says nothing: goose and copilot had not started after 150 s, and strands ended its
+# process with "Python agent loading timed out". claude, codex, opencode and pi give such
+# a server up within 45 s and go on. Crew's relay answers in its place, for a server
+# whose last status check failed and for a local one with no check yet
+# (``acp.mcp_relay_launch``).
+ACP_BACKENDS_MCP_SILENCE_HOLDS_START = frozenset(
+    {ACP_BACKEND_GOOSE, ACP_BACKEND_COPILOT, ACP_BACKEND_STRANDS}
+)
+
 # Backends that send no MCP init frame over ACP: no server-initialized, init-failure
 # or sign-in notification follows ``session/new``. claude-agent-acp is one: Claude
 # Code connects the session's servers inside its own process and waits for them in
@@ -715,9 +752,8 @@ ACP_BACKENDS_MCP_RELAUNCH_RELOAD = frozenset({ACP_BACKEND_STRANDS})
 # ``test/fixtures/acp_frames/codex/saved-spec-projection-live.jsonl``).
 # kiro-cli is not a member: it reads ``--agent`` off disk at spawn and has no
 # per-session channel for a whole spec, and Crew never writes a spec it does not
-# own. pi is not a member: its projection is broker-only, so a declared server does
-# not reach it. deepseek, opencode, goose and copilot read the same array but have no
-# live capture of a spec-declared server running, so none inherits the claim.
+# own. pi, deepseek, opencode, goose and copilot are handed the spec's servers too but
+# have no live capture of a spec-declared server running, so none inherits the claim.
 # Templates Crew owns (default, worker, conductors) are merged by their installer and
 # reach every backend; this set is only about the others.
 ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN = frozenset(

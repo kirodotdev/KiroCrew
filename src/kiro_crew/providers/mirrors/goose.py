@@ -32,7 +32,7 @@ from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE
 from kiro_crew.providers.mirrors.base import TOOLS_SETTINGS_GATE_CHANNEL, AgentConfigMirror, Concern
 from kiro_crew.providers.mirrors.base import Disposition as _D
 from kiro_crew.providers.mirrors.base import Ruling, SessionProjection
-from kiro_crew.providers.mirrors.opencode import place_single_binary_array
+from kiro_crew.providers.mirrors.opencode import relayed_projection
 
 __all__ = ["GooseMirror", "goose_projection"]
 
@@ -50,16 +50,17 @@ def goose_projection(
     """The whole goose array -- spec translation AND pooled stubs.
 
     Placed by the sibling harness's own function
-    (:func:`~kiro_crew.providers.mirrors.opencode.place_single_binary_array`), because
+    (:func:`~kiro_crew.providers.mirrors.opencode.relayed_projection`), because
     every placement rule is one this transport needs for the SAME measured reason: one
     owner for both halves of the array (a stub appended after the projection withheld
     that name would un-withhold it, and the stub is the unrestricted server).
 
-    What differs from opencode is the restriction. Every server the spec narrows per
-    tool is withheld WHOLE, Crew's own control plane included, and ``denied_tools``
-    stays empty. goose's per-call channel is not safe enough to keep a narrowed server
-    mounted: its ``permission.yaml`` can pre-approve a tool so it never asks, and the
-    agent's own shell can write that file mid-session, after any check Crew makes.
+    What differs from opencode is the restriction. goose takes no per-tool rule from
+    Crew, and its per-call channel is not safe enough to refuse a switched-off tool on:
+    its ``permission.yaml`` can pre-approve a tool so it never asks, and the agent's own
+    shell can write that file mid-session, after any check Crew makes. So the tool is
+    kept out of goose's reach by Crew's relay (``hidden_tools``), and ``denied_tools``
+    stays empty.
 
     Blocking (parses the agent spec once), so callers run it off the event loop.
     """
@@ -73,23 +74,13 @@ def goose_projection(
     projection = projection._replace(
         servers=keep_env_references(projection.servers, projection.agent_spec)
     )
-    narrowed = frozenset(server for server, _tool in projection.disabled_tools)
-    out = place_single_binary_array(
+    return relayed_projection(
         projection,
         label="goose",
-        unhonoured=narrowed,
         stub_elements=stub_elements,
         session_key=session_key,
         channel_id=channel_id,
         session_token=session_token,
-    )
-    return SessionProjection(
-        params={"mcpServers": out},
-        disabled_servers=projection.disabled_servers,
-        restricted_servers=narrowed,
-        unhonoured_servers=narrowed,
-        zero_tools=projection.zero_tools,
-        derived_spec_snapshot=projection.derived_spec_snapshot,
     )
 
 
@@ -123,18 +114,16 @@ class GooseMirror(AgentConfigMirror):
             ),
             Concern.DENIED_TOOLS: Ruling(
                 _D.TRANSLATED,
-                "by withholding the server it narrows, Crew's own control plane "
-                "included, and declared as per_tool_deny=whole-server on the projection "
-                "record. A per-call refusal is reachable -- goose asks for every MCP call "
-                "under GOOSE_MODE=approve and names the pair as "
-                "_meta.goose.toolCall.extensionName and toolName -- but it is not safe to "
-                "keep a narrowed server mounted on it yet. goose's own permission.yaml "
-                "can list a tool under always_allow so goose runs it without asking, and "
-                "the agent's shell can write that file mid-session, after any check Crew "
-                "makes at spawn. Withholding the server is the only form no such write "
-                "can undo. Follow-up: trust only the _meta pair (refuse when absent) AND "
-                "have the sandbox deny writes to goose's config directory; then the "
-                "verdict can become per-call",
+                "by Crew's relay in front of the server, Crew's own control plane "
+                "included, and declared as per_tool_deny=relay on the projection record. "
+                "The tool is left out of every tools/list answer, and a call that names it "
+                "is answered by the relay and never reaches the server. A per-call refusal "
+                "is reachable -- goose asks for every MCP call under GOOSE_MODE=approve and "
+                "names the pair as _meta.goose.toolCall.extensionName and toolName -- but "
+                "it is not safe to rest on: goose's own permission.yaml can list a tool "
+                "under always_allow so goose runs it without asking, and the agent's shell "
+                "can write that file mid-session, after any check Crew makes at spawn. No "
+                "such write changes what the relay lists or forwards",
             ),
             Concern.MODEL: Ruling(
                 _D.DELIVERED,

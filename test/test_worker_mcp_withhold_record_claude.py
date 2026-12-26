@@ -134,6 +134,7 @@ def _client(monkeypatch, tmp_path, withheld, array, *, worker: bool = True) -> A
         derived_spec_snapshot=None,
         restricted_servers=frozenset(),
         disabled_servers=frozenset(),
+        hidden_tools=frozenset(),
         withheld_servers=withheld,
     )
     mirror = SimpleNamespace(session_projection=lambda *a, **k: projection)

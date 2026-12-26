@@ -549,6 +549,7 @@ from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest
 )
 from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and importers
     _cold_registry_loopback,
+    _forget_checked_transports,
     _forget_mcp_store_checks,
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,

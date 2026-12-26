@@ -202,6 +202,7 @@ def _client_with_array(monkeypatch, tmp_path, backend: str) -> AcpClient:
         derived_spec_snapshot=None,
         restricted_servers=frozenset(),
         disabled_servers=frozenset(),
+        hidden_tools=frozenset(),
     )
     mirror = SimpleNamespace(session_projection=lambda *a, **k: projection)
     monkeypatch.setattr(client_mod, "mirror_for", lambda _backend: mirror)

@@ -214,10 +214,11 @@ def mcp_server_permitted(
     session_key: str, agent: str, server: str, *, audit: bool = False, app: str = ""
 ) -> bool:
     """Whether the governance ceiling in force for the session (POLICY ∩ PROFILE)
-    permits ``@<server>`` in the ``mcp`` scope, as the PreToolUse gate asks for each
-    of its tools, with the chat's agent and *app* (an app-owned chat's own profile).
-    Fails closed: an unreadable ceiling permits nothing. *audit* writes the decision
-    to the SEL trail (``vet_and_audit``). Blocking."""
+    permits ``@<server>`` in the ``mcp`` scope and what it runs in the ``mcp_servers``
+    scope, as the PreToolUse gate asks for each of its tools, with the chat's agent and
+    *app* (an app-owned chat's own profile). Fails closed: an unreadable ceiling permits
+    nothing. *audit* writes the decision to the SEL trail (``vet_and_audit``). Blocking."""
+    from kiro_crew.mcp_server_policy import launch_refused
     from kiro_crew.platform.governance_profiles import governance_permits, vet_and_audit
 
     try:
@@ -242,10 +243,18 @@ def mcp_server_permitted(
                 log_warning=False,
                 fail_closed=True,
             )
+        if getattr(decision, "permitted", False) is not True:
+            return False
+        return not launch_refused(
+            server,
+            agent,
+            session_key=session_key,
+            app=app,
+            audit_as="auto_events_shim" if audit else "",
+        )
     except Exception:  # noqa: BLE001 - an unreadable ceiling denies
         logger.warning("auto events: the mcp ceiling for %r cannot be read; denied", server)
         return False
-    return getattr(decision, "permitted", False) is True
 
 
 def _slot_binding(slot: Any) -> tuple[str, str, str, str]:

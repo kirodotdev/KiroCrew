@@ -1811,7 +1811,7 @@ Connection's `ui://` view cannot be read, and a view's own call carries no appro
 A vendor told the client renders apps can answer a call with a form only the host
 shows and never make the call: GitHub's `issue_write` does so for an issue's create.
 Told nothing, it runs the call behind the permission card. pi
-gets the Connection in its broker-only composition (a same-named server in pi's own
+gets the Connection in its handoff file (a same-named server in pi's own
 `mcp.json` is refused and reported by the gate extension's registration receipt);
 its approval binds the server and tool Crew's gate extension names from
 its registration table (`AcpEvent.connection_mcp_identity`).

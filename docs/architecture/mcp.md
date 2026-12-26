@@ -1971,7 +1971,7 @@ own spec. One record keyed by template name.
   (`agent_launch.read_bound_app_spec`).
 - **Where it reaches.** A conductor is supported on every backend that runs a spec's
   servers (`agent_sdk.drivers.acp.backend_delivers_spec_servers`) and refused with
-  `NO_SPEC_SERVERS_REASON` on pi, whose projection is broker-only. A template Kiro
+  `NO_SPEC_SERVERS_REASON` on one that does not. A template Kiro
   Crew does not write is reached at spawn only on
   `ACP_BACKENDS_TEMPLATE_ADDITIONS_AT_SPAWN` (KAS, claude, codex). kiro-cli loads such
   a template from its own file with no per-session channel, and Crew never writes a

@@ -3,14 +3,14 @@
 The composition is the sibling single-binary harnesses' -- the shared translation,
 the ``tools`` allowlist, the control-plane re-derivation and the one-owner rule for
 the pooled stubs, through
-:func:`~kiro_crew.providers.mirrors.opencode.place_single_binary_array` -- and none of
+:func:`~kiro_crew.providers.mirrors.opencode.relayed_projection` -- and none of
 it travels on the wire: the CLI refuses a non-empty ``session/new`` ``mcpServers``
 array in project mode, so the strands launch writes the whole array to its
 ``--mcp-config`` file (``acp.harness.strands``), where the CLI mounts it at start.
 Measured end to end in ``test/fixtures/acp_frames/strands/mcp-stdio-mount-live.jsonl``.
 
-Per-tool restrictions are honoured by withholding the narrowed server whole, the
-conservative choice goose, deepseek and copilot make.
+A switched-off tool is kept out of reach by Crew's relay, as on goose, deepseek and
+copilot.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from kiro_crew.providers.mirrors.base import (
     Ruling,
     SessionProjection,
 )
-from kiro_crew.providers.mirrors.opencode import place_single_binary_array
+from kiro_crew.providers.mirrors.opencode import relayed_projection
 
 __all__ = ["StrandsMirror", "strands_projection"]
 
@@ -48,8 +48,8 @@ def strands_projection(
     """The whole strands array -- spec translation AND pooled stubs.
 
     The sibling harnesses' projection verbatim, for the reason goose gives: one owner
-    for both halves of the array, a server narrowed per tool withheld whole, and Crew's
-    own control plane withheld on the same terms.
+    for both halves of the array, and a switched-off tool kept out of reach by Crew's
+    relay, on Crew's own control plane too.
 
     Nothing is caught here, as in goose: an unreadable spec already reads as no spec
     inside the projection, so the one thing that raises is the freshness gate's
@@ -60,24 +60,13 @@ def strands_projection(
         stub_server_names=stub_server_names,
         work_dir=work_dir,  # type: ignore[arg-type]
     )
-    narrowed = frozenset(server for server, _tool in projection.disabled_tools)
-    out = place_single_binary_array(
+    return relayed_projection(
         projection,
         label="strands",
-        unhonoured=narrowed,
         stub_elements=stub_elements,
         session_key=session_key,
         channel_id=channel_id,
         session_token=session_token,
-    )
-    return SessionProjection(
-        params={"mcpServers": out},
-        disabled_servers=projection.disabled_servers,
-        restricted_servers=narrowed,
-        unhonoured_servers=narrowed,
-        zero_tools=projection.zero_tools,
-        derived_spec_snapshot=projection.derived_spec_snapshot,
-        agent_spec=projection.agent_spec,
     )
 
 
@@ -103,8 +92,9 @@ class StrandsMirror(AgentConfigMirror):
             ),
             Concern.DENIED_TOOLS: Ruling(
                 _D.TRANSLATED,
-                "by withholding the server it narrows, Crew's own control plane "
-                "included, declared as per_tool_deny=whole-server",
+                "by Crew's relay in front of the server, Crew's own control plane "
+                "included, declared as per_tool_deny=relay: the tool is left out of every "
+                "tools/list answer, and a call that names it never reaches the server",
             ),
             Concern.MODEL: Ruling(
                 _D.DELIVERED,

@@ -61,11 +61,11 @@ from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
 from kiro_crew.acp.runtime_session_setup import (
+    _as_sent,
     _disable_check_scope,
     _drop_withdrawn_stubs,
     _kas_worker_stub_names,
     _pooled_session_servers_and_ref_spec,
-    _with_runtime_ipc_pickups,
     registry_record_waits,
 )
 from kiro_crew.acp.runtime_start import _START_COLLECT_TIMEOUT_DEFAULT, StartCollector, StartPermit
@@ -601,10 +601,10 @@ async def create_session(
         )
     _add_start_phase(compose_steps, "session_new.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
-    if mirror_used:
+    if mirrored is not None:
         # Once, on the array as it will be sent: the member entries above replace
-        # same-name projected ones, so issuing before them left those unserved.
-        mcp_servers = _with_runtime_ipc_pickups(self, mcp_servers, stub_token)
+        # same-name projected ones, so finishing it before them left those out.
+        mcp_servers = _as_sent(self, mcp_servers, mirrored)
     # The agent to run: an explicit request, else the runtime default. KAS
     # has no --agent spawn flag, so its default must be BOTH injected (below)
     # and activated (via set_mode after session/new); the kiro default is

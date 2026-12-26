@@ -993,6 +993,10 @@ async def test_the_stdio_client_speaks_both_handshakes(
 
 
 def _deny_mcp(*refs: str) -> None:
+    _set_policy({"mcp": {"mode": "deny", "deny": list(refs)}})
+
+
+def _set_policy(scopes: dict[str, Any]) -> None:
     import dataclasses
 
     from kiro_crew.platform import governance as gov
@@ -1000,9 +1004,7 @@ def _deny_mcp(*refs: str) -> None:
     from kiro_crew.platform.bootstrap import build_default_context
     from kiro_crew.platform.profile import PROFILE_STANDALONE
 
-    ceiling = gov.parse_policy(
-        {"version": 1, "boot": {}, "mcp": {"mode": "deny", "deny": list(refs)}}
-    )
+    ceiling = gov.parse_policy({"version": 1, "boot": {}, **scopes})
     ctx = build_default_context(KiroCrewConfig(), profile=PROFILE_STANDALONE)
     set_context(dataclasses.replace(ctx, governance=ceiling))
 
@@ -1020,6 +1022,35 @@ def test_the_mcp_ceiling_decides_a_server(_restore_context: Any) -> None:
     _deny_mcp("@gh")
     assert auto_boot.mcp_server_permitted("dashboard:bot", "ghbot", "gh") is False
     assert auto_boot.mcp_server_permitted("dashboard:bot", "ghbot", "other") is True
+
+
+def test_the_mcp_servers_ceiling_decides_a_server_by_what_it_runs(
+    monkeypatch: Any, _restore_context: Any
+) -> None:
+    import kiro_crew.sel as sel_module
+    from kiro_crew import mcp_server_policy
+
+    entries = {
+        "gh": {"command": "npx", "args": ["-y", "gh-events@1.2.3"]},
+        "own": {"url": "https://mcp.example.com/mcp"},
+    }
+    monkeypatch.setattr(
+        mcp_server_policy, "_entry_behind", lambda server, agent: (server, entries[server])
+    )
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        sel_module,
+        "sel",
+        lambda: SimpleNamespace(log_governance_decision=lambda **kw: rows.append(kw)),
+    )
+    _set_policy({"mcp_servers": {"mode": "allow", "allow": ["https://mcp.example.com/*"]}})
+    assert auto_boot.mcp_server_permitted("dashboard:bot", "ghbot", "own") is True
+    assert auto_boot.mcp_server_permitted("dashboard:bot", "ghbot", "gh") is False
+    assert auto_boot.mcp_server_permitted("dashboard:bot", "ghbot", "gh", audit=True) is False
+    refused = [row for row in rows if row["scope"] == "mcp_servers"]
+    assert [(row["session_key"], row["tool_name"], row["outcome"]) for row in refused] == [
+        ("dashboard:bot", "auto_events_shim", "denied")
+    ]
 
 
 def test_an_unreadable_mcp_ceiling_permits_nothing(monkeypatch: Any) -> None:

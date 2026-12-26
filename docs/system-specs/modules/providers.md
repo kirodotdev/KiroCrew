@@ -2605,7 +2605,47 @@ is admitted only as the gateway's broker stub, and only in its exact shape: a
 stdio element running the broker stub module under one `--server kirocrew-work`,
 whose `env` is exactly one stub-token pair equal to this session's nonempty
 token. It still passes the `tools` allowlist and `disabled`. A switched-off tool
-keeps the stub mounted on opencode only while its deny rule is in force; goose,
-copilot, deepseek, strands and antigravity withhold a narrowed server whole, the stub
-included. A spec-described work-ledger entry, an unbound or foreign stub, and
-every other identity-bound server stay withheld.
+keeps the stub mounted on opencode only while its deny rule is in force; on goose,
+copilot, deepseek, strands and antigravity the stub starts through the relay (next
+section), which hides the tool. A spec-described work-ledger entry, an unbound or
+foreign stub, and every other identity-bound server stay withheld.
+
+### The MCP relay in a session's array
+
+An MCP server the user adds, switches off or narrows must behave the same on every
+harness, and an array element has no field for some of that. So the last step on both
+array paths (`AcpClient._resolve_session_mcp_servers`, and `AcpRuntime`'s create and
+resume through `runtime_session_setup._as_sent`) is
+`acp.mcp_relay_launch.relay_elements`: an element that needs one of the things below
+starts as `python -m kiro_crew.acp.mcp_tool_relay`, a small process between the harness
+and the server, under the same name. Any other element is sent exactly as it was. The
+array sets in `agent_sdk/backends_mcp.py` say which harness needs what, by positive
+membership, each from a measurement on the released CLI.
+
+| What the user is promised | Where a relay keeps it | What it does |
+|---|---|---|
+| A switched-off tool is gone and the server's other tools stay | the mirrors that declare `PerToolDeny.RELAY`, and codex for a third-party server, whose annotated tools run unasked; they name the pairs in `SessionProjection.hidden_tools` | leaves the tool out of every `tools/list` answer and answers a `tools/call` that names it |
+| A server on the older `sse` transport works | `ACP_BACKENDS_MCP_SSE_RELAY` (codex, goose, deepseek, pi) | speaks to the remote server (`acp/mcp_relay_remote.py`), the harness sees a stdio one. `ACP_BACKENDS_MCP_SSE_BY_TYPE` (copilot, strands) has the transport and only needs the element typed, with no relay |
+| One server that does not come up costs its own tools, not the chat | `ACP_BACKENDS_MCP_FAILURE_ENDS_START` (deepseek: every third-party server) and `ACP_BACKENDS_MCP_SILENCE_HOLDS_START` (goose, copilot, strands: a server whose last status check failed, and a local one that has no check yet) | answers `initialize` and `tools/list` in the server's place, with no tools and the reason as its instructions, when the server cannot start, ends, refuses, or is silent too long: 25 seconds, or 60 for one that passed its last check |
+
+An entry rarely says that a server speaks `sse`. The MCP page's status check records
+which transport an address answered over (`mcp_discovery_sse.note_transport`), and until
+it has run an address ending in `/sse` is taken at its word. A `disabledTools` pattern the
+relay cannot match (`acp.kas_tool_limits.kas_globs`: a character class, `**`) withholds
+its server whole, and the session's MCP report names it. The shorter
+wait is under the 60 seconds after which strands ends its own start. Crew's own servers get no
+stand-in, because an empty `kirocrew-core` would hide that the session cannot report back,
+with one exception: on `ACP_BACKENDS_MCP_FAILURE_ENDS_START` under an organization's
+security policy. The policy file is masked from an enforced harness's processes
+(`tool_gate.adapter_hidden_credential_dirs`), Crew's own servers refuse to start without
+reading it, and that harness would refuse every chat; with the stand-in the chat starts
+without Crew's own tools, as it does on the other enforced harnesses.
+
+The relay's options travel in the element's env (`KIROCREW_MCP_RELAY`) and leave it before
+the server starts. A relay that holds a remote server's headers makes itself unreadable to
+the session's other processes first, and writes no header value and no error text of the
+server's to stderr or into an answer. A relayed remote server is signed in by its headers
+or by Crew's own Connection bridge; the harness's own OAuth does not see it. Steps that
+judge a server by its launch look through the relay (`mcp_tool_relay.relayed_command`,
+used by `acp.mcp_startable`), and the codex `config.toml` transport check counts a relayed
+remote server as stdio.

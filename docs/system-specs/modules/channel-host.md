@@ -1150,7 +1150,8 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   (`mcp_server_muted_in_any_store`) is skipped, and so is an admin catalog's record (`"type": "registry"`, `mcp_entry_is_registry_governed`), which is never a local process to launch.
 - **Governance, one key, work dir.** A server runs a shim only while the governance
   ceiling in force for the session (POLICY ∩ PROFILE, the `mcp` scope) permits
-  `@<server>` (`auto_boot.mcp_server_permitted`, `governance_permits(..., fail_closed=True)`):
+  `@<server>` (`auto_boot.mcp_server_permitted`, `governance_permits(..., fail_closed=True)`)
+  and the `mcp_servers` scope permits what its entry runs now (`mcp_server_policy.launch_refused`):
   asked on every reconcile pass, the servers of running shims first, so a server denied
   later loses its running shim at once, before the pass probes any server; asked again
   right before a shim's connection opens, and by the shim before each event can start a

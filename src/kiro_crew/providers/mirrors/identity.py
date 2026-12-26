@@ -194,8 +194,7 @@ def withheld_servers(restricted: frozenset[str]) -> frozenset[str]:
     Two reasons a name lands here, and they share a shape: this transport cannot
     deliver the thing that makes the server correct.
 
-    * its spec narrows it per tool and the array has no per-tool deny slot
-      (:func:`~kiro_crew.acp.session_mcp.session_mcp_restricted_servers`);
+    * a tool of it is switched off in a way this session cannot honour (*restricted*);
     * it is one of Crew's own identity-bound servers, which cannot be handed this
       session's credential on an element the spec describes
       (:func:`identity_bound_crew_servers`).

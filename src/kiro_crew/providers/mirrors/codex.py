@@ -305,8 +305,9 @@ def codex_withheld_servers(restricted: frozenset[str]) -> frozenset[str]:
     Two reasons a name lands here, and they share a shape: this transport cannot
     deliver the thing that makes the server correct.
 
-    * its spec narrows it per tool and codex has no deny channel
-      (:func:`~kiro_crew.acp.session_mcp.session_mcp_restricted_servers`);
+    * a tool of it is switched off with a pattern Crew's relay cannot match
+      (:func:`~kiro_crew.acp.mcp_relay_launch.hideable_tools`), and codex has no deny
+      channel for it;
     * it is one of Crew's own identity-bound servers, which cannot be handed this
       session's credential on an element the spec describes
       (:func:`_identity_bound_crew_servers`).
@@ -465,7 +466,14 @@ def codex_projection(
     overlay is written per agent from the global settings file too, so it can carry
     a stub for a server this agent never references, and a stub is that server.
 
-    ``denied_tools`` is derived on the same parse as the array, so it cannot name a
+    ``hidden_tools`` is the other half of that obligation, for every server but Crew's
+    control plane: codex runs a tool its server annotates as harmless without asking, so
+    a refusal at the approval request does not reach it. The client starts such a server
+    through Crew's relay, which keeps the tool out of codex's list
+    (:mod:`kiro_crew.acp.mcp_relay_launch`). The control plane's tools carry no
+    annotations, so the refusal is complete there and it needs no relay.
+
+    Both are derived on the same parse as the array, so neither can name a
     tool on a spec revision the array never saw. Server names are folded the way
     codex folds them (:func:`codex_name`), because the identity codex reports on a
     tool call -- ``rawInput.server`` -- is the REGISTERED spelling, and comparing a
@@ -484,7 +492,14 @@ def codex_projection(
         session_control_mounted=session_control_mounted,
         bot_app_tools_carried=ACP_BACKEND_CODEX in ACP_BACKENDS_MATE_WORKER_KIT,
     )
-    withheld = codex_withheld_servers(projection.restricted)
+    # circular import: the relay's launch module reads this package's siblings.
+    from kiro_crew.acp.mcp_relay_launch import hideable_tools
+
+    # ``projection.restricted`` is every narrowed server but the control plane.
+    hidden, unhideable = hideable_tools(
+        [pair for pair in projection.disabled_tools if pair[0] in projection.restricted]
+    )
+    withheld = codex_withheld_servers(unhideable)
     # The servers a switched-off tool withholds whole here, for the session's report.
     tool_limited: set[str] = set()
     kept: list[dict[str, Any]] = []
@@ -493,8 +508,8 @@ def codex_projection(
         if name in _managed_session_mounts():
             # The grant and restrictions come from the same parsed spec as the
             # rest of this array. Only the gateway's managed launch gets identity.
-            if name in projection.restricted or name in projection.disabled_servers:
-                if name in projection.restricted:
+            if name in unhideable or name in projection.disabled_servers:
+                if name in unhideable:
                     tool_limited.add(str(name))
                 continue
             # Imported at call time, as session_mcp does: it loads dashboard code.
@@ -515,12 +530,12 @@ def codex_projection(
         if name in withheld:
             logger.warning(
                 "codex session MCP: withholding server %r -- this transport cannot deliver "
-                "what makes it correct (a per-tool restriction it has no deny channel for, "
+                "what makes it correct (a switched-off tool pattern Crew cannot match here, "
                 "or the session identity a Crew server binds to), and a mounted server that "
                 "cannot work is the defect this projection exists to remove",
                 name,
             )
-            if name in projection.restricted:
+            if name in unhideable:
                 tool_limited.add(str(name))
             continue
         kept.append(element)
@@ -540,9 +555,7 @@ def codex_projection(
             stub, session_token
         )
         if name in withheld and not (
-            admissible
-            and name not in projection.restricted
-            and name not in projection.disabled_servers
+            admissible and name not in unhideable and name not in projection.disabled_servers
         ):
             logger.warning(
                 "codex session MCP: withholding pooled stub %r -- the projection withheld "
@@ -550,7 +563,7 @@ def codex_projection(
                 name,
             )
             # Only a server the spec selects: one it never selects is not withheld.
-            if name in projection.restricted and projection.allowlist.grants(str(name)):
+            if name in unhideable and projection.allowlist.grants(str(name)):
                 tool_limited.add(str(name))
             continue
         if not projection.allowlist.grants(str(name)):
@@ -587,12 +600,9 @@ def codex_projection(
     return SessionProjection(
         params={"mcpServers": out},
         denied_tools=denied,
-        # Recorded for the caller, not acted on differently here: this backend's
-        # ``PerToolDeny`` is ``PER_CALL`` and ``denied_tools`` above carries every
-        # switched-off pair, control plane included, so a name here stays refusable at
-        # permission time even when something re-adds it.
+        hidden_tools=frozenset((codex_name(server), tool) for server, tool in hidden),
         disabled_servers=projection.disabled_servers,
-        restricted_servers=projection.restricted,
+        restricted_servers=unhideable,
         derived_spec_snapshot=projection.derived_spec_snapshot,
         zero_tools=projection.zero_tools,
         agent_spec=projection.agent_spec,
@@ -616,8 +626,8 @@ class CodexMirror(AgentConfigMirror):
                 "reading initialize's mcpCapabilities), because codex-acp fails the "
                 "whole session/new over such an entry (2.2.2 and earlier accepted a "
                 "bare one silently and never wired it). "
-                "(2) A third-party server whose spec narrows it per tool is "
-                "omitted, not forwarded un-narrowed, and a narrowed CONTROL-PLANE "
+                "(2) A third-party server whose spec narrows it per tool starts "
+                "through Crew's relay, never un-narrowed, and a narrowed CONTROL-PLANE "
                 "tool is refused at the approval request instead -- see "
                 "DENIED_TOOLS. (3) Crew's own control "
                 "plane carries KIROCREW_SESSION_KEY on the element, because codex-rs "
@@ -656,32 +666,27 @@ class CodexMirror(AgentConfigMirror):
             ),
             Concern.DENIED_TOOLS: Ruling(
                 _D.TRANSLATED,
-                "the restriction is honoured by WITHHOLDING THE SERVER. codex-rs has "
+                "the restriction is honoured by CREW'S RELAY in front of the server, and at "
+                "the approval request. codex-rs has "
                 "per-server tool narrowing (McpServerConfig.disabled_tools) but "
                 "codex-acp's build_session_config hardcodes it to None for a "
                 "client-provided server, so the ACP element has no slot it can ride "
                 "in -- and claude's answer, re-applying it as permissions.deny, needs "
-                "a settings file codex does not have. Forwarding the server without "
-                "its narrowing would drop the restriction, and the dashboard writes "
-                "disabledTools on an ordinary tool-off action. So "
-                "acp.session_mcp.session_mcp_restricted_servers "
-                "names those servers and the array omits them. An availability cost "
-                "is the honest price of a deny channel this transport does not have; "
-                "reachability of a tool the user switched off is not. Crew's own "
-                "CONTROL PLANE is the one exception, and it is honoured differently "
-                "rather than dropped: withholding kirocrew-core would leave the "
-                "session unable to report back at all, so it stays mounted and the "
-                "client refuses a call to a switched-off tool when codex asks "
-                "permission for it (AcpClient._deny_spec_disabled_tool, on the (server, "
-                "tool) pairs codex_projection derives from the same parse -- read from "
-                "the spec AND the global settings file, the only place the dashboard's "
-                "tool-off action writes them for a managed server). "
-                "That channel is complete for the control plane because its tools "
+                "a settings file codex does not have. So the narrowed server is started "
+                "through acp.mcp_tool_relay (SessionProjection.hidden_tools), which "
+                "leaves the tool out of every tools/list answer and answers a call that "
+                "names it. Every switched-off pair is ALSO refused by the client when "
+                "codex asks permission for it (AcpClient._deny_spec_disabled_tool, on "
+                "the (server, tool) pairs codex_projection derives from the same parse -- "
+                "read from the spec AND the global settings file, the only place the "
+                "dashboard's tool-off action writes them for a managed server). For Crew's "
+                "own CONTROL PLANE that refusal is the whole of it, and it is complete "
+                "there because its tools "
                 "carry no annotations and codex prompts for every un-annotated MCP "
                 "call under mode=read-only (codex-rs requires_mcp_tool_approval); "
                 "it is NOT complete for a third-party server, whose readOnlyHint "
                 "tools codex approves internally without asking, which is why "
-                "those are withheld whole. `disabled` "
+                "those go through the relay. `disabled` "
                 "needs nothing here -- build_agent_config strips a disabled server's "
                 "@alias from `tools`, and the allowlist mounts nothing `tools` does "
                 "not name",

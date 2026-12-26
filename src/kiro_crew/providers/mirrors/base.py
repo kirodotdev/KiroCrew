@@ -185,6 +185,16 @@ class SessionProjection:
     the second channel that would make re-adding safe is exactly what failed here.
     Empty on a mirror that has no such case.
     """
+    hidden_tools: frozenset[tuple[str, str]] = frozenset()
+    """``(server, tool)`` pairs kept out of the harness's tool list by Crew's relay.
+
+    A client obligation for a backend whose array has no per-tool field and whose
+    harness takes no such rule from Crew: the server stays mounted, and the client starts
+    it through :mod:`kiro_crew.acp.mcp_tool_relay`, which leaves the tool out of every
+    listing and answers a call that names it anyway. Server names are spelled as the
+    array spells them; a tool may be a ``*``/``?`` pattern. Empty for a backend that
+    honours the restriction another way.
+    """
     harness_deny_rules: tuple[str, ...] = ()
     """Tool ids the HARNESS must be told to deny, in its own spelling.
 

@@ -24,8 +24,9 @@ from codex_session_mcp_helpers import (
 
 from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp import runtime as acp_runtime
-from kiro_crew.acp import session_mcp
+from kiro_crew.acp import runtime_session_setup, session_mcp
 from kiro_crew.acp.harness.codex import CodexHarness
+from kiro_crew.acp.mcp_tool_relay import RELAY_OPTIONS_ENV, relayed_command
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
@@ -280,15 +281,12 @@ class TestCodexRulings:
         assert "drop_unadvertised_transports" in ruling.reason
         assert "KIROCREW_SESSION_KEY" in ruling.reason
 
-    def test_disabled_tools_is_honoured_by_withholding_the_server(self):
-        """With no deny channel, the only faithful option is to withhold the server.
-
-        codex-acp hardcodes ``disabled_tools=None``, and claude's ``permissions.deny``
-        needs a settings file codex does not have.
-        """
+    def test_disabled_tools_is_honoured_by_crews_relay(self):
+        """codex-acp hardcodes ``disabled_tools=None``, and claude's ``permissions.deny``
+        needs a settings file codex does not have, so the relay hides the tool."""
         ruling = mirror_for(ACP_BACKEND_CODEX).rulings()[Concern.DENIED_TOOLS]
         assert ruling.disposition is Disposition.TRANSLATED
-        assert "session_mcp_restricted_servers" in ruling.reason
+        assert "RELAY" in ruling.reason
 
     def test_auto_approve_is_withheld_because_of_the_gate(self):
         ruling = mirror_for(ACP_BACKEND_CODEX).rulings()[Concern.AUTO_APPROVE]
@@ -426,23 +424,26 @@ class TestTheSessionArraySeam:
         withheld = claude.session_projection("kirocrew", permission_surface_owned=False)
         assert withheld.params["mcpServers"] == []
 
-    def test_a_server_narrowed_per_tool_is_withheld_end_to_end(self, agents_dir):
-        """A ``disabledTools`` server is omitted; its un-narrowed sibling is kept.
-
-        ``acp_server_element`` strips ``disabledTools``, so the mirror reads it from the
-        spec (``session_mcp_restricted_servers``).
-        """
+    def test_a_server_narrowed_per_tool_stays_with_its_tool_hidden(self, agents_dir):
+        """A ``disabledTools`` server is kept and its pair goes to the relay. One whose
+        pattern the relay cannot match is omitted, and named."""
         _write_spec(
             agents_dir,
             servers={
-                "narrowed": {"command": "/bin/foo", "disabledTools": ["dangerous_tool"]},
+                "narrowed": {"command": "/bin/foo", "disabledTools": ["dangerous_{a,b}*"]},
+                "odd": {"command": "/bin/odd", "disabledTools": ["dangerous_[ab]*"]},
                 "open": {"command": "/bin/bar"},
             },
-            tools=["@narrowed", "@open"],
+            tools=["@narrowed", "@odd", "@open"],
         )
-        names = set(_by_name(_codex_session_array(caps=_CODEX_1_11_CAPS)[1]))
-        assert "narrowed" not in names
-        assert "open" in names
+        projection, kept = _codex_session_array(caps=_CODEX_1_11_CAPS)
+        names = set(_by_name(kept))
+        assert {"narrowed", "open"} <= names and "odd" not in names
+        assert projection.hidden_tools == {
+            ("narrowed", "dangerous_a*"),
+            ("narrowed", "dangerous_b*"),
+        }
+        assert dict(projection.withheld_servers) == {"odd": "tool_limit"}
 
     def test_an_empty_or_malformed_disabled_tools_withholds_nothing(self, agents_dir):
         """The dashboard writes an empty list when the last tool is re-enabled.
@@ -512,7 +513,9 @@ class TestTheSessionArraySeam:
         branches = [
             node
             for node in ast.walk(tree)
-            if isinstance(node, ast.If) and "mirrored is not None" in ast.unparse(node.test)
+            if isinstance(node, ast.If)
+            and "mirrored is not None" in ast.unparse(node.test)
+            and node.orelse
         ]
         assert len(branches) == 1, "the mirrored-array branch has moved or been duplicated"
         taken = "".join(ast.unparse(stmt) for stmt in branches[0].body)
@@ -535,7 +538,7 @@ class TestTheSessionArraySeam:
         """
         _write_spec(
             agents_dir,
-            servers={"narrowed": {"command": "/bin/foo", "disabledTools": ["x"]}},
+            servers={"narrowed": {"command": "/bin/foo", "disabledTools": ["x[ab]*"]}},
             tools=["@narrowed", "@unrelated"],
         )
         stubs = [
@@ -727,7 +730,7 @@ class TestTheSessionArraySeam:
         params = CodexMirror().session_params("kirocrew", session_key="k", channel_id="c")
 
         assert len(calls) == 1, f"the codex projection parsed the agent spec {len(calls)} times"
-        assert "narrowed" not in _by_name(params["mcpServers"])
+        assert "narrowed" in _by_name(params["mcpServers"])
 
     def test_a_restriction_arriving_between_two_reads_cannot_be_lost(self, agents_dir, monkeypatch):
         """The window itself, driven: a SECOND read would see the narrowed spec.
@@ -879,7 +882,7 @@ class TestTheRuntimePathAppliesTheProjection:
         UNRESTRICTED one of the two."""
         _write_spec(
             agents_dir,
-            servers={"narrowed": {"command": "/bin/foo", "disabledTools": ["dangerous_tool"]}},
+            servers={"narrowed": {"command": "/bin/foo", "disabledTools": ["dangerous_[ab]*"]}},
             tools=["@narrowed"],
         )
         rt = _codex_runtime(tmp_path)
@@ -887,6 +890,22 @@ class TestTheRuntimePathAppliesTheProjection:
         out = self._projected(rt, [_stub("narrowed")], referenced=frozenset({"narrowed"}))
         assert out is not None
         assert "narrowed" not in set(_by_name(out.servers))
+
+    def test_the_hidden_tools_reach_the_step_that_sends_the_array(self, tmp_path, agents_dir):
+        """Create and resume wrap the array with what the projection says to hide."""
+        _write_spec(
+            agents_dir,
+            servers={"narrowed": {"command": "/bin/foo", "disabledTools": ["danger"]}},
+            tools=["@narrowed"],
+        )
+        rt = _codex_runtime(tmp_path)
+        rt._agent_capabilities = {"mcpCapabilities": dict(_CODEX_1_11_CAPS)}
+        out = self._projected(rt, [_stub("narrowed")], referenced=frozenset({"narrowed"}))
+        assert out is not None and out.hidden_tools == {("narrowed", "danger")}
+        sent = _by_name(runtime_session_setup._as_sent(rt, out.servers, out))["narrowed"]
+        assert relayed_command(sent) == _stub("narrowed")["command"]
+        env = {pair["name"]: pair["value"] for pair in sent["env"]}
+        assert json.loads(env[RELAY_OPTIONS_ENV])["hide"] == ["danger"]
 
     def test_the_deny_set_comes_back_with_the_array(self, tmp_path, agents_dir):
         """The deny pairs the runtime hands the session handle, from the array's own parse."""
@@ -1059,16 +1078,23 @@ def test_granted_session_mount_is_rebuilt_and_bound(agents_dir, monkeypatch, ser
     "tools,entry,mounted",
     [
         (None, {"command": "/unused"}, True),
-        (None, {"command": "/unused", "disabledTools": ["some_tool"]}, False),
+        (None, {"command": "/unused", "disabledTools": ["some_tool"]}, True),
+        (None, {"command": "/unused", "disabledTools": ["some_[ab]*"]}, False),
         (None, {"command": "/unused", "disabled": True}, False),
         (["@kirocrew-core"], {"command": "/unused"}, False),
     ],
-    ids=["unrestricted", "tool switched off", "server disabled", "not granted"],
+    ids=[
+        "unrestricted",
+        "tool switched off",
+        "a tool pattern the relay cannot match",
+        "server disabled",
+        "not granted",
+    ],
 )
 def test_a_session_mount_keeps_the_spec_limits_with_no_stub(
     agents_dir, monkeypatch, server, tools, entry, mounted
 ):
-    """With no stub, an unrestricted grant mounts as the managed launch and nothing else does."""
+    """With no stub, a grant mounts as the managed launch, with a switched-off tool hidden."""
     _write_spec(agents_dir, servers={server: entry}, tools=tools or [f"@{server}"])
     original = session_mcp.managed_mcp_spec_entry
     launch = {"command": "/opt/kirocrew", "args": ["mcp-x"]}
@@ -1081,6 +1107,8 @@ def test_a_session_mount_keeps_the_spec_limits_with_no_stub(
         "kirocrew", session_key="dashboard:owner", session_token="issued-token"
     )
     assert (server in _by_name(projection.params["mcpServers"])) is mounted
+    switched_off = mounted and "disabledTools" in entry
+    assert ((server, "some_tool") in projection.hidden_tools) is switched_off
 
 
 def test_a_work_ledger_an_excluded_tool_reaches_stays_withheld(agents_dir, monkeypatch):
@@ -1118,7 +1146,9 @@ def test_dashboard_broker_mount_keeps_spec_restrictions(agents_dir, restricted):
         stub_server_names=("kirocrew-dashboard",),
         stub_elements=[_stub("kirocrew-dashboard")],
     )
-    assert ("kirocrew-dashboard" in _by_name(projected.params["mcpServers"])) is not restricted
+    assert "kirocrew-dashboard" in _by_name(projected.params["mcpServers"])
+    hidden = {("kirocrew-dashboard", "session_send")} if restricted else set()
+    assert projected.hidden_tools == hidden
 
 
 @pytest.mark.parametrize(

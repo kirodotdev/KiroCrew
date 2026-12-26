@@ -437,3 +437,24 @@ def test_the_spawn_decision_the_doctor_reads_answers_each_fallback_and_acts_on_n
     assert skill_projection.next_spawn_projects_skill_view() is False
     assert tree() == before
     assert acted == []
+
+
+def test_pi_is_judged_on_the_servers_its_handoff_carries(monkeypatch, capsys) -> None:
+    """Pi has no mirror, but every pi session is handed the spec's own servers."""
+    from kiro_crew.acp_backends import ACP_BACKEND_PI
+
+    spec = {
+        "name": "reprobot",
+        "tools": ["@review", "@narrowed", "@unspelled", "@ghost"],
+        "mcpServers": {
+            "review": {"command": "/bin/true"},
+            "narrowed": {"command": "/bin/true", "disabledTools": ["drop"]},
+            # Pi matches only ``*``, so this server is left out whole.
+            "unspelled": {"command": "/bin/true", "disabledTools": ["dro?"]},
+        },
+    }
+    _write("reprobot", spec)
+    mcp._doctor_authored_agent_mcp_refs(_cfg(ACP_BACKEND_PI))
+    out = capsys.readouterr().out
+    assert "delivers none of '@ghost', '@unspelled'" in out
+    assert "@review" not in out and "@narrowed" not in out

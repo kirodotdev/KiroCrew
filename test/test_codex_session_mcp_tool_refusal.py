@@ -319,16 +319,15 @@ class TestSpecDisabledToolRefusal:
         assert ("kirocrew-core", "spawn_run") in projection.denied_tools
         assert "kirocrew-core" in _by_name(kept)
 
-    def test_a_third_party_server_narrowed_only_in_the_global_file_is_withheld(
+    def test_a_third_party_tool_switched_off_only_in_the_global_file_is_hidden(
         self, tmp_path, agents_dir
     ):
-        """The withhold set reads the same two sources as the deny set.
+        """The relay's set reads the same two sources as the deny set.
 
         A third-party tool switched off in the dashboard lands in the global file
         only. The per-call refusal cannot reach a third-party server (an annotated
-        tool is approved inside codex without asking), so the server must be
-        withheld -- and it is, from the same unioned pairs, while the control plane
-        stays mounted and takes the per-call path.
+        tool is approved inside codex without asking), so the relay hides the tool,
+        while the control plane takes the per-call path.
         """
         _write_spec(
             agents_dir,
@@ -351,8 +350,8 @@ class TestSpecDisabledToolRefusal:
         )
         projection, kept = _codex_session_array(caps=_CODEX_1_11_CAPS)
         names = _by_name(kept)
-        assert "third" not in names
-        assert "kirocrew-core" in names
+        assert {"third", "kirocrew-core"} <= set(names)
+        assert projection.hidden_tools == {("third", "risky")}
         assert ("kirocrew-core", "spawn_run") in projection.denied_tools
 
     def test_a_switched_off_tool_that_ran_anyway_trips_the_wire(

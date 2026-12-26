@@ -714,17 +714,19 @@ class TestPerToolDenyIsDeclaredAndTrue:
     def test_the_declaration_matches_what_the_projection_does(self, backend, narrowed):
         """The anti-drift half: the field is checked against behaviour.
 
-        The three members are distinguishable by two observations, which is why they
-        are three and not a boolean:
+        The members are told apart by what a projection returns, which is why this is
+        not a boolean:
 
         * ``settings-file`` -- the narrowed server stays MOUNTED, because the
           restriction survives as a per-tool rule in config the harness reads, and the
           deny set is EMPTY.
         * ``per-call`` -- the projection hands the client a NON-EMPTY deny set, and it
           covers every switched-off tool of every narrowed server that is still
-          mounted. Crew's own control plane stays mounted. A third-party server may be
-          withheld (codex, whose readOnlyHint tools never ask) or kept (goose, whose
-          every MCP call asks).
+          mounted. Crew's own control plane stays mounted, and so does a third-party
+          server, whose tool the relay hides as well (codex, whose readOnlyHint tools
+          never ask).
+        * ``relay`` -- every narrowed server stays mounted, the deny set is EMPTY, and
+          each switched-off tool is in ``hidden_tools``.
         * ``whole-server`` -- the narrowed server is withheld and the deny set is
           EMPTY, because there is no per-call identity to match.
 
@@ -742,6 +744,12 @@ class TestPerToolDenyIsDeclaredAndTrue:
                 f"{backend!r} declares settings-file, so the restriction rides harness "
                 "config and the narrowed server must stay mounted"
             )
+        elif declared is PerToolDeny.RELAY:
+            assert {"narrowed", "kirocrew-core"} <= mounted
+            assert projection.hidden_tools == {
+                ("narrowed", "danger"),
+                ("kirocrew-core", "spawn_run"),
+            }, f"{backend!r} declares relay, so the client must be told what to hide"
         elif declared is PerToolDeny.WHOLE_SERVER:
             assert "narrowed" not in mounted, (
                 f"{backend!r} declares whole-server, which has no per-tool rule for a "
@@ -770,17 +778,17 @@ class TestPerToolDenyIsDeclaredAndTrue:
                 "enforcement path this transport does not have"
             )
 
-    def test_opencode_keeps_a_narrowed_server_mounted_and_goose_withholds_it(self, narrowed):
+    def test_each_shape_keeps_a_narrowed_server_mounted(self, narrowed):
         """The entries this field was added for, pinned by name.
 
         opencode carries the restriction per tool as a ``deny`` rule in the
         ``permission`` config Crew seeds, so a narrowed server stays MOUNTED, Crew's
-        own control plane included. goose withholds a narrowed server whole: its
-        per-call channel is not safe yet. codex is pinned beside them because it is the
-        third shape: it keeps the control plane and withholds the third-party server.
+        own control plane included. goose has no such rule, so Crew's relay hides the
+        tool. codex is pinned beside them because it is the third shape: Crew refuses a
+        control-plane call itself, and the relay hides a third-party server's tool.
         """
         assert projection_for(ACP_BACKEND_OPENCODE).per_tool_deny is PerToolDeny.SETTINGS_FILE
-        assert projection_for(ACP_BACKEND_GOOSE).per_tool_deny is PerToolDeny.WHOLE_SERVER
+        assert projection_for(ACP_BACKEND_GOOSE).per_tool_deny is PerToolDeny.RELAY
         assert projection_for(ACP_BACKEND_CODEX).per_tool_deny is PerToolDeny.PER_CALL
 
         def project(backend):
@@ -799,11 +807,12 @@ class TestPerToolDenyIsDeclaredAndTrue:
         assert set(opencode.harness_deny_rules) == {"narrowed_danger", "kirocrew-core_spawn_run"}
         assert opencode.denied_tools == frozenset()
 
-        assert not {"narrowed", "kirocrew-core"} & names(goose)
+        assert {"narrowed", "kirocrew-core"} <= names(goose)
         assert goose.denied_tools == frozenset()
+        assert goose.hidden_tools == {("narrowed", "danger"), ("kirocrew-core", "spawn_run")}
 
-        assert "kirocrew-core" in names(codex)
-        assert "narrowed" not in names(codex)
+        assert {"narrowed", "kirocrew-core"} <= names(codex)
+        assert codex.hidden_tools == {("narrowed", "danger")}
 
     def test_a_settled_non_mirror_kind_may_not_declare_it(self):
         """Only a mirror can answer, so only a mirror may claim to.

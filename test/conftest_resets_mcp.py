@@ -64,6 +64,22 @@ def _reset_handed_mcp_path_dirs():
 
 
 @per_test_guard
+def _forget_checked_transports():
+    """Forget which transport each address answered a status check over."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_discovery_sse")
+        if module is not None:
+            module._CHECKED_URLS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _project_mcp_walk_stays_in_basetemp(request, _floor_monkeypatch):
     """Drop each parent folder above pytest's basetemp from the ``.mcp.json`` walk.
 
