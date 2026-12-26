@@ -16,6 +16,7 @@ The module's own rules (bounded period, invalidation, the size cap) are pinned b
 
 from __future__ import annotations
 
+import socket
 import sys
 import urllib.request
 from types import SimpleNamespace
@@ -51,6 +52,22 @@ class _Billed(FakeLaneTransport):
         return len(self.scripts), len(self.relays)
 
 
+def _free_receiver_port() -> int:
+    """A receiver port free on this machine now; a parallel run's random pick from the same
+    range is then unlikely to take it before the host job binds it."""
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    low, high = tr.RECEIVER_PORTS
+    for port in range(low, high + 1):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    pytest.skip("no receiver port is free on this machine")
+
+
 def _wait_up(sdk: Any, jid: str, clock: dict) -> None:
     def ready() -> bool:
         clock["now"] += LightsailPodTransport.BUSY_KEEP_SECS
@@ -62,20 +79,25 @@ def _wait_up(sdk: Any, jid: str, clock: dict) -> None:
 
 
 def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) -> None:  # noqa: F811
+    from kiro_crew.cloud import host_pod_transport as port_mod
+
     clock = {"now": 1000.0}
     monkeypatch.setattr(cache, "now", lambda: clock["now"])
+    ports = port_mod.RECEIVER_PORTS
     transport = _Billed(world.host)
     state = _state(tmp_path, FakeLaneEngine(transport))
     sdk = hosts.AppHostsSDK("host-app", http_app={"state": state})
     jid = state.job_id
 
     before = transport.counts()
+    # The up's receiver port is one free here, so a parallel run rarely costs it a retry.
+    port = _free_receiver_port()
+    monkeypatch.setattr(port_mod, "RECEIVER_PORTS", (port, port))
     view = _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
+    monkeypatch.setattr(port_mod, "RECEIVER_PORTS", ports)
     assert view["mode"] == "bundle"
     runs, sessions = (a - b for a, b in zip(transport.counts(), before))
-    # One start call and the bundle's forward; a handout port another process took first
-    # is retried on another port, one more run (#59645).
-    assert sessions == 1 and runs in (1, 2), ("one up: the start call and the forward", runs)
+    assert (runs, sessions) == (1, 1), "one up: the start call and the bundle's forward"
 
     _wait_up(sdk, jid, clock)
     assert _run(sdk.pod(jid, "status", POD))["phase"] == "up"
