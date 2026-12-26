@@ -365,8 +365,10 @@ def enter_namespaces(launch, c2p_w, p2c_r):
         sys.exit(f"sandbox: unshare(NEWUSER) failed: errno {ctypes.get_errno()}")
     os.write(c2p_w, b"x")  # tell the parent
     os.close(c2p_w)
-    os.read(p2c_r, 1)  # wait for the maps
+    maps_written = os.read(p2c_r, 1)  # wait for the maps
     os.close(p2c_r)
+    if not maps_written:
+        sys.exit(1)  # the parent stopped before the maps and has printed why
 
     # Non-dumpable BEFORE the mount namespace exists, not just around the unreadable
     # mask's stage: a same-uid process that opened /proc/<pid>/root after
@@ -900,14 +902,16 @@ def main(plan, libc=None, argv=None):
             # Parent: write the identity uid/gid map.
             os.close(c2p_w)
             os.close(p2c_r)
-            os.read(c2p_r, 1)  # wait for the child to unshare(NEWUSER)
-            with open(f"/proc/{pid}/setgroups", "w") as f:
-                f.write("deny")
-            with open(f"/proc/{pid}/uid_map", "w") as f:
-                f.write(f"{launch.real_uid} {launch.real_uid} 1\n")
-            with open(f"/proc/{pid}/gid_map", "w") as f:
-                f.write(f"{launch.real_gid} {launch.real_gid} 1\n")
-            os.write(p2c_w, b"x")  # signal the child to proceed
+            # Empty when the child stopped before unshare(NEWUSER): it has printed why and
+            # has no namespace of its own to map, so only its exit status is left to pass on.
+            if os.read(c2p_r, 1):
+                with open(f"/proc/{pid}/setgroups", "w") as f:
+                    f.write("deny")
+                with open(f"/proc/{pid}/uid_map", "w") as f:
+                    f.write(f"{launch.real_uid} {launch.real_uid} 1\n")
+                with open(f"/proc/{pid}/gid_map", "w") as f:
+                    f.write(f"{launch.real_gid} {launch.real_gid} 1\n")
+                os.write(p2c_w, b"x")  # signal the child to proceed
             os.close(c2p_r)
             os.close(p2c_w)
             _, status = os.waitpid(pid, 0)
