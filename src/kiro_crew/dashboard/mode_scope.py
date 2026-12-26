@@ -205,6 +205,7 @@ async def save_widening(
         # The pick is refused by policy before any write: nothing to save first.
         return True
     from kiro_crew.dashboard.chat_trust_restart import propose
+    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 
     release = await asyncio.to_thread(
         propose,
@@ -218,11 +219,12 @@ async def save_widening(
     if release is None:
         return False
     if pick is not None and not pick.is_newest():
-        # A newer pick in the chat began while this one saved: it decides the mode.
-        release()
+        # A newer pick in the chat began while this one saved: it decides the mode. Off
+        # the loop: a release that narrows the record unlinks it.
+        await drained_to_thread(release)
         return False
     if pick is None or pick is _NO_PICK:
-        release()
+        await drained_to_thread(release)
     else:
         pick._saved.append(release)
     return True
@@ -720,7 +722,9 @@ async def apply_all_chats(
             note_own_pick(state, slot, False)
         applied += 1
     if saved is not None:
-        saved.release()
+        from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+
+        await drained_to_thread(saved.release)  # off the loop, as every press release
     note_trust_changed()
     # Written before the press is answered, as a pick in one chat is (``after_pick``).
     await record_or_notify(state, yolo_saved.ok)
@@ -893,15 +897,19 @@ async def _restore_move(state: Any, undo: list[Any]) -> None:
     run is started here and waits for the All chats lock the caller holds."""
     from kiro_crew import kept_grants
     from kiro_crew.dashboard import yolo_migration
-    from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
+    from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 
-    try:
-        back = await drained_to_thread(yolo_migration.restore, undo)
+    def _put_back() -> tuple[bool | None, bool]:
+        back = yolo_migration.restore(undo)
+        return back, bool(back) and yolo_migration.pending()
+
+    async def _whole() -> None:
+        back, owed = await asyncio.to_thread(_put_back)
         if back is False:  # None: superseded
             state.notify(
                 "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
             )
-        elif back and await drained_to_thread(yolo_migration.pending):
+        elif owed:
             runs = getattr(state, _MOVE_RERUN_ATTR, None)
             if not isinstance(runs, set):
                 runs = set()
@@ -909,6 +917,11 @@ async def _restore_move(state: Any, undo: list[Any]) -> None:
             run = asyncio.ensure_future(yolo_migration.apply_pending(state))
             runs.add(run)
             run.add_done_callback(runs.discard)
+
+    try:
+        # One task, waited out whole: a cancel cannot fall between the put-back and the
+        # run it owes this boot.
+        await run_to_completion(_whole())
     except Exception:
         logger.warning("Could not put the old YOLO's move back", exc_info=True)
 

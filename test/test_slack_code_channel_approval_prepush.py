@@ -1348,6 +1348,37 @@ def test_a_reads_change_rechecks_its_fence_after_ending_trust_scopes(
     assert relay.slot._trust_reads is False and relay.worker._trust_reads is False
 
 
+@pytest.mark.parametrize("mode", ["trust_reads", "normal"])
+def test_an_every_chat_change_whose_grant_ends_stopped_moves_no_flag(
+    relay: Any, monkeypatch: pytest.MonkeyPatch, mode: str  # noqa: F811
+) -> None:
+    """A grant clear the fence stopped part way leaves its grant live: no chat's scope
+    is cleared under it, and the change is refused, even if the fence reads yes again."""
+    from kiro_crew.dashboard import chat_handlers
+
+    async def stopped(_slots: Any, _caller: Any, _still: Any = None) -> bool:
+        return False
+
+    monkeypatch.setattr(chat_handlers, "_end_trust_scopes", stopped)
+    relay.slot._trust_scope = "app-task-1"
+
+    async def go() -> Any:
+        return await chat_handlers.apply_approval_mode(
+            relay.state,
+            mode=mode,
+            slot=None,
+            slot_key=None,
+            request_app="",
+            cron_creator="",
+            audit_caller=lambda _label: "test",
+            still_live=lambda: True,
+        )
+
+    resp = asyncio.run(go())
+    assert resp.status == 409
+    assert relay.slot._trust_scope == "app-task-1"
+
+
 def test_a_raise_whose_worker_window_cannot_load_changes_nothing(
     relay: Any, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:

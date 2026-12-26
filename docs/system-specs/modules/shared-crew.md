@@ -1020,7 +1020,8 @@ chats lock unless something changed it since, with a boot mark it turned away
 meanwhile (`yolo_migration.restore`), and run this boot if it is owed. A press runs whole
 once begun (a cancel waits for it), keeps the first no its admission check gives
 (`_Press.check`), and each scoped or gateway grant clear it reaches asks that check in
-its worker right before the grant ends.
+its worker right before the grant ends; a clear it stops refuses the change before any
+chat's flag moves, so no live grant is left with no chat naming it.
 A session a Bot opened loses that mark once a person picks its mode by hand (Trust,
 Trust reads or Normal from its own pane, or a card's Trust: `slot_approval`,
 `slot_approve`, `permission_prompt` among others), and from then on both presses reach it as they

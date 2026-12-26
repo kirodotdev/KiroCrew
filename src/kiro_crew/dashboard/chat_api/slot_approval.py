@@ -183,7 +183,7 @@ async def _end_trust_scopes(
     slots: list[Any],
     audit_caller: Callable[[str], str],
     still: Callable[[], bool] | None = None,
-) -> None:
+) -> bool:
     """End the app-armed scoped grants these slots carry, when a person picks Normal or Reads.
 
     The header shows a live ``_trust_scope`` as Trust, so any choice narrower
@@ -197,14 +197,16 @@ async def _end_trust_scopes(
     this returns, in one pass with no await, so a concurrent mode change cannot
     land between a slot's flags and its session's policy. *still*, the caller's fence
     (a teammate's admission among it), is asked in the worker right before each
-    grant ends: a no ends none after it, and the caller then refuses.
+    grant ends: a no ends none after it and returns False, and the caller refuses before
+    any flag, since a cleared ``_trust_scope`` would leave a live grant no chat names.
     """
     for slot in slots:
         scope = str(getattr(slot, "_trust_scope", "") or "")
         if scope and not await _end_trust_scope(
             scope, audit_caller(f"dashboard:{slot.key}"), still
         ):
-            return
+            return False
+    return True
 
 
 def _still_owning(state: Any, slots: list[Any], key: str) -> list[Any]:
@@ -673,10 +675,10 @@ async def apply_approval_mode(
             _reads_sharing = [
                 s for s in list(state._slots.values()) if effective_session_key(s) == _reads_key
             ]
-            await _end_trust_scopes(_reads_sharing, audit_caller, still_live)
+            ended = await _end_trust_scopes(_reads_sharing, audit_caller, still_live)
             # Asked again past that await: no yield between it and the writes
             # (the flags, the policy, then the creator-mode cascade).
-            if still_live is not None and not still_live():
+            if not ended or (still_live is not None and not still_live()):
                 return web.json_response(
                     {
                         "ok": False,
@@ -693,12 +695,22 @@ async def apply_approval_mode(
             if _reads_live:
                 state.sessions.set_approval_policy(_reads_key, "")
         else:
-            await _end_trust_scopes(list(state._slots.values()), audit_caller, still_live)
+            ended = await _end_trust_scopes(list(state._slots.values()), audit_caller, still_live)
             if admitted is not None and not admitted():
                 # After the last await, before every slot's flag.
                 from kiro_crew.dashboard.deny_override import teammate_access_ended
 
                 return teammate_access_ended()
+            if not ended or (still_live is not None and not still_live()):
+                # A grant it did not end keeps its slot's scope, so no flag moves.
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "the approval is no longer waiting",
+                        "code": "approval_not_waiting",
+                    },
+                    status=409,
+                )
             for s in state._slots.values():
                 s._trust = False
                 s._trust_reads = True
@@ -782,9 +794,9 @@ async def apply_approval_mode(
             _revoked = [
                 s for s in list(state._slots.values()) if effective_session_key(s) == _revoked_key
             ]
-            await _end_trust_scopes(_revoked, audit_caller, still_live)
+            ended = await _end_trust_scopes(_revoked, audit_caller, still_live)
             # Asked again past that await, as the ``trust_reads`` branch does.
-            if still_live is not None and not still_live():
+            if not ended or (still_live is not None and not still_live()):
                 return web.json_response(
                     {
                         "ok": False,
@@ -811,12 +823,22 @@ async def apply_approval_mode(
                 mgr._channels[linked_ch].trusted = False
                 mgr._channels[linked_ch]._save()
         else:
-            await _end_trust_scopes(list(state._slots.values()), audit_caller, still_live)
+            ended = await _end_trust_scopes(list(state._slots.values()), audit_caller, still_live)
             if admitted is not None and not admitted():
                 # After the last await, before every slot's flag.
                 from kiro_crew.dashboard.deny_override import teammate_access_ended
 
                 return teammate_access_ended()
+            if not ended or (still_live is not None and not still_live()):
+                # A grant it did not end keeps its slot's scope, so no flag moves.
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "the approval is no longer waiting",
+                        "code": "approval_not_waiting",
+                    },
+                    status=409,
+                )
             for s in state._slots.values():
                 s._trust = False
                 s._trust_reads = False

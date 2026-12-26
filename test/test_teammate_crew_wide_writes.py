@@ -391,10 +391,11 @@ def stub_press(monkeypatch) -> Any:
     monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
     monkeypatch.setattr(mode_scope, "apply_all_chats", AsyncMock(return_value=0))
     monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: True)
-    gate = asyncio.Event()
-    seen: dict[str, Any] = {"gate": gate, "hold": False}
+    gate, entered = asyncio.Event(), asyncio.Event()
+    seen: dict[str, Any] = {"gate": gate, "entered": entered, "hold": False}
 
     async def _write_default(mode, **kw):
+        entered.set()
         if seen["hold"]:
             await gate.wait()
         still = kw.get("still")
@@ -418,8 +419,8 @@ async def test_a_cancelled_press_still_reaches_its_chats(stub_press) -> None:
     stub_press["hold"] = True
     state = type("S", (), {"_slots": {}})()
     task = asyncio.ensure_future(mode_scope.api_all_chats_mode(_Req(state, {"mode": "normal"})))
-    for _ in range(100):
-        await asyncio.sleep(0)
+    # The press has begun: its default write is under way.
+    await asyncio.wait_for(stub_press["entered"].wait(), timeout=10)
     task.cancel()
     stub_press["gate"].set()
     with pytest.raises(asyncio.CancelledError):
