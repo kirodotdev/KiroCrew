@@ -73,7 +73,7 @@ test("inside the window it arms and restarts once, as a relaunch (userStop=false
   await r.cycle.step();
   assert.deepStrictEqual(r.calls.filter((c) => c !== "read-setting"), ["install", "relaunch"]);
   assert.deepStrictEqual(r.store.data[overnight.RECORD_KEY], { night: "2026-12-09", from: "1.0.0", to: "2.0.0", at: NIGHT_MS });
-  // main.js stops the gateway with userStop = !quittingForUpdate && !osSessionEnding && !isRelaunching().
+  // main.js sends no userStop when isRelaunching().
   assert.strictEqual(relaunchIntent.isRelaunching(), true, "the quit is a relaunch, so YOLO and chat trust are kept");
 });
 

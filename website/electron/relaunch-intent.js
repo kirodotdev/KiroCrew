@@ -36,8 +36,29 @@ function watchRelaunch(app) {
   app.relaunch = wrapped;
 }
 
+let continuing = false;
+
+/**
+ * Quit on behalf of an earlier request, keeping whose request it was: the update
+ * lane's replay of a quit it held, and a signal's own quit (signal-quit.js). Any
+ * other quit is a new request.
+ */
+function continueQuit(app) {
+  continuing = true;
+  try {
+    app.quit(); // emits `before-quit` before it returns
+  } finally {
+    continuing = false;
+  }
+}
+
+/** Whether the `before-quit` being handled comes from `continueQuit`. */
+function isContinuedQuit() {
+  return continuing;
+}
+
 function resetForTests() {
   relaunching = false;
 }
 
-module.exports = { noteRelaunch, isRelaunching, watchRelaunch, resetForTests };
+module.exports = { noteRelaunch, isRelaunching, watchRelaunch, continueQuit, isContinuedQuit, resetForTests };

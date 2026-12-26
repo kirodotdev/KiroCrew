@@ -13,7 +13,7 @@ const {
   withinFreshnessBound,
   createFreshnessGate,
 } = require("./freshness-gate");
-const { isRelaunching, noteRelaunch } = require("../../relaunch-intent");
+const { isRelaunching, noteRelaunch, continueQuit } = require("../../relaunch-intent");
 const { verifyLinuxUpdate: defaultVerifyLinuxUpdate } = require("./linux-manifest");
 const { shellQuote } = require("../../sandbox-profile");
 
@@ -663,7 +663,7 @@ function createFeedLane({
         return;
       }
       const held = releaseStagingHold();
-      if (held) app.quit();
+      if (held) continueQuit(app);
     }, STAGING_QUIT_HOLD_MAX_MS);
     if (typeof timer.unref === "function") timer.unref();
     stagingHold = { onQuit, timer };
@@ -816,7 +816,7 @@ function createFeedLane({
   /** Quit without installing, relaunching first when the quit was a Restart now. */
   function quitWithoutInstalling() {
     relaunchIfAsked();
-    app.quit();
+    continueQuit(app);
   }
 
   function deferredInstallOnQuit(event) {
