@@ -82,7 +82,7 @@ A nonempty text or Markdown file is accepted. The runner sends its content to th
 
 Approval depends on how the run was launched:
 
-- **Dashboard / chat / Slack `task run`** (inside the gateway): tool calls that aren't allow/deny-listed **prompt** interactively.
+- **Dashboard / chat / Slack `task run`** (inside the gateway): tool calls that aren't allow/deny-listed **prompt** interactively. A step does not stop for the answer: after 30 seconds (or after `agent.tool_approval_timeout_secs` when you set it to another value) it goes on with other work and the card stays open for up to 2 hours. When you answer, the step is told and can make the call; a step that has nothing else to do waits for your answer. The end of the step's attempt closes its open cards.
 - **`kirocrew run TASK.md`** (standalone CLI): no interactive channel, so it's **deny-by-default** — a tool runs only if it matches `hooks.auto_approve_tools`; otherwise it's rejected and logged with `reason: headless_no_authorization`. (`TOOL_DENY` / `auto_deny_tools` always wins; the allowlist works with or without a handler.) A step with a call rejected this way did not do its work, so it fails on that attempt, with no retry or re-plan, and the run fails with it: `kirocrew run` exits 1 and its error says how many calls were refused.
 
 During **step execution**, an allowlisted **shell** tool is additionally
