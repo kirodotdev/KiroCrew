@@ -1006,6 +1006,8 @@ async def _read_message(
                 await asyncio.sleep(0)
                 last_yield = time.monotonic()
             continue
+        if msg.method is None and msg.id == self._owed_prompt:
+            self._owed_prompt = None
         self._last_activity = platform_compat.awake_now()
         if (
             self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS

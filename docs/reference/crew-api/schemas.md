@@ -244,6 +244,12 @@ One roster row. The fields are the ones GET /api/members returns today; the Owne
 | `has_dm_message` | boolean | no |  |
 | `projections` | object | no |  |
 
+## BotWaitingFor
+
+What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled.
+
+Type: string: `none`, `approval`, `question`, `workers`, `timer`, `rate_limit`, `retry`, `engine`.
+
 ## BotWake
 
 | Field | Type | Required | Description |
@@ -1727,6 +1733,18 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `dropped_characters` | array of string | no |  |
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
+
+## OwnerBotHealth
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `bot.health` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `status` | `idle`, `running`, `unknown` | yes | running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. A Bot that asked a question and ended its turn is idle. unknown: one of those runs or cannot be ruled out, the Bot's chat could not be read, or the gateway started again and has not brought it back yet. The engine's own background sub-agents make it unknown when the gateway knows of them; it does not know of all of them, so idle does not rule them out. Each field answers unknown, or null, when it was not read; idle and 0 only after a real read. Treat unknown, and any value you do not know, as work may be running: do not end or replace the Bot's session on it. |
+| `engine` | `running`, `stopped`, `starting`, `not_started`, `unknown` | yes | The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked. |
+| `queued` | integer or null | yes | Messages that wait for the running turn to end. null when the chat is not open or could not be read. |
+| `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
+| `turn` | object or null | yes | null when no turn runs. |
 
 ## OwnerBotRegister
 

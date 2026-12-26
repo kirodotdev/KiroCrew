@@ -661,6 +661,75 @@
         }
       }
     },
+    "/v1/crew/owner/bots/{slug}/health": {
+      "get": {
+        "operationId": "get_v1_crew_owner_bots_slug_health",
+        "summary": "Whether a Bot's own chat is moving",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state of the chat",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              },
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotHealth"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/crew/owner/bots/{slug}/wake": {
       "post": {
         "operationId": "post_v1_crew_owner_bots_slug_wake",
@@ -1425,6 +1494,94 @@
         "type": "object",
         "required": ["ok", "staged"],
         "properties": {"ok": {"type": "boolean"}, "staged": {"type": "boolean"}, "token": {"type": "string"}}
+      },
+      "OwnerBotHealth": {
+        "type": "object",
+        "required": [
+          "object",
+          "bot",
+          "status",
+          "engine",
+          "queued",
+          "stall_after_seconds",
+          "turn"
+        ],
+        "properties": {
+          "object": {
+            "const": "bot.health"
+          },
+          "bot": {
+            "type": "string",
+            "description": "The Bot's name."
+          },
+          "status": {
+            "enum": [
+              "idle",
+              "running",
+              "unknown"
+            ],
+            "description": "running: a turn runs. idle: no turn runs, and no Kiro Crew sub-agent or workflow of the chat runs, waits to start or still hands back its result. unknown: one of those runs or cannot be ruled out, or the Bot's chat could not be read, or has not been brought back since the gateway started."
+          },
+          "engine": {
+            "enum": [
+              "running",
+              "stopped",
+              "starting",
+              "not_started",
+              "unknown"
+            ],
+            "description": "The engine session of the Bot's chat. stopped: its process has ended. not_started: none is held, so the next message starts one. unknown: the engine could not be asked."
+          },
+          "queued": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Messages that wait for the running turn to end. null when the chat is not open or could not be read."
+          },
+          "stall_after_seconds": {
+            "type": "integer",
+            "description": "How long a turn may go without progress before stalled is true."
+          },
+          "turn": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "null when no turn runs.",
+            "required": [
+              "started_at",
+              "last_activity_at",
+              "waiting_for",
+              "stalled"
+            ],
+            "properties": {
+              "started_at": {
+                "type": "integer"
+              },
+              "last_activity_at": {
+                "type": "integer"
+              },
+              "waiting_for": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "approval",
+                  "question",
+                  "workers",
+                  "timer",
+                  "rate_limit",
+                  "retry",
+                  "engine"
+                ],
+                "description": "What a Bot's running turn waits for. Open enum. approval and question wait for a person. workers: the turn called for Kiro Crew sub-agents and waits for them. timer: the turn set itself a wait that has not ended. rate_limit: the model provider limits requests and the turn is tried again. retry: the turn is tried again for another reason. Either may still show for a few seconds after the engine has started again. engine: the engine has sent nothing yet in this turn. none: none of these was seen; an engine that goes silent later shows as stalled."
+              },
+              "stalled": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
       },
       "OwnerBotWake": {
         "type": "object",

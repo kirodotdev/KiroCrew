@@ -39,6 +39,10 @@ from kiro_crew.session_surface import dashboard_tab_name
 logger = logging.getLogger(__name__)
 
 
+#: The name of the task that delivers a result, before the session key it goes to.
+DELIVERY_TASK = "workflow-delivery:"
+
+
 def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
     """True (and one warning logged) when a new fallback slot would pass the ceiling.
 

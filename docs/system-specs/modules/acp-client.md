@@ -6950,7 +6950,10 @@ count or the bare fact.
   closes the abandoned turn again. A per-process `AcpClient` has no such fence. Its
   `prompt_unanswered` is true from the write of a prompt until its answer is read (an
   error is no answer), and the shared background session leaves that conversation
-  before its next prompt (see [session](session.md)). A background helper turn cut by its caller's
+  before its next prompt (see [session](session.md)). Its `prompt_owed()` says whether the
+  live agent still works on that prompt: an answer, an error included, ends it as the
+  frame leaves the wire (`_owed_prompt`), and so does the tool-interrupted marker. It is
+  what `native_turn_running` is for a session on a shared runtime. A background helper turn cut by its caller's
   timeout is closed earlier: `llm_helpers.background_turn` and `run_bg_oneliner`
   call the public `close_abandoned_turn` before they account for the turn and hand
   the session on, which is the same close with the same cancel and grace. It also

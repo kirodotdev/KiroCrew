@@ -261,6 +261,8 @@ _CLEARED_IN_PLACE = {
     # The tool calls YOLO alone approved, which a timed grant's end stops, the calls put
     # to a card, which a YOLO switched on may answer, and whose YOLO holds each noted job.
     _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS", "_NOTED_JOB_HOLDERS"),
+    # The chats an earlier test's crash left waiting for a reconnect.
+    _DASH + "kas_workflow_triggers": ("_RECONNECTS",),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
 }

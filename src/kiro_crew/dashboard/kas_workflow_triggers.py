@@ -28,7 +28,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from typing import Any, Callable, Collection
+from collections import Counter
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 from kiro_crew import runtime_death
 from kiro_crew.kas_workflows import chat as kas_chat
@@ -171,7 +172,6 @@ def idle_held_sessions(state: Any) -> frozenset[str]:
     """
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.kas_workflows import router as router_mod
-    from kiro_crew.kas_workflows import wire
 
     router = getattr(router_mod, "_ROUTER", None)
     if router is None:
@@ -181,17 +181,23 @@ def idle_held_sessions(state: Any) -> frozenset[str]:
     except Exception:  # noqa: BLE001 -- the sweep then runs as it would with no runs
         logger.warning("KAS run rows unreadable; no chat held off the idle clock", exc_info=True)
         return frozenset()
+    slots = (state.get_slot(slot_key) for slot_key in held_slot_keys(rows))
+    return frozenset(effective_session_key(slot) for slot in slots if slot is not None)
+
+
+def held_slot_keys(rows: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The chats *rows* name whose run is working or waiting on a person, open or not."""
+    from kiro_crew.kas_workflows import wire
+
     held: set[str] = set()
     for row in rows:
         status = row.get("status")
         waiting = status == wire.STATUS_PAUSED and bool(row.get("attention"))
-        if not row.get("driven") or (status != wire.STATUS_RUNNING and not waiting):
-            continue
         slot_key = row.get("slotKey")
-        slot = state.get_slot(slot_key) if isinstance(slot_key, str) else None
-        if slot is not None:
-            held.add(effective_session_key(slot))
-    return frozenset(held)
+        if row.get("driven") and (status == wire.STATUS_RUNNING or waiting):
+            if isinstance(slot_key, str):
+                held.add(slot_key)
+    return held
 
 
 def _gateway_stopping(state: Any) -> bool:
@@ -257,6 +263,15 @@ async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> li
     return [slot_key for slot_key, ok in zip(due, sent) if ok]
 
 
+#: Per chat, the reconnects a process crash scheduled that have not ended.
+_RECONNECTS: Counter[str] = Counter()
+
+
+def reconnect_due(slot_key: str) -> bool:
+    """Whether a reconnect turn of *slot_key*'s run is scheduled or being sent."""
+    return _RECONNECTS[slot_key] > 0
+
+
 def _death_listener(
     state: Any, *, schedule: Scheduler | None = None
 ) -> tuple[Callable[[object, runtime_death.RuntimeDeath], None], Callable[[], None]]:
@@ -285,6 +300,7 @@ def _death_listener(
     def cancel() -> None:
         while armed:
             armed.pop().cancel()
+        _RECONNECTS.subtract(chats)
         chats.clear()
 
     def start(loop: asyncio.AbstractEventLoop) -> None:
@@ -301,6 +317,7 @@ def _death_listener(
                 logger.info("KAS workflow reconnect after a process crash failed", exc_info=True)
 
         task = loop.create_task(_go(), name="kas-workflow-exit-reconnect")
+        task.add_done_callback(lambda _task: _RECONNECTS.subtract(due))
         tasks = getattr(state, "_background_tasks", None)
         if isinstance(tasks, set):
             tasks.add(task)
@@ -321,6 +338,7 @@ def _death_listener(
             return
         while armed:
             armed.pop().cancel()
+        _RECONNECTS.update(left - chats)
         chats.update(left)
         later = schedule if schedule is not None else loop.call_later
         armed.append(later(EXIT_RECONNECT_WAIT_SECS, lambda: start(loop)))
@@ -374,6 +392,7 @@ __all__ = [
     "idle_held_sessions",
     "install_kas_workflow_triggers",
     "recheck_step_approvals",
+    "reconnect_due",
     "reconnect_after_process_exit",
     "revision_publisher",
     "uninstall_kas_workflow_triggers",

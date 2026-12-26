@@ -68,9 +68,9 @@ CONTRACT_REFUSAL_PREFIXES = (
     "/v1/crew/chats",
     "/v1/crew/inbound-webhooks",
 )
-#: The same for the one-Bot routes ``/v1/crew/owner/bots/{slug}``, its ``/avatar`` and ``/wake``,
-#: matched whole: the Bot's other routes, such as ``/goals``, keep their shape.
-_CONTRACT_REFUSAL_PATHS = re.compile(r"/v1/crew/owner/bots/[^/]+(?:/avatar|/wake)?")
+#: The same for the one-Bot routes ``/v1/crew/owner/bots/{slug}``, its ``/avatar``, ``/health``
+#: and ``/wake``, matched whole: the Bot's other routes, such as ``/goals``, keep their shape.
+_CONTRACT_REFUSAL_PATHS = re.compile(r"/v1/crew/owner/bots/[^/]+(?:/avatar|/health|/wake)?")
 
 
 def answers_refusals_in_contract_shape(path: str) -> bool:

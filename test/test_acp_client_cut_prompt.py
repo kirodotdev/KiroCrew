@@ -238,6 +238,51 @@ async def test_a_title_without_an_answer_stays_out_of_the_next_ones(first_title)
     assert agent.wire == ["chat one", "new conversation", "chat two", "chat three"]
 
 
+def _answers(agent: _Agent, _client: AcpClient) -> None:
+    agent.end_open()
+
+
+def _refuses(agent: _Agent, _client: AcpClient) -> None:
+    agent.fail_open()
+
+
+def _dies(_agent: _Agent, client: AcpClient) -> None:
+    client._process.returncode = 1  # type: ignore[union-attr]
+
+
+def _drops_the_tools(_agent: _Agent, client: AcpClient) -> None:
+    client._emit_tool_interrupted_sel("test")
+
+
+@pytest.mark.parametrize("ends", [_answers, _refuses, _dies, _drops_the_tools])
+@pytest.mark.parametrize(
+    "given_up",
+    [_outlives_its_caller, _outlives_the_read, _is_cut_while_it_is_written, _falls_silent],
+)
+@pytest.mark.asyncio
+async def test_a_prompt_given_up_is_owed_until_the_agent_ends_it(given_up, ends):
+    """No turn is followed any more, and the agent still works on the prompt."""
+    agent = _Agent()
+    provider = _Provider(agent)
+    client = provider._client
+    assert client.prompt_owed() is False
+    await given_up(agent, provider)
+    assert (client.has_active_turn(), client.prompt_owed()) == (False, True)
+
+    ends(agent, client)
+    while ends in (_answers, _refuses) and client.prompt_owed():
+        await finished(client._read_message(), "the late answer")
+    assert client.prompt_owed() is False
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_that_was_refused_is_not_owed():
+    agent = _Agent()
+    provider = _Provider(agent)
+    await _is_refused(agent, provider)
+    assert (provider.prompt_unanswered, provider._client.prompt_owed()) == (True, False)
+
+
 @pytest.mark.parametrize("after", [_one_liner, _background_turn, _task_lesson])
 @pytest.mark.parametrize("cut", [_one_liner, _background_turn, _task_lesson])
 @pytest.mark.asyncio

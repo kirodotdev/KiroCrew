@@ -649,6 +649,21 @@ def test_the_app_kit_modules_are_still_attributes_of_the_package() -> None:
     assert done.stdout.split() == ["KiroCrewClient", "KiroCrewError", "WsClient"]
 
 
+def test_a_bot_health_with_values_added_later_is_read() -> None:
+    health = {
+        "object": "bot.health",
+        "bot": "scout",
+        "status": "later_status",
+        "engine": "later_engine",
+        "queued": 0,
+        "stall_after_seconds": 600,
+        "turn": {"started_at": 1, "last_activity_at": 2, "waiting_for": "later_wait", "stalled": False},
+    }
+    read = models.OwnerBotHealth.model_validate(health)
+    assert read.status == "later_status"
+    assert read.model_dump(mode="json") == health
+
+
 def test_an_unknown_name_is_an_attribute_error() -> None:
     import kirocrew_client
 

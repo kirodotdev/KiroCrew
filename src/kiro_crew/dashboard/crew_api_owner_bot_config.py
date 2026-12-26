@@ -44,12 +44,14 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final
 
 from aiohttp import web
 from multidict import CIMultiDict
 
+from kiro_crew.config.unparsed import read_as_defaults
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import Handler, owner_route
@@ -58,6 +60,9 @@ from kiro_crew.dashboard.handlers.update_request_keys import (
     REQ_CHANGES,
     REQ_REFUSE_MASKED_STARTERS,
 )
+from kiro_crew.dashboard.slot_ownership import bot_rows_unreadable
+
+logger = logging.getLogger(__name__)
 
 #: The fields ``PUT /api/agents/{name}`` reads (``agent_admin/crew_update.py``),
 #: less ``memory_store`` and ``provision_memory``, which it always refuses.
@@ -137,16 +142,32 @@ def _load_config() -> Any:
     return KiroCrewConfig.load()
 
 
+def _unavailable(
+    request: web.Request, why: str = "the settings files that name the Bots cannot be read"
+) -> web.Response:
+    return _error(request, 503, "instance_unavailable", why)
+
+
 async def _resolve_bot(request: web.Request, cfg: Any = None) -> tuple[str, Any] | web.Response:
     """``(config name, config)`` of the Bot the path names in *cfg* or a new load, or the refusal."""
     from kiro_crew.dashboard.handlers.members import _member_names_for_slug
 
     slug = request.match_info.get("slug", "")
-    cfg = cfg or await asyncio.to_thread(_load_config)
+    try:
+        cfg = cfg or await asyncio.to_thread(_load_config)
+    except Exception:  # noqa: BLE001 - no Bot is known to be gone
+        logger.warning("owner Bot: the settings files were not read", exc_info=True)
+        return _unavailable(request)
+    # A file that cannot be read loads as defaults: a Bot may be missing, or not be the user's.
+    if read_as_defaults(cfg):
+        return _unavailable(request)
     names = _member_names_for_slug(cfg, slug)
     member = request.query.get("member")
     if member is not None:
         names = [member] if member in names else []
+    # A row that cannot be read is dropped alone: the Bots still listed are answered.
+    if not names and bot_rows_unreadable(cfg):
+        return _unavailable(request)
     if not names:
         return _error(request, 404, "not_found", "no Bot has this slug", "slug")
     if len(names) > 1:

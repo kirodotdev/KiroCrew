@@ -888,6 +888,18 @@ fn streamed_output_items_keep_unknown_fields_and_their_variant() {
 }
 
 #[test]
+fn a_bot_health_with_values_added_later_is_read() {
+    let payload = serde_json::json!({
+        "object": "bot.health", "bot": "scout", "status": "later_status", "engine": "later_engine",
+        "queued": 0, "stall_after_seconds": 600,
+        "turn": {"started_at": 1, "last_activity_at": 2, "waiting_for": "later_wait", "stalled": false}
+    });
+    let health: types::OwnerBotHealth = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(health.status, "later_status");
+    assert_eq!(serde_json::to_value(&health).unwrap(), payload);
+}
+
+#[test]
 fn inline_artifact_comments_keep_unknown_timestamps() {
     let payload = serde_json::json!({
         "comments": [{

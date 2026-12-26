@@ -888,6 +888,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         from kiro_crew import running_bot_turns
 
         running_bot_turns.begin(turn, execution_context)
+        # The turn of a Bot's own chat is looked at until it ends, its engine start included.
+        from kiro_crew.dashboard import crew_api_owner_bot_health
+
+        crew_api_owner_bot_health.watch(state, slot)
         # A crewmate's conductor chat and each of its workers take the
         # crewmate's Profile Permissions before the provider is claimed, so a
         # session restored after a restart (slot trust is in memory only) does
