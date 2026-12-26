@@ -195,19 +195,23 @@ def _is_event_stream(headers: Any) -> bool:
     return headers.get("Content-Type", "").split(";", 1)[0].strip().lower() == "text/event-stream"
 
 
-async def _sse_messages(content: Any, on_oversize: Callable[[], None] = lambda: None) -> Any:
+async def _sse_messages(
+    content: Any, on_oversize: Callable[[], None] = lambda: None, *, limit: int = MAX_EVENT_BYTES
+) -> Any:
     """Each JSON object an event stream carries, one at a time (see :func:`_sse_events`)."""
-    async for event in _sse_events(content, on_oversize):
+    async for event in _sse_events(content, on_oversize, limit=limit):
         for msg in event:
             yield msg
 
 
-async def _sse_events(content: Any, on_oversize: Callable[[], None] = lambda: None) -> Any:
+async def _sse_events(
+    content: Any, on_oversize: Callable[[], None] = lambda: None, *, limit: int = MAX_EVENT_BYTES
+) -> Any:
     """The JSON objects of each event of a stream; oversize and malformed events are skipped.
 
     Lines are split here rather than by aiohttp's line reader, whose own line
     limit would end the stream on a long event instead of skipping it. At most
-    :data:`MAX_EVENT_BYTES` of one event is buffered. *on_oversize* is called once
+    :data:`MAX_EVENT_BYTES` (or *limit*) of one event is buffered. *on_oversize* is called once
     for each event skipped as oversize, so its loss is reported.
     """
     pending = bytearray()
@@ -233,7 +237,7 @@ async def _sse_events(content: Any, on_oversize: Callable[[], None] = lambda: No
             ends = [i for i in (pending.find(b"\r", scan), pending.find(b"\n", scan)) if i >= 0]
             if not ends:
                 scan = len(pending)
-                if len(pending) > MAX_EVENT_BYTES:
+                if len(pending) > limit:
                     # Inside one overlong line: keep nothing of it, and its rest
                     # up to the terminator is discarded with it.
                     if not oversize:
@@ -276,7 +280,7 @@ async def _sse_events(content: Any, on_oversize: Callable[[], None] = lambda: No
                 chunk_data = line[5:].lstrip(b" ")
                 # The separator counts too, so empty fields cannot grow the list unbounded.
                 size += len(chunk_data) + 1
-                if size > MAX_EVENT_BYTES:
+                if size > limit:
                     on_oversize()
                     oversize, data = True, []
                 else:
@@ -1875,8 +1879,9 @@ def _resolve_or_unavailable(host: str, port: int) -> list[str]:
         raise AddressLookupUnavailable(host) from None
 
 
-async def vetted_connector(url: str) -> Callable[[], Any]:
-    """Vet *url* as remote discovery vets it; a maker of connectors pinned to the result.
+async def vetted_connector(url: str, *, limit: int = 1) -> Callable[[], Any]:
+    """Vet *url* as remote discovery vets it; a maker of connectors pinned to the result,
+    each with at most *limit* connections.
 
     A resolver that cannot answer right now raises :class:`AddressLookupUnavailable`;
     any other failure of the vet is a refusal (``UnfurlRejected``).
@@ -1896,7 +1901,7 @@ async def vetted_connector(url: str) -> Callable[[], Any]:
         )
     except asyncio.TimeoutError:
         raise AddressLookupUnavailable(url) from None
-    return lambda: pinned_connector(vetted)
+    return lambda: pinned_connector(vetted, limit=limit)
 
 
 def _session_binding(provider: Any) -> tuple[str, str, str]:

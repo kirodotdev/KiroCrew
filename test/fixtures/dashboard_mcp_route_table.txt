@@ -55,6 +55,8 @@ POST /api/mediated-secret-capability api_mediated_secret_capability
 POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
+POST /api/remote-mcp-share api_remote_mcp_share
+DELETE /api/remote-mcp-share api_remote_mcp_share
 POST /api/aws-access api_aws_access
 POST /api/slack/permissions api_slack_permissions
 POST /api/pinned-memory api_pinned_memory

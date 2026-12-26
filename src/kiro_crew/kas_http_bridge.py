@@ -295,8 +295,41 @@ def _same_origin(url: str, other: str) -> bool:
 
 def _moves_to_sse(status: int) -> bool:
     """Whether a refused ``initialize`` means the older ``sse`` transport, as KAS reads
-    it: any 4xx but a refused credential, which that transport would refuse too."""
-    return 400 <= status < 500 and status not in (401, 403)
+    it: any 4xx but a refused credential or a limit (429), which that transport would
+    refuse too. A 429 moved to ``sse`` was reported as the GET's answer instead (a
+    hosted server answers a session-less GET 400), which hid the limit."""
+    return 400 <= status < 500 and status not in (401, 403, 429)
+
+
+#: How much of a limit answer's body is read, and how long its quoted message may be.
+_LIMIT_BODY_MAX = 16 * 1024
+_LIMIT_TEXT_MAX = 300
+
+
+def _limit_detail(exc: urllib.error.HTTPError) -> str:
+    """What a 429 answer says about its limit: ``; retry after N s`` from its
+    ``Retry-After`` (seconds only), and the server's own ``message`` (a JSON object's
+    top-level or JSON-RPC ``error.message``) on one bounded printable line. ``""``
+    when it says neither. Never a header other than ``Retry-After``."""
+    parts: list[str] = []
+    wait = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+    # ASCII digits only: str.isdigit() also takes a superscript such as "²", which
+    # int() refuses, and a raise here would escape the HTTPError handler.
+    if wait.isascii() and wait.isdigit() and len(wait) <= 6:
+        parts.append(f"retry after {int(wait)} s")
+    try:
+        body = json.loads(exc.read(_LIMIT_BODY_MAX) or b"null")
+    except (ValueError, OSError, AttributeError, RecursionError, http.client.HTTPException):
+        body = None
+    said = body.get("message") if isinstance(body, dict) else None
+    if not isinstance(said, str) and isinstance(body, dict) and isinstance(body.get("error"), dict):
+        said = body["error"].get("message")
+    if isinstance(said, str):
+        text = " ".join("".join(c if c.isprintable() else " " for c in said).split())
+        text = text.replace('"', "'")[:_LIMIT_TEXT_MAX]
+        if text:
+            parts.append(f'it said: "{text}"')
+    return "; " + "; ".join(parts) if parts else ""
 
 
 class _NoAnswer(Exception):
@@ -606,6 +639,8 @@ class Bridge:
         *sent* is the request body the error answered, for a subclass that reads it.
         """
         hint = " (check its headers)" if exc.code in (401, 403) else ""
+        if exc.code == 429:
+            hint = f" (its rate or session limit{_limit_detail(exc)})"
         if exc.code in (301, 302, 303, 307, 308):
             hint = " (a redirect, which the bridge does not follow)"
         return f"answered HTTP {exc.code}{hint}"

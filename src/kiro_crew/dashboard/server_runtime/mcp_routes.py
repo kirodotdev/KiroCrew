@@ -233,6 +233,22 @@ def _register_mcp_routes(app: web.Application) -> None:
     _connection_proxy = _deferred("connection_proxy", "api_connection_proxy")
     app.router.add_post("/api/connection-proxy", _connection_proxy)
     app.router.add_delete("/api/connection-proxy", _connection_proxy)
+    # A remote MCP server shared by every agent runtime of this gateway: a runtime's
+    # stdio bridge is its only caller. Strict internal, Unix-socket only.
+    _remote_mcp_share = _deferred("remote_mcp_share", "api_remote_mcp_share")
+    app.router.add_post("/api/remote-mcp-share", _remote_mcp_share)
+    app.router.add_delete("/api/remote-mcp-share", _remote_mcp_share)
+
+    async def _close_remote_shares(_app: web.Application) -> None:
+        # End each shared session at shutdown, so its server frees the slot. Only when
+        # a share was made: a gateway that never shared imports nothing here.
+        import sys
+
+        share = sys.modules.get("kiro_crew.mcp_gateway.remote_share")
+        if share is not None:
+            await share.close_all()
+
+    app.on_cleanup.append(_close_remote_shares)
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))

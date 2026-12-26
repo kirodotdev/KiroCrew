@@ -609,7 +609,7 @@ class PinnedResolver(aiohttp.abc.AbstractResolver):
         return None
 
 
-def pinned_connector(vetted: VettedUrl) -> aiohttp.TCPConnector:
+def pinned_connector(vetted: VettedUrl, *, limit: int = 1) -> aiohttp.TCPConnector:
     """A connector that can only reach the address *vetted* approved.
 
     One function rather than the recipe at each call site: the two settings below
@@ -619,14 +619,16 @@ def pinned_connector(vetted: VettedUrl) -> aiohttp.TCPConnector:
     connector from here.
 
     Install it on a session used for that ONE URL, and let the session own it —
-    :class:`aiohttp.ClientSession` closes the connector it is handed.
+    :class:`aiohttp.ClientSession` closes the connector it is handed. *limit* is
+    how many connections that one URL may have open at once.
     """
     return aiohttp.TCPConnector(
         # The whole vetted set, so a multi-homed host keeps the fallbacks it had
         # before the pin.
         resolver=PinnedResolver(vetted.wire_host, vetted.addresses, vetted.port),
-        # One URL, one connection: nothing else may ride this pinned pool.
-        limit=1,
+        # One URL only: nothing else may ride this pinned pool, however many
+        # connections it has.
+        limit=limit,
         # The pinned resolver already returns a literal with its family, so
         # aiohttp must not narrow or re-derive it: constraining the family here
         # would either drop a valid IPv6 target or re-open the door to a second
