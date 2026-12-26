@@ -16,6 +16,7 @@
  *   06-credentials-rejected-<theme> WeCom refused the Bot ID or Secret
  *   14-connecting-<theme>       WeCom has not answered this start's sign-in yet
  *   15-inbox-unreadable-<theme> an inbox it kept cannot be read; it tries again
+ *   16-bot-id-changed-<theme>   not started: its Bot ID was changed outside the page
  *   12-refused-senders-<theme>  saved hearing nobody: the ids its server refused, each with Add
  *   05-settings-row-<theme>     Feature previews: the WeCom v2 row (MCP events off)
  *
@@ -110,7 +111,8 @@ for (const theme of ['dark', 'light']) {
   await shot(page, `07-same-bot-twice-${theme}`)
   await page.close()
 
-  page = await botPage(theme, read([{ ...ROW, held: 'preview_off' }]))
+  // Held at start for its preview, which is still off now; Slack v2 keeps the group.
+  page = await botPage(theme, read([{ ...ROW, held: 'preview_off' }]), '&wecom=off&slack=on')
   const off = page.getByTestId('bot-channel-wecom')
   await off.waitFor()
   check(`${theme} preview off: names Feature Previews`, /in Feature Previews\./.test(await off.textContent()))
@@ -180,6 +182,13 @@ for (const theme of ['dark', 'light']) {
   await unreadable.waitFor()
   check(`${theme} inbox unreadable: says so`, /saved messages can't be read/.test(await unreadable.textContent()))
   await shot(page, `15-inbox-unreadable-${theme}`)
+  await page.close()
+
+  page = await botPage(theme, read([{ ...ROW, bot_id_changed: true }]))
+  const changed = page.getByTestId('bot-channel-wecom')
+  await changed.waitFor()
+  check(`${theme} bot id changed: says so`, /Bot ID was changed outside this page/.test(await changed.textContent()))
+  await shot(page, `16-bot-id-changed-${theme}`)
   await page.close()
 
   page = await botPage(theme, read([{ ...ROW, unreachable: true }]))
