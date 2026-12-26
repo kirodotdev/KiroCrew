@@ -742,14 +742,25 @@ def session_manager_plugin_install_command() -> str:
         # Homebrew's cask is the public homebrew/cask one and installs AWS's own
         # package, so prefer it when brew is actually present — it is shorter and
         # keeps the plugin upgradable. Otherwise fall back to AWS's pkg directly,
-        # which needs no package manager at all.
+        # which needs no package manager at all. That pkg puts nothing on PATH, so
+        # the line makes the link AWS's guide names and replaces nothing. It leaves the
+        # owner of AWS's files alone: where the provenance check refuses it, the row
+        # says so and offers that step, which is the user's to take. The strict check
+        # refuses every link: there the line stays AWS's installer alone.
         if shutil.which("brew"):
             return "brew install --cask session-manager-plugin"
+        packed = f"{_AWS_PKG_PLUGIN_PREFIX}/bin/{_SESSION_MANAGER_PLUGIN}"
+        link = (
+            " && { [ -d /usr/local/bin ] || sudo /bin/mkdir -p -m 755 /usr/local/bin; } && "
+            f"{{ [ {_AWS_PKG_PLUGIN_LINK} -ef {packed} ] || "
+            f"sudo /bin/ln -s {packed} /usr/local/bin/; }}"
+        )
         return _verified_install_one_liner(
             "mac_arm64" if arch == "arm64" else "mac",
             "session-manager-plugin.pkg",
             "shasum -a 256 -c",
-            'sudo installer -pkg "$p" -target /',
+            'sudo installer -pkg "$p" -target /'
+            + ("" if github_runner.strict_provider_bins() else link),
         )
 
     if system == "Linux":
