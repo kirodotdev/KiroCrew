@@ -107,6 +107,7 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
 import unicodedata
 import zlib
@@ -116,6 +117,7 @@ from typing import TYPE_CHECKING, Iterable, Iterator, NamedTuple, Sequence
 from kiro_crew._sqlite_compat import fts5_available, is_cjk_char, sqlite3
 from kiro_crew.owner_only_files import mkdirs_owner_only, prepare_owner_only_sqlite
 from kiro_crew.search_fold import fold_text
+from kiro_crew.sqlite_quarantine import is_damaged_database_error
 from kiro_crew.sqlite_wal import enable_wal, wal_truncated
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -369,12 +371,145 @@ class SessionSearchIndex:
         self._schema_ready = False
         self.available = fts5_available()
         if self.available:
+            # A corrupt or unwritable index must degrade to the scan path, never
+            # break search. Latched so we stop retrying per query.
+            self.available = self._open_or_rebuild()
+
+    def _try_open(self) -> Exception | None:
+        try:
+            self._ensure_open()
+        except Exception as exc:
+            return exc
+        return None
+
+    def _create_owner_only(self) -> OSError | None:
+        """Create the rebuilt database empty and ``0600`` before SQLite opens it.
+
+        SQLite gives its -wal and -shm the database file's mode, so the whole
+        rebuilt index is owner-only even in a folder that owner-only preparation
+        skips (a ``.index`` the operator redirected). A file that already exists
+        was made by another process's rebuild and is opened as it is.
+        """
+        try:
+            fd = os.open(
+                self._db_path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+        except FileExistsError:
+            return None
+        except OSError as exc:
+            return exc
+        os.close(fd)
+        return None
+
+    def _open_or_rebuild(self) -> bool:
+        """Open the index, replacing a damaged file with an empty one; whether it opened.
+
+        The index is derived data (every row comes from a transcript still on
+        disk), so a file SQLite calls damaged is removed and the next backfill
+        refills a new one. Removed, not kept as a ``.corrupt`` copy the way
+        ``knowledge.db`` is: this file holds a copy of every message, and
+        ``delete_session`` refuses a delete it cannot scrub from the index, so a
+        kept copy would hold the text of chats the user deletes afterwards. Only
+        the index and its own sidecars are touched, never a transcript. Data
+        sidecars go first and the database last; when one will not go (another
+        program holds it open on Windows), the rest stay in place and the index
+        stays off as before; so does a damaged index whose database or sidecar
+        name is a symlink or has another hard link. The new file is created
+        owner-only. Any failure logs one warning that names the file.
+        """
+        error = self._try_open()
+        if error is not None and is_damaged_database_error(error):
+            # The index worker opens the same file from its own process; when it
+            # has just replaced the damaged file, this open finds its new index,
+            # which must not be removed in turn.
+            # shortcut: a re-check, not a lock; a replace between it and the
+            # unlinks below costs one more backfill, never a transcript.
+            error = self._try_open()
+        if error is None:
+            return True
+        if not is_damaged_database_error(error):
+            _LOGGER.warning(
+                "session search index %s could not be opened (%s); search scans transcripts instead",
+                self._db_path,
+                error,
+            )
+            return False
+        parts = [
+            self._db_path.with_name(self._db_path.name + s)
+            for s in ("-wal", "-journal", "-shm", "")
+        ]
+        # Removing a name that is not the file's only one would leave the file,
+        # and every message in it, where no delete reaches it again; the index
+        # stays off instead, so a delete keeps refusing.
+        shared = []
+        present = False
+        for part in parts:
             try:
-                self._ensure_open()
-            except Exception:
-                # A corrupt or unwritable index must degrade to the scan path,
-                # never break search. Latched so we stop retrying per query.
-                self.available = False
+                st = os.lstat(part)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                shared.append(f"{part.name} ({exc})")
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                shared.append(f"{part.name} is a symlink")
+            elif st.st_nlink > 1:
+                shared.append(f"{part.name} has another hard link")
+            elif part == self._db_path:
+                present = True
+        if shared:
+            _LOGGER.warning(
+                "session search index %s is damaged (%s) and was kept in place: %s; "
+                "search scans transcripts instead",
+                self._db_path,
+                error,
+                "; ".join(shared),
+            )
+            return False
+        if not present:
+            # Gone since the damaged open: another process is rebuilding it.
+            reopen_error = self._create_owner_only() or self._try_open()
+            if reopen_error is None:
+                return True
+            _LOGGER.warning(
+                "session search index %s was damaged (%s) and removed elsewhere, but a new one did not open "
+                "(%s); search scans transcripts instead",
+                self._db_path,
+                error,
+                reopen_error,
+            )
+            return False
+        for part in parts:
+            try:
+                part.unlink(missing_ok=True)
+            except OSError as exc:
+                _LOGGER.warning(
+                    "session search index %s is damaged (%s) and was kept in place (%s); "
+                    "search scans transcripts instead",
+                    self._db_path,
+                    error,
+                    exc,
+                )
+                return False
+        reopen_error = self._create_owner_only() or self._try_open()
+        if reopen_error is not None:
+            _LOGGER.warning(
+                "session search index %s was damaged (%s) and removed, but a new one did not open (%s); "
+                "search scans transcripts instead",
+                self._db_path,
+                error,
+                reopen_error,
+            )
+            return False
+        _LOGGER.warning(
+            "session search index %s was damaged (%s); removed it and started an empty index, "
+            "which the next backfill refills from the transcripts",
+            self._db_path,
+            error,
+        )
+        return True
 
     # ------------------------------------------------------------------ setup
 
@@ -406,19 +541,25 @@ class SessionSearchIndex:
             timeout=_CONNECT_TIMEOUT_SECS,
             isolation_level=None,
         )
-        conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
-        enable_wal(conn, timeout_secs=_BUSY_TIMEOUT_MS / 1000)
-        # This store keeps a copy of each session's message text, so a deleted
-        # session's content must not survive as readable bytes in a freed page.
-        # secure_delete zeroes pages as they are released; drop() truncates the
-        # WAL afterwards, which is where their pre-image would otherwise remain.
-        conn.execute("PRAGMA secure_delete=ON")
-        # Schema work runs once per store, not once per thread: the version gate
-        # DROPs tables, and two threads doing that concurrently would race.
-        with self._schema_lock:
-            if not self._schema_ready:
-                self._init_schema(conn)
-                self._schema_ready = True
+        try:
+            conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
+            enable_wal(conn, timeout_secs=_BUSY_TIMEOUT_MS / 1000)
+            # This store keeps a copy of each session's message text, so a deleted
+            # session's content must not survive as readable bytes in a freed page.
+            # secure_delete zeroes pages as they are released; drop() truncates the
+            # WAL afterwards, which is where their pre-image would otherwise remain.
+            conn.execute("PRAGMA secure_delete=ON")
+            # Schema work runs once per store, not once per thread: the version gate
+            # DROPs tables, and two threads doing that concurrently would race.
+            with self._schema_lock:
+                if not self._schema_ready:
+                    self._init_schema(conn)
+                    self._schema_ready = True
+        except BaseException:
+            # A failed open must not keep the file open: on Windows that handle
+            # alone stops a damaged file from being removed.
+            conn.close()
+            raise
         self._local.conn = conn
         return conn
 
