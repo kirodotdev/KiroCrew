@@ -421,6 +421,7 @@ async def _resolve_spawn_plan(self: AcpRuntime) -> SpawnPlan:
             home=Path.home(),
             sandbox_mode=self._sandbox_mode,
             member_context=self._member_context,
+            crew_agent=self._crew_agent,
             harness_pin=self._harness_pin,
             extra_env=dict(self._extra_env or {}),
             agent_env=getattr(self, "_agent_env_override", None),

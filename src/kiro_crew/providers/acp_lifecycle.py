@@ -128,6 +128,7 @@ async def start(self: AcpProvider) -> None:
 
             raise AcpRuntimeError(REMOTE_NEEDS_KAS)
         self._client.member_context = self.member_context
+        self._client.crew_agent = self._crew_agent
         # The app the gate judges this session's calls under, for the profile a claude
         # session's envelope asks (``acp.claude_spawn_asks``).
         cast(Any, self._client)._governance_app = self.owning_app

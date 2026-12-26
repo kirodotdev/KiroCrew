@@ -1056,6 +1056,9 @@ async def _get_or_create_impl(
         # Crew-owned Connection on it kept the vendor's own element instead of
         # the gateway bridge. Cold-starting projects the bridge for this key.
         pool_decision = "bypass_crew_oauth_bridge"
+    elif claim_crew and owner._cfg.agent.acp_backend == ACP_BACKEND_OPENCODE:
+        # A channel-bound Bot needs its own native MCP switch-off at spawn.
+        pool_decision = "bypass_member"
     elif key.startswith("subagent:") and owner._cfg.agent.acp_backend in (
         ACP_BACKEND_OPENCODE,
         ACP_BACKEND_CLAUDE,

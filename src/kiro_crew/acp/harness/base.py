@@ -86,6 +86,9 @@ class SpawnContext:
     home: Path
     """One snapshot of the home directory, for the same reason."""
 
+    crew_agent: str = field(default="", kw_only=True)
+    """Resolved Crew identity, separate from the template a channel runs."""
+
     member_context: bool = field(default=False, kw_only=True)
     """Capture native member context sources for session delivery deduplication."""
 
@@ -152,6 +155,9 @@ class HarnessReadBack:
 
     denies_unenforced: frozenset[str] = frozenset()
     """The seeded deny rules the read-back found outranked by another rule."""
+
+    native_servers_enabled: bool = False
+    """Whether the OpenCode read-back still allows any native MCP server."""
 
     native_mounts: frozenset[str] = frozenset()
     """Servers the host mounts from its own config."""

@@ -327,6 +327,8 @@ async def _spawn(self: AcpClient) -> None:
                     home=Path(os.path.expanduser("~")),
                     sandbox_mode=self._sandbox_mode,
                     session=self,
+                    crew_agent=self.crew_agent,
+                    member_context=self.member_context,
                 )
             )
         except ProjectConfigConsentRequired as exc:

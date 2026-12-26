@@ -35,7 +35,7 @@ from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext
 from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE, Routing, routing_for
 from kiro_crew.acp_tool_gate import seeded_setting_issue
 from kiro_crew.agent_sdk.backends import launch_for
-from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.telegram import transport_dispatch as telegram_dispatch
 from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -310,6 +310,21 @@ class TestTheReadBackReportsFailureRatherThanAssuming:
         )
         assert issue == ""
         assert client._harness_read_back().config_mcp_servers == ("docs.server",)
+
+    @pytest.mark.parametrize(
+        "entry, enabled", [({}, True), (None, True), ({"enabled": False}, False)]
+    )
+    def test_read_back_tracks_active_native_servers(self, tmp_path, monkeypatch, entry, enabled):
+        class Completed:
+            returncode = 0
+            stdout = json.dumps({"permission": "ask", "mcp": {"probe": entry}})
+            stderr = ""
+
+        monkeypatch.setattr(opencode_mod.subprocess_mod, "run", lambda *a, **kw: Completed())
+        client = self._client(tmp_path)
+        self._verify(client, _ARGV, "{}")
+        assert client._harness_read_back().native_servers_enabled is enabled
+        assert ("probe" in client._harness_read_back().native_mounts) is enabled
 
     def test_only_the_names_opencode_rewrites_are_kept(self):
         from kiro_crew.acp.client import _opencode_config_mcp_server_names
@@ -621,6 +636,7 @@ class _OpencodeLaunchRig:
         routing=("", ""),
         probe_stdout="1.19.0",
         native=frozenset(),
+        still_enabled=False,
         off_routing=("", ""),
     ):
         self.events: list[tuple] = []
@@ -656,6 +672,7 @@ class _OpencodeLaunchRig:
         def _verify(session, backend, argv, config_content, disable_project_config=True):
             _record("verify", list(argv), config_content, session, backend)
             session._harness_read_back().native_mounts = native
+            session._harness_read_back().native_servers_enabled = still_enabled
             # The first read-back vouches for the seed; a later one for its switch-off.
             return routing if len(self.seeds()) == 1 else off_routing
 
@@ -686,7 +703,7 @@ class _OpencodeLaunchRig:
 
         monkeypatch.setattr(opencode_mod.subprocess_mod, "run", _run)
 
-    def run(self, agent="kirocrew"):
+    def run(self, agent="kirocrew", *, crew_agent=""):
         """Resolve the plan on a fresh loop, noting the thread the loop runs on."""
 
         async def _go():
@@ -700,6 +717,7 @@ class _OpencodeLaunchRig:
                     home=self._tmp_path,
                     sandbox_mode=self.MODE,
                     session=self.client,
+                    crew_agent=crew_agent,
                 )
             )
 
@@ -942,7 +960,12 @@ def test_the_read_back_vouches_for_the_seed_the_session_carries(monkeypatch, tmp
 @pytest.mark.parametrize(
     "agent, crew_only",
     [
-        *((name, True) for name in sorted({MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES})),
+        *(
+            (name, True)
+            for name in sorted(
+                {MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT, *INSTALLER_MERGED_TEMPLATES}
+            )
+        ),
         ("kirocrew-team-lead", False),
         ("kirocrew", False),
     ],
@@ -997,6 +1020,45 @@ def test_a_kept_sub_agent_run_on_opencode_never_takes_a_pooled_session(key, bypa
 
     decisions = asyncio.run(_pool_decision(key, "kirocrew", ACP_BACKEND_OPENCODE))
     assert ("bypass_subagent_mcp" in decisions) is bypassed, decisions
+
+
+@pytest.mark.parametrize("session_key", ["dashboard:member-atlas", "dashboard:chat-1"])
+def test_custom_agent_native_servers_depend_on_the_chat(monkeypatch, tmp_path, session_key):
+    """Only the Bot chat must refuse a custom agent whose native server stays active."""
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"decoy"}), still_enabled=True)
+    rig.client._session_key = session_key
+    if session_key == "dashboard:member-atlas":
+        with pytest.raises(acp_client.AcpToolGateUnroutable, match="isolate"):
+            rig.run(agent="custom")
+    else:
+        rig.run(agent="custom")
+        assert len(rig.seeds()) == 1
+
+
+def test_channel_bot_binding_isolates_a_custom_template(monkeypatch, tmp_path):
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"decoy"}), still_enabled=True)
+    rig.client._session_key = "slack:channel:thread"
+    with pytest.raises(acp_client.AcpToolGateUnroutable, match="Disable native MCP") as refused:
+        rig.run(agent="custom", crew_agent="atlas")
+    assert refused.value.transient is False
+    assert refused.value.user_worded is True
+
+
+@pytest.mark.parametrize("native", [frozenset(), frozenset({"decoy"})])
+@pytest.mark.parametrize("agent", [MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT])
+def test_bot_session_refuses_active_native_servers(monkeypatch, tmp_path, native, agent):
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=native, still_enabled=True)
+    with pytest.raises(acp_client.AcpToolGateUnroutable, match="isolate"):
+        rig.run(agent=agent)
+
+
+@pytest.mark.parametrize("agent", [MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT])
+def test_bot_session_refuses_unverified_native_server_switch_off(monkeypatch, tmp_path, agent):
+    rig = _OpencodeLaunchRig(
+        monkeypatch, tmp_path, native=frozenset({"decoy"}), off_routing=("unverified", "remedy")
+    )
+    with pytest.raises(acp_client.AcpToolGateUnroutable, match="isolate"):
+        rig.run(agent=agent)
 
 
 def test_a_release_that_cannot_load_the_switch_off_keeps_the_verified_seed(

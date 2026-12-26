@@ -949,6 +949,8 @@ class SessionMcpProjection(NamedTuple):
     #: ``AcpClient._spec_zero_tools``.
     zero_tools: bool = False
     agent_spec: dict[str, Any] | None = None
+    # Before session-only grants, for saved capability digest confirmation.
+    base_spec: dict[str, Any] | None = None
     #: ``(server, reason code)`` per spec server :attr:`servers` leaves out; a mute only
     #: when it is a ``disabled`` switch, since the agent's own exclusions are not one.
     withheld: tuple[tuple[str, str], ...] = ()
@@ -1054,6 +1056,7 @@ def session_mcp_projection(
         derived_spec_snapshot=snapshot,
         zero_tools=isinstance(spec_tools, list) and not spec_tools,
         agent_spec=spec,
+        base_spec=own_spec,
         withheld=tuple(
             (name, code)
             for name, code in held.items()

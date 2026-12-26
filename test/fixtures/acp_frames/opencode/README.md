@@ -1,6 +1,6 @@
 # OpenCode frame corpus
 
-Thirteen files, all live. Read `../README.md` first for what a fixture is and what
+Fifteen files, all live. Read `../README.md` first for what a fixture is and what
 the corpus does and does not prove.
 
 | File | Provenance | Frame classes it carries |
@@ -101,3 +101,9 @@ goose joined both sets on its own capture (`../goose/compact-live.jsonl`). pi ha
 such capture and is therefore in neither set, even though its adapter source says it
 compacts inline. See
 `ACP_BACKENDS_COMPACT` for why source is not the bar this set holds its members to.
+
+## Bot sessions on OpenCode 1.19.6
+
+The saved-spec-projection-live and worker-kit-live captures use a local model stub.
+The first calls a server from a confirmed member spec. The second calls a server
+added by the Bot to its worker. Each requires one approval before the echo reply.

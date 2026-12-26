@@ -415,6 +415,18 @@ def test_pi_worker_kit_is_proven_by_its_own_capture() -> None:
     )
 
 
+def test_opencode_bot_and_worker_call_their_projected_tool_with_approval() -> None:
+    for name, result in (("saved-spec-projection", "member"), ("worker-kit", "worker")):
+        rel = f"opencode/{name}-live.jsonl"
+        (ask,) = _methods(rel, "session/request_permission")
+        tool = ask["params"]["toolCall"]
+        assert tool["title"] == "probe_echo"
+        done = _updates(rel, "tool_call_update")[-1]
+        assert done["toolCallId"] == tool["toolCallId"]
+        assert done["status"] == "completed"
+        assert done["rawOutput"]["output"] == f"{result}-echo-ok"
+
+
 def test_the_pi_worker_capture_shows_the_bots_server_and_prompt_applied() -> None:
     """The Bot's server, reached through the per-session handoff, called once through
     the gate and answered, and the reply the Bot's prompt asked for."""

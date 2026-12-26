@@ -28,6 +28,7 @@ from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKENDS_MEMBER_CAPABILITIES,
     ACP_BACKENDS_MEMBER_TOOL_LIMITS,
@@ -51,8 +52,8 @@ def _write(agents_dir: Path, spec: dict) -> dict:
     return spec
 
 
-def _pi_member(tmp_path: Path) -> AcpClient:
-    client = deepseek_mount._client(tmp_path, MEMBER_KEY, backend=ACP_BACKEND_PI)
+def _member(tmp_path: Path, backend: str = ACP_BACKEND_PI) -> AcpClient:
+    client = deepseek_mount._client(tmp_path, MEMBER_KEY, backend=backend)
     client.member_context = True
     client._session_id = "pi-session-1"
     client._confirmed_capability_session = None
@@ -88,17 +89,18 @@ def test_the_consumed_spec_is_the_parse_the_mounts_came_from(
         return seen[-1]
 
     monkeypatch.setattr(session_mcp, "session_mcp_projection", counting)
-    client = _pi_member(tmp_path)
+    client = _member(tmp_path)
     client._resolve_session_mcp_servers()
     assert len(seen) == 1
     assert client._session_agent_spec is seen[0].agent_spec
     assert client._spec_zero_tools is seen[0].zero_tools
 
 
-def test_a_saved_spec_is_confirmed_on_pi(agents_dir, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("backend", [ACP_BACKEND_PI, ACP_BACKEND_OPENCODE])
+def test_a_saved_spec_is_confirmed(agents_dir, tmp_path, monkeypatch, backend) -> None:
     spec = _write(agents_dir, SAVED)
     _saved_as(monkeypatch, spec)
-    client = _pi_member(tmp_path)
+    client = _member(tmp_path, backend)
     client._resolve_session_mcp_servers()
     asyncio.run(client.confirm_member_projection())
     assert client._loaded_capability_template == "kirocrew"
@@ -106,10 +108,13 @@ def test_a_saved_spec_is_confirmed_on_pi(agents_dir, tmp_path, monkeypatch) -> N
     assert client._confirmed_capability_session == "pi-session-1"
 
 
-def test_a_spec_edited_after_its_save_is_refused_on_pi(agents_dir, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("backend", [ACP_BACKEND_PI, ACP_BACKEND_OPENCODE])
+def test_a_spec_edited_after_its_save_is_refused(
+    agents_dir, tmp_path, monkeypatch, backend
+) -> None:
     _saved_as(monkeypatch, _write(agents_dir, SAVED))
     _write(agents_dir, dict(SAVED, description="edited after it was saved"))
-    client = _pi_member(tmp_path)
+    client = _member(tmp_path, backend)
     client._resolve_session_mcp_servers()
     with pytest.raises(AcpError, match="capability_runtime_unverified"):
         asyncio.run(client.confirm_member_projection())
@@ -121,7 +126,7 @@ def test_an_unreadable_spec_on_a_re_resolve_drops_the_earlier_parse(
 ) -> None:
     """A failed re-read must not leave the previous generation standing as consumed."""
     _saved_as(monkeypatch, _write(agents_dir, SAVED))
-    client = _pi_member(tmp_path)
+    client = _member(tmp_path)
     client._resolve_session_mcp_servers()
     assert client._session_agent_spec is not None
 
@@ -167,20 +172,20 @@ def test_a_member_on_pi_mounts_only_the_stubs_its_spec_references(
     agents_dir, tmp_path, tools, expected
 ) -> None:
     _write(agents_dir, dict(SAVED, tools=tools))
-    client = _pi_member(tmp_path)
+    client = _member(tmp_path)
     assert _stub_names(client, member=True) == expected
 
 
 def test_a_switched_off_server_is_not_mounted_as_a_stub_on_a_member(agents_dir, tmp_path) -> None:
     _write(agents_dir, dict(SAVED, mcpServers={"docs": {"command": "x", "disabled": True}}))
-    client = _pi_member(tmp_path)
+    client = _member(tmp_path)
     assert _stub_names(client, member=True) == ["search"]
 
 
 def test_a_member_spec_with_no_tools_key_mounts_no_stub(agents_dir, tmp_path) -> None:
     """A missing ``tools`` is an empty allowlist, as on a mirror: nothing referenced."""
     _write(agents_dir, {"name": "kirocrew", "description": "no tools key"})
-    assert _stub_names(_pi_member(tmp_path), member=True) == []
+    assert _stub_names(_member(tmp_path), member=True) == []
 
 
 def test_an_unreadable_member_spec_mounts_no_stub(agents_dir, tmp_path, monkeypatch) -> None:
@@ -190,13 +195,13 @@ def test_an_unreadable_member_spec_mounts_no_stub(agents_dir, tmp_path, monkeypa
         raise OSError("spec unreadable")
 
     monkeypatch.setattr(session_mcp, "session_mcp_projection", unreadable)
-    assert _stub_names(_pi_member(tmp_path), member=True) == []
+    assert _stub_names(_member(tmp_path), member=True) == []
 
 
 def test_a_missing_member_spec_mounts_no_stub(agents_dir, tmp_path) -> None:
     """No spec file: nothing referenced, so no stub (its confirmation refuses too)."""
     (agents_dir / "kirocrew.json").unlink()
-    assert _stub_names(_pi_member(tmp_path), member=True) == []
+    assert _stub_names(_member(tmp_path), member=True) == []
 
 
 def test_every_session_composition_reads_pi_s_array_before_its_pooled_stubs() -> None:
@@ -240,7 +245,7 @@ def test_kiro_stub_composition_makes_no_projection_lookup(tmp_path, monkeypatch)
 
 def test_a_re_resolve_takes_the_edited_tools_list(agents_dir, tmp_path) -> None:
     _write(agents_dir, dict(SAVED, tools=["@docs"]))
-    client = _pi_member(tmp_path)
+    client = _member(tmp_path)
     assert _stub_names(client, member=True) == ["docs"]
     _write(agents_dir, dict(SAVED, tools=["@search"]))
     assert _stub_names(client, member=True) == ["search"]
@@ -255,7 +260,7 @@ def test_a_member_stub_with_a_globally_switched_off_tool_is_withheld_whole(
         json.dumps({"mcpServers": {"docs": {"disabledTools": ["delete_page"]}}}),
         encoding="utf-8",
     )
-    assert _stub_names(_pi_member(tmp_path), member=True) == ["search"]
+    assert _stub_names(_member(tmp_path), member=True) == ["search"]
 
 
 def test_a_non_member_pi_session_keeps_every_stub(agents_dir, tmp_path) -> None:

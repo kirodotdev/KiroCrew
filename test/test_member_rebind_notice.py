@@ -408,13 +408,13 @@ async def test_turn_admission_appends_the_notice_naming_the_agent_the_record_run
 
 # A chat running a Bot on another harness than the Bot's own chat says so once.
 
-_SELECTABLE = frozenset({"", "kas", "claude", "codex", "opencode"})
+_SELECTABLE = frozenset({"", "kas", "claude", "codex", "opencode", "goose"})
 _BOT_ID = "atlas-0123456789ab"
 
 
 @pytest.fixture
 def harnesses(monkeypatch):
-    """KAS, Kiro CLI, Claude Code, Codex and OpenCode selectable; a Kiro CLI pin runs on KAS."""
+    """KAS, Kiro CLI, Claude Code, Codex, goose and OpenCode selectable; a Kiro CLI pin runs on KAS."""
     from kiro_crew.agent_sdk import backends
 
     monkeypatch.setattr(backends, "selectable_backends", lambda: _SELECTABLE)
@@ -461,7 +461,7 @@ def test_an_unpinned_bot_whose_own_chat_runs_the_bot_harness_is_owed_it(home, ha
 def test_a_bot_whose_own_chat_lands_on_the_chats_harness_is_owed_nothing(home, harnesses):
     notice = _harness_notice()
     # A pin Bots cannot run on lands on KAS; a stored Kiro CLI pin runs on KAS here.
-    for pin in ("opencode", "kiro", "kas"):
+    for pin in ("goose", "kiro", "kas"):
         assert (
             notice.harnesses_apart(_harness_config(pin), "dashboard:chat-1", _bot_record()) is None
         )
@@ -589,9 +589,11 @@ async def test_a_later_change_of_the_bots_harness_is_told_again(tmp_path, monkey
     _save_bot("codex")
     await turn("after the pin moved")
     _save_bot("opencode")
+    await turn("after another change")
+    _save_bot("kas")
     await turn("after the pin landed on this chat's harness")
     told = [row["meta"]["notice_args"]["bot_harness"] for row in _harness_rows(slot)]
-    assert told == ["Claude Code", "OpenAI Codex"]
+    assert told == ["Claude Code", "OpenAI Codex", "OpenCode"]
 
 
 @pytest.mark.asyncio
