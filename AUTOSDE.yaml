@@ -2515,6 +2515,9 @@ custom-rules:
         classes in `is_dangerous`.
       - FLAG a change that raises `ROUND_LIMIT`, or that lets an ordinary item
         block after it while the author is changing the item's file.
+      - FLAG a change that lets the adjudicator downgrade a finding anchored to
+        a `blocking: true` rule before review `WEIGH_RULES_FROM`, or that lets
+        a prompt decide when that is.
       - FLAG a change that moves this decision from the script into a prompt.
         A prompt asks; only the script keeps the list from growing.
       - FLAG a change that closes an open item because a comment says `fixed`,
