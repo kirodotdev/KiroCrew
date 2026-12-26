@@ -1174,8 +1174,8 @@ async def _run_chat(
     # (``slot_queue_repository.LIVE_SENDER_KEY``). In memory only: a restored turn never
     # carries it. Read once at the turn's start (``background_tasks.creator_vouches``).
     _live_sender_key: str = "",
-    # Where the turn's channel messages came from, as ``(alias, conversation)`` pairs:
-    # a text reply into one goes without asking (``channel_host.reply_grant``). Host-set.
+    # Where the turn's channel message came from, as ``(server, bot, conversation)``:
+    # a text reply there goes without asking (``channel_host.reply_grant``). Host-set.
     _channel_replies: frozenset = frozenset(),
     # The turn whose card's late answer this turn passes on (``approval_opener``): that
     # answer is this turn's to use. Empty for every other turn.

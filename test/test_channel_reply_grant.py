@@ -1,9 +1,10 @@
-"""A text reply where the turn's channel messages came from goes without asking.
+"""A text reply where the turn's channel message came from goes without asking.
 
-``channel_host.reply_grant``: the host marks the turn with ``(alias, conversation)``
-pairs; the approval step turns the ask of a reply into one of them into an approval,
-after every deny tier, governance and the hook gate passed it. Everything else asks.
-The runner harness is ``test_card_turn_untrusted.py``'s.
+``channel_host.reply_grant``: the host marks the turn with ``(server, bot,
+conversation)``; the approval step turns the ask of a reply there, through the facade
+the asking client mounted for that server and Bot, into an approval, after every deny
+tier, governance and the hook gate passed it. Everything else asks. The runner harness
+is ``test_card_turn_untrusted.py``'s.
 """
 
 from __future__ import annotations
@@ -23,7 +24,16 @@ from kiro_crew.dashboard import slot_queue_repository as repo
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_DENY, ToolHookResult
 from kiro_crew.sel import SecurityEventLog
 
-HOME = ("slack", "C0HOME")
+HOME = ("slack-momo", "momo", "C0HOME")
+#: The facade the asking client mounted under the alias ``slack``.
+MOUNTED = {"slack": ("slack-momo", "momo")}
+
+
+def _element(alias: str = "slack", server: str = "slack-momo", bot: str = "momo") -> dict:
+    """The MCP array element a session-array client was sent for a facade."""
+    from kiro_crew.channel_host import bot_grant
+
+    return {"name": alias, **bot_grant.facade_entry(server, bot, "/home"), "type": "stdio"}
 
 
 def _call(
@@ -68,6 +78,8 @@ def _call(
         (_call(redacted=True), {HOME}, False),
         (_call(sub_session="child-1"), {HOME}, False),
         (_call(), set(), False),
+        # Mounted under the alias, but for another Bot or another server.
+        (_call(server="slack"), {("slack-momo", "nana", "C0HOME")}, False),
     ],
     ids=[
         "same",
@@ -81,24 +93,81 @@ def _call(
         "redacted",
         "sub-agent",
         "no-mark",
+        "another-bot",
     ],
 )
 def test_only_a_text_reply_where_the_turn_came_from_is_allowed(
     event: AcpEvent, replies: set, allowed: bool
 ) -> None:
-    assert reply_grant.allows(replies, event) is allowed
+    assert reply_grant.allows(replies, event, MOUNTED) is allowed
 
 
-def test_a_drain_answers_every_conversation_its_batch_came_from() -> None:
-    a, b = ("slack", "C0A"), ("wecom", "u:bob")
-    consumed = [
+def test_a_server_of_the_chat_s_own_under_the_alias_gets_nothing() -> None:
+    # The client mounted its own "slack", not the facade: the reply asks.
+    own = SimpleNamespace(_session_mcp_cache=[{"name": "slack", "command": "other-slack"}])
+    assert reply_grant.mounted_facades(own) == {}
+    assert not reply_grant.allows({HOME}, _call(), reply_grant.mounted_facades(own))
+
+
+def test_the_facades_are_read_from_the_asking_client() -> None:
+    from kiro_crew.channel_host import bot_grant
+
+    array = SimpleNamespace(_session_mcp_cache=[_element(), {"name": "x", "command": "y"}])
+    assert reply_grant.mounted_facades(array) == MOUNTED
+    kas = SimpleNamespace(
+        kas_registered_agents=[
+            {
+                "id": "mate",
+                "mcpServers": {"slack": bot_grant.facade_entry("slack-momo", "momo", "/h")},
+            },
+            {"id": "other", "mcpServers": {"slack": {"command": "own"}}},
+        ],
+        kas_projected_agent="mate",
+        kas_active_mode_id="",
+    )
+    assert reply_grant.mounted_facades(kas) == MOUNTED
+    # A cold array cache is never resolved here, and a harness with neither mounts none.
+    assert reply_grant.mounted_facades(SimpleNamespace(_session_mcp_cache=None)) == {}
+    assert reply_grant.mounted_facades(object()) == {}
+
+
+@pytest.mark.xfail(strict=True, reason="deferred to #59970: pi's facade identity is not read")
+def test_pi_s_verified_facade_reply_goes_free() -> None:
+    # Pi names the verified server and tool in connection_mcp_identity, and its
+    # handoff keeps server names only.
+    event = _call(server="")
+    event.connection_mcp_identity = ("slack", "send_message")
+    pi = SimpleNamespace(_pi_mcp_server_names=("slack",))
+    assert reply_grant.allows({HOME}, event, reply_grant.mounted_facades(pi))
+
+
+def test_a_batch_has_one_destination_or_none() -> None:
+    a, b = ("slack-momo", "momo", "C0A"), ("wecom-momo", "momo", "u:bob")
+    one = [{"id": "1", repo.CHANNEL_REPLIES_KEY: frozenset({a})}] * 2
+    assert repo.batch_channel_replies(one) == {a}
+    mixed = [
         {"id": "1", repo.CHANNEL_REPLIES_KEY: frozenset({a})},
-        {"id": "2"},
-        {"id": "3", repo.CHANNEL_REPLIES_KEY: frozenset({b})},
-        # Only the gateway writes the key; anything else in it is dropped.
-        {"id": "4", repo.CHANNEL_REPLIES_KEY: ["C0X", ("", "C0Y"), ("slack", 7)]},
+        {"id": "2", repo.CHANNEL_REPLIES_KEY: frozenset({b})},
     ]
-    assert repo.batch_channel_replies(consumed) == {a, b}
+    assert repo.batch_channel_replies(mixed) == frozenset()
+    assert repo.batch_channel_replies([*one, {"id": "3"}]) == frozenset()
+    # Only the gateway writes the key; anything else in it is dropped.
+    junk = [{"id": "4", repo.CHANNEL_REPLIES_KEY: ["C0X", ("", "a", "b"), ("s", "b", 7)]}]
+    assert repo.batch_channel_replies(junk) == frozenset()
+
+
+def test_a_merge_run_ends_where_the_reply_destination_changes() -> None:
+    from kiro_crew.dashboard.chat_utils_injected_rows import _dequeue_next_message
+
+    a, b = frozenset({("slack-momo", "momo", "C0DM")}), frozenset({("slack-momo", "momo", "C0CH")})
+    slot = _slot()
+    slot._queue = [
+        {"id": "1", "content": "from the DM", repo.CHANNEL_REPLIES_KEY: a},
+        {"id": "2", "content": "from the channel", repo.CHANNEL_REPLIES_KEY: b},
+        {"id": "3", "content": "typed"},
+    ]
+    _text, consumed = _dequeue_next_message(slot, True)
+    assert [c["id"] for c in (consumed if isinstance(consumed, list) else [consumed])] == ["1"]
 
 
 def test_the_mark_is_kept_in_memory_only() -> None:
@@ -116,40 +185,22 @@ def test_a_codex_envelope_is_read_for_the_same_tool_only() -> None:
         "tool": "send_message",
         "arguments": {"conversation": "C0HOME", "text": "hi"},
     }
-    assert reply_grant.allows({HOME}, event)
+    assert reply_grant.allows({HOME}, event, MOUNTED)
     event.raw_tool_params = {**event.raw_tool_params, "tool": "upload_file"}
-    assert not reply_grant.allows({HOME}, event)
-
-
-def test_only_a_facade_the_chat_s_own_spec_mounts_gets_an_alias(monkeypatch) -> None:
-    from kiro_crew.channel_host import bot_grant
-
-    facade = bot_grant.facade_entry("slack-momo", "momo", "/home")
-    monkeypatch.setattr(bot_grant, "granted_servers", lambda bot: {"slack": dict(facade)})
-    monkeypatch.setattr(
-        "kiro_crew.members.member_identity_for_session", lambda key: {"name": "Momo"}
-    )
-    monkeypatch.setattr(bot_grant, "_MOUNTED", {})
-    # The spec mounts its own server under "slack": the facade is not added, no alias.
-    own = {"tools": ["*"], "mcpServers": {"slack": {"command": "other-slack"}}}
-    bot_grant.with_granted_servers(own, "dashboard:momo")
-    assert bot_grant.alias_for("dashboard:momo", "slack-momo", "momo") == ""
-    # Mounted: the alias is the facade's.
-    bot_grant.with_granted_servers({"tools": ["*"]}, "dashboard:momo")
-    assert bot_grant.alias_for("dashboard:momo", "slack-momo", "momo") == "slack"
-    assert bot_grant.alias_for("dashboard:other", "slack-momo", "momo") == ""
+    assert not reply_grant.allows({HOME}, event, MOUNTED)
 
 
 async def _turn(tmp_path, event: AcpEvent, gate: Any, replies: frozenset):
     """One untrusted (card) turn with one permission request; its audit log."""
     builder = MagicMock()
-    if isinstance(gate, list):
+    if isinstance(gate, list) or callable(gate):
         builder.hooks.on_tool_call.side_effect = gate
     else:
         builder.hooks.on_tool_call.return_value = gate
     builder.hooks._config = SimpleNamespace(confirm_tools=[], confirm_tools_unknown=False)
     builder.build_message.return_value = ("hello", None)
     state, client = _runner_state(tmp_path, context_builder=builder)
+    client._session_mcp_cache = [_element()]
     slot = _slot()
     _set_stream(client, [event, _complete()])
     with (
@@ -201,14 +252,46 @@ async def test_anything_else_still_reaches_the_card(tmp_path, event, replies) ->
 @pytest.mark.asyncio
 async def test_a_governance_check_that_cannot_be_evaluated_is_no_grant(tmp_path) -> None:
     # The first gate passes (governance failing open on an ordinary turn); the
-    # second, with governance failing closed, refuses: the call reaches the card.
-    unevaluated = ToolHookResult(action=TOOL_DENY, reason="governance", security_deny=False)
+    # second, with governance failing closed, cannot evaluate it: the call reaches the
+    # card, as without the grant.
+    from kiro_crew.hooks import GOVERNANCE_UNEVALUATED
+
+    unevaluated = ToolHookResult(
+        action=TOOL_DENY, reason=GOVERNANCE_UNEVALUATED, security_deny=False
+    )
     client, audit, cards = await _turn(
         tmp_path, _call(), [ToolHookResult(action=TOOL_ALLOW), unevaluated], frozenset({HOME})
     )
     client.approve_tool.assert_not_awaited()
     assert len(cards) == 1
     assert [e for e in audit.recent() if e.get("outcome") == "auto_approved"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_refusal_at_the_second_gate_is_the_call_s_refusal(tmp_path) -> None:
+    # The policy changed between the two checks: the second verdict stands, no card.
+    refused = ToolHookResult(action=TOOL_DENY, reason="Blocked by policy", security_deny=True)
+    client, _audit, cards = await _turn(
+        tmp_path, _call(), [ToolHookResult(action=TOOL_ALLOW), refused], frozenset({HOME})
+    )
+    client.approve_tool.assert_not_awaited()
+    assert cards == []
+
+
+@pytest.mark.asyncio
+async def test_the_second_gate_is_not_counted(tmp_path) -> None:
+    from kiro_crew import hooks
+
+    uncounted: list[bool] = []
+
+    def gate(*_args: Any, **_kwargs: Any) -> ToolHookResult:
+        uncounted.append(hooks._GATE_UNCOUNTED.get())
+        return ToolHookResult(action=TOOL_ALLOW)
+
+    client, _audit, _cards = await _turn(tmp_path, _call(), gate, frozenset({HOME}))
+    client.approve_tool.assert_awaited_once()
+    # One request, one counted decision: the repeat consultation is uncounted.
+    assert uncounted == [False, True]
 
 
 @pytest.mark.asyncio

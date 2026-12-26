@@ -93,6 +93,21 @@ def facade_entry(server: str, bot: str, home: str) -> dict[str, Any]:
     }
 
 
+def facade_of(entry: Any) -> tuple[str, str] | None:
+    """``(server, bot)`` when MCP entry *entry* is a facade :func:`facade_entry` built,
+    as a client mounted it (a dict, or an array element with the same fields)."""
+    if not isinstance(entry, dict):
+        return None
+    args = entry.get("args")
+    if entry.get("command") != sys.executable or not isinstance(args, list):
+        return None
+    head = ["-P", "-m", "kiro_crew.channel_host", "connect", "--server"]
+    if len(args) != 8 or args[:5] != head or args[6] != "--bot":
+        return None
+    server, bot = args[5], args[7]
+    return (server, bot) if isinstance(server, str) and isinstance(bot, str) else None
+
+
 def grant_facades(specs: list[ServerSpec], home: str) -> dict[str, dict[str, dict[str, Any]]]:
     """``{Bot name: {alias: facade entry}}`` for the grants in *specs*.
 
@@ -133,24 +148,6 @@ def granted_servers(bot: str) -> dict[str, dict[str, Any]]:
     return {alias: dict(entry) for alias, entry in boot.host_grants.get(bot, {}).items()}
 
 
-#: ``{session key: {alias: facade entry}}``: the facades :func:`with_granted_servers`
-#: actually added to each chat's spec in this process, so a reply grant names only an
-#: alias that is the channel's facade there, never a server of the spec's own that
-#: shadows it (``reply_grant``). Rebuilt with each spec; a restart starts it empty.
-_MOUNTED: dict[str, dict[str, dict[str, Any]]] = {}
-
-
-def alias_for(session_key: str, server: str, bot: str) -> str:
-    """The alias the chat *session_key* mounts *server*'s facade for *bot* under, "" when
-    its spec mounts none (or another server holds that alias)."""
-    want = ["--server", server, "--bot", bot]
-    for alias, entry in _MOUNTED.get(session_key, {}).items():
-        args = entry.get("args") or []
-        if args[-4:] == want:
-            return alias
-    return ""
-
-
 def with_granted_servers(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
     """*spec* plus the facades granted to the Bot whose own chat *session_key* is. Blocking.
 
@@ -170,10 +167,8 @@ def with_granted_servers(spec: dict[str, Any], session_key: str) -> dict[str, An
         granted = granted_servers(ident["name"]) if ident else {}
     except Exception:  # noqa: BLE001 - an unreadable grant mounts nothing
         logger.warning("channel host: grants for %s unreadable", session_key, exc_info=True)
-        _MOUNTED.pop(session_key, None)
         return spec
     if not granted or not _grants_tools(spec.get("tools")):
-        _MOUNTED.pop(session_key, None)
         return spec
     mounted = dict(spec.get("mcpServers") or {})
     added = {
@@ -181,8 +176,6 @@ def with_granted_servers(spec: dict[str, Any], session_key: str) -> dict[str, An
         for alias, entry in granted.items()
         if alias not in mounted and not _limits_server(spec, alias)
     }
-    # What this chat's spec mounts now, the facades it does not mount left out.
-    _MOUNTED[session_key] = {alias: dict(entry) for alias, entry in added.items()}
     if not added:
         return spec
     # A scalar ``"*"`` is written as the list every reader takes for every tool.

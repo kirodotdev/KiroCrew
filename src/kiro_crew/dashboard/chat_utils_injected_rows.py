@@ -18,6 +18,7 @@ from typing import Any
 
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    CHANNEL_REPLIES_KEY,
     PUT_BACK_KEY,
     source_channels_of,
 )
@@ -978,6 +979,11 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             # so entries from different channels (or one with none) never share a
             # turn: a refusal of one channel's words must not take another's.
             if to_merge and source_channels_of(item) != source_channels_of(to_merge[0]):
+                break
+            # A turn answers one conversation in text without asking, so entries
+            # with different reply destinations (or one with none) never share one
+            # (``channel_host.reply_grant``).
+            if to_merge and item.get(CHANNEL_REPLIES_KEY) != to_merge[0].get(CHANNEL_REPLIES_KEY):
                 break
             # Words already in the linked thread skip its echo; typed words keep it.
             if to_merge and entry_prompt_on_channel(item) != entry_prompt_on_channel(to_merge[0]):

@@ -135,9 +135,9 @@ class _ChatTurn:
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
-    # The ``(alias, conversation)`` pairs the turn's channel messages came from: a text
-    # reply into one goes without asking (``channel_host.reply_grant``).
-    _channel_replies: "set[tuple[str, str]]"
+    # The ``(server, bot, conversation)`` the turn's channel message came from: a text
+    # reply into it goes without asking (``channel_host.reply_grant``). One or none.
+    _channel_replies: "set[tuple[str, str, str]]"
     # That key when it vouched as the turn opened, else empty: what a retry carries on,
     # so Trust picked on the creator meanwhile does not speak for this turn's text.
     _vouched_sender: "str"
@@ -587,7 +587,7 @@ class _ChatTurn:
         _turn_actor: "str",
         _sound_automation: "bool | None",
         _live_sender_key: "str" = "",
-        _channel_replies: "frozenset[tuple[str, str]]" = frozenset(),
+        _channel_replies: "frozenset[tuple[str, str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
         regenerate_hint: "str",

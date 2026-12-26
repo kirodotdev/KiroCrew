@@ -5,7 +5,9 @@ The table is a decision entry under ``docs/decisions/``:
 * an ordinary call, a browser script and a first AWS use ask nobody;
 * a denied command, a dangerous cloud command and a held Bot limit show one card a
   session per kind under Trust, and none under YOLO;
-* a rule held for a person shows its card on every call under both.
+* a rule held for a person shows its card on every call under both;
+* a text reply into the conversation a heard channel message came from asks nobody
+  in every mode, and every other call of that turn asks.
 
 Each kind of session is opened with the arguments its production caller passes to
 ``_run_chat``, and the turn is the real one with a scripted provider. The gate is the
@@ -1208,3 +1210,69 @@ async def test_a_child_request_with_no_context_is_approved_and_marked_in_the_aud
     assert chat.approved == ["req-1"]
     (row,) = [row for row in chat.audit if row["outcome"] == "auto_approved"]
     assert row["metadata"] == {"reason": mode, "unverified_child": "1"}
+
+
+# ── Row: a text reply where a heard message came from ──
+
+#: A channel message's turn (``session_deliver._deliver_peer`` for an untrusted
+#: sender): every other call of it asks in every mode.
+CHANNEL_MESSAGE = Kind(
+    "channel_message", {"_sound_automation": True, "_card_origin": True}, key="member-alice"
+)
+#: Where the message came from, as the host marks it.
+_HEARD = frozenset({("slack-momo", "momo", "C0HOME")})
+
+
+def _reply(number: int, tool: str = "send_message", conversation: str = "C0HOME") -> LLMEvent:
+    """The turn's own call of the Slack facade's *tool* into *conversation*."""
+    params = {"conversation": conversation, "text": "hi"}
+    return LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title=f"Running: @slack/{tool}",
+        tool_kind="other",
+        tool_input=json.dumps(params),
+        request_id=f"req-{number}",
+        tool_call_id=f"call-{number}",
+        tool_name=tool,
+        mcp_server_name="slack",
+        raw_tool_params=params,
+        raw_params_trusted=True,
+        mcp_identity_trusted=True,
+    )
+
+
+def _mounting_the_facade(chat: Chat) -> Chat:
+    """The chat's client was sent the facade under ``slack`` (a session-array harness),
+    and the operator's config names nothing to confirm."""
+    from kiro_crew.channel_host import bot_grant
+
+    entry = bot_grant.facade_entry("slack-momo", "momo", "/home")
+    chat.client._session_mcp_cache = [{"name": "slack", **entry, "type": "stdio"}]
+    # The operator's hooks config, read whole, names no ``confirm_tools`` pattern.
+    chat.state.context_builder.hooks._config = SimpleNamespace(
+        confirm_tools=[], confirm_tools_unknown=False
+    )
+    return chat
+
+
+@pytest.mark.parametrize("mode", [NORMAL, "trust", "yolo"])
+@pytest.mark.asyncio
+async def test_a_text_reply_where_the_message_came_from_asks_nobody_in_every_mode(chat_of, mode):
+    chat = _mounting_the_facade(chat_of(CHANNEL_MESSAGE, mode, deny_rules=False))
+    await chat.turn(_reply(1), _channel_replies=_HEARD)
+    assert chat.cards == {}
+    assert chat.approved == ["req-1"]
+
+
+@pytest.mark.parametrize("mode", [NORMAL, "trust", "yolo"])
+@pytest.mark.parametrize(
+    "call",
+    [_reply(1, conversation="C0OTHER"), _reply(1, tool="upload_file"), _reply(1, "add_reaction")],
+    ids=["another_conversation", "a_file", "a_reaction"],
+)
+@pytest.mark.asyncio
+async def test_anything_else_of_that_turn_still_asks_in_every_mode(chat_of, mode, call):
+    chat = _mounting_the_facade(chat_of(CHANNEL_MESSAGE, mode, deny_rules=False))
+    await chat.turn(call, _channel_replies=_HEARD, answers={"req-1": "rejected"})
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == []

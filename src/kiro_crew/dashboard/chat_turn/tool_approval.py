@@ -29,6 +29,7 @@ from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hook_output import keep_post_tool_input
 from kiro_crew.hooks import (
+    GOVERNANCE_UNEVALUATED,
     HOOK_EVENT_PRE_TOOL_USE,
     TOOL_ALLOW,
     TOOL_AUTO_APPROVE,
@@ -40,6 +41,7 @@ from kiro_crew.hooks import (
     identity_grant_covers_child,
     reads_unfamiliar_share,
     unattended_turn,
+    uncounted_gate,
 )
 from kiro_crew.name_grant import log_decline, shell_command_for_event, should_log_decline
 
@@ -852,6 +854,28 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 )
 
         tool_result = await _run_gate(await gate_fails_closed(turn))
+        # A text reply where the turn's channel message came from may go without asking
+        # (``reply_grant``): asked of the facade this client mounted, then the operator's
+        # ``confirm_tools`` off the loop, then the gate once more with governance failing
+        # closed, uncounted (one request, one decision). Its refusal is this call's, and
+        # takes the refusal path below; a check that could not be evaluated only keeps
+        # the grant away.
+        from kiro_crew.channel_host import reply_grant
+
+        _reply_cleared = False
+        if (
+            tool_result.action != TOOL_DENY
+            and reply_grant.allows(
+                turn._channel_replies, event, reply_grant.mounted_facades(client)
+            )
+            and not await asyncio.to_thread(_operator_confirms_call, state, event)
+        ):
+            with uncounted_gate():
+                _again = await _run_gate(True)
+            if _again.action != TOOL_DENY:
+                _reply_cleared = True
+            elif (_again.reason or "") != GOVERNANCE_UNEVALUATED:
+                tool_result = _again
         if tool_result.action == TOOL_DENY:
             # Surface WHY: carry the deny reason into the pill so
             # the user sees "Blocked by security policy: ..." rather
@@ -1010,22 +1034,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 web_term=turn._web_ask,
             )
             tool_result = ToolHookResult(action=TOOL_ALLOW)
-        # A text reply where the turn's channel messages came from asks nobody: the
-        # gate above passed it, and the hooks still fire below (``reply_grant``).
-        from kiro_crew.channel_host import reply_grant
-
+        # The reply cleared above asks nobody once nothing since held it; the hooks
+        # still fire below.
         _channel_reply = (
-            tool_result.action == TOOL_ALLOW
-            and not _held
-            and not turn._web_ask
-            and reply_grant.allows(turn._channel_replies, event)
+            _reply_cleared and tool_result.action == TOOL_ALLOW and not _held and not turn._web_ask
         )
-        if _channel_reply:
-            # Off the loop (it may read the config files), and the gate once more with
-            # governance failing closed: a grant needs a check that was evaluated.
-            _channel_reply = not await asyncio.to_thread(_operator_confirms_call, state, event)
-        if _channel_reply:
-            _channel_reply = (await _run_gate(True)).action != TOOL_DENY
         if _channel_reply:
             tool_result = ToolHookResult(action=TOOL_AUTO_APPROVE)
         if tool_result.action == TOOL_AUTO_APPROVE:

@@ -33,6 +33,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
     stamp_approval_opener,
+    stamp_channel_replies,
     stamp_live_sender,
     stamp_source_channels,
 )
@@ -378,6 +379,10 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
+    if _replays_this_turn:
+        # The same message again: it may still be answered where it came from, as the
+        # client that retries it mounts that facade (``channel_host.reply_grant``).
+        stamp_channel_replies(slot, _recovery_qid, frozenset(turn._channel_replies))
     # And a late approval of this turn's call is its retry's to use.
     stamp_approval_opener(slot, _recovery_qid, opener_of_retry(slot, turn))
     if _restamp:

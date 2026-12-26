@@ -608,6 +608,46 @@ async def test_a_listed_bot_s_message_not_proven_live_still_asks(
     assert _header(slot) == "[Channel message, untrusted]"
 
 
+_REPLY_MARK = {
+    "live": ({}, OWNER, True),
+    # The decision covers a message the server itself received, read back after a
+    # restart included.
+    "read back after a restart": ({"live": "false"}, OWNER, True),
+    "a reaction": ({"kind": "reaction"}, OWNER, False),
+    "a button press": ({"kind": "interactive"}, OWNER, False),
+    "someone the Bot does not list": ({}, "U0NOBODY9", False),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("data", "sender", "marked"), _REPLY_MARK.values(), ids=_REPLY_MARK.keys())
+async def test_a_heard_message_marks_where_its_text_reply_may_go(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    data: dict[str, str],
+    sender: str,
+    marked: bool,
+) -> None:
+    seen: list[Any] = []
+    real = deliver.deliver_to_session
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("replies_to"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(deliver, "deliver_to_session", spy)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    _set_stream(client, [_complete()])
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, allow_senders=(OWNER, OTHER)
+    ) as host_deliver:
+        await host_deliver(_message(sender, **data))
+        await _turn_ended(slot)
+
+    assert seen == [frozenset({(SERVER, "momo", "D1")}) if marked else frozenset()]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", _NOT_A_PERSON.values(), ids=_NOT_A_PERSON.keys())
 async def test_a_post_under_the_owner_s_listed_id_follows_the_grants_and_is_not_headed_owner(

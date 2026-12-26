@@ -124,9 +124,10 @@ class Origin:
     #: chat's own approval mode. A queue entry carries no such mark, so its drain
     #: runs it as any peer's.
     owner: bool = False
-    #: The ``(alias, conversation)`` pairs a channel message came from: the turn it
-    #: starts, or the turn a drain joins it to, may reply there in text without asking (``channel_host.reply_grant``). Host-set only; a
-    #: queue entry carries it in memory only.
+    #: The ``(server, bot, conversation)`` a channel message came from: the turn it
+    #: starts, or the turn a drain starts for it, may reply there in text without
+    #: asking (``channel_host.reply_grant``). Host-set only; a queue entry carries it
+    #: in memory only.
     replies_to: frozenset = frozenset()
 
 

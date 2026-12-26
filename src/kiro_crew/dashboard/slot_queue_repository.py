@@ -120,10 +120,11 @@ LIVE_SENDER_KEY = "_live_sender"
 #: retry of such a turn (``approval_opener``): the approval answers this entry's turn, and
 #: no other's. Gateway-written and never durable, as the sender above.
 APPROVAL_OPENER_KEY = "_approval_opener"
-#: Entry key: the ``(alias, conversation)`` pairs a channel message came from, so the
+#: Entry key: the ``(server, bot, conversation)`` a channel message came from, so the
 #: turn a drain starts may reply there in text without asking
-#: (``channel_host.reply_grant``). Gateway-written and never durable, as the sender
-#: above: a restart or an edit drops it, and the reply asks again.
+#: (``channel_host.reply_grant``). A merge run ends where it differs. Gateway-written
+#: and never durable, as the sender above: a restart or an edit drops it, and the reply
+#: asks again.
 CHANNEL_REPLIES_KEY = "_channel_replies"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
@@ -184,10 +185,13 @@ def stamp_channel_replies(owner: Any, queue_id: str, replies: frozenset) -> None
 
 
 def batch_channel_replies(consumed: list[dict[str, Any]]) -> frozenset:
-    """Every :data:`CHANNEL_REPLIES_KEY` pair of *consumed*: a batch may answer each."""
-    from kiro_crew.channel_host.reply_grant import pairs
+    """The :data:`CHANNEL_REPLIES_KEY` mark *consumed* shares, or none when its entries
+    do not all carry the same one (a merge run never joins two; this holds for any
+    other batch too)."""
+    from kiro_crew.channel_host.reply_grant import marks
 
-    return frozenset().union(*(pairs(item.get(CHANNEL_REPLIES_KEY)) for item in consumed))
+    found = {marks(item.get(CHANNEL_REPLIES_KEY)) for item in consumed}
+    return found.pop() if len(found) == 1 else frozenset()
 
 
 def stamp_approval_opener(owner: Any, queue_id: str, opener: str) -> None:

@@ -82,6 +82,19 @@ def display_name(value: Any, *, limit: int | None = NAME_MAX) -> str:
     return " ".join(_NAME_MARKS.sub("", kept).split())[:limit].strip()
 
 
+def heard_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
+    """Whether *event* is a plain message from an id *listed* names: what the Bot's
+    server received from someone it listens to, live or read back after a restart.
+
+    Decided by the sender id the server read from the chat app, never by a name or
+    the text. A button press, a reaction, or an event that does not say what it is,
+    is not one.
+    """
+    d = event["data"]
+    sender = d.get("user_id")
+    return d.get("kind") == "message" and isinstance(sender, str) and listed(sender)
+
+
 def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
     """Whether *event* is a plain message, proven live, from an id *listed* names.
 
@@ -96,16 +109,12 @@ def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool
     says whether the server start that vouched for that answer still runs. The
     proof is of where the message came from, read once when the message is taken.
     """
-    d = event["data"]
-    sender = d.get("user_id")
     vouched = event.get("vouched")
     return (
-        d.get("kind") == "message"
-        and d.get("live") == "true"
+        event["data"].get("live") == "true"
         and callable(vouched)
         and vouched() is True
-        and isinstance(sender, str)
-        and listed(sender)
+        and heard_message(event, listed)
     )
 
 
@@ -396,7 +405,7 @@ async def deliver_to_session(
     verified: bool = False,
     owner: bool = False,
     delivery_id: str = "",
-    replies_to: frozenset[tuple[str, str]] = frozenset(),
+    replies_to: frozenset[tuple[str, str, str]] = frozenset(),
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -433,8 +442,8 @@ async def deliver_to_session(
     True once the row is on disk, with no second turn. Before a turn starts the saved
     chat is read too, without its archive: another tab of the session, or a long chat,
     holds a window without the row.
-    *replies_to* is the ``(alias, conversation)`` the message came from: the turn it
-    starts or joins may reply there in text without asking (``reply_grant``).
+    *replies_to* is the ``(server, bot, conversation)`` the message came from: the
+    turn it starts may reply there in text without asking (``reply_grant``).
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
