@@ -69,6 +69,7 @@ from kiro_crew.dashboard.channel_folders import (
     lookup_channel_folder,
 )
 from kiro_crew.dashboard.channel_titles import rename_channel_title_live  # noqa: F401 (import path)
+from kiro_crew.dashboard.channel_titles import channel_label
 from kiro_crew.dashboard.chat_utils import (
     _sync_dashboard_slots,
     effective_session_key,
@@ -112,21 +113,6 @@ logger = logging.getLogger(__name__)
 #: the dashboard is already open, and each pass is a cheap metadata scan.
 RECONCILE_INTERVAL_SECS = 30
 
-#: Human-facing label per channel namespace, used only when a session has no
-#: title of its own yet (first turn still in flight).
-_CHANNEL_LABELS: dict[str, str] = {
-    "slack": "Slack",
-    "discord": "Discord",
-    "telegram": "Telegram",
-    "whatsapp": "WhatsApp",
-    "webex": "Webex",
-    "wecom": "WeCom",
-    "teams": "Teams",
-    "weixin": "Weixin",
-    "imessage": "iMessage",
-    "feishu": "Feishu",
-    "unified": "Direct message",
-}
 #: In-memory window for a newly surfaced slot. Deliberately the same bound the
 #: dashboard's own ``restore_recent_sessions`` uses, so a channel tab and a
 #: dashboard tab of equal length hold equal amounts of history — the tab is the
@@ -148,11 +134,6 @@ _RESTORE_WINDOW = 500
 #: clicking again can only ever pick up conversations the previous click did not
 #: reach.
 BACKFILL_MOVE_LIMIT = 200
-
-
-def channel_label(session_key: str) -> str:
-    """Human-facing label for the channel *session_key* came from."""
-    return _CHANNEL_LABELS.get(channel_namespace_of(session_key), "Channel")
 
 
 def channel_slot_name(session_key: str) -> str:

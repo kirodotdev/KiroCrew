@@ -56,7 +56,7 @@ ANA = "kiro-user.teammate-ana-0002"
 TEAMMATES = ("ssm", "relay", "tailscale")
 OTHER_USER = "U0SOMEONEELSE"
 
-_CHANNELS = "slack|discord|telegram|webex|imessage|wecom|feishu|teams|whatsapp|weixin"
+_CHANNELS = "slack|discord|telegram|webex|imessage|signal|wecom|feishu|teams|whatsapp|weixin"
 _FAMILY = re.compile(rf"\A/api/(?:(?:{_CHANNELS})/|channels/(?:whatsapp|weixin)/)")
 
 #: Reads in the family that already had a gate of their own: the Slack owner claim
@@ -79,6 +79,7 @@ EXPECTED = frozenset(
         "/api/telegram/config",
         "/api/webex/config",
         "/api/imessage/config",
+        "/api/signal/config",
         "/api/wecom/config",
         "/api/feishu/config",
         "/api/teams/config",

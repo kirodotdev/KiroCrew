@@ -1,7 +1,9 @@
-"""Renaming a channel conversation's open dashboard tabs from the channel.
+"""Channel conversation titles on the dashboard: the label an untitled one shows,
+and renaming its open tabs from the channel.
 
 Split out of :mod:`kiro_crew.dashboard.channel_slots`, which re-exports
-:func:`rename_channel_title_live` so callers keep that import path.
+:func:`rename_channel_title_live` and :func:`channel_label` so callers keep
+that import path.
 """
 
 from __future__ import annotations
@@ -11,10 +13,34 @@ from typing import Any
 
 from kiro_crew.dashboard.chat_title import apply_manual_title
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.messaging.link import channel_namespace_of
 from kiro_crew.messaging.upload_gate import live_dashboard_slot
 
 # The logger these lines always wrote under, before the split.
 logger = logging.getLogger("kiro_crew.dashboard.channel_slots")
+
+
+#: Human-facing label per channel namespace, used only when a session has no
+#: title of its own yet (first turn still in flight).
+_CHANNEL_LABELS: dict[str, str] = {
+    "slack": "Slack",
+    "discord": "Discord",
+    "telegram": "Telegram",
+    "whatsapp": "WhatsApp",
+    "webex": "Webex",
+    "wecom": "WeCom",
+    "teams": "Teams",
+    "weixin": "Weixin",
+    "imessage": "iMessage",
+    "signal": "Signal",
+    "feishu": "Feishu",
+    "unified": "Direct message",
+}
+
+
+def channel_label(session_key: str) -> str:
+    """Human-facing label for the channel *session_key* came from."""
+    return _CHANNEL_LABELS.get(channel_namespace_of(session_key), "Channel")
 
 
 async def rename_channel_title_live(
