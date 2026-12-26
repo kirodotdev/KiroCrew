@@ -1359,6 +1359,8 @@ _REAL_MCP_POST_MODULES = frozenset(
         "test_mcp_deploy_artifact_refusals",
         "test_mcp_internal_caller",
         "test_session_token_header_parity",
+        # Owns direct coverage of _post's nothing-sent marking.
+        "test_browser_lost_reply",
     }
 )
 

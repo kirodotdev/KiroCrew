@@ -67,7 +67,7 @@ from kiro_crew.knowledge.dedup import dedup_sweep
 from kiro_crew.knowledge.embedder import create_embedder_from_config
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
 from kiro_crew.knowledge.store import KnowledgeStore
-from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
+from kiro_crew.loopback_http import loopback_urlopen, nothing_sent  # noqa: F401
 from kiro_crew.mcp_caller import (  # noqa: F401
     CallerContext,
     current_caller,
@@ -810,6 +810,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _api_port,
         _api_unix_socket,
         _invalidate_api_base,
+        _nothing_sent,
         _resolve_api_port,
         _socket_path_for,
         _verb_headers,

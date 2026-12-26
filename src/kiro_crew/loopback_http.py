@@ -34,6 +34,7 @@ reaching ``parse_dashboard_url`` through ``dashboard.origin`` costs ~605 ms and
 that pulls aiohttp in behind it would defeat the point.
 """
 
+import errno
 import http.client
 import ipaddress
 import json
@@ -49,10 +50,12 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 __all__ = [
+    "ConnectTimeoutError",
     "build_loopback_opener",
     "deadline_expired",
     "http_error_reason",
     "loopback_urlopen",
+    "nothing_sent",
     "stale_socket_refused",
     "unix_socket_urlopen",
 ]
@@ -60,6 +63,19 @@ __all__ = [
 # (cli_server._owner_verified_secret_urlopen), which imports it by name. Keeping
 # it off __all__ avoids advertising a secret-bearing TCP sender as public API
 # until a second caller justifies the surface.
+
+
+class ConnectTimeoutError(TimeoutError):
+    """A timeout while CONNECTING, so no byte of the request was written.
+
+    urllib wraps a failed connect and a failed send in the same ``URLError``
+    and both surface a bare ``TimeoutError``, so the exception type alone
+    cannot tell "never connected" from "connected, part of the request
+    written, then the answer was lost". The connect paths in this module
+    re-raise their timeouts as this subclass -- still a ``TimeoutError``, so
+    existing timeout handling is unchanged -- and :func:`nothing_sent` reads
+    the distinction back.
+    """
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -143,10 +159,13 @@ def ascii_host_connection(address: tuple[str, int], *args: Any, **kwargs: Any) -
     host, port = address
     if isinstance(host, str) and host.isascii():
         # typeshed types the host as str; ``getaddrinfo`` takes bytes too.
-        return socket.create_connection(
-            (host.encode("ascii"), port), *args, **kwargs  # type: ignore[arg-type]
-        )
-    return socket.create_connection(address, *args, **kwargs)
+        address = (host.encode("ascii"), port)  # type: ignore[assignment]
+    try:
+        return socket.create_connection(address, *args, **kwargs)
+    except TimeoutError as exc:
+        # Still connecting: nothing was written. Mark it so a caller can tell
+        # this from a send/read timeout (see ConnectTimeoutError).
+        raise ConnectTimeoutError(str(exc) or "connect timed out") from exc
 
 
 class _AsciiHostHTTPConnection(http.client.HTTPConnection):
@@ -241,6 +260,8 @@ def _deadline_tcp_connection(
         except OSError as exc:
             sock.close()
             error = exc
+    if isinstance(error, TimeoutError):
+        raise ConnectTimeoutError(str(error) or "connect timed out") from error
     raise error if error is not None else OSError(f"no address to connect to for {host!r}")
 
 
@@ -277,7 +298,10 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         if self.timeout is not None:
             sock.settimeout(self.timeout)
         try:
-            sock.connect(self._socket_path)
+            try:
+                sock.connect(self._socket_path)
+            except TimeoutError as exc:
+                raise ConnectTimeoutError(str(exc) or "connect timed out") from exc
             if self._verify_peer is not None:
                 # Between connect() and the first send: a peer that fails
                 # verification must never see the request line, let alone the
@@ -368,7 +392,12 @@ class _TCPVerifyHTTPConnection(http.client.HTTPConnection):
             self._create_connection = partial(_deadline_tcp_connection, deadline=deadline)
 
     def connect(self) -> None:  # noqa: D102 -- contract inherited
-        super().connect()
+        try:
+            super().connect()
+        except TimeoutError as exc:
+            if isinstance(exc, ConnectTimeoutError):
+                raise
+            raise ConnectTimeoutError(str(exc) or "connect timed out") from exc
         if self._verify_peer is not None:
             try:
                 # Between connect() and the first send: a peer that fails
@@ -586,6 +615,44 @@ def stale_socket_refused(exc: BaseException) -> bool:
     """
     reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
     return isinstance(reason, (FileNotFoundError, ConnectionRefusedError))
+
+
+def nothing_sent(exc: BaseException) -> bool:
+    """Whether *exc* ended a loopback request before any byte was written.
+
+    The one classifier both gateway transports read, so "the gateway may have
+    taken it" is never claimed for a request that never left this process:
+    a refused or missing socket, a failed name lookup, a socket the process
+    may not use (``EACCES`` / ``ENOTSOCK``), a socket the process could not
+    create or bind for the connect (``EMFILE`` / ``ENFILE`` / ``EADDRNOTAVAIL``,
+    all raised before any request byte can be written), and a timeout while connecting
+    (:class:`ConnectTimeoutError`, which the connect paths in this module
+    raise in place of the bare ``TimeoutError`` a send or read timeout also
+    surfaces as). A bare ``TimeoutError``, a reset and every other failure
+    stay "unknown outcome": the gateway may have taken the request.
+
+    Deliberately wider than :func:`stale_socket_refused`, which answers the
+    narrower "may this be retried over TCP" question for a stale socket file.
+    """
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(
+        reason,
+        (
+            ConnectionRefusedError,
+            FileNotFoundError,
+            PermissionError,
+            socket.gaierror,
+            ConnectTimeoutError,
+        ),
+    ):
+        return True
+    return isinstance(reason, OSError) and reason.errno in (
+        errno.EACCES,
+        errno.ENOTSOCK,
+        errno.EMFILE,
+        errno.ENFILE,
+        errno.EADDRNOTAVAIL,
+    )
 
 
 def deadline_expired(exc: BaseException) -> bool:

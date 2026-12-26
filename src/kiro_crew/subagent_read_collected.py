@@ -63,7 +63,7 @@ def post_mark_collected(
             data = mcp_core._post("/api/spawn/mark-collected", body, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - a failed mark must not fail the reply
             data = {"error": str(exc), "transport_error": True}
-        if not data.get("error") or not data.get("transport_error"):
+        if not data.get("error") or not (data.get("transport_error") or data.get("nothing_sent")):
             break
     if data.get("error"):
         logger.warning(

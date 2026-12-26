@@ -15,6 +15,7 @@ at the same place (``URLError`` around ``ConnectionRefusedError``).
 
 from __future__ import annotations
 
+import errno
 import http.client
 import socket
 import urllib.error
@@ -25,7 +26,7 @@ import pytest
 from kiro_crew import mcp_core
 from kiro_crew.agent_ipc_client import ListenerNotGateway
 from kiro_crew.dashboard.handlers import browser_card_ask
-from kiro_crew.loopback_http import loopback_urlopen
+from kiro_crew.loopback_http import ConnectTimeoutError, loopback_urlopen, nothing_sent
 from kiro_crew.mcp_tools import browser as mod
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -169,6 +170,9 @@ def test_a_card_op_whose_allowed_run_times_out_is_not_sent_to_a_closed_card(
         (urllib.error.URLError(FileNotFoundError(2, "no socket")), False),
         (urllib.error.URLError(socket.gaierror(-2, "unknown name")), False),
         (urllib.error.URLError(ListenerNotGateway("not the gateway")), False),
+        (urllib.error.URLError(PermissionError(errno.EACCES, "denied")), False),
+        (urllib.error.URLError(OSError(errno.ENOTSOCK, "not a socket")), False),
+        (urllib.error.URLError(ConnectTimeoutError("connect timed out")), False),
         (TimeoutError("timed out"), True),
         (urllib.error.URLError(TimeoutError("timed out")), True),
         (http.client.RemoteDisconnected("closed mid-reply"), True),
@@ -178,7 +182,7 @@ def test_a_card_op_whose_allowed_run_times_out_is_not_sent_to_a_closed_card(
 def test_only_a_failure_at_connect_means_nothing_reached_the_gateway(
     monkeypatch: pytest.MonkeyPatch, exc: BaseException, lost: bool
 ) -> None:
-    def _raise(_req: Any, timeout: float) -> Any:
+    def _raise(_req: Any, timeout: float, **_kw: Any) -> Any:
         raise exc
 
     monkeypatch.setattr(mcp_core, "_api_urlopen", _raise)
@@ -211,3 +215,94 @@ def test_an_agent_socket_listener_that_is_not_the_gateway_reads_as_nothing_sent(
         )
     assert isinstance(caught.value.reason, ListenerNotGateway)
     assert mod._nothing_sent(caught.value)
+
+
+def test_nothing_sent_tells_a_connect_timeout_from_a_lost_answer() -> None:
+    """The shared classifier: connect-time failures vs post-connect ones."""
+    assert nothing_sent(urllib.error.URLError(ConnectTimeoutError("connect timed out")))
+    assert nothing_sent(PermissionError(errno.EACCES, "denied"))
+    assert nothing_sent(OSError(errno.ENOTSOCK, "not a socket"))
+    # Socket creation / connect-bind failures: no byte can have been written.
+    assert nothing_sent(OSError(errno.EMFILE, "too many open files"))
+    assert nothing_sent(OSError(errno.ENFILE, "file table overflow"))
+    assert nothing_sent(OSError(errno.EADDRNOTAVAIL, "cannot assign requested address"))
+    # A bare TimeoutError is a send/read timeout: the gateway may have taken it.
+    assert not nothing_sent(urllib.error.URLError(TimeoutError("timed out")))
+    assert not nothing_sent(ConnectionResetError(errno.ECONNRESET, "reset"))
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        urllib.error.URLError(FileNotFoundError(2, "no socket")),
+        urllib.error.URLError(ConnectTimeoutError("connect timed out")),
+        urllib.error.URLError(ListenerNotGateway("not the gateway")),
+    ],
+)
+def test_a_connect_failure_post_is_marked_nothing_sent(
+    monkeypatch: pytest.MonkeyPatch, exc: BaseException
+) -> None:
+    """Through the real ``_post``: connect-time failures carry the marker.
+
+    Without it the payload is a plain error, indistinguishable from a final
+    answer, and a caller that must deliver (the deferred-release post) would
+    never send again.
+    """
+
+    def _raise(_req: Any, timeout: float, **_kw: Any) -> Any:
+        raise exc
+
+    monkeypatch.setattr(mcp_core, "_api_urlopen", _raise)
+    monkeypatch.setattr(mcp_core, "_api_base", lambda: "http://127.0.0.1:9")
+    payload = mcp_core._post("/api/spawn/x/release-deferred", {"ids": ["a"]})
+    assert payload.get("nothing_sent") is True
+    assert "transport_error" not in payload
+
+
+def test_release_deferred_sends_again_after_a_nothing_sent_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.mcp_tools.spawn_parts.wave import _ResumeHold
+
+    answers: list[dict[str, Any]] = [
+        {"error": "connect timed out", "nothing_sent": True},
+        {"ok": True},
+    ]
+    calls: list[str] = []
+
+    def _post(path: str, _body: Any, **_kw: Any) -> dict[str, Any]:
+        calls.append(path)
+        return answers.pop(0)
+
+    monkeypatch.setattr(mcp_core, "_post", _post)
+    hold = _ResumeHold("subagent:parent-1", 0.0)
+    hold.release_deferred({"member-1"})
+    assert not hold.released
+    hold.release_deferred({"member-1"})
+    assert hold.released
+    assert len(calls) == 2
+
+
+def test_probe_holds_while_a_deferred_release_is_still_owed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed probe must not drop a release that never reached the gateway."""
+    import time
+
+    from kiro_crew.mcp_tools.spawn_parts.wave import _ResumeHold
+
+    monkeypatch.setattr(
+        mcp_core,
+        "_post",
+        lambda *_a, **_kw: {"error": "connect timed out", "nothing_sent": True},
+    )
+
+    def _get_down(*_a: Any, **_kw: Any) -> Any:
+        raise ConnectionRefusedError("gateway down")
+
+    monkeypatch.setattr(mcp_core, "_get", _get_down)
+    hold = _ResumeHold("subagent:parent-1", time.monotonic() + 60)
+    hold.release_deferred({"member-1"})
+    assert hold.release_pending
+    done, note = hold.probe()
+    assert not done and note is None
