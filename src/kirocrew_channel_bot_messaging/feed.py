@@ -1,8 +1,7 @@
-"""What a bot's ``events_poll`` returns: store rows as SEP-3415 event occurrences.
+"""Store rows as SEP-3415 event occurrences, for ``events.py``'s events source.
 
 Each occurrence is ``{eventId, name, timestamp, data}`` plus ``cursor`` (the row's
-``seq``, which the Slack server's tool shape and Kiro Crew's events shim carry
-per event). ``data`` is flat strings: who, where, which message, and its text,
+``seq``; a pushed event carries it, a poll answer carries the last one). ``data`` is flat strings: who, where, which message, and its text,
 whole; the host scrubs it and gives the Bot the start, and the bot reads the
 whole message with ``read_history``.
 
@@ -18,11 +17,9 @@ Names:
 Membership is read at the row's own ``seq``: a bot sees what happened while it
 was a member, nothing from before it joined or after it left.
 
-The events shim today asks for ``message.received`` and accepts only that name.
-A poll with ``name="message.received"`` gets every
-kind under that one name, with ``data.kind`` (``message``, ``reaction``,
-``member``) telling them apart, so the shim works unchanged. A poll with a typed
-name, or ``*``, gets the typed names.
+Kiro Crew's events shim subscribes to ``message.received``: every kind under that
+one name, with ``data.kind`` (``message``, ``reaction``, ``member``) telling them
+apart. A subscription to a typed name gets that name only.
 """
 
 from __future__ import annotations
@@ -41,32 +38,17 @@ MESSAGE_POSTED = "message.posted"
 REACTION_ADDED = "reaction.added"
 MEMBER_CHANGED = "member.changed"
 TYPED_NAMES = frozenset({MESSAGE_POSTED, REACTION_ADDED, MEMBER_CHANGED})
-ALL = "*"
 
-#: The longest a poll may wait, whatever the caller asks.
-MAX_TIMEOUT_MS = 60_000
 #: Events returned by one poll; the cursor then stops at the last one returned.
 PAGE = 50
 #: Rows read from the store per step while looking for visible events.
 SCAN = 500
-#: How often a waiting poll re-reads the store, for rows another process wrote.
-TICK_S = 0.25
-
-
-#: The Stop presses the host's shim asks for while a message is held. Bot
-#: messaging has no Stop button, so the poll answers none rather than an error
-#: that would end the shim's connection.
-STOP_NAME = "message.stop"
 
 
 def names_for(name: str) -> tuple[frozenset[str], bool] | None:
     """(typed names wanted, legacy?) for a poll's *name*, or None when unknown."""
-    if name == STOP_NAME:
-        return frozenset(), False
     if name == LEGACY_NAME:
         return TYPED_NAMES, True
-    if name == ALL:
-        return TYPED_NAMES, False
     if name in TYPED_NAMES:
         return frozenset({name}), False
     return None
@@ -183,43 +165,20 @@ class Feed:
         }
 
     def visible(
-        self, bot: str, after: int, names: frozenset[str], legacy: bool
+        self, bot: str, after: int, names: frozenset[str], legacy: bool, limit: int = PAGE
     ) -> tuple[list[dict[str, Any]], int]:
-        """Up to PAGE events after *after*, and the seq of the last row looked at."""
+        """Up to *limit* events after *after*, and the seq of the last row looked at."""
         out: list[dict[str, Any]] = []
         last = after
-        while len(out) < PAGE:
+        while len(out) < limit:
             rows = self.store.events_after(last, SCAN)
             for row in rows:
                 ev = self.occurrence(row, bot, legacy)
                 if ev is not None and (legacy or ev["name"] in names):
                     out.append(ev)
                 last = row.seq
-                if len(out) == PAGE:
+                if len(out) == limit:
                     break  # the cursor must stop at the last event returned
             if len(rows) < SCAN:
                 break
         return out, last
-
-    async def poll(self, bot: str, name: str, cursor: int, timeout_s: float) -> dict[str, Any]:
-        wanted = names_for(name)
-        if wanted is None:
-            raise ValueError(f"no event {name!r}")
-        names, legacy = wanted
-        # A poll with a cursor acks every event up to it. The stored cursor is
-        # a floor, so a caller that lost its own cursor does not replay history.
-        self.store.ack(bot, cursor)
-        after = max(cursor, self.store.cursor(bot))
-        end = time.monotonic() + timeout_s
-        while True:
-            evs, last = self.visible(bot, after, names, legacy)
-            left = end - time.monotonic()
-            if evs or left <= 0:
-                break
-            after = last
-            # Rows from this process wake us at once; another process's rows
-            # are found on the next tick.
-            with anyio.move_on_after(min(left, TICK_S)):
-                await self.changed.wait()
-        more = len(evs) == PAGE and bool(self.visible(bot, last, names, legacy)[0])
-        return {"events": evs, "cursor": str(last), "hasMore": more, "nextPollMs": 0}

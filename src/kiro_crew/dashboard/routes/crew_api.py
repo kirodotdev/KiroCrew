@@ -29,8 +29,10 @@ gate. ``/v1/models`` also serves a verified app
 credential with an empty list until a grant carries a Bot range or a route lets
 an app run an agent. The owner gets the full catalog; the four ``/v1/responses``
 routes, the six ``/v1/conversations`` routes, the event stream and the two read-only
-approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/info`` serve
-the machine owner and a verified app credential; the app's ``agents`` come from its
+approval routes serve the owner, an app within its grant's scopes and, on some of them,
+the owner's remote credential (``crew_api_owner_remote.ROUTES``).
+``/v1/crew/capabilities`` and ``/v1/crew/info`` serve the machine owner and a verified
+app credential, and ``info`` also the remote one; the app's ``agents`` come from its
 grant alone.
 ``POST /v1/crew/approvals/{approval_id}/decision`` is not behind ``owner_route`` either:
 it takes only the embed credential, which the embed page under ``/embed`` holds after
@@ -233,6 +235,11 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/v1/crew/owner/grants/{grant_id}/resume",
         owner_route(crew_api_grant_changes.resume_grant, crew_api_grant_changes.RESUME_OPERATION),
+    )
+    # A new secret and expiry for the owner's own remote credential.
+    app.router.add_post(
+        "/v1/crew/owner/grants/{grant_id}/renew",
+        owner_route(crew_api_entry_grants.renew_grant, crew_api_entry_grants.RENEW_OPERATION),
     )
     app.router.add_post(
         "/v1/crew/owner/grant-requests/{request_id}/decision",

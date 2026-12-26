@@ -251,19 +251,11 @@ class TestTheIntegrityCheckLeavesNoOpenHandle:
         with tarfile.open(bundle, "w:gz") as tf:
             tf.add(str(payload), arcname=payload.name)
 
-        # crons installs first and is a creation; the copy of config.json then fails.
-        # Scoped to copies out of the bundle: a source under `pre-restore-` is the
-        # put-back leg and must succeed.
-        real_copy = snap.pinned_fs.copy_file_pinned
+        # crons installs first and is a creation; the write of config.json then fails.
+        def fail_on_config(*a, **k):
+            raise OSError(30, "Read-only file system")
 
-        def fail_on_config(src, *a, **k):
-            if "pre-restore-" not in str(src) and (
-                "config.json" in str(src) or k.get("name") == "config.json"
-            ):
-                raise OSError(30, "Read-only file system")
-            return real_copy(src, *a, **k)
-
-        monkeypatch.setattr(snap.pinned_fs, "copy_file_pinned", fail_on_config)
+        monkeypatch.setattr("kiro_crew.settings_swap.atomic_write", fail_on_config)
 
         rc = snap.restore_main(
             [

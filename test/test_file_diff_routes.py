@@ -26,7 +26,7 @@ from kiro_crew.dashboard.file_diff import handlers as routes
 from kiro_crew.dashboard.file_diff import media_mime
 from kiro_crew.dashboard.handlers import files as files_mod
 from kiro_crew.security import redact as bare_redact
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import ALNUM, github_classic, synth
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
@@ -200,6 +200,33 @@ async def test_owner_off_old_file_diff_runs_no_redaction(repo, owner_off):
     assert SECRET in body["original"]
     assert "+changed" in body["diff"]
     owner_off.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_buffer_past_the_decoded_bound_reads_as_the_diff_it_is_compared_with(
+    repo, redacted_audience
+):
+    # The panel compares the editor buffer with the old diff's ``original``. A
+    # private-key block masks to one tag, so a working file well past the decoded
+    # reading's loop bound still fits the pair budget; the buffer is masked off the
+    # loop as both diff sides are, so the line both files share reads alike and
+    # draws no hunk.
+    from kiro_crew.dashboard.handlers import api_file_diff, api_file_read
+
+    token = "hf_" + synth(34, ALNUM, 21)
+    shared = json.dumps({"out": "ok\n" + token}) + "\n"
+    key = "\n".join("A" * 64 for _ in range(4100))
+    kind = "RSA PRIVATE" + " KEY"
+    pem = f"-----BEGIN {kind}-----\n{key}\n-----END {kind}-----\n"
+    f = _commit(repo, "k.txt", ("line one\n" + shared).encode())
+    f.write_bytes(("line one changed\n" + shared + pem).encode())
+
+    resp = await api_file_read(_req("/api/file-read", path=str(f)))
+    status, body = await _json(api_file_diff, "/api/file-diff", path=str(f))
+
+    assert resp.status == 200 and status == 200 and body["status"] == "modified"
+    assert token not in resp.text
+    assert resp.text.splitlines()[1] == body["original"].splitlines()[1]
 
 
 @pytest.mark.asyncio

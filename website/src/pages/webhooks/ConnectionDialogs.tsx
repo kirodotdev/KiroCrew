@@ -1,21 +1,15 @@
-import { useId, useMemo, useState, type ReactNode } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useId, useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 
-import { api, type WebhookTargetKind, type WebhookTokenCreated, type WebhookTokenEntry } from '../../api/client'
-import { membersRosterQuery } from '../../api/membersQuery'
-import { agentRowLabel, type KiroCrewAgent } from '../../components/AgentSelector'
+import { api, type WebhookTokenCreated, type WebhookTokenEntry } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
-import SearchableSelect, { type SearchableSelectOption } from '../../components/SearchableSelect'
 import SegmentedControl from '../../components/SegmentedControl'
 import { Btn, Input, Textarea } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
-import { useAppSelector } from '../../store'
-import type { ChatSlot } from '../../types'
-import { isChatPageSurface } from '../../utils/channelOrigin'
-import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { connectionErrorText } from './connectionText'
 import { CodeBlock, CopyButton, CopyField } from './copyBlocks'
+import { Field, TargetPicker, useTargetPick } from './TargetPicker'
 import { SENDER_EXAMPLES, senderExample, USERSCRIPT_TOKEN_COMMAND, type SenderExample } from './requestExamples'
 
 /** How long a rotated-out token may go on working (`webhooks.ROTATE_OVERLAP_MAX_SECONDS`). */
@@ -24,24 +18,6 @@ const KEEP_OLD_TOKEN_SECONDS = 3600
 const NAME_MAX = 64
 /** `webhook_connections.INSTRUCTION_MAX_LEN`. */
 const INSTRUCTION_MAX = 2000
-
-/** A chat that can take a message here: the owner's own, on this gateway. A Bot's chat
- *  is left to the Bot choice, which survives the Bot starting a new one. */
-function canReceive(slot: ChatSlot): boolean {
-  return slot.executor !== 'remote' && !slot.cron_run_read_only
-    && slot.agent_kind !== 'member' && isChatPageSurface(slot.surface ?? slot.mode)
-}
-
-function Field({ label, htmlFor, children }: { label: string; htmlFor?: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      {htmlFor
-        ? <label htmlFor={htmlFor} className="text-[13px] font-semibold text-text">{label}</label>
-        : <span className="text-[13px] font-semibold text-text">{label}</span>}
-      {children}
-    </div>
-  )
-}
 
 /** The one time a token is shown, with ready programs. */
 function TokenStep({ created }: { created: WebhookTokenCreated }) {
@@ -95,40 +71,13 @@ export function NewConnectionDialog({ from = {}, onClose }: { from?: Partial<Web
   const id = useId()
   const queryClient = useQueryClient()
   const [name, setName] = useState(from.label ?? '')
-  const [kind, setKind] = useState<WebhookTargetKind>(from.target?.kind ?? 'chat')
-  // One pick per kind, so looking at another kind and coming back loses nothing.
-  const [picked, setPicked] = useState<Record<WebhookTargetKind, string>>({
-    chat: '', bot: '', new: '', ...(from.target && { [from.target.kind]: from.target.id }),
-  })
+  const place = useTargetPick(from.target)
   const [instruction, setInstruction] = useState(from.instruction ?? '')
-
-  const slots = useAppSelector(s => s.dashboard.slots)
-  const roster = useQuery(membersRosterQuery)
-  const agents = useQuery<KiroCrewAgent[]>({
-    queryKey: ['agents-installed'],
-    queryFn: async () => {
-      const rows: unknown = await api.agentsInstalled()
-      return Array.isArray(rows) ? rows as KiroCrewAgent[] : []
-    },
-    enabled: kind === 'new',
-  })
-  const options = useMemo<SearchableSelectOption[]>(() => {
-    if (kind === 'chat') {
-      return slots.filter(canReceive).map(s => ({ value: s.key, label: sessionDisplayTitle(s) }))
-    }
-    const bots = roster.data ?? []
-    if (kind === 'bot') return bots.map(b => ({ value: b.slug, label: b.display_name?.trim() || b.name }))
-    const botNames = new Set(bots.map(b => b.name))
-    return [
-      { value: '', label: i18nT('pages.settings.webhooksPanel.default_agent') },
-      ...(agents.data ?? []).filter(a => !botNames.has(a.name)).map(a => ({ value: a.name, label: agentRowLabel(a) })),
-    ]
-  }, [kind, slots, roster.data, agents.data])
 
   const create = useMutation({
     mutationFn: () => api.createWebhookConnection({
       label: name.trim(),
-      target: { kind, id: picked[kind] },
+      target: place.target,
       instruction: instruction.trim(),
       // A replacement asks its callers for a signature when the expired one did.
       ...(from.require_signature && { require_signature: true }),
@@ -136,11 +85,7 @@ export function NewConnectionDialog({ from = {}, onClose }: { from?: Partial<Web
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['webhooks'] }) },
   })
   const created = create.data
-  const ready = name.trim() !== '' && (kind === 'new' || options.some(o => o.value === picked[kind]))
-  const readError = kind === 'bot' ? connectionErrorText(roster.error) : kind === 'new' ? connectionErrorText(agents.error) : null
-  const placeholder = kind === 'chat'
-    ? i18nT('pages.settings.webhooksPanel.pick_chat')
-    : i18nT('pages.settings.webhooksPanel.pick_bot')
+  const ready = name.trim() !== '' && place.ready
 
   return (
     <Modal
@@ -179,34 +124,8 @@ export function NewConnectionDialog({ from = {}, onClose }: { from?: Partial<Web
               onChange={e => setName(e.target.value)}
             />
           </Field>
-          <Field label={i18nT('pages.settings.webhooksPanel.send_to')}>
-            <div>
-              <SegmentedControl<WebhookTargetKind>
-                segments={[
-                  { key: 'chat', label: i18nT('pages.settings.webhooksPanel.a_chat') },
-                  { key: 'bot', label: i18nT('pages.settings.webhooksPanel.a_bot') },
-                  { key: 'new', label: i18nT('pages.settings.webhooksPanel.target_new') },
-                ]}
-                value={kind}
-                onChange={setKind}
-                ariaLabel={i18nT('pages.settings.webhooksPanel.send_to')}
-                layoutId="webhook-target-kind"
-                wrap="hug"
-                collapse={false}
-              />
-            </div>
-            <SearchableSelect
-              key={kind}
-              options={options}
-              value={picked[kind]}
-              onChange={value => setPicked(prev => ({ ...prev, [kind]: value }))}
-              triggerFallback={kind === 'new' ? undefined : placeholder}
-              aria-label={kind === 'new' ? i18nT('pages.channelPage.agent') : placeholder}
-              className="w-full"
-            />
-            {/* No hand-off: the name and instruction typed here would be lost. */}
-            <ErrorNotice variant="inline" message={readError} />
-          </Field>
+          {/* No hand-off: the name and instruction typed here would be lost. */}
+          <TargetPicker pick={place} label={i18nT('pages.settings.webhooksPanel.send_to')} />
           <Field label={i18nT('pages.settings.webhooksPanel.instruction')} htmlFor={`${id}-instruction`}>
             <Textarea
               id={`${id}-instruction`}

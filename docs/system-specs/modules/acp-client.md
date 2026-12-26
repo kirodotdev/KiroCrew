@@ -1584,7 +1584,9 @@ decide only when the request is rebuilt, never whether a command is allowed. In
 command) with Crew's own `parse_session_update` into FRESH caches (a cache the
 handle passes as `None` stays `None`; the handle's own caches and the wire
 message are not touched), and builds the request again, titled with the command,
-from them with every other keyword unchanged. The stores and stamps that follow
+from them with every other keyword unchanged. A script that the adapter quoted whole is
+kept beside it without the quotes (`AcpEvent.stated_commands`), for what can only refuse.
+The stores and stamps that follow
 (`_permission_gate_events`, `sub_session_id`, `child_calls_marked`, the
 fidelity-unaware-consumer check) apply to the rebuilt event. It is then the same
 shell event the child's unknown command gets: the deny and shell-class rules

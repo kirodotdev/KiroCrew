@@ -1250,18 +1250,25 @@ async def _deliver_send_message_fallback(
     # channel session took the routing over rather than merely
     # unreachable behind another branch.
     if send_to_slack and state.slack_client:
-        await _post_send_message_to_slack(
-            state,
-            outcome,
-            blocks=blocks,
-            text=text,
-            options=options,
-            target_channel=target_channel,
-            target_user=target_user,
-            thread_ts=thread_ts,
-            reply_broadcast=reply_broadcast,
-            session_link_url=session_link_url,
-        )
+        # Function-local for the same facade reason as ``redact`` above.
+        from kiro_crew.slack import sent_log
+
+        # Each Slack post this leg makes is recorded under the session the transport
+        # attests (a script cron's notify() attests cron:<job id>), never under a
+        # key the body or an unattested header names; with none it is unknown.
+        with sent_log.posted_by(attribution_session):
+            await _post_send_message_to_slack(
+                state,
+                outcome,
+                blocks=blocks,
+                text=text,
+                options=options,
+                target_channel=target_channel,
+                target_user=target_user,
+                thread_ts=thread_ts,
+                reply_broadcast=reply_broadcast,
+                session_link_url=session_link_url,
+            )
 
 
 # Slack documents both of these as "It's possible some aspect of the operation

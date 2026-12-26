@@ -756,6 +756,33 @@ async def test_a_fold_refuses_a_line_it_cannot_interpret():
     assert _body(response)["code"] == lg.CODE_UNKNOWN_ENTRY_TYPE
 
 
+@pytest.mark.asyncio
+async def test_a_log_the_reader_cannot_open_is_a_coded_retryable_answer(monkeypatch):
+    """A segment another process holds open without read sharing (Windows) raises a
+    bare ``PermissionError``; every read answers 503 with a code, not an unhandled 500."""
+
+    def _locked(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", "log.jsonl")
+
+    _flag_on(monkeypatch)
+    _opened(_log())
+    monkeypatch.setattr(routes, "_read_page", _locked)
+    monkeypatch.setattr(crew_log, "read_projection", _locked)
+    monkeypatch.setattr(crew_log, "fold_session_warm", _locked)
+    projections = _request_with_sessions("folds", SESSION, {})
+    unit_page = _internal_request(f"/api/crew-log/units/{SESSION}/page", match={"unit": SESSION})
+    answers = (
+        await routes.api_session_crew_log(_page_request(query="from=1&to=9")),
+        await routes.api_session_crew_log_projection(_projection_request("usage")),
+        await routes.api_session_crew_log_projections(projections),
+        await routes.api_crew_log_unit_page(unit_page),
+    )
+    for response in answers:
+        assert response.status == 503
+        assert _body(response)["code"] == "crew_log_read_failed"
+        assert "log.jsonl" not in _body(response)["error"]
+
+
 # the push
 
 

@@ -1135,6 +1135,31 @@ class ChannelServersConfig:
             sensitive=True,
         ),
     )
+    wakes: dict[str, Any] = field(
+        default_factory=dict,
+        metadata=_meta(
+            "Wakes",
+            "Where the wake-ups a chat schedules for itself wait until it takes them: "
+            "{path, account} for a local file, or {url, token} for an inbox service. "
+            "token is a secret://NAME reference to a Settings -> Secrets entry, never a "
+            "value. Empty (the default) turns the schedule, list and cancel tools "
+            "off. Takes effect after a restart.",
+            restart=True,
+            sensitive=True,
+        ),
+    )
+    webhook_inbox: bool = field(
+        default=False,
+        metadata=_meta(
+            "Webhook inbox",
+            "When on, a webhook connection's message that has to wait for a busy "
+            "chat or Bot is written to a durable inbox before it is answered, and "
+            "still starts its turn after a gateway restart; a message whose turn "
+            "starts at once is not written. Off (the default), a waiting message "
+            "is kept in memory only. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
 
 
 def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
@@ -1142,6 +1167,7 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
     subs = data.get("auto_event_subscriptions")
     sessions = data.get("auto_event_sessions")
     inboxes = data.get("inboxes")
+    wakes = data.get("wakes")
     return ChannelServersConfig(
         servers=(
             {str(k): dict(v) for k, v in servers.items() if isinstance(v, dict)}
@@ -1161,4 +1187,6 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
             if isinstance(inboxes, dict)
             else {}
         ),
+        wakes=dict(wakes) if isinstance(wakes, dict) else {},
+        webhook_inbox=data.get("webhook_inbox") is True,
     )

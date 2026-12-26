@@ -477,6 +477,7 @@ from conftest_resets_dashboard_templates import (  # noqa: E402,F401 -- bound fo
 )
 from conftest_resets_dashboard_verify import _drain_dashboard_verify_slot  # noqa: E402,F401
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_decision_model_failures,
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
     _fresh_spawn_guard_locks,
@@ -664,6 +665,7 @@ from conftest_resets_skill_catalog import (  # noqa: E402,F401 -- bound for pyte
     _reset_skill_drafting,
 )
 from conftest_resets_slack_role_files import _fresh_slack_role_file_warnings  # noqa: E402,F401
+from conftest_resets_slack_sent_log import _fresh_slack_sent_log_state  # noqa: E402,F401
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_shared_session_marks,
 )
@@ -704,6 +706,7 @@ from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_usage_wrapped import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_wrapped_subtotals,
 )
+from conftest_resets_webhook_inbox import _no_running_webhook_inbox  # noqa: E402,F401
 from conftest_resets_workflows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_workflow_steps,
 )
@@ -1540,14 +1543,14 @@ def gateway_posts(request, _floor_monkeypatch):
 
     Clients that import ``loopback_urlopen`` from ``kiro_crew.loopback_http``
     directly (``cron_trigger``, ``cli_commands``, ``cli_server``, ``cron_script``,
-    ``mcp_shared``, ``mcp_computer``) bypass ``mcp_core``. They all call
-    ``loopback_http.loopback_urlopen``, which looks up ``build_loopback_opener``
-    in its own module on every request. Wrapping that name via
-    :func:`_refuse_developer_gateway_opener` covers all of them regardless of how
-    they imported ``loopback_urlopen``.
+    ``mcp_shared``, ``mcp_computer``) bypass ``mcp_core``, but ``loopback_urlopen``
+    looks up ``build_loopback_opener`` in its module on every request, so
+    :func:`_refuse_developer_gateway_opener` covers them all. A tool call naming no
+    session asks if a remote credential is on record: here no (``test_remote_turn`` asks).
     """
-    from kiro_crew import mcp_core
+    from kiro_crew import mcp_core, remote_turn
 
+    _floor_monkeypatch.setattr(remote_turn, "_gateway_holds_a_record", lambda: False)
     if getattr(request.module, "__name__", "") in _REAL_MCP_POST_MODULES:
 
         def _refuse_network(*args, **kwargs):

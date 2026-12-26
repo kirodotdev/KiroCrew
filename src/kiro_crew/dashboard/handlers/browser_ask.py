@@ -414,6 +414,7 @@ async def _act(
             # meanwhile (the turn folded it), and a late write or click must not land.
             if ask.outcome or asyncio.get_running_loop().time() >= ask.deadline:
                 return _fail(409, "stale")
+            hub.page_used(key)
             if action == "fill" and ask.spec.sign_in_takeover:
                 assert values is not None
                 await qa.sign_in(probe, ask, values, getattr(stream, "frames", None))

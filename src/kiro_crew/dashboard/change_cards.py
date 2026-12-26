@@ -70,6 +70,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import _facade_mirror
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.change_card_owner_action import ANSWERED_BY, is_outcome_unknown
 from kiro_crew.dashboard.change_cards_records import (
     _INTERRUPTED_MESSAGE,
     _MAC_FIELD,
@@ -131,11 +132,15 @@ def _read_store(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _proposal(kind: str, params: dict[str, Any]) -> dict[str, Any]:
-    """*params* as one proposal compares to another: a ``memory.send`` card's ``nonce``
-    is minted afresh for every proposal, so it never tells two of them apart."""
+def _proposal(kind: str, params: dict[str, Any]) -> Any:
+    """*params* as one proposal compares to another: a ``memory.send`` card's ``nonce`` and
+    an ``owner.action`` card's ``request_id`` are minted afresh for every proposal, so they
+    never tell two of them apart. An owner action's arguments are an app's own values, so
+    they compare as JSON, where ``true`` is not ``1``."""
     if kind == catalog.KIND_MEMORY_SEND:
         return {k: v for k, v in params.items() if k != "nonce"}
+    if kind == catalog.KIND_OWNER_ACTION:
+        return canonical({k: v for k, v in params.items() if k != "request_id"})
     return params
 
 
@@ -154,6 +159,9 @@ class CardStore:
         self._key_source = key
         self._mac_key: bytes | None = None
         self._cards: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        #: New card id -> the older cards it closed, with what each was, until its own save
+        #: ends (:meth:`take_replaced`, :meth:`discard`). Memory only: never saved.
+        self._replaced: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
         self._loaded = path is None
         self._seq = 0
         self._written_seq = 0
@@ -749,10 +757,20 @@ class CardStore:
             "finished_at": None,
         }
         self._apply_preview(rec, preview, before, context)
+        if kind == catalog.KIND_OWNER_ACTION:
+            # An older card that asked this and was refused offers Retry. It closes in this
+            # same step, so no press can come between and act on both.
+            closed = self.expire_made(slot_key, kind, params, (STATUS_FAILED,))
+            if closed:
+                self._replaced[rec["id"]] = closed
         self._cards[rec["id"]] = rec
         self._dirty()
         self.sweep()
         return rec
+
+    def take_replaced(self, card_id: str) -> list[dict[str, Any]]:
+        """The older cards *card_id* closed, once, for the caller that saved it to publish."""
+        return [rec for rec, _snapshot in self._replaced.pop(card_id, ())]
 
     def open_duplicate(
         self, slot_key: str, kind: str, params: dict[str, Any]
@@ -761,36 +779,54 @@ class CardStore:
 
         A second identical card only doubles what the person has to press, and the
         two then race each other's apply. An edited, finished or expired card is not
-        one: the same proposal after any of those is a new question.
+        one: the same proposal after any of those is a new question. An owner
+        action being applied is one past its expiry too, since its step goes on.
         """
         for rec in self._cards.values():
             if (
                 rec["slot_key"] == slot_key
                 and rec["kind"] == kind
                 and rec["status"] in (STATUS_PENDING, STATUS_APPLYING)
-                and rec["expires_at"] > self._clock()
+                and (rec["expires_at"] > self._clock() or self._acting(rec))
                 and _proposal(kind, rec["params"]) == _proposal(kind, params)
             ):
                 return rec
         return None
 
-    def expire_made(
-        self, slot_key: str, kind: str, params: dict[str, Any]
-    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-        """Expire *slot_key*'s waiting cards whose exact change is already made.
+    @staticmethod
+    def _acting(rec: dict[str, Any]) -> bool:
+        """Whether *rec* is an owner action whose press runs. Another kind's apply can
+        wait on the person instead, so its expiry ends it."""
+        return rec["kind"] == catalog.KIND_OWNER_ACTION and rec["status"] == STATUS_APPLYING
 
-        The agent already heard the change is made, so the expiry is marked
+    def expire_made(
+        self,
+        slot_key: str,
+        kind: str,
+        params: dict[str, Any],
+        statuses: tuple[str, ...] = (STATUS_PENDING, STATUS_FAILED),
+    ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Expire *slot_key*'s cards in *statuses* that ask what is settled elsewhere: the
+        exact change is already made, or a newer card asks it.
+
+        The agent already heard of that, so the expiry is marked
         reported. Returns each card with its :meth:`snapshot` for :meth:`restore`.
         """
         self._ensure_loaded()
+
+        def same(other: dict[str, Any]) -> bool:
+            if kind == catalog.KIND_OWNER_ACTION:
+                return _proposal(kind, other) == _proposal(kind, params)
+            return other == params
+
         out = []
         for rec in self._cards.values():
             if (
                 rec["slot_key"] == slot_key
                 and rec["kind"] == kind
-                and rec["status"] in (STATUS_PENDING, STATUS_FAILED)
+                and rec["status"] in statuses
                 and not rec.get("inflight")
-                and rec["params"] == params
+                and same(rec["params"])
             ):
                 snap = self.snapshot(rec)
                 self._finish(rec, STATUS_EXPIRED)
@@ -918,10 +954,18 @@ class CardStore:
             self._written_seq = max(self._written_seq, seq)
         self.restore(rec, snapshot)
 
-    def discard(self, card_id: str) -> None:
-        """Forget a card that was never saved (its proposal's checkpoint failed)."""
+    def discard(self, card_id: str) -> list[dict[str, Any]]:
+        """Forget a card that was never saved (its proposal's checkpoint failed). Puts back
+        the older cards it closed, each only while it still is as it was closed, and returns
+        them for the caller to publish."""
         if self._cards.pop(card_id, None) is not None:
             self._dirty()
+        back = []
+        for rec, snapshot in self._replaced.pop(card_id, ()):
+            if self._cards.get(rec["id"]) is rec and rec["status"] == STATUS_EXPIRED:
+                self.restore(rec, snapshot)
+                back.append(rec)
+        return back
 
     # ── step execution (called by the route hook) ──
 
@@ -965,8 +1009,19 @@ class CardStore:
             return plan, len(rec["undo_evidence"])
         raise CardError(400, "invalid_op", "X-Card-Op must be apply or undo")
 
-    def begin_step(self, rec: dict[str, Any], *, revision: object, op: str, index: object) -> dict:
+    def begin_step(
+        self,
+        rec: dict[str, Any],
+        *,
+        revision: object,
+        op: str,
+        index: object,
+        principal_id: str = "",
+    ) -> dict[str, Any]:
         """Admit one plan step. Returns ``{"step", "replay"}``; raises :class:`CardError`.
+
+        *principal_id* is the person asking. The one who starts an apply is kept as
+        ``applied_by``, which decides whether a teammate may undo the card.
 
         ``replay`` is True when the operation already finished: the hook answers
         with the recorded result instead of running the route again.
@@ -993,6 +1048,7 @@ class CardStore:
             rec["status"] = STATUS_APPLYING
             rec["error"] = None
             rec["evidence"] = []
+            rec["applied_by"] = principal_id
         rec["progress"] = {"op": op, "done": expected, "total": len(plan)}
         if repeat_ok:
             # Another poll of the same approval step: the checkpoint stays on
@@ -1057,6 +1113,10 @@ class CardStore:
                 code = body["code"][:64]
             if isinstance(body.get("error"), str):
                 message = body["error"][:_MESSAGE_MAX]
+        if rec["kind"] == catalog.KIND_OWNER_ACTION and is_outcome_unknown(body):
+            # The step may have been done: never offered again, only for review.
+            self.mark_needs_review(rec, code, message)
+            return
         self._fail_now(rec, op, index, code, message)
 
     def _fail_now(
@@ -1083,14 +1143,13 @@ class CardStore:
             rec["status"] = STATUS_FAILED
             rec["progress"] = None
             rec["finished_at"] = self._clock()
+            had = rec.get("result") or {}
             rec["result"] = {
+                # Who pressed stays: a card closed later still says that somebody said yes.
+                **{k: v for k, v in had.items() if k == ANSWERED_BY},
                 "summary": catalog.result_summary(
-                    rec["kind"],
-                    rec["params"],
-                    STATUS_FAILED,
-                    rec["title"],
-                    result=rec.get("result") or {},
-                )
+                    rec["kind"], rec["params"], STATUS_FAILED, rec["title"], result=had
+                ),
             }
             self._dirty()
             return

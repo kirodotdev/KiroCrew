@@ -341,12 +341,6 @@
     }
   },
   "apps": {
-    "awsControl": {
-      "console": {
-        "library_remove_confirm_slug": "This empties the cloud folder <folder>{{folder}}</folder>.",
-        "setup_searched_region": "No drive found in {{region}}. Only this region was searched, so a drive in another region of this account will not show here."
-      }
-    },
     "workflows": {
       "workflowRunGraph": {
         "failed_see_tree": "Failed. Open Tree for the detail.",
@@ -2723,7 +2717,18 @@
         "mcp_share_paused_title": "A shared MCP server is paused",
         "mcp_share_paused_body": "Paused: {{names}}. Review shared servers to approve the update and share again.",
         "mcp_share_paused_link": "Review shared servers",
-        "app_permissions_waiting_title": "{{name}} has new permissions waiting",
+        "bots_missing_title": "Bots are missing from your settings",
+        "bots_missing_body_one": "Your settings now have {{count}} Bot; before this change they had {{before}}. Put the earlier settings back, or keep the change if you made it.",
+        "bots_missing_body_other": "Your settings now have {{count}} Bots; before this change they had {{before}}. Put the earlier settings back, or keep the change if you made it.",
+        "bots_missing_link": "Review missing Bots",
+        "bots_loss_stopped_title": "A change that would remove all your Bots was stopped",
+        "stores_loss_stopped_body": "Your memory stores and settings are as they were. If you did not make this change, look for a script that saves settings.",
+        "stores_loss_stopped_title": "A change that would remove all your memory stores was stopped",
+        "loss_stopped_body": "Your Bots and settings are as they were. If you did not make this change, look for a script that saves settings.",
+        "sandbox_off_title": "Agents can change your {{productName}} settings",
+        "sandbox_off_body": "The sandbox is off, so an agent can rewrite your Bots and settings. Turn the sandbox on to stop that.",
+        "sandbox_off_link": "Open the sandbox setting",
+        "app_permissions_waiting_title":"{{name}} has new permissions waiting",
         "app_permissions_waiting_body": "An update asks for new permissions. They stay off until you review and approve them on the app's page.",
         "app_permissions_waiting_link": "Review permissions",
         "moved_to_history_title": "Sessions moved to History",
@@ -4427,6 +4432,7 @@
       "result_undone": "Restored: {{title}}",
       "retry": "Try again",
       "risk_code_exec": "This runs third-party code on this machine.",
+      "risk_code_exec_on": "This runs third-party code on {{machine}}.",
       "risk_widen": "This lets bots do more without asking you.",
       "risk_widen_import": "This bot will use {{servers}} without asking you.",
       "risk_widen_ack": "I understand this widens permissions",
@@ -5762,6 +5768,7 @@
       "add_a_file_from_your_computer_to_the_library": "Add a file from your computer to the library",
       "add_artifact_error_empty": "That file is empty, so there is nothing to add.",
       "add_artifact_error_not_text": "That file isn't UTF-8 text, so the library can't render it.",
+      "add_artifact_error_unconfirmed": "That file contains credentials, and removing it again couldn't be confirmed. Look for “{{name}}” in the library and delete it if it's there.",
       "add_artifact_error_redacted": "That file contains credentials, so it was not added — the library redacts them and the text would be corrupted. Remove the secret and try again.",
       "add_artifact_error_too_large": "That file is too large to add — the limit is {{limit}} MB.",
       "add_artifact_error_unfiled": "Added, but it couldn't be filed into this folder — you'll find it at the library root.",
@@ -7953,6 +7960,9 @@
         "last_search_failed": "Last search: failed",
         "sync_failed_notice": "The last sync of this source failed.",
         "pending_import_budget": "Waiting: this minute's import budget (knowledge.import_chunk_budget) is used up. Sync again in a minute.",
+        "partly_indexed_documents": "Partly indexed documents: {{n}}",
+        "partly_indexed_lines": "Partly indexed: searchable up to line {{n}} of {{total}}",
+        "partly_indexed_start": "Partly indexed: only the start is searchable",
         "confirm_account_to_enable": "Confirm the AWS account above to add this source.",
         "enter_region_to_add": "Enter the AWS region to add this source.",
         "profile_blank_uses_default_chain": "Leave blank to use the default AWS credentials.",
@@ -10405,6 +10415,25 @@
         "channel_tip_crew_api": "When an app you connected to this {{productName}} sends you a notification. Each one shows the app's name."
       },
       "securityPanel": {
+        "botsMissing": {
+          "version_one": "Settings from {{time}}, with {{count}} Bot. Keys and tokens from then come back too.",
+          "version_other": "Settings from {{time}}, with {{count}} Bots. Keys and tokens from then come back too.",
+          "version_gone": "The earlier settings are gone or cannot be read. They cannot be put back.",
+          "changed_since": "Your settings changed again after this. Putting the earlier ones back also undoes those later changes.",
+          "settings_changed": "Your settings changed again since. Nothing was put back. Read this again, then choose.",
+          "put_back": "Put back",
+          "saved_first": "You can undo this. Your settings as they are now are saved first.",
+          "undo": "Undo",
+          "undo_moved": "Your settings changed again since. This can no longer be undone.",
+          "restored_one": "Your earlier settings are back, with {{count}} Bot.",
+          "restored_other": "Your earlier settings are back, with {{count}} Bots.",
+          "keep_none": "Continue with no Bots",
+          "keep_one": "Keep {{count}} Bot",
+          "keep_other": "Keep {{count}} Bots",
+          "kept_anyway": "Your earlier settings stay saved for a while if you do not put them back.",
+          "read_failed": "Could not check for missing Bots.",
+          "search_description": "When Bots go missing from your settings, put the earlier settings back or keep the change."
+        },
         "configPending": {
           "title": "{{file}} was changed outside {{productName}}",
           "intro": "This edit is not in effect yet. Apply it to use it, or discard it to restore the version {{productName}} last saved.",
@@ -11473,7 +11502,7 @@
         "setup_failed_title": "Browser setup failed",
         "waiting_allow_desc": "Chrome is asking. Click Allow there.",
         "credentials_label": "Use {{provider}} sign-in",
-        "credentials_hint": "Signs Kiro’s own browser in with {{provider}} so the agent can open those sites. Your Chrome is never changed, and the agent never sees the sign-in.",
+        "credentials_hint": "Signs Kiro’s own browser in with {{provider}} so the agent can open those sites. Your Chrome is never changed, but the agent may be able to read the sign-in’s cookies in Kiro’s browser.",
         "credentials_pending": "Used from the next page Kiro’s Chromium opens",
         "credentials_disabled": "Off",
         "credentials_skipped": "Not used while the agent drives your own browser",
@@ -11580,7 +11609,7 @@
         "accept_webhooks": "Accept webhooks",
         "accept_webhooks_hint": "When off, every webhook is refused. Connections and tokens are kept.",
         "connections": "Connections",
-        "connections_hint": "A connection lets a program on this computer send messages to one chat or Bot.",
+        "connections_hint": "A connection lets a program on this computer send messages to one chat or Bot. Each connection has a token: the password its program sends.",
         "new_connection": "New connection",
         "no_connections": "No connections yet",
         "target_chat": "Chat: {{name}}",
@@ -11699,6 +11728,9 @@
         "decisions_status_off": "Off",
         "decisions_status_too_slow": "Model too slow",
         "decisions_status_refused": "Not allowed",
+        "decisions_status_key_refused": "Key refused",
+        "decisions_status_quota_used": "Quota used up",
+        "decisions_status_no_key": "No key",
         "decisions_state_no_model": "On, but no model is chosen",
         "decisions_state_zero_share": "On, but the share is 0%",
         "decisions_state_moved": "On, but the address changed",
@@ -11709,6 +11741,9 @@
         "decisions_egress_not_running": "This model is not answering at the set address, so nothing is sent to it now. What follows applies once it does.",
         "decisions_browser_images_resume": "Screenshots are still turned on, so turning outlines on also lets screenshots be sent to a model that takes them.",
         "decisions_point_refused": "Your administrator does not allow this decision. Nothing is sent for it from dashboard chats.",
+        "decisions_failure_key_refused": "The model refused its key. Save a valid key, or pick another model.",
+        "decisions_failure_quota_used": "The model’s quota is used up. Wait until it renews, or pick another model.",
+        "decisions_failure_no_key": "The model has no key or sign-in. Add it, or pick another model.",
         "decisions_points_refused": "Your administrator does not allow every decision below. Nothing is sent from dashboard chats for a row that reads “Not allowed”.",
         "decisions_point_status_sentence": "{{what}} {{status}}",
         "decisions_global": "Shared settings",
@@ -13479,6 +13514,7 @@
     "error_revision_required": "Check the changes below first, then add them.",
     "error_template_required": "Choose an agent first.",
     "error_template_unreadable": "That agent can't be read. Choose another one, or check that it still exists.",
+    "error_template_unreadable_field": "{{productName}} can't read {{field}} in that agent's file. Fix that field in the file, or choose another agent.",
     "error_template_restrictions_uncarried": "That agent sets permission rules, tool settings or hooks the worker can't keep. Choose another one.",
     "group_policy": "Hooks, permissions and tool settings (worker)",
     "error_template_restrictions_uncarried_named": "That agent's {{fields}} can't be kept exactly by this bot. Choose another one.",
@@ -13490,6 +13526,10 @@
     "change_without_auto_run": "{{name}} (without auto-run writes)",
     "error_template_policy_backend": "That agent sets {{fields}}, which this bot's backend can't apply. Run the bot on Kiro Agent, or choose another one.",
     "error_invalid_spec": "This bot's config file can't be read. Fix or restore the file, then try again.",
+    "error_invalid_spec_field": "{{productName}} can't read {{field}} in this bot's file. Fix that field in the file, then try again.",
+    "error_invalid_spec_field_file": "{{productName}} can't read {{field}} in this bot's file, {{file}}. Fix that field in the file, then try again.",
+    "error_spec_too_large": "This change would make the bot's file too large to open again. Remove what you don't need from its {{field}} field, then try again.",
+    "error_spec_too_large_file": "This change would make the bot's file, {{file}}, too large to open again. Remove what you don't need from its {{field}} field, then try again.",
     "error_not_a_mate_file": "This bot has no config file of its own, so abilities can't be added to it.",
     "error_invalid_request": "The request couldn't be read. Reload the page and try again.",
     "group_connections": "MCP servers",
@@ -13667,6 +13707,10 @@
     "why_reserved_prefix": "Only you can save keys that start with system.",
     "why_value_empty": "The value was empty or only spaces.",
     "why_work_state": "Task progress, like a PR waiting on review, stays in its own tool and isn't saved as a fact."
+  },
+  "sharedCrew": {
+    "app_data_owner_only": "Only this Crew's owner can delete app data.",
+    "owner_only": "Only this Crew's owner can change this."
   },
   "memoryRecall": {
     "at_start": "At session start",

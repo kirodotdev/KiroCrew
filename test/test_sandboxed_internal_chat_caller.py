@@ -52,7 +52,9 @@ def _app(state, *, mode: str, on_host: bool = False, attested: bool = True) -> w
         api_chat_slot_agent,
         api_chat_slot_delete,
         api_chat_slot_fork,
+        api_chat_slot_interrupt,
         api_chat_slot_project,
+        api_chat_slot_stop,
         api_chat_slot_workspace,
     )
 
@@ -80,6 +82,8 @@ def _app(state, *, mode: str, on_host: bool = False, attested: bool = True) -> w
     app.router.add_post("/api/chat/slots/{slot}/workspace", api_chat_slot_workspace)
     app.router.add_post("/api/chat/slots/{slot}/agent", api_chat_slot_agent)
     app.router.add_post("/api/chat/slots/{slot}/fork", api_chat_slot_fork)
+    app.router.add_post("/api/chat/slots/{slot}/stop", api_chat_slot_stop)
+    app.router.add_post("/api/chat/slots/{slot}/interrupt", api_chat_slot_interrupt)
     app.router.add_delete("/api/chat/slots/{slot}", api_chat_slot_delete)
     return app
 
@@ -430,6 +434,8 @@ _ROUTES = [
     ("POST", "/api/chat/slots/{k}/workspace", {"workspace": "default"}),
     ("POST", "/api/chat/slots/{k}/agent", {"agent": "kirocrew"}),
     ("POST", "/api/chat/slots/{k}/fork", {}),
+    ("POST", "/api/chat/slots/{k}/stop", {}),
+    ("POST", "/api/chat/slots/{k}/interrupt", {}),
     ("DELETE", "/api/chat/slots/{k}", None),
 ]
 
@@ -532,6 +538,147 @@ async def test_a_missing_slot_answers_like_a_foreign_one(tmp_path):
             _app(state, mode="internal"),
             "POST",
             "/api/chat/slots/nope/fork",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+
+
+# ── stop and interrupt, with a turn in flight ──
+
+_VERBS = ["stop", "interrupt"]
+
+
+def _state_with_running_turns(tmp_path):
+    """``mine`` and ``victim``, each mid-turn with one queued message; ``stop_turn`` is recorded."""
+    state, victim = _state_with_slots(tmp_path)
+    for name in ("mine", "victim"):
+        slot = state._slots[name]
+        slot.task = MagicMock(done=MagicMock(return_value=False))
+        slot._queue.append({"id": "q1", "content": "queued", "kind": ""})
+    state.sessions.stop_turn = AsyncMock(return_value="cancelled")
+    return state, victim
+
+
+def _stopped(state) -> list[str]:
+    """The sessions ``stop_turn`` was asked to stop, in order."""
+    return [call.args[0] for call in state.sessions.stop_turn.call_args_list]
+
+
+async def _press_twice(app, path: str, headers: dict) -> list[tuple[int, str | None]]:
+    """Two presses on one server: a second Stop is what hard-kills and empties the queue."""
+    async with TestClient(TestServer(app)) as client:
+        answers = []
+        for _ in range(2):
+            resp = await client.post(path, json={}, headers=headers)
+            answers.append((resp.status, (await resp.json()).get("code")))
+        return answers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _VERBS)
+@pytest.mark.parametrize(
+    ("headers", "attested", "code"),
+    [
+        ({"X-Session-Key": "dashboard:mine"}, True, "owner_only"),
+        ({}, True, "session_required"),
+        ({"X-Session-Key": "dashboard:mine"}, False, "session_required"),
+        ({"X-Session-Key": "cron:job1"}, True, "owner_only"),
+    ],
+    ids=["another-session", "no-session", "unattested-key", "cron-on-the-owners-slot"],
+)
+async def test_a_sandboxed_caller_cannot_stop_a_turn_in_another_chat(
+    tmp_path, verb, headers, attested, code
+):
+    state, victim = _state_with_running_turns(tmp_path)
+    with _placed(False):
+        answers = await _press_twice(
+            _app(state, mode="internal", attested=attested),
+            f"/api/chat/slots/victim/{verb}",
+            headers,
+        )
+    assert answers == [(403, code), (403, code)]
+    # The turn runs on and its queued message is still there.
+    assert _stopped(state) == []
+    assert (len(victim._queue), victim._stop_state) == (1, "idle")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _VERBS)
+async def test_a_sandboxed_caller_still_stops_its_own_turn(tmp_path, verb):
+    state, _ = _state_with_running_turns(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            f"/api/chat/slots/mine/{verb}",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("ok")) == (200, True)
+    assert _stopped(state) == ["dashboard:mine"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _VERBS)
+@pytest.mark.parametrize("who", ["owner", "host", "host-cron", "app", "windows"])
+async def test_callers_this_rule_does_not_judge_still_stop_another_chat(
+    tmp_path, _floor_monkeypatch, verb, who
+):
+    """The owner's cookie (also what ``kirocrew chat --headless`` and a hub's peer call
+    carry), a host caller, an app on its own slot and any caller on Windows."""
+    state, victim = _state_with_running_turns(tmp_path)
+    if who == "app":
+        victim._app = "someapp"
+    if who == "windows":
+        _floor_monkeypatch.setattr(
+            "kiro_crew.dashboard.token_auth_sessionless.sys.platform", "win32"
+        )
+    mode = who if who in ("owner", "app") else "internal"
+    headers = {
+        "host-cron": {"X-Session-Key": "cron:job1"},
+        "windows": {"X-Session-Key": "dashboard:mine"},
+    }.get(who, {})
+    with _placed(who != "windows"):
+        status, data = await _call(
+            _app(state, mode=mode), "POST", f"/api/chat/slots/victim/{verb}", {}, headers
+        )
+    assert (status, data.get("ok")) == (200, True)
+    assert _stopped(state) == ["dashboard:victim"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _VERBS)
+@pytest.mark.parametrize("key", ["dashboard:mine", "slack:999"], ids=["turn-key", "new-link-key"])
+async def test_a_stop_is_refused_once_the_callers_slot_is_rebound_mid_turn(tmp_path, verb, key):
+    """The turn runs under the key it started on while the slot now routes elsewhere:
+    neither key is both the slot's session and the turn's, so the call is refused, as
+    the other own-slot routes refuse a rebound slot. The owner still stops it."""
+    state, _ = _state_with_running_turns(tmp_path)
+    mine = state._slots["mine"]
+    mine._active_turn_session_key = "dashboard:mine"
+    mine.linked_session_key = "slack:999"
+    path = f"/api/chat/slots/mine/{verb}"
+    with _placed(False):
+        refused = await _call(
+            _app(state, mode="internal"), "POST", path, {}, {"X-Session-Key": key}
+        )
+    assert (refused[0], refused[1].get("code")) == (403, "owner_only")
+    assert _stopped(state) == [] and mine._stop_state == "idle"
+    status, data = await _call(_app(state, mode="owner"), "POST", path, {}, {})
+    assert (status, data.get("ok")) == (200, True)
+    assert _stopped(state) == ["dashboard:mine"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", _VERBS)
+async def test_a_stop_on_a_missing_slot_answers_like_a_foreign_one(tmp_path, verb):
+    state, _ = _state_with_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            f"/api/chat/slots/nope/{verb}",
             {},
             {"X-Session-Key": "dashboard:mine"},
         )

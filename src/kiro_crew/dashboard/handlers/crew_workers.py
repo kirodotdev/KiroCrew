@@ -1486,6 +1486,7 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
     from kiro_crew.shared_crew.attribution import author_meta
     from kiro_crew.shared_crew.identity import actor_of
+    from kiro_crew.shared_crew.turn_sender import sender_of
 
     if len(message) > MAX_SEND_MESSAGE_CHARS:
         return _bad("message_too_long", f"message exceeds {MAX_SEND_MESSAGE_CHARS} characters")
@@ -1522,6 +1523,7 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
         worker=worker,
         author=author_meta(actor_of(request)),
         owner=is_host_owner_dashboard_request(request),
+        teammate=sender_of(request),
     )
     queue_id = delivered.pop("queue_id", "")
     if delivered.pop("requeued", False):
@@ -1681,6 +1683,7 @@ async def _deliver_as_person(
     worker: str = "",
     author: dict | None = None,
     owner: bool = False,
+    teammate: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Steer *message* into *slot*'s running turn, else queue it; the composer's helpers.
 
@@ -1688,7 +1691,8 @@ async def _deliver_as_person(
     passes for its own human: this text is *author*'s (the owner or a teammate the
     route's gate admits), typed into the side panel's view of the worker, and its row,
     ``steer_push`` frame and queue entry name them as a composer send's do. *owner* says
-    the machine owner typed it, as the composer does for its own send. The
+    the machine owner typed it, and *teammate* names the Shared Crew teammate who did, as the composer
+    marks its own send. The
     containment stamp is taken before any await, so the drain re-checks its audience.
     """
     from kiro_crew.dashboard.chat_delivery import (
@@ -1715,6 +1719,7 @@ async def _deliver_as_person(
             message,
             user_origin=True,
             owner_origin=owner,
+            teammate_origin=teammate,
             admission=containment_meta(state, slot),
             author=author,
         )
@@ -1743,6 +1748,7 @@ async def _deliver_as_person(
         message,
         directive_user_origin=True,
         directive_owner_origin=owner,
+        directive_teammate_origin=teammate,
         composer_send=True,
         author=author,
     )

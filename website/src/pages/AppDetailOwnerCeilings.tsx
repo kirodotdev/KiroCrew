@@ -11,6 +11,7 @@
  * core does not serve for the app each show why, with no form: a save there would replace
  * what nobody could see.
  */
+import OwnerOnly from '../components/OwnerOnly'
 import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -180,10 +181,12 @@ export default function AppDetailOwnerCeilings({ appName, declared }: { appName:
   const replace = (next: AppOwnerCeiling) =>
     queryClient.setQueryData<AppOwnerCeilings>(key, old => ({ ceilings: (old?.ceilings ?? []).map(c => (c.file === next.file ? next : c)) }))
   return (
+    <OwnerOnly action="security_policy.write">
     <div id={OWNER_CEILINGS_ANCHOR} ref={anchor} className="grid gap-3 scroll-mt-4" data-testid="app-owner-ceilings">
       {ceilings.map(c => (
         <OwnerCeilingCard key={c.file} appName={appName} ceiling={c} onSaved={replace} onStale={() => void query.refetch()} />
       ))}
     </div>
+    </OwnerOnly>
   )
 }

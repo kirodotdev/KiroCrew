@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -51,20 +50,18 @@ def detached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 def _launch_receiver(max_secs: int, *, listening: bool = True) -> None:
-    """Start ``run`` detached, waiting for a bundle that never comes."""
+    """Start ``run`` detached, waiting for a bundle that never comes.
+
+    Nothing here connects to the receiver, so it listens on port 0: a picked and
+    released number could be taken first, failing the job ``port_busy`` (D9).
+    """
     body = [
         "run",
         POD,
         COMMIT,
         "bundle",
-        str(_free_port()),
+        "0",
         "10",
         "b" * 64,
         PUBLIC_URL,

@@ -473,28 +473,35 @@ class MissingBase(NamedTuple):
     path: str
     #: The size of the same file at the commit being sent, the estimate of this one's.
     current_size: int
-    #: False when that size was not read (that version is absent too, or the probe ran out
-    #: of time), so ``current_size`` estimates nothing.
+    #: False when that size was not read (that version is absent too, or the probe did not
+    #: settle it), so ``current_size`` estimates nothing.
     size_read: bool = True
+    #: False when the probe settled nothing for this version (it ran out of time, or git's
+    #: reply stopped short), so it may be present: the pack still goes whole and a fill
+    #: still fetches it, but it is never counted as absent.
+    checked: bool = True
 
 
-def _present_sizes(checkout: str, oids: list, deadline: float) -> dict[str, int]:
-    """The size of each object of *oids* that *checkout* holds and the probe reached.
+def _present_sizes(checkout: str, oids: list, deadline: float) -> tuple[dict[str, int], set]:
+    """The size of each object of *oids* that *checkout* holds, and the ones not checked.
 
     A git too old to read ``GIT_NO_LAZY_FETCH`` (before 2.45, such as the one macOS ships)
     tries to fetch the first absent object, is refused any transport, and exits with no
-    line for it or anything after. So the first unanswered object is absent, and the probe
-    resumes after it. Each resume settles at least one object, so a current git, which
-    answers every object, runs one call. The resumes stop at :data:`_PROBE_SECS` or the
-    *deadline*, whichever comes first, so the pack keeps its time; what is still pending
-    then has no size.
+    line for it or anything after, naming that object on stderr. So that object is absent,
+    and the probe resumes after it. Each resume settles at least one object, so a current
+    git, which answers every object, runs one call. The resumes stop at :data:`_PROBE_SECS`
+    or the *deadline*, whichever comes first, so the pack keeps its time; what is still
+    pending then is returned as not checked. A reply cut by the output cap names nothing
+    past its last whole line, so the probe resumes at the first object it did not answer.
+    Any other short reply, or a cut one with no whole line, settles nothing more, so the
+    rest is returned as not checked.
     """
     end = min(deadline, time.monotonic() + _PROBE_SECS)
     pending = list(dict.fromkeys(oids))
     sizes: dict[str, int] = {}
     while pending and time.monotonic() < end:
         try:
-            _code, out, _err = _git(
+            code, out, err = _git(
                 checkout,
                 "cat-file",
                 "--batch-check=%(objectname) %(objectsize)",
@@ -512,8 +519,19 @@ def _present_sizes(checkout: str, oids: list, deadline: float) -> dict[str, int]
             oid, _, rest = line.partition(" ")
             if rest.isdigit():
                 sizes[oid] = int(rest)
-        pending = pending[len(lines) + 1 :]
-    return sizes
+        answered = len(lines)
+        pending = pending[answered:]
+        if not pending:
+            break
+        if len(out) > _LISTING_BYTES:
+            if not answered:
+                break
+        elif code != 0 and pending[0].encode("ascii") in err:
+            # The id, not git's message, which follows the locale.
+            pending = pending[1:]
+        else:
+            break
+    return sizes, set(pending)
 
 
 def missing_bases(checkout: str, boundary: list, commit: str, deadline: float) -> list:
@@ -554,9 +572,15 @@ def missing_bases(checkout: str, boundary: list, commit: str, deadline: float) -
     if not seen:
         return []
     probe = [new for _path, new in seen.values() if set(new) != {"0"}] + list(seen)
-    sizes = _present_sizes(checkout, probe, deadline)
+    sizes, unchecked = _present_sizes(checkout, probe, deadline)
     return [
-        MissingBase(oid, path, sizes.get(new, 0), new in sizes)
+        MissingBase(
+            oid,
+            path,
+            sizes.get(new, 0),
+            new in sizes,
+            oid not in unchecked,
+        )
         for oid, (path, new) in seen.items()
         if oid not in sizes
     ]
@@ -613,18 +637,42 @@ def checked_fill(value: Any) -> Optional[dict]:
 
 
 def _whole_note(missing: list, command: str, size: int) -> str:
-    paths = ", ".join(sorted({m.path for m in missing if m.path})[:3])
-    head = (
-        f"sent whole ({size} bytes): this partial clone lacks {len(missing)} earlier file "
-        f"version(s) a thin bundle deltas against (such as {paths})."
+    # The paths and the estimate describe what was found absent, when any was.
+    named = [m for m in missing if m.checked] or missing
+    paths = ", ".join(sorted({m.path for m in named if m.path})[:3])
+    lacking = sum(m.checked for m in missing)
+    unchecked = len(missing) - lacking
+    found = (
+        f"lacks {lacking} earlier file version(s) a thin bundle deltas against (such as {paths})"
     )
+    if unchecked and lacking:
+        found += f", and {unchecked} more could not be checked"
+    elif unchecked:
+        found = (
+            f"could not check {unchecked} earlier file version(s) a thin bundle deltas against "
+            f"(such as {paths})"
+        )
+    head = f"sent whole ({size} bytes): this partial clone {found}."
     tail = f"run this in that same clone (it names that clone's HEAD): {command}"
-    if not all(m.size_read for m in missing):
+    sized = all(m.size_read for m in missing)
+    if not lacking:
+        # Nothing was found absent, so a fetch promises no thin bundle and fetch_bases (which
+        # may just have run) is not offered again; the command still settles a probe that
+        # keeps running out of time.
+        return (
+            f"{head} None was found absent, so the next bundle checks them again; to fetch "
+            f"any that are absent now, {tail}"
+        )
+    if not sized:
         # fetch_bases refuses a fill no size bounds, so only the command is offered.
         return f"{head} Fetching them once makes the next one thin; {tail}"
-    estimate = sum(m.current_size for m in missing)
+    about = _mib(sum(m.current_size for m in named))
+    if unchecked:
+        # fetch_bases asks for the unchecked ones too, so its transfer may be larger.
+        counted = _mib(sum(m.current_size for m in missing))
+        about += f" ({counted} counting the {unchecked} that could not be checked)"
     return (
-        f"{head} Fetching them once, about {_mib(estimate)} before compression, makes the "
+        f"{head} Fetching them once, about {about} before compression, makes the "
         f"next one thin; pass fetch_bases=True to up to let it fetch them, or {tail}"
     )
 
@@ -757,7 +805,10 @@ def build(checkout: str, commit: str, *, sent: tuple = (), fetch_bases: bool = F
         deadline = time.monotonic() + BUILD_SECS
         if not filled:
             absent = missing_bases(checkout, boundary, commit, deadline)
-            filled = "" if not absent else "fetched, but some are still missing"
+            if any(m.checked for m in absent):
+                filled = "fetched, but some are still missing"
+            elif absent:
+                filled = "fetched, but the check after it did not finish"
     kind, note = ("whole", "") if absent else ("thin", "")
     code, pack, err = _pack(checkout, commit, excluded, deadline, thin=not absent)
     if code != 0 and not absent and len(pack) <= MAX_BUNDLE_BYTES:
@@ -820,7 +871,7 @@ def build(checkout: str, commit: str, *, sent: tuple = (), fetch_bases: bool = F
         hashlib.sha256(data).hexdigest(),
         pack=kind,
         bases=bases,
-        missing_bases=len(absent),
+        missing_bases=sum(m.checked for m in absent),
         note=note,
         upstream_url=up.url,
         branch=up.branch,

@@ -1184,7 +1184,7 @@ def to_client_custom_agent(
         spec, authored_policy, tools_settings, "fs_write"
     ):
         out[CREW_ANSWERED_PATHS_KEY] = answered_paths
-    # The read tool's `allowedPaths`, answered alike (`gate_tiers._spec_read_granted`).
+    # The read tool's `allowedPaths`, answered alike (`gate_spec_tiers._spec_read_granted`).
     read_paths = crew_answered_read_paths(tools_settings)
     if read_paths and not _allowed_commands_withheld(
         spec, authored_policy, tools_settings, "fs_read"

@@ -13,8 +13,10 @@ The routes named in the unit tests below are invented.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -170,6 +172,28 @@ def test_every_label_is_a_well_formed_action_name_and_a_known_tier() -> None:
 def test_a_builtin_label_is_not_also_in_the_core_table() -> None:
     """One owner per label: a built-in's own route stays out of the core table."""
     assert not set(route_access.builtin_labels()) & set(route_access.ROUTES)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_builtins_own_labels_are_read_and_a_broken_module_is_not_passed_over(
+    monkeypatch: pytest.MonkeyPatch, broken: bool
+) -> None:
+    """No app that ships has gateway routes, so two made-up ones stand in."""
+    package = "kiro_crew.apps.builtins"
+    label = {("GET", "/api/widgets"): RouteAccess("widgets.read", UNSTABLE)}
+    routes = ModuleType(f"{package}.with_routes.gateway_routes")
+    routes.ROUTE_ACCESS = label  # type: ignore[attr-defined]
+    with_routes = ModuleType(f"{package}.with_routes")
+    with_routes.gateway_routes = routes  # type: ignore[attr-defined]
+    for module in (routes, with_routes, ModuleType(f"{package}.without_routes")):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    names = ["with_routes", "without_routes", *(["not_there"] if broken else [])]
+    monkeypatch.setattr(f"{package}.BUILTIN_NAMES", names)
+    if broken:
+        with pytest.raises(ModuleNotFoundError, match="not_there"):
+            route_access.builtin_labels()
+    else:
+        assert route_access.builtin_labels() == label
 
 
 def test_a_malformed_action_name_or_an_unknown_tier_is_reported() -> None:

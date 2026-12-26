@@ -38,7 +38,11 @@ from kiro_crew.apps.backend_runtime.tracking import (
     _restart_attempts,
     app_backend_lifecycle_flock,
 )
-from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
+from kiro_crew.apps.execution import (
+    app_execution_denied,
+    exempt_from_admission,
+    shipped_builtin_app_root,
+)
 from kiro_crew.apps.manager import _app_activation_denied, _read_installed, get_app_manifest
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_profiles import GOVERNANCE_ERROR_REASON
@@ -118,7 +122,7 @@ def _activation_denied(app_name: str, action: str) -> ActivationVerdict:
             or denied.startswith("governance evaluation error:"),
         )
     installed = _read_installed(app_name)
-    if installed is None or installed.origin != "builtin":
+    if installed is None or not exempt_from_admission(app_name, installed.origin):
         try:
             admission_denied = app_admission_denied(
                 app_name,
@@ -130,6 +134,15 @@ def _activation_denied(app_name: str, action: str) -> ActivationVerdict:
         if admission_denied:
             return ActivationVerdict(denied=admission_denied)
     return ActivationVerdict()
+
+
+def boot_refusal(app_name: str) -> str:
+    """Why the governance ``apps`` scope or the admission policy keeps *app_name* from
+    being loaded or its jobs from running, or ``""``. Blocking.
+
+    ``boot`` is one of the activation actions, which read a version that the manifest
+    leaves out from the installed record (``admission._ACTIVATION_ACTIONS``)."""
+    return _activation_denied(app_name, "boot").denied or ""
 
 
 def _settle_superseding_start(

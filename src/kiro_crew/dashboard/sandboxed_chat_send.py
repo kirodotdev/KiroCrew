@@ -22,28 +22,41 @@ _SENDER = "sandboxed_chat_send.sender"
 _ADMITTED = "sandboxed_chat_send.admitted"
 
 
-async def sender(request: web.Request, state: Any, body: dict) -> tuple[str, bool, bool, Any]:
-    """``(cron_creator, agent_origin, outside, refusal)`` for a ``POST /api/chat``.
+async def sender(request: web.Request, state: Any, body: dict) -> tuple[str, bool, bool, bool, Any]:
+    """``(cron_creator, agent_origin, person_send, outside, refusal)`` for a ``POST /api/chat``.
 
     A send is agent-origin when its body says so (``send_is_agent_origin``) or it
     comes from a sandboxed internal caller that is not a cron. The secret alone does
     not make a sandboxed process the person: its send must name an attested session,
     and what it sends is no more the owner's crew's than the turn it runs in.
+
+    A PERSON typed the send when it is not an app token, nor a hub conductor's send
+    marked agent-origin (the ``crew`` actor's turn), nor a script cron's
+    ``send_to_session``, whose ``cron:`` key the transport attests. A person's send
+    is noted (``note_person_send``) and warms the embedder, so the model loads before
+    the build asks for a vector.
     """
     from kiro_crew.dashboard import chat_handlers as _ch
-    from kiro_crew.dashboard.agent_origin import send_is_agent_origin
+    from kiro_crew.dashboard.agent_origin import note_person_send, send_is_agent_origin
 
     agent_origin = send_is_agent_origin(body)
     cron_creator = await _ch.cron_slot_creator(request)
-    if cron_creator or not await _sandboxed.is_sandboxed_internal_caller(request):
-        return cron_creator, agent_origin, False, None
-    if (refused := await _sandboxed.chat_send_refusal(request)) is not None:
-        return cron_creator, agent_origin, False, refused
-    from kiro_crew.dashboard import outside_text
+    outside = False
+    if not cron_creator and await _sandboxed.is_sandboxed_internal_caller(request):
+        if (refused := await _sandboxed.chat_send_refusal(request)) is not None:
+            return cron_creator, agent_origin, False, False, refused
+        from kiro_crew.dashboard import outside_text
 
-    session = await _sandboxed.attested_session(request)
-    request[_SENDER] = session
-    return cron_creator, True, outside_text.sender_is_outside(state, session), None
+        session = await _sandboxed.attested_session(request)
+        request[_SENDER] = session
+        agent_origin, outside = True, outside_text.sender_is_outside(state, session)
+    person_send = not request.get("app", "") and not agent_origin and not cron_creator
+    note_person_send(state, person_send, request)
+    from kiro_crew.embeddings_shared import warm_embedder_for_person_soon as _warm  # no focus frame
+
+    if person_send:
+        _warm()
+    return cron_creator, agent_origin, person_send, outside, None
 
 
 def agent_text(message: str) -> str:

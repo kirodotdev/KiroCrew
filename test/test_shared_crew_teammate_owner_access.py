@@ -1,4 +1,4 @@
-"""A Shared Crew teammate passes every owner gate except the Terminal's.
+"""A Shared Crew teammate passes every owner gate but the owner-only rules'.
 
 The rule lives in one place (``shared_crew.teammate_access``, read by
 ``source_providers.is_owner_dashboard_request``), so these tests pin the predicate
@@ -267,16 +267,14 @@ def test_a_teammate_reads_and_uses_a_channel(method: str, path: str) -> None:
     assert is_owner_dashboard_request(_request("relay", path, method))
 
 
-@pytest.mark.parametrize(
-    ("method", "path"), [("POST", "/api/channels"), ("DELETE", "/api/channels/c1")]
-)
 @pytest.mark.parametrize("who", TEAMMATES)
-def test_a_teammate_creates_and_closes_a_multi_agent_channel(
-    who: str, method: str, path: str
-) -> None:
-    """A multi-agent channel holds no token, so it is not a channel connection's write."""
-    assert is_owner_dashboard_request(_request(who, path, method))
-    assert not is_owner_dashboard_request(_request("other", path, method))
+def test_a_teammate_creates_a_multi_agent_channel_and_never_deletes_one(who: str) -> None:
+    """A multi-agent channel holds no token, so making one is no channel connection's
+    write. Deleting one deletes its transcript, which nothing restores."""
+    assert is_owner_dashboard_request(_request(who, "/api/channels", "POST"))
+    assert not is_owner_dashboard_request(_request("other", "/api/channels", "POST"))
+    assert not is_owner_dashboard_request(_request(who, "/api/channels/c1", "DELETE"))
+    assert is_owner_dashboard_request(_request("owner", "/api/channels/c1", "DELETE"))
 
 
 @pytest.mark.parametrize("method", ["PUT", "POST", "DELETE"])
@@ -354,10 +352,11 @@ def test_every_allow_list_in_the_config_schema_is_an_admission_key() -> None:
         ),
         ("dashboard.entry_port", 5476, "only the Crew owner can change who may reach this Crew"),
         ("instances.enabled", True, "only the Crew owner can manage remote crews"),
+        ("agent.sandbox", "off", "only the Crew owner can change this security setting"),
     ],
 )
 @pytest.mark.parametrize("who", TEAMMATES)
-async def test_a_teammate_cannot_patch_an_admission_key(
+async def test_a_teammate_cannot_patch_an_owner_only_key(
     state, who: str, key: str, value, message: str
 ) -> None:
     from kiro_crew.dashboard.handlers import core
@@ -509,7 +508,13 @@ async def test_a_teammate_reads_the_owners_bot_roster(state, who: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["trust", "trust_reads", "normal"])
-async def test_an_ssm_guest_sets_a_sessions_approval_mode(state, sel_log, mode) -> None:
+async def test_an_ssm_guest_sets_a_sessions_approval_mode(
+    state, sel_log, mode, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the pick asks it again at each fence.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
     slot = state.get_or_create_slot(SLOT, origin=SlotOrigin.USER)
     async with TestClient(TestServer(_app(state, "ssm"))) as client:
         resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": SLOT})
@@ -520,7 +525,13 @@ async def test_an_ssm_guest_sets_a_sessions_approval_mode(state, sel_log, mode) 
 
 
 @pytest.mark.asyncio
-async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log, monkeypatch) -> None:
+async def test_an_ssm_guest_turns_yolo_on_and_off(
+    state, sel_log, monkeypatch, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the pick asks it at the grant write.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
     # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     from kiro_crew.safety_override import safety_override
@@ -538,7 +549,13 @@ async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log, monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_an_ssm_guest_grants_trust_from_an_approval_card(state, sel_log) -> None:
+async def test_an_ssm_guest_grants_trust_from_an_approval_card(
+    state, sel_log, _floor_monkeypatch
+) -> None:
+    from kiro_crew.shared_crew import ssm_invites
+
+    # A live invite, as an admitted guest has: the card's answer asks it again.
+    _floor_monkeypatch.setattr(ssm_invites, "_cache", {INVITE: {"secret_sha256": "x"}})
     slot = state.get_or_create_slot(SLOT, origin=SlotOrigin.USER)
     slot.append("user", "run it", "msg msg-u")
     fut = asyncio.get_running_loop().create_future()

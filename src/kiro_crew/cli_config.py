@@ -29,6 +29,7 @@ from kiro_crew.cli_config_values import (
 )
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.bot_loss import bot_loss_refusal, holdings
+from kiro_crew.config.config_put_back import ack_changed_values
 from kiro_crew.config.loader import (
     ConfigReadError,
     ConfigWriteRefused,
@@ -71,7 +72,7 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
-from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom
+from kiro_crew.user_json import loads_user_json, strip_utf8_bom
 from kiro_crew.windows_programs import editor_launch
 
 if TYPE_CHECKING:
@@ -222,22 +223,6 @@ def _refuse_missing_workspace_dirs(data: dict, current: dict) -> dict:
                 f"workspace {name!r}: dir {entry.dir!r} is not an existing directory"
             )
     return data
-
-
-def _ack_edited_values(prefix: str, old: object, new: object) -> None:
-    """Ack each value of *new* that differs from *old*, as ``config set`` acks what it writes.
-
-    Values the edit left as they were are not acked: they are not a choice made now.
-    """
-    if isinstance(old, dict) and isinstance(new, dict):
-        for child, child_value in new.items():
-            key = f"{prefix}.{child}" if prefix else child
-            if child in old:
-                _ack_edited_values(key, old[child], child_value)
-            else:
-                ack_explicit_write_tree(key, child_value)
-    elif not strict_json_equal(old, new):
-        ack_explicit_write_tree(prefix, new)
 
 
 def _warn_if_bot_name_altered(key: str, parsed: object) -> None:
@@ -850,7 +835,7 @@ def _read_config_for_edit() -> str:
     window, so the edit's reads do too.
     """
     path = config_path()
-    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path, any_depth=True), path)
 
 
 def _edit_config_endorsed(editor: str) -> None:
@@ -938,7 +923,7 @@ def _edit_config_endorsed(editor: str) -> None:
                     "config.json changed while the editor was open, so this edit was not saved"
                 )
             # Under the lock and before the write, so the next load keeps the choice.
-            _ack_edited_values("", original_doc, data)
+            ack_changed_values("", original_doc, data)
             return data
 
         try:

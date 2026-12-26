@@ -409,6 +409,7 @@ class _ChatSlot:
         "_steer_user_origin",
         "_steer_channel_origin",
         "_steer_owner_origin",
+        "_steer_teammate_origin",
         "_turn_channel_narrowed",
         "_turn_out_of_memory",
         "_turn_foreign_steered",
@@ -426,6 +427,12 @@ class _ChatSlot:
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
+        "_turn_teammate_sent",
+        "_turn_teammate_who",
+        "_turn_contributors",
+        "_row_senders",
+        "_turn_steer_holds",
+        "_turn_pre_steer",
         "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
@@ -853,6 +860,7 @@ class _ChatSlot:
     _steer_user_origin: dict[str, bool]
     _steer_channel_origin: dict[str, bool]
     _steer_owner_origin: dict[str, bool]
+    _steer_teammate_origin: dict[str, tuple[str, ...]]
     _turn_channel_narrowed: bool
     _turn_out_of_memory: bool
     _turn_foreign_steered: bool
@@ -872,6 +880,20 @@ class _ChatSlot:
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
     _turn_owner_sent: bool
+    _turn_teammate_sent: bool
+    #: Who sent the running teammate turn's words (``turn_sender.Senders``): its
+    #: rights hold only while each is still admitted (``deny_override.turn_is_owners``).
+    _turn_teammate_who: tuple[str, ...]
+    #: Every teammate whose words the running turn runs, whoever opened it: its mode
+    #: holds only while each is still admitted (``deny_override.turn_follows_chat_mode``).
+    _turn_contributors: tuple[str, ...]
+    #: Who each row's turn rested on, by the row's ``mid`` (``turn_sender.note_row``).
+    _row_senders: dict[str, tuple[str, ...]]
+    #: The running turn's steers whose delivery is still open, and its marks before the
+    #: first (``turn_sender.steer_reached``): a refused one takes back only its own
+    #: senders; a settled one folds into those marks.
+    _turn_steer_holds: dict[object, list[Any]]
+    _turn_pre_steer: tuple[bool, bool, tuple[str, ...], tuple[str, ...]] | None
     #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
     _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts

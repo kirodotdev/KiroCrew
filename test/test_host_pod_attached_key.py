@@ -100,6 +100,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     sink = _Rows()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
     monkeypatch.setattr(hosts, "grant_refusal", lambda _app: "")
+    monkeypatch.setattr(ha, "app_is_gone", lambda _app: False)
+    monkeypatch.setattr(ha, "current_install", lambda _app: INSTALL)
     sign_in = {"mode": "api_key", "key": KEY}
 
     def _to_send() -> str:
@@ -140,7 +142,7 @@ async def _attached(world: Any, *, acknowledged: bool) -> Any:
         destination=DEST,
         port=0,
         label="",
-        facts={"user": "fakeuser", "hostname": DEST, "resolved_port": 22},
+        facts={"user": "fakeuser", "hostname": DEST, "resolved_port": 22, "install": INSTALL},
     )
     # The host's pods folder and its id, which a passed check reads and the record claims.
     folder = world.host.home / "kirocrew-host-pods"
@@ -155,6 +157,8 @@ async def _attached(world: Any, *, acknowledged: bool) -> Any:
     return await ha.update_facts(world.state, job.id, facts)
 
 
+#: The install that the app of these tests has.
+INSTALL = "install-one"
 #: The fake host's pods folder id (``hosts_attach.folder_id``).
 FOLDER_ID = "f0" * 16
 

@@ -13,6 +13,8 @@ const { calls, navigate, slots } = vi.hoisted(() => ({
     rotateWebhookToken: vi.fn(),
     agentsInstalled: vi.fn(),
     members: vi.fn(),
+    viewerOwnerOk: vi.fn(async () => true),
+    viewerOwnerOnlyActions: vi.fn(async () => ['webhooks.switch']),
   },
   navigate: vi.fn(),
   slots: { list: [] as unknown[] },
@@ -204,6 +206,15 @@ describe('the switch for all webhooks', () => {
     expect(all).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(all)
     await waitFor(() => expect(calls.setWebhooksEnabled).toHaveBeenCalledWith(false))
+  })
+
+  it('is off limits to a teammate, who still turns one connection off', async () => {
+    calls.viewerOwnerOk.mockResolvedValueOnce(false)
+    mount(view({ tokens: [connection()] }))
+    const connectionRow = await row()
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Accept webhooks' })).toHaveAttribute('aria-disabled', 'true')
+    expect(toggle(connectionRow)).not.toHaveAttribute('aria-disabled', 'true')
   })
 })
 

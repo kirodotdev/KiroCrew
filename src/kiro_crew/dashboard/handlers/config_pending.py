@@ -33,11 +33,12 @@ other Settings > Security writes, and the POSTs sit behind the dashboard's CSRF
 barrier (they are not in ``token_auth.CSRF_EXEMPT_EXACT_METHODS``). An app token or
 an ``X-Internal-Secret`` caller (an agent's MCP tools) is not the owner, and no
 agent or MCP tool names these routes, so a sandboxed process cannot approve its own
-edit. An Apply of a ``denied_commands.json`` edit that changes the loopback tunnel-port
-list (``ssh_self_forwarded_ports``) also needs the machine owner itself
-(``ssh_forwarded_ports.may_change_ports``): a Shared Crew teammate or a
-request the instance pane relayed gets ``403 owner_only`` and the file stays pending.
-Every other edit keeps the owner gate alone. Where there is no dashboard, the owner's
+edit. A Shared Crew teammate reads the list and resolves nothing
+(``teammate_rules``, ``config_pending.resolve``): a held edit can carry any key, an
+allow-list or a sandbox setting included. An Apply of a ``denied_commands.json`` edit
+that changes the loopback tunnel-port list (``ssh_self_forwarded_ports``) is also
+refused ``403 owner_only`` on a request the instance pane relayed
+(``ssh_forwarded_ports.may_change_ports``), and the file stays pending. Where there is no dashboard, the owner's
 terminal runs the same writer
 (:func:`resolve_pending`) through ``kirocrew config pending`` (``cli_config_pending.py``),
 which refuses inside a Kiro Crew sandbox.
@@ -452,9 +453,10 @@ def _settled(state: Any, pending: list[dict]) -> list[dict]:
 
 
 async def _sync(state: Any) -> None:
-    from kiro_crew.notifications import config_history_note
+    from kiro_crew.notifications import config_history_note, config_loss_notes
 
     await config_history_note.publish(state)
+    await config_loss_notes.publish(state)
     await _publish(state, _settled(state, await asyncio.to_thread(lp.pending_changes)))
 
 

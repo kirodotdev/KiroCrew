@@ -1843,6 +1843,7 @@ async def _bound_op(
                     if stopped is not None:
                         _audit(request, "denied", run_budget.CODE)
                         return stopped
+            hub.page_used(key)
             task = asyncio.ensure_future(
                 browser_sign_in.run_op(op, args, ctx, supervisor, caller_key)
             )

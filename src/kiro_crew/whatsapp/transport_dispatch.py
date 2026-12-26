@@ -24,6 +24,7 @@ from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
 from kiro_crew.messaging.approval import (
     TextReplyApprovalDecider,
+    answers_prompt,
     deliver_verdict,
     parse_approval_reply,
     pending_for,
@@ -256,7 +257,8 @@ class WhatsAppDispatcher:
         session_key = self._session_key(
             inbound.conversation_id, is_operator=transport.is_operator(inbound)
         )
-        if pending_for(session_key, inbound.conversation_id) is None:
+        entry = pending_for(session_key, inbound.conversation_id)
+        if entry is None or not answers_prompt(entry, inbound.text):
             return ""
         return deliver_verdict(
             session_key, verdict, inbound.conversation_id, sessions=self.sessions

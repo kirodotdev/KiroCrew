@@ -382,7 +382,7 @@ def _read_state_strict() -> dict:
         return {}
     try:
         loaded = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise StateCorruptError(f"computer_use.json is not valid JSON: {exc}") from exc
     if not isinstance(loaded, dict):
         raise StateCorruptError("computer_use.json top level is not a JSON object")
