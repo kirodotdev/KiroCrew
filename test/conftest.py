@@ -424,6 +424,9 @@ from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_connect_card import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_connect_card_raise_records,
 )
+from conftest_resets_connect_rollback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_first_connects,
+)
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
@@ -546,6 +549,7 @@ from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest
 )
 from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and importers
     _cold_registry_loopback,
+    _forget_mcp_store_checks,
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
     _no_backend_sandbox,
@@ -560,6 +564,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_folder_scope_folders,
     _reset_mcp_probe_same_process_locks,
     _reset_mcp_sources_read_snapshot,
+    _reset_noted_session_servers,
     _reset_operator_deny_unlisted_servers,
 )
 from conftest_resets_member_records import _isolate_member_records_seal  # noqa: E402,F401

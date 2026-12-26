@@ -49,7 +49,7 @@ SHARED_BINDINGS_CHECKS = ("the_class_only_scan_can_fail",)
 #: A dataclass field is "data" when it has a plain default (a class attribute) and
 #: "annotation" when it has none or a ``default_factory``.
 _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
-    "__init__": ("function", False, "ee16f1a671e6", "backend"),
+    "__init__": ("function", False, "4f3647e3497a", "backend"),
     "__post_init__": ("function", False, "b60c5fea256e", "backend"),
     "_apply_inflight_report": ("function", False, "44c5cabfd721", "backend_routing"),
     "_apps_declared_uris": ("annotation", False, "", ""),
@@ -148,6 +148,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "evict_stub_subscriptions": ("function", True, "b2d36fe0080b", "backend_leases"),
     "exclusive_token": ("data", False, "", ""),
     "forward_from_stub": ("function", True, "e2972ae48d4d", "backend_stubs"),
+    "governed_as": ("data", False, "", ""),
     "initialize_timeout_secs": ("data", False, "", ""),
     "is_alive": ("property", False, "a6632a57e602", "backend"),
     "last_attached_at": ("data", False, "", ""),

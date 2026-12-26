@@ -549,18 +549,13 @@ class TestCustomUpdate:
             ),
             pytest.param(
                 lambda h: h.__setitem__("X-Other", h.pop("Authorization")),
-                "Header names can't change here",
+                "'X-Other' has no saved value to keep",
                 id="placeholder-under-another-name",
             ),
             pytest.param(
-                lambda h: h.pop("Authorization"),
-                "Header names can't change here",
-                id="name-removed",
-            ),
-            pytest.param(
-                lambda h: h.__setitem__("X-New", "fresh"),
-                "Header names can't change here",
-                id="name-added",
+                lambda h: h.__setitem__("X-New", ""),
+                "'X-New' can't be empty",
+                id="added-without-a-value",
             ),
         ],
     )
@@ -582,6 +577,44 @@ class TestCustomUpdate:
             assert reason in payload["error"]
             assert "old-secret" not in json.dumps(payload)
             assert _written(sandbox)["remote"]["headers"] == raw_headers
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        ("submitted", "expected"),
+        [
+            pytest.param(
+                {"Authorization": "KEEP", "X-New": "fresh"},
+                {"Authorization": "Bearer old-secret", "X-New": "fresh"},
+                id="one-removed-one-added",
+            ),
+            pytest.param({"X-Token": "typed"}, {"X-Token": "typed"}, id="renamed-with-a-value"),
+            pytest.param({}, None, id="all-removed"),
+        ],
+    )
+    async def test_put_adds_removes_and_renames_headers(
+        self, sandbox, fake_sel, submitted, expected
+    ):
+        """Names change in place, so an edit never costs the tool restrictions
+        and the enabled state that removing and re-adding the server would."""
+        from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
+        entry = {
+            "url": "https://mcp.example.com/sse",
+            "headers": {"Authorization": "Bearer old-secret", "X-Api-Key": "kept-key"},
+            "disabledTools": ["write_file"],
+        }
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"remote": entry}}))
+        headers = {k: MCP_REDACTED_HEADER_VALUE if v == "KEEP" else v for k, v in submitted.items()}
+        client = await _client()
+        try:
+            spec = {"url": entry["url"], "headers": headers}
+            resp = await client.put("/api/mcp/custom/remote", json={"spec": spec})
+            assert resp.status == 200, await resp.text()
+            written = _written(sandbox)["remote"]
+            assert written.get("headers") == expected
+            assert written["disabledTools"] == ["write_file"]
+            assert not written.get("disabled")
         finally:
             await client.close()
 
@@ -821,14 +854,11 @@ class TestCustomGet:
         finally:
             await client.close()
 
-    async def test_url_change_with_stored_headers_is_refused(self, sandbox, fake_sel):
-        """A credential is scoped to the host it was typed for.
-
-        The PUT restore path puts the on-disk header values back verbatim, so
-        accepting a url-only edit would silently point the stored secret at a
-        different origin and the next probe would send it there.
-        """
-        raw_headers = {"Authorization": "Bearer custom-secret"}
+    @pytest.mark.parametrize("headers", ["as-read", "left-out", "one-kept"])
+    async def test_url_change_never_takes_a_stored_header_along(self, sandbox, fake_sel, headers):
+        """A credential is scoped to the address it was typed for: keeping it
+        across a url change would send it to a different origin."""
+        raw_headers = {"Authorization": "Bearer custom-secret", "X-Api-Key": "k"}
         entry = {"url": "https://old.example.com/sse", "headers": raw_headers}
         sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"remote": entry}}))
         client = await _client()
@@ -838,6 +868,10 @@ class TestCustomGet:
             spec = (await resp.json())["spec"]
 
             spec["url"] = "https://new.example.net/sse"
+            if headers == "left-out":
+                del spec["headers"]
+            elif headers == "one-kept":
+                spec["headers"]["Authorization"] = "Bearer typed-again"
             resp = await client.put("/api/mcp/custom/remote", json={"spec": spec})
             assert resp.status == 400
             payload = await resp.json()
@@ -846,6 +880,27 @@ class TestCustomGet:
             written = _written(sandbox)["remote"]
             assert written["url"] == "https://old.example.com/sse"
             assert written["headers"] == raw_headers
+        finally:
+            await client.close()
+
+    @pytest.mark.parametrize(
+        "headers", [{"Authorization": "Bearer typed-again"}, {}], ids=["typed-again", "removed"]
+    )
+    async def test_url_changes_when_no_stored_header_is_kept(self, sandbox, fake_sel, headers):
+        entry = {
+            "url": "https://old.example.com/sse",
+            "headers": {"Authorization": "Bearer custom-secret"},
+        }
+        sandbox.kirocrew_json.write_text(json.dumps({"mcpServers": {"remote": entry}}))
+        client = await _client()
+        try:
+            spec = {"url": "https://new.example.net/sse", "headers": headers}
+            resp = await client.put("/api/mcp/custom/remote", json={"spec": spec})
+            assert resp.status == 200, await resp.text()
+            written = _written(sandbox)["remote"]
+            assert written["url"] == "https://new.example.net/sse"
+            assert written.get("headers", {}) == headers
+            assert "custom-secret" not in sandbox.kirocrew_json.read_text()
         finally:
             await client.close()
 

@@ -673,7 +673,16 @@ async def test_probe_rows_say_where_the_secret_comes_from_too(configured, monkey
     ):
         monkeypatch.setattr(mcp_probe, fn, lambda *a, _v=value, **k: _v)
     servers = [
-        SimpleNamespace(to_dict=lambda: {"name": "cc"}, name="cc", url=_URL, client_id=_CLIENT_ID)
+        SimpleNamespace(
+            to_dict=lambda: {"name": "cc"},
+            name="cc",
+            url=_URL,
+            command="",
+            args=[],
+            env={},
+            client_id=_CLIENT_ID,
+            declared_type="",
+        )
     ]
     await store.store(_URL, _CLIENT_ID, "", _SECRET)
     rows = await mcp_probe._probed_rows(servers, overlapped_shutdown=True)

@@ -937,7 +937,15 @@ one (`test/test_mcp_probe_stale_error.py`).
   connects to it). Redirects are not followed, so a server cannot hand the
   handshake to an address the vet never checked; a redirect reports as its status
   and the target it names (scheme, host, port and path only), so a server whose
-  url needs a trailing slash says which url to configure.
+  url needs a trailing slash says which url to configure. A server that refuses that
+  POST with `400`, `404` or `405` is asked once more over the older HTTP+SSE
+  transport (`mcp_discovery_sse.py`), because kiro-cli falls back to it too and
+  such a server works in a chat: a GET opens the stream on the same pinned
+  connection, its first event names the address the messages go to, and that
+  address must have the configured url's own origin, so the entry's headers never
+  leave it. No stream, or one that names no address in 5 seconds, keeps the
+  POST's status; a `401` or `403` at the stream reads as a sign-in needed. Pinned
+  by `test/test_mcp_discovery_probe_sse.py`.
   The remote probe
   offers `MCP_CLIENT_PROTOCOL_VERSION` (`2025-06-18`) in `initialize`. A `-32602`
   refusal of that offer whose `data.supported` lists an older revision makes it
@@ -1602,6 +1610,62 @@ unfiltered listing within one `_DETAIL_TIMEOUT_SECS`; a failed or late read adds
 none). Every bundled row is an official-registry server, so an edition that
 withholds that registry shows only its own featured rows.
 
+**The catalogs are a list of sources.** `mcp_discover._build_registry` registers, in
+the order they are searched:
+
+| Source id | Catalog | Provider |
+|---|---|---|
+| `official` | the official MCP registry, `registry.modelcontextprotocol.io` | `mcp_providers/official.py` |
+| `github` | GitHub's MCP registry, `api.mcp.github.com`, the same v0.1 API | `mcp_providers/official.py` |
+| `docker` | Docker's catalog, one published YAML file read whole at most once an hour; an entry that needs a folder of this computer or a value only Docker Desktop can fill is left out | `mcp_providers/docker_catalog.py` |
+| `custom-<hex>` | a registry the owner added, any address that serves the v0.1 registry API | `mcp_providers/custom.py` |
+| `capability` | the edition's package manager, when it has one; named by its optional `registry_name()`, else "Packages" | `mcp_providers/capability.py` |
+
+A source is registered when it is switched on and `admits_registry("mcp", id, address)`
+admits it. A search asks all of them and gives each a fair share of the page
+(`base._fair_share`), so one that fills it hides no other. An empty query with
+`provider=<source id>` browses that source's first page. Each result has `blocked`:
+`""`, or why the organization's policy refuses its install
+([governance](../system-specs/modules/governance.md#which-mcp-servers-may-run--mcp_servers)).
+
+**`/api/mcp/sources` manages the list.** All four routes are owner-only.
+
+| Route | Answer |
+|---|---|
+| `GET /api/mcp/sources` | `{"sources": [Source]}`, each checked at most once a minute, for at most 6 seconds; a registry must answer with a `servers` list |
+| `POST /api/mcp/sources` `{name, url, key?}` | `201 {"source": Source}` |
+| `PATCH /api/mcp/sources/{id}` `{name?, url?, key?, enabled?}` | `{"source": Source}`; every source can be switched, only an added one edited, all fields in one write; `key: ""` removes the key without asking the address first; the row in the answer is then checked like any other, so it can say `needs_key` |
+| `DELETE /api/mcp/sources/{id}` | `{"ok": true}`; an added source only, and servers installed from it stay |
+
+`Source` is `{id, name, url, kind: builtin | custom | edition, enabled, editable,
+removable, keyRequired, keySet, status: ok | off | needs_key | unreachable | blocked,
+message}`. A refusal is `{"error", "code"}`: `400` `invalid_url`, `url_has_credentials`,
+`url_has_query`, `invalid_name`, `invalid_key`, `invalid_enabled` or `not_editable`;
+`403` `blocked_by_policy`; `404` `not_found`; `409` `duplicate` (the address),
+`name_taken`, `too_many` or `changed` (the source or its key was edited elsewhere while
+its new address was checked); `422` when the address did not check out
+(`unreachable`, `not_a_registry`, `needs_key`); `503` `store_failed`, with nothing saved.
+
+- **Adding checks the address.** Nothing is saved unless it answers as a v0.1 registry,
+  first without the key, which tells a source that needs one from a source that only
+  accepts one. A pasted `…/v0.1/servers` is cut to the base address.
+- **The fetch.** Each request goes through the vet and the pinned connection the remote
+  probe uses (`link_unfurl.vet_unfurl_url`, `pinned_connector`): a link-local or cloud
+  metadata address is refused, a private address is allowed, `http` is accepted for a
+  private address only, and a redirect is refused and named. No HTTP proxy is used.
+- **The status of a built-in source** comes from a request of its own, sent the way its
+  searches go, the computer's HTTP proxy included, and not from what a search already
+  read: Docker's catalog is downloaded again.
+- **The key** is sent as `Authorization: Bearer`. It is kept in the MCP sign-in vault,
+  filed under the source id and the address's scheme, host and port, so a new address on
+  another host starts without it. The old key goes only after the list is saved, and a
+  failed save puts a replaced key back, so it loses nothing. No response, log or audit row holds it.
+- **The state** is `mcp-sources.json` in the data home (`mcp_store_sources`): the added
+  sources and the ids switched off. It is never written over while it cannot be read. A
+  gateway that has not read it yet searches no source, because the file says which ones
+  the owner switched off, and reads it again on the next request. One that has read it
+  goes on with that list, so a source that was switched off stays off.
+
 `POST /api/mcp/apply` takes a batched payload and applies it in a fixed order:
 
 1. **Uninstalls first.** `_purge_server_config()` removes the entry from
@@ -1655,7 +1719,7 @@ uninstalls one is refused with `409` and `"code": "mcp_server_builtin"` for the
 whole batch before any write, as are `POST /api/mcp/toggle` with
 `enabled: false`, `POST /api/mcp/remove`, `DELETE /api/mcp/servers/{name}`,
 `POST /api/capability/mcp/uninstall`, a `POST /api/mcp/custom` add with
-`enable: false` and an official-registry install under one of those names.
+`enable: false` and a registry install under one of those names.
 `POST /api/mcp/toggle-all` skips them when it disables. Turning one on, its tool
 overrides and its Globals edits are accepted.
 
@@ -1701,6 +1765,11 @@ that is the control that works, and disabling or uninstalling the app is what
 removes the server. The row carries the owning app as `app`
 (`_stamp_config_state`), and the MCP Servers tab shows a "From the <app> app" chip
 in place of Uninstall.
+
+A server a connection signs in with a stored access token is not added to a shared
+config file: the apply answers `409 mcp_server_token_not_shared` before any write,
+because its entry names the vault, which only Kiro Crew reads
+([connections](../system-specs/modules/connections.md#access-token-instead-of-a-sign-in)).
 
 `POST /api/mcp/toggle` writes `disabled` into the Kiro global `mcp.json` for a
 server that file holds or that only another scope (an agent file, a provider
@@ -3871,8 +3940,8 @@ servers and skills this gateway has loaded that it lacks, and, for a `query`,
 the MCP registry search the MCP page runs (`mcp_discover.search_registry`,
 external text redacted). Data only, never a transport. A `request_capabilities`
 draft that names `additions` has them resolved by the gateway into the card's
-operations (`additions_to_draft`): a gateway server's own entry, an official
-registry install plan (`mcp_discover.official_install_plan`, the spec
+operations (`additions_to_draft`): a gateway server's own entry, an MCP
+source's install plan (`mcp_discover.registry_install_plan`, the spec
 `/api/mcp/discover/install` would write), or a loaded skill (an edition
 package is refused `edition_package`, naming its `mcp.install` card, as for
 `request_server`); the card states
@@ -4898,8 +4967,9 @@ change card, and the server is written to the template's additions record
   security spec). The gateway builds the entry
   (`member_capability_catalog.resolve_server`, shared with
   `request_capabilities`): `source: "gateway"` copies a server this gateway runs
-  and has switched on, `source: "registry"` takes the official registry's
-  install plan. A gateway name with no such entry is refused `not_on_gateway`
+  and has switched on, `source: "registry"` takes the install plan of the first
+  switched-on MCP source that has the id. A server the organization's policy refuses
+  is `blocked_by_policy`. A gateway name with no such entry is refused `not_on_gateway`
   (absent or switched off), except one of Kiro Crew's own opt-in servers
   (`mcp_cleanup.OPT_IN_BIN_MCP_SERVERS`, such as `kirocrew-dashboard` or
   `kirocrew-work`): that is refused `crew_server`, which says a session has it
@@ -4914,9 +4984,9 @@ change card, and the server is written to the template's additions record
   template. A name with `:` must be one the user's own MCP config declares and
   no installed app mints (`template_server_request._users_own_server`), else
   `400 app_server`: an app's `<app>:<server>` key lives in the rendered spec,
-  and a template's copy would not follow the app's own install. An id the
-  official registry cannot resolve (absent, as on an
-  edition that withholds it, or lacking the id) but the edition package
+  and a template's copy would not follow the app's own install. An id no MCP source
+  can resolve (none switched on, as on an edition that withholds them, or none
+  with the id) but the edition package
   registry holds (`mcp_discover.edition_package_detail`, the `capability`
   provider) is refused `edition_package`: that registry installs through the
   edition's manager and has no install plan to record, so the refusal names the

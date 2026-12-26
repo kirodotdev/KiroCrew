@@ -17,6 +17,7 @@ import asyncio
 import errno
 import json
 import re
+import shutil
 import sys
 import time
 from collections import deque
@@ -1381,6 +1382,11 @@ class TestAcquireBackendOrder:
         assert got_a.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "a"})
         assert got_b.launch_env_hash == launch_approval.env_fingerprint({"ACCOUNT": "b"})
         assert got_a.launch_env_hash != got_b.launch_env_hash
+        # What the ``mcp_servers`` scope judges a call it serves on: the launch it got.
+        runs = (f"command:{shutil.which('demo-mcp-server') or 'demo-mcp-server'}",)
+        for got in (got_a, got_b):
+            assert got.governed_as is not None
+            assert got.governed_as.servers == {base.server_name: runs}
         exited.set()
         await _settle()
         assert admission.budget.procs_in_use == 0

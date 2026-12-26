@@ -108,6 +108,23 @@ def _reset_mcp_sources_read_snapshot():
 
 
 @per_test_guard
+def _forget_mcp_store_checks():
+    """Start every test with no MCP store checked yet.
+
+    ``dashboard.handlers.mcp_sources`` keeps each store's last answer for a minute, so a
+    test that lists the stores would hand the next one an answer it never asked for.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.dashboard.handlers.mcp_sources")
+        getattr(module, "_checks", {}).clear()
+
+    clear()
+    yield
+    clear()
+
+
+@per_test_guard
 def _reset_light_wait_resumed():
     """Start each test with no light wait to resume from.
 
@@ -251,6 +268,25 @@ def _reset_operator_deny_unlisted_servers():
         if module is not None:
             with module._UNLISTED_LOCK:
                 module._UNLISTED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_noted_session_servers():
+    """Start each test with no session's started servers noted (``mcp_server_policy``).
+
+    Tests reuse session keys, and a noted server outranks the agent file a test writes.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_server_policy")
+        if module is not None:
+            module._session_servers.clear()
 
     clear()
     try:

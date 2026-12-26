@@ -296,6 +296,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
     ),
+    # Owner dashboard only (handlers/connections_access_token.py); checks the token with
+    # the provider, then writes the vault, mcp.json and the agent spec.
+    ("POST", "/api/connections/{slug}/access-token"): RouteAccess(
+        "connections.access_token.post", UNSTABLE
+    ),
+    ("DELETE", "/api/connections/{slug}/access-token"): RouteAccess(
+        "connections.access_token.delete", UNSTABLE
+    ),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
     # Owner gate (handlers_instances_gate._guard); mints a pane-relay capability

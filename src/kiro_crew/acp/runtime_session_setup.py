@@ -306,7 +306,9 @@ def withheld_not_delivered(
     With no *spec* (a mirror that withheld its whole array) the withdrawal is not
     coded: the stubs went with the array, under the code the mirror gave it.
     """
+    from kiro_crew import mcp_server_policy
     from kiro_crew.acp.mcp_session_report import (
+        WITHHELD_POLICY,
         WITHHELD_REGISTRY,
         WITHHELD_STUB_WITHDRAWN,
         WITHHELD_SWITCHED_OFF,
@@ -329,6 +331,8 @@ def withheld_not_delivered(
         entry = entries.get(name)
         if not isinstance(entry, dict):
             codes.setdefault(name, WITHHELD_STUB_WITHDRAWN)
+        elif mcp_server_policy.refusal(name, entry):
+            codes.setdefault(name, WITHHELD_POLICY)
         elif mcp_entry_is_muted(entry) or mcp_server_alias(name) in scope_muted:
             codes.setdefault(name, WITHHELD_SWITCHED_OFF)
         elif not mcp_entry_is_registry_governed(entry):

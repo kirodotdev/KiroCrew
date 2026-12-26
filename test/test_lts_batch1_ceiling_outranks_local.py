@@ -23,7 +23,7 @@ tried: the env policy (``KIROCREW_SECURITY_POLICY``), the home policy file, a
 governance profile bound to the host surface, and user config.
 
 The install cases drive the Discover skill install (``/api/skills/-/discover/install``)
-and the official MCP registry plan (``mcp_discover.official_install_plan``). User
+and the official MCP registry plan (``mcp_discover.registry_install_plan``). User
 config has no install setting, so only the three policy tiers are tried there.
 """
 
@@ -679,8 +679,8 @@ async def _plans_mcp(server_id: str) -> bool:
     registry.register(official)
     mcp_discover._registry = registry
     try:
-        await mcp_discover.official_install_plan(server_id)
-    except mcp_discover.OfficialPlanError as err:
+        await mcp_discover.registry_install_plan(server_id)
+    except mcp_discover.RegistryPlanError as err:
         assert (err.status, err.code) == (403, "blocked_by_policy")
         assert official.fetched == []
         return False

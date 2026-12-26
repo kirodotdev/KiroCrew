@@ -841,7 +841,7 @@ def rebuild_agent_config(
         )
 
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
-    from kiro_crew.mcp_provenance import is_withheld_mute
+    from kiro_crew.mcp_provenance import is_rebuild_mute
     from kiro_crew.mcp_utils import mcp_server_alias
 
     # Every server muted in the spec being rebuilt, read BEFORE resolution drops
@@ -855,7 +855,7 @@ def rebuild_agent_config(
     _muted_aliases = {
         mcp_server_alias(srv)
         for srv, spec in (_spec_servers if isinstance(_spec_servers, dict) else {}).items()
-        if mcp_entry_is_muted(spec) and not is_withheld_mute(spec)
+        if mcp_entry_is_muted(spec) and not is_rebuild_mute(spec)
     }
     resolved = mcp_sources.resolve_mcp_servers(config, sources, _resolve_command)
     # After resolution, so both entries carry the resolved command they are compared on.

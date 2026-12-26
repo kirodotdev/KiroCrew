@@ -432,6 +432,28 @@ describe('McpBrowserModal', () => {
     expect(mockApi.mcpDiscoverInstall).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['docker', true],
+    ['capability', false],
+  ])('a server of %s without an install plan: Install disabled is %s', async (provider, disabled) => {
+    // The server refuses an install of a launch nobody was shown; the edition's own
+    // package manager shows no launch and installs its package by id.
+    mockApi.mcpDiscover.mockResolvedValue({ results: [officialServer({ provider })], providers: [provider] })
+    mockApi.mcpDiscoverDetail.mockResolvedValue({
+      id: 'io.github.acme/widgets', name: 'widgets', title: 'Widgets MCP',
+      description: '', provider, version: '1.2.3', repo_url: '', install_plan: null, required_env: [],
+    })
+    renderModal()
+
+    await search('widgets')
+    fireEvent.click(await screen.findByRole('option', { name: 'widgets' }))
+    await waitFor(() => {
+      const btn = screen.getByRole('button', { name: /Install/ }) as HTMLButtonElement
+      expect(btn.disabled).toBe(disabled)
+    })
+    expect(mockApi.mcpDiscoverDetail).toHaveBeenCalled()
+  })
+
   it('shows Installed (disabled) when the install landed disabled pending env config', async () => {
     mockApi.mcpDiscover.mockResolvedValue({ results: [officialServer()], providers: ['official'] })
     mockApi.mcpDiscoverInstall.mockResolvedValue({ ok: true, name: 'widgets', required_env: ['API_KEY'], method: 'npx', enabled: false })

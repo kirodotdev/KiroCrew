@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import copy
 import math
+import os
+import shutil
+from collections.abc import Mapping
 from typing import Any
 
 from kiro_crew import agent as agent_mod
@@ -563,6 +566,18 @@ def _resolve_managed_mcp_spec_entry(name: str, *, include_opt_in: bool) -> dict[
             return None
     elif not _mcp_server_emission_eligible(name, spec):
         return None
+    launch = _managed_launch(name, spec)
+    if launch is None:
+        return None
+    entry: dict[str, Any] = {"command": launch[0], "args": launch[1]}
+    env = _managed_mcp_env()
+    if env:
+        entry["env"] = env
+    return entry
+
+
+def _managed_launch(name: str, spec: dict[str, Any]) -> tuple[str, list[str]] | None:
+    """``(command, args)`` of the managed server *spec*, whatever its gate says."""
     try:
         if "invocation_fn" in spec:
             cmd, args = spec["invocation_fn"]()
@@ -574,13 +589,39 @@ def _resolve_managed_mcp_spec_entry(name: str, *, include_opt_in: bool) -> dict[
             "cannot resolve invocation for managed MCP server %r", name, exc_info=True
         )
         return None
-    if not cmd:
-        return None
-    entry: dict[str, Any] = {"command": cmd, "args": list(args)}
-    env = _managed_mcp_env()
-    if env:
-        entry["env"] = env
-    return entry
+    return (cmd, list(args)) if cmd else None
+
+
+def is_crew_owned_launch(name: str, entry: Mapping[str, Any]) -> bool:
+    """Whether *entry* is the server Crew or the edition ships as *name*.
+
+    By the program its launcher finds and its arguments. A program in another folder is
+    another program, except in a folder that is gone: an upgrade moves the program, and a
+    spec written before it still names the old place, which starts nothing. A relative path
+    is never read as gone: another folder than this one decides what it starts. Blocking.
+    """
+    from kiro_crew.mcp_server_policy import program_path
+    from kiro_crew.platform.mcp_identity import program_name
+
+    managed = agent_mod._MANAGED_MCP_SERVERS.get(name)
+    own: Any = agent_mod._extra_mcp_servers().get(name)
+    if isinstance(managed, dict):
+        launch = _managed_launch(name, managed)
+        own = {"command": launch[0], "args": launch[1]} if launch is not None else None
+    if not isinstance(own, dict):
+        return False
+    if entry.get("url") or own.get("url"):
+        return entry.get("url") == own.get("url")
+    program, own_program = program_path(entry), program_path(own)
+    if program_name(program) != program_name(own_program) or list(entry.get("args") or ()) != list(
+        own.get("args") or ()
+    ):
+        return False
+    same = os.path.normcase(os.path.realpath(program)) == os.path.normcase(
+        os.path.realpath(own_program)
+    )
+    gone = os.path.isabs(program) or os.path.basename(program) == program
+    return same or (gone and shutil.which(program) is None and not os.path.exists(program))
 
 
 def with_managed_launch(entry: Any, managed: Any) -> Any:

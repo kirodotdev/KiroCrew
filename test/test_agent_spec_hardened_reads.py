@@ -1213,6 +1213,7 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The installed spec as an OAuth discovery trust anchor; any chat interface
     # can raise the banner that triggers it.
     "kiro_crew/mcp_oauth_discovery.py": [("mcp_oauth_discovery", "unknown")],
+    "kiro_crew/mcp_server_policy.py": [("mcp_server_policy", "hook")],
     "kiro_crew/member_essential_context.py": [
         ("forward:operation", "forward:source"),
         ("member_essentials", "context"),

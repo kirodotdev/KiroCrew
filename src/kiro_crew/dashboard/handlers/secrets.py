@@ -78,25 +78,29 @@ _MANAGED_KIND_WAKATIME_OAUTH = "wakatime_oauth"
 
 
 def _connections_client_secret_owned(name: str) -> web.Response | None:
-    """Refuse a generic vault write to a Connections client secret.
+    """Refuse a generic vault write to a Connections client secret or access token.
 
     Those entries are one half of a two-store record whose other half lives in
     ``config.json``, and every change to them must also rebuild the agent spec
     and withdraw the slug's in-flight mint -- the OAuth-client routes do all of
     that under one lock. A write through this generic route would change the
     vault half alone and leave the runtime projection on the old credential, so
-    the panel lists these entries but does not edit them. Returns the 409 to
-    send, or ``None`` when the name is not one of ours.
+    the panel lists these entries but does not edit them. A card's access token
+    (``connections/access_token``) is the same: its other half is the server entry
+    that refers to it. Returns the 409 to send, or ``None`` when the name is not
+    one of ours.
     """
+    from kiro_crew.connections.access_token import managed_access_token_names
     from kiro_crew.connections.oauth_clients import managed_client_secret_names
 
-    slug = managed_client_secret_names().get(name)
+    slug, owner = managed_client_secret_names().get(name), "a Connections OAuth app"
+    if slug is None:
+        slug, owner = managed_access_token_names().get(name), "a Connections access token"
     if slug is None:
         return None
     return web.json_response(
         {
-            "error": "this secret belongs to a Connections OAuth app; change it under "
-            "Settings → Connections",
+            "error": f"this secret belongs to {owner}; change it under Settings → Connections",
             "code": "managed_by_connections",
             "slug": slug,
         },
@@ -439,9 +443,12 @@ def _managed_secret_catalog(
     # existing entry with its owner (not offer an empty slot), and keep a cleanup
     # from reading it as a stray user secret. ``host`` carries the provider slug,
     # the same way the Jira rows carry their host.
+    # A card's stored access token is listed the same way, for the same reason.
+    from kiro_crew.connections.access_token import managed_access_token_names
     from kiro_crew.connections.oauth_clients import managed_client_secret_names
 
-    for name, slug in sorted(managed_client_secret_names().items()):
+    owned = {**managed_client_secret_names(), **managed_access_token_names()}
+    for name, slug in sorted(owned.items()):
         if name in name_set:
             catalog.append(
                 {"name": name, "kind": _MANAGED_KIND_CONNECTIONS_CLIENT_SECRET, "host": slug}

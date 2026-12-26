@@ -30,7 +30,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_session_mcp_cache``, ``_session_mcp_snapshot``, ``_session_mcp_unhonoured``,
 ``_spawn_start_token``, ``_spawn_work_dir``, ``_spec_denied_tools``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_write_cwd``,
-``_spec_zero_tools``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
+``_spec_zero_tools``, ``_started_servers``, ``_stderr_lines``, ``_stderr_task``, ``_stdin_stalled``,
 ``_unreaped_pids``, ``_windows_cleanup_receipt``, ``_windows_tree_cleanup_failed``,
 ``prompt_unanswered``.
 
@@ -76,6 +76,7 @@ from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import RekeyHandoff, forget_agent_binding, schedule_claim
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
+from kiro_crew.mcp_server_policy import bind_session_servers
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
     release_bound_agent_workspace,
@@ -176,6 +177,8 @@ def rekey(
     if self._session_key and self._session_key != session_key:
         aws_state.forget_host(self)
     self._session_key = session_key
+    if self._started_servers is not None:
+        bind_session_servers(session_key, self._started_servers)
     self._channel_id = channel_id
     self._last_activity = platform_compat.awake_now()
     # The prompt stats' context fields describe whatever this runtime did
@@ -754,6 +757,7 @@ def _reset_state(self: AcpClient) -> None:
     # lets installing or toggling a server take effect on the next session, so
     # a replacement process must not inherit this one's snapshot.
     self._session_mcp_cache = None
+    self._started_servers = None
     # The Connection bridges that array projected end with this process: their
     # proxy entries and launch snapshots go now. A respawn projects fresh ones.
     bridged = getattr(self, "_crew_bridge_snapshots", None)

@@ -1761,7 +1761,7 @@ def _governed(monkeypatch: pytest.MonkeyPatch, denied: set[str]) -> list[tuple[s
     import kiro_crew.sel as sel
 
     lookups: list[tuple[str, str]] = []
-    surface = object()
+    surface = SimpleNamespace(get=lambda _scope: None)
 
     def _resolve(_ceiling: Any, _profile: Any, scope: str, ref: str) -> Any:
         assert scope == "mcp"
@@ -1771,8 +1771,7 @@ def _governed(monkeypatch: pytest.MonkeyPatch, denied: set[str]) -> list[tuple[s
         lookups.append((session_key, agent))
         return surface
 
-    monkeypatch.setattr(gov, "load_security_policy", lambda *a, **k: object())
-    monkeypatch.setattr(gov, "assert_policy_signature_satisfied", lambda _c: None)
+    monkeypatch.setattr(gov, "load_security_policy", lambda *a, **k: None)
     monkeypatch.setattr(gov, "resolve", _resolve)
     monkeypatch.setattr(profiles, "resolve_active_scope", _scope)
     monkeypatch.setattr(profiles, "resolve_task_bound_profile", lambda _a: None)

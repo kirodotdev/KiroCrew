@@ -1537,6 +1537,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _match_ip,
         _match_local_path,
         _match_mcp,
+        _match_mcp_server,
         _match_origin,
         _match_path,
         _norm_expanded,

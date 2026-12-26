@@ -44,7 +44,7 @@ from kiro_crew.mcp_oauth_projection import (
     oauth_withheld,
     uses_client_credentials,
 )
-from kiro_crew.mcp_provenance import WITHHELD_KEY, is_withheld_mute
+from kiro_crew.mcp_provenance import WITHHELD_KEY, is_rebuild_mute
 from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes, mcp_server_alias
 from kiro_crew.user_json import NOT_UTF8_REASON, loads_user_jsonc, wide_bom_reason
 
@@ -427,11 +427,13 @@ def list_servers() -> list[McpServerInfo]:
         if isinstance(spec, dict):
             # The rebuild's own withheld mute is not the user switching the
             # server off: it lifts once the server is routed, and routing is
-            # turned on from this table, so the row is listed as declared.
-            if mcp_entry_is_muted(spec) and not is_withheld_mute(spec):
+            # turned on from this table, so the row is listed as declared. A mute the
+            # organization's policy caused is not the user's either: the row says so
+            # in ``policyBlocked``.
+            if mcp_entry_is_muted(spec) and not is_rebuild_mute(spec):
                 disabled_in_agent.add(name)
             else:
-                if is_withheld_mute(spec):
+                if is_rebuild_mute(spec):
                     spec = {k: v for k, v in spec.items() if k not in (WITHHELD_KEY, "disabled")}
                 # Re-resolve stale managed MCP server paths at runtime
                 _fix_stale_managed_command(name, spec)
@@ -670,7 +672,7 @@ def list_servers() -> list[McpServerInfo]:
             s.temp_refusals = [dict(r) for r in cached.temp_refusals]
             # Crew custody (the bridge's routing) and Crew's grant are read live, not
             # part of the identity, so a deleted grant or a card taking the server
-            # over shows at once; once custody ends the row reads "Not verified"
+            # over shows at once; once custody ends the row reads "Not checked"
             # until a re-probe.
             from kiro_crew.connections import crew_oauth  # circular: crew_oauth reads list_servers
             from kiro_crew.connections.oauth_clients import provider_for_server

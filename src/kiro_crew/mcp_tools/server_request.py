@@ -8,7 +8,7 @@ launch line; a server on the MCP page (``source`` ``custom``, or ``action``
 template. The gateway resolves the calling session from its
 attested key (``POST /api/cards/agent/request-server``), works out the agent
 template that session runs on, builds the server entry from a server this
-gateway already runs or the official registry's install plan, and raises a
+gateway already runs or an MCP source's install plan, and raises a
 ``template.mcp_server`` change card in the caller's own chat. Nothing changes
 until the user presses the card. Stateless: the outcome reaches the agent on its
 next turn, as every card outcome does.

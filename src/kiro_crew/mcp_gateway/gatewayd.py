@@ -421,6 +421,7 @@ from kiro_crew.mcp_gateway.shutdown_budget import DRAIN_SECS, POOL_SHUTDOWN_SECS
 from kiro_crew.mcp_gateway.spill import cleanup_old_spill_files
 from kiro_crew.mcp_gateway.stub import TARGET_UNKNOWN_REASON
 from kiro_crew.mcp_gateway.stub import fallback_counts as stub_fallback_counts  # noqa: F401
+from kiro_crew.mcp_server_policy import shared_server
 from kiro_crew.metrics import mcp_gateway_gauges
 from kiro_crew.metrics.provider import get_recorder  # noqa: F401
 from kiro_crew.metrics.provider import _CONSENT_RECHECK_SECS
@@ -1669,6 +1670,9 @@ async def _acquire_backend(
         configured_folders = await asyncio.to_thread(
             _scope_hooks.launch_folders, list(args), fresh_target[3]
         )
+        governed_as = await asyncio.to_thread(
+            shared_server, pool_key.server_name, command, list(args), declared
+        )
         try:
             backend = await spawn_backend(
                 pool_key=pool_key,
@@ -1714,6 +1718,7 @@ async def _acquire_backend(
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
         backend.launch_env_hash = launch_env_hash
+        backend.governed_as = governed_as
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().
