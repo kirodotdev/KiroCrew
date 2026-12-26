@@ -1861,8 +1861,18 @@ def _bindable(family: int, host: str, port: int) -> bool:
     return True
 
 
-def test_a_browser_forward_is_on_the_pods_port_and_holds_its_ipv6_loopback() -> None:
+def test_a_browser_forward_is_on_the_pods_port_and_holds_its_ipv6_loopback(monkeypatch) -> None:
     """The link's name reaches both families, so no other program may take ``[::1]``."""
+    from kiro_crew.cloud import host_pod_link_relay as relay
+
+    listeners: list[socket.socket] = []
+    real_listen = relay.listen
+
+    def _listen(family: int, host: str, port: int) -> socket.socket:
+        listeners.append(real_listen(family, host, port))
+        return listeners[-1]
+
+    monkeypatch.setattr(relay, "listen", _listen)
     port = tr.free_loopback_port()
     lane = _LoopbackLane()
     forward, local = tr.open_browser_forward(lane, port, f"kc-pod-{port}-a1.localhost:{port}")
@@ -1872,11 +1882,12 @@ def test_a_browser_forward_is_on_the_pods_port_and_holds_its_ipv6_loopback() -> 
         assert not _bindable(socket.AF_INET, tr.LOOPBACK, port)
         if _ipv6_loopback():
             assert not _bindable(socket.AF_INET6, "::1", port)
+        assert len(listeners) == (2 if _ipv6_loopback() else 1)
     finally:
         tr.close_forward(forward)
-    assert _bindable(socket.AF_INET, tr.LOOPBACK, port)
-    if _ipv6_loopback():
-        assert _bindable(socket.AF_INET6, "::1", port)
+    # The relay's own listeners are closed. Re-binding the port instead would also fail when
+    # another program takes the freed port first, which says nothing about the forward.
+    assert all(sock.fileno() == -1 for sock in listeners)
 
 
 def test_a_browser_forward_whose_port_another_program_holds_opens_nothing() -> None:
