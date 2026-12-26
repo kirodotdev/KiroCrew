@@ -255,7 +255,15 @@ class ChannelHistory:
             # append_line takes back a failed write and starts the row on a fresh
             # line after a torn tail; the gateway's one event loop is the only
             # writer, which the take-back needs.
-            append_line(path, line, opener=owner_only_opener_for(path))
+            try:
+                append_line(path, line, opener=owner_only_opener_for(path))
+            except PermissionError:
+                # A file someone made write-only refuses the read-write open, so
+                # append write-only. A leading newline keeps a torn tail off the
+                # row; the reader skips the blank line it can leave.
+                lead = "\n" if path.stat().st_size else ""
+                with open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path)) as f:
+                    f.write(lead + line + "\n")
         except OSError:
             logger.warning("Failed to append to history file %s", path, exc_info=True)
 

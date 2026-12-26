@@ -52,6 +52,11 @@ linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="RLIMIT_FSIZE models a full disk on Linux"
 )
 
+# A 0200 file refuses a read open only for a non-root owner on POSIX.
+posix_non_root = pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX modes and a non-root owner"
+)
+
 
 def store_path(home: Path) -> Path:
     """The channel's history file under the data home *home*."""
@@ -143,4 +148,28 @@ def test_a_failed_append_leaves_the_file_as_it_was(home):
     assert raised == {"errno": None}, "the store logs a failed append and goes on"
     assert store_path(home).read_bytes() == before, "partial row left"
     append_one(home, "NEW")
+    assert read_back(home) == ["first", "NEW"]
+
+
+def test_the_reader_skips_a_blank_line(home):
+    """Control: the write-only fallback can leave a blank line before its row."""
+    append_one(home, "first")
+    with open(store_path(home), "ab") as handle:
+        handle.write(b"\n")
+    append_one(home, "NEW")
+    assert read_back(home) == ["first", "NEW"]
+
+
+@posix_non_root
+@pytest.mark.parametrize("tail", [b"", b'{"user": "u", "text": "to'], ids=["whole", "torn"])
+def test_a_write_only_file_keeps_the_row(home, tail):
+    append_one(home, "first")
+    path = store_path(home)
+    with open(path, "ab") as handle:
+        handle.write(tail)
+    path.chmod(0o200)  # someone made it write-only: the read-write open is refused
+    try:
+        append_one(home, "NEW")
+    finally:
+        path.chmod(0o600)
     assert read_back(home) == ["first", "NEW"]
