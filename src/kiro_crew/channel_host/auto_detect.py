@@ -299,7 +299,8 @@ def _pollable(delivery: object) -> bool:
     return not isinstance(delivery, list) or "poll" in delivery
 
 
-def wants_shim(preview: bool, harness: HarnessEvents, server: ServerEvents) -> bool:
-    """The decision table: a shim runs only with the preview on, a harness without
-    MCP events, and a server that has them."""
-    return preview and not harness.native and server.events
+def wants_shim(preview: bool, server: ServerEvents) -> bool:
+    """The decision table: a shim runs only with the preview on and a server that has
+    MCP events. The harness does not decide it: one that speaks MCP events runs only
+    the subscriptions its session start configures, and Crew configures none."""
+    return preview and server.events

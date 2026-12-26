@@ -272,14 +272,10 @@ async def test_a_url_server_is_not_started() -> None:
 # -- the decision table ---------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "preview, harness_native, server_events", list(itertools.product([True, False], repeat=3))
-)
-def test_decision_table(preview: bool, harness_native: bool, server_events: bool) -> None:
-    harness = auto_detect.HarnessEvents(harness_native, "")
+@pytest.mark.parametrize("preview, server_events", list(itertools.product([True, False], repeat=2)))
+def test_decision_table(preview: bool, server_events: bool) -> None:
     server = auto_detect.ServerEvents(server_events, (), "")
-    want = preview and not harness_native and server_events
-    assert auto_detect.wants_shim(preview, harness, server) is want
+    assert auto_detect.wants_shim(preview, server) is (preview and server_events)
 
 
 # -- the spec shim ---------------------------------------------------------------
@@ -420,12 +416,27 @@ def test_config_keeps_the_auto_event_settings() -> None:
 
 
 @pytest.mark.parametrize(
-    "native, events, started", [(False, True, 1), (True, True, 0), (False, False, 0)]
+    "native, events, started",
+    # A harness that speaks MCP events still gets the shim: Crew configures no
+    # subscription on it.
+    [(False, True, 1), (True, True, 1), (False, False, 0)],
 )
 @pytest.mark.asyncio
 async def test_reconcile_runs_a_shim_only_where_the_table_says(
     monkeypatch: Any, tmp_path: Path, native: bool, events: bool, started: int
 ) -> None:
+    monkeypatch.setattr(
+        auto_detect,
+        "session_harness_events",
+        lambda state, key: auto_detect.HarnessEvents(native, ""),
+    )
+    assert await _reconciled(monkeypatch, tmp_path, events=events) == started
+
+
+async def _reconciled(
+    monkeypatch: Any, tmp_path: Path, *, events: bool = True, provider: Any = None
+) -> int:
+    """How many shims one pass starts for the open Bot subscribed to ``gh``."""
     ran: list[str] = []
 
     class _Shim:
@@ -438,11 +449,6 @@ async def test_reconcile_runs_a_shim_only_where_the_table_says(
 
     monkeypatch.setattr(shim, "SpecEventsShim", _Shim)
     monkeypatch.setattr(
-        auto_detect,
-        "session_harness_events",
-        lambda state, key: auto_detect.HarnessEvents(native, ""),
-    )
-    monkeypatch.setattr(
         auto_boot,
         "kit_servers",
         lambda key, agent, kind, wd=None, project="": {"gh": dict(_STDIO), "other": {}},
@@ -452,15 +458,20 @@ async def test_reconcile_runs_a_shim_only_where_the_table_says(
         return auto_detect.ServerEvents(events, ("github.changed",) if events else (), "")
 
     monkeypatch.setattr(auto_detect, "probe_server_events", probe)
-    orch = SimpleNamespace(dashboard_state=SimpleNamespace(_slots=_open_bot()))
+    state = SimpleNamespace(
+        _slots=_open_bot(), sessions=SimpleNamespace(get_provider=lambda key: provider)
+    )
+    orch = SimpleNamespace(dashboard_state=state)
     subs = {"gh": [{"name": "github.changed", "arguments": {"target": "a/b"}}]}
     sup = auto_boot.AutoEvents(orch, subs, ["dashboard:bot"], tmp_path)
     await sup.reconcile()
     await asyncio.sleep(0)
-    assert len(sup.tasks) == started and len(ran) == started
+    started = len(sup.tasks)
+    assert len(ran) == started
     for task in sup.tasks.values():
         task.cancel()
     await asyncio.gather(*sup.tasks.values(), return_exceptions=True)
+    return started
 
 
 def _open_bot() -> dict[str, Any]:

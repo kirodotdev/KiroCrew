@@ -9,8 +9,9 @@ threads, plus the ``channel_servers.auto_event_sessions`` keys with an open slot
 for each server in
 that session's kit:
 
-1. asks whether the session's harness speaks MCP events itself
-   (:func:`auto_detect.session_harness_events`); a harness that does gets no shim;
+1. logs whether the session's harness speaks MCP events itself
+   (:func:`auto_detect.session_harness_events`); one that does still gets the shim,
+   since Crew configures no subscription on the harness;
 2. asks whether the server has them (:func:`auto_detect.probe_server_events`);
 3. for each subscription ``channel_servers.auto_event_subscriptions.<server>``
    lists whose event the server offers, runs one :class:`shim.SpecEventsShim` on its
@@ -424,8 +425,11 @@ class AutoEvents:
                 )
                 continue
             self._say(session_key, "auto events: %s harness: %s", session_key, harness.why)
-            if harness.native:
-                continue
+            # A harness that speaks MCP events (``harness.native``) still runs only the
+            # subscriptions its session start configures (``_meta.kiro.eventSubscriptions``),
+            # and Crew configures none on the engine. So every configured subscription
+            # stays with the shim, whose delivery marks the turn untrusted, holds it
+            # under YOLO or Trust and asks the mcp ceiling for each event.
             work_dir = await asyncio.to_thread(_work_dir, session_key, project)
             if work_dir is None or not await asyncio.to_thread(os.path.isdir, work_dir):
                 # A slot's workspace that is gone: nothing starts there until it is back.
@@ -481,7 +485,7 @@ class AutoEvents:
                         if running is not None and not running.done():
                             wanted[key] = (entry, sub, work_dir, binding)
                     continue
-                if not auto_detect.wants_shim(True, harness, found):
+                if not auto_detect.wants_shim(True, found):
                     continue
                 for sub in subs:
                     if sub.name not in found.names:

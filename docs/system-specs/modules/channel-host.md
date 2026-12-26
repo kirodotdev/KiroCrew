@@ -766,8 +766,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after
   the session took the event, and drops a re-delivered `eventId`. A gateway
-  restart resumes from that cursor. When a harness speaks MCP Events the shim is
-  the piece to remove; the server interface stays.
+  restart resumes from that cursor. When Crew configures a harness that speaks MCP
+  Events to subscribe itself, the shim is the piece to remove; the server interface
+  stays.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as
   the owner can from the dashboard. An id written in the list is followed
@@ -1112,9 +1113,12 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   subscribed names are kept first, and a subscribed name the bound still left out is
   logged as dropped by the bound, not as not offered. Only stdio entries are probed. At most
   `PROBE_CACHE_MAX` (256) answers are kept, expired ones dropped on each new answer.
-- **Decision** (`auto_detect.wants_shim`): preview on AND harness without events
-  AND server with events. A harness that has events gets no shim, so a wake is
-  never delivered twice.
+- **Decision** (`auto_detect.wants_shim`): preview on AND server with events. The
+  harness is read and logged but does not decide it: a harness that speaks MCP
+  events (Kiro Agent 0.66.172 and later) runs only the subscriptions its session
+  start configures in `_meta.kiro.eventSubscriptions`, Crew configures none, and a
+  Bot has no `events` tool, so the shim is the one subscriber and a wake is never
+  delivered twice.
 - **Subscriptions** come from `channel_servers.auto_event_subscriptions`
   (`{<kit server name>: [{name, arguments}]}`); a name the server does not list is
   skipped with a log line.

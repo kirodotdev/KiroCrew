@@ -1104,9 +1104,9 @@ class ChannelServersConfig:
         metadata=_meta(
             "Auto event subscriptions",
             "Read only while the mcp_events Feature Preview is on. Kit server "
-            "name -> [{name, arguments}]: for a Bot whose harness has no MCP events, "
-            "each listed subscription of a server in the Bot's kit that offers MCP "
-            "events wakes the Bot. Takes effect after a restart.",
+            "name -> [{name, arguments}]: each listed subscription of a stdio server "
+            "in a Bot's kit that offers the event for polling wakes the Bot, whatever "
+            "its harness. Takes effect after a restart.",
             restart=True,
         ),
     )

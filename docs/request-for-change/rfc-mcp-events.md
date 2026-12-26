@@ -686,7 +686,7 @@ This RFC's status and design are unchanged.
 | Coalescing | 60 s window, 5 occurrences per wake | None: one event per turn, and events wait while the session is busy or paused |
 | Budget | 48 per subscription key and 960 per session per UTC day | None for now (owner decision); a busy or paused session holds the next event, and Stop ends a turn |
 | Text | 280-character redacted, framed excerpt | `[MCP event, untrusted]` frame, cut at 8,000 characters, not redacted |
-| Harness with native events | Not used as a client (§8.4) | Gets no shim, so a wake is never delivered twice |
+| Harness with native events | Not used as a client (§8.4) | Still gets the shim: such a harness runs only the subscriptions its session start configures (`_meta.kiro.eventSubscriptions`), Crew configures none, and a Bot has no `events` tool, so the shim is the one subscriber |
 
 Why it skips those parts: the subscriptions come from the operator's config,
 not from an agent's tool call, so there is no approval card to hold; and the
