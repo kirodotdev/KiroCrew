@@ -19,9 +19,9 @@ Two properties are pinned here:
 """
 
 import asyncio
-from dataclasses import fields as dataclass_fields
 import logging
 import time
+from dataclasses import fields as dataclass_fields
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
