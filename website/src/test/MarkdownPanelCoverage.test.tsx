@@ -459,7 +459,7 @@ describe('MarkdownPanel — save and cancel', () => {
     const onSave = vi.fn(async () => {})
     mountDirty({ onSave })
     fireEvent.click(screen.getByText('Save'))
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body', 'disk body'))
   })
 
   it('surfaces the failure message when the save is rejected', async () => {
@@ -1187,8 +1187,19 @@ describe('MarkdownPanel — artifact promotion', () => {
     await screen.findByLabelText('Open as artifact')
     openPanelMenu()
     fireEvent.click(await screen.findByText('Snapshot version'))
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body'))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('/tmp/notes.md', 'edited body', 'disk body'))
     expect(api.updateArtifact).toHaveBeenCalled()
+  })
+
+  it('takes no snapshot when the save before it fails', async () => {
+    vi.mocked(api.artifacts).mockResolvedValue({ artifacts: [{ slug: 'notes-md', name: 'notes.md' }] } as never)
+    const onSave = vi.fn(async () => { throw Object.assign(new Error('changed'), { code: 'file_changed' }) })
+    mountPanel({ content: 'edited body', savedBaseline: 'disk body', onSave })
+    await screen.findByLabelText('Open as artifact')
+    openPanelMenu()
+    fireEvent.click(await screen.findByText('Snapshot version'))
+    await screen.findByTestId('markdown-panel-stale-save')
+    expect(api.updateArtifact).not.toHaveBeenCalled()
   })
 })
 

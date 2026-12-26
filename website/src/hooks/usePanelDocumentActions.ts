@@ -35,15 +35,27 @@ export interface PanelDocumentActionsOptions {
   onOpened?: (slot?: string | null) => void
 }
 
+/** A save the gateway refused because the file does not hold `expected`. */
+export class FileChangedOnDiskError extends Error {
+  readonly code = 'file_changed'
+  constructor() { super(i18nT('components.markdownPanel.file_changed_on_disk')) }
+}
+
 /** Write a file's new content. `slot` names the chat, so the gateway refuses a
- *  write for one that runs remotely. Shared with the file pop-out window. */
-export async function writeFile(filePath: string, content: string, slot: string | null | undefined): Promise<void> {
+ *  write for one that runs remotely. With `expected` (the text the editor read
+ *  or last saved), a file that changed since throws {@link FileChangedOnDiskError}.
+ *  Shared with the file pop-out window. */
+export async function writeFile(filePath: string, content: string, slot: string | null | undefined, expected?: string): Promise<void> {
   const res = await apiTransport.request('/api/file-write' + (slot ? '?slot=' + encodeURIComponent(slot) : ''), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: filePath, content }),
+    body: JSON.stringify({ path: filePath, content, ...(expected !== undefined ? { expected } : {}) }),
   })
   if (!res.ok) {
+    if (res.status === 409) {
+      const code = await res.json().then((b: { code?: unknown }) => b?.code, () => undefined)
+      if (code === 'file_changed') throw new FileChangedOnDiskError()
+    }
     // An owner-gated direct fetch: a session minted before the owner was
     // configured is denied `401 stale_session_reauth`, which `j` would turn
     // into the re-auth prompt. Raise it here too, then fail the save as usual
@@ -236,12 +248,12 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
     onOpened?.()
   }, [queryClient, tabsCtl, slotRef, showActionError, onOpened])
 
-  const saveFile = useCallback(async (filePath: string, content: string) => {
+  const saveFile = useCallback(async (filePath: string, content: string, expected?: string) => {
     // Capture the slot BEFORE awaiting: if the user switches chats mid-save, the
     // draft we reconcile must be the one that owned this save, not whatever slot
     // is active when the write resolves.
     const requestSlot = slotRef.current ?? ''
-    await writeFile(filePath, content, requestSlot)
+    await writeFile(filePath, content, requestSlot, expected)
     // The saved bytes become the file tab's dirty baseline, so a later re-open
     // of the same path refreshes the buffer instead of (needlessly) preserving
     // it as if it still held unsaved work. The `file:` tab is the ONLY editable

@@ -6,6 +6,7 @@ import { RefreshCw, Hash, WrapText, Minimize2, Copy, X, FileText, FileDiff, File
 import { useQueryClient } from '@tanstack/react-query'
 import DetailPanel from './DetailPanel'
 import ErrorNotice from './ErrorNotice'
+import { Btn } from './ui'
 import { errMessage } from '../utils/thunkError'
 import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
@@ -96,7 +97,8 @@ interface Props {
    *  the caller has no verdict to report and the stored one stands. `partial`
    *  travels the same way, for the same read. */
   onDiskContent?: (c: string, binary?: boolean, partial?: PartialCause | false) => void
-  onSave: (filePath: string, content: string) => Promise<void>
+  /** `expected`: the baseline the disk must hold, else it throws code `file_changed`. */
+  onSave: (filePath: string, content: string, expected?: string) => Promise<void>
   onClose: () => void
   liveWatch?: boolean
   /** Hands the comment batch to chat. Returning (or resolving) `false`, or
@@ -1124,25 +1126,65 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
    *  catch-up latch left `due` by the first edit, the clean flip would start a
    *  read that puts the just-written text back over it. */
   const editGenRef = useRef(0)
-  const handleSave = useCallback(async () => {
+  /** Set when the gateway refused a save because the file changed on disk. */
+  const [staleSave, setStaleSave] = useState(false)
+  // The text the next save must find on disk; a save moves it before the host re-renders.
+  const baselineRef = useRef(savedBaseline)
+  useEffect(() => { baselineRef.current = savedBaseline }, [savedBaseline])
+  const inFlightRef = useRef<{ p: Promise<boolean>; content: string } | null>(null)
+  // True when the disk now holds the buffer. `overwrite` sends no baseline.
+  const saveBuffer = useCallback((overwrite: boolean): Promise<boolean> => {
     // Every path to a save (button, Cmd+S, Snapshot) lands here.
-    if (partial) { setSaveError(i18nT('components.markdownPanel.partial_copy_cannot_save', { reason: partialReason(partial) })); return }
-    setSaving(true); setSaveError(null)
+    if (partial) { setSaveError(i18nT('components.markdownPanel.partial_copy_cannot_save', { reason: partialReason(partial) })); return Promise.resolve(false) }
+    // Read at the request: a keystroke typed while this save waits is not in `content`.
     const editGen = editGenRef.current
-    try {
-      await onSave(filePath, content)
-      // The disk now holds `content`, so whatever the shared `['file-read',
-      // path]` entry holds predates it: dropped, not rewritten. This panel puts
-      // no body into the shared cache -- it only reads the disk -- and a
-      // consumer opening the path inside the window refetches. The post-save
-      // catch-up read is a fresh fetch either way (see readFromDisk).
-      evictFileRead()
-      if (editGenRef.current === editGen) setDirty(false)
-      invalidateFileDiffs(qc, filePath)
+    // One at a time: a second write would read the first one's write as a change.
+    // A call during a save (Cmd+S, Snapshot) joins it, or saves newer text after it.
+    type Entry = { p: Promise<boolean>; content: string }
+    const run = async (entry: Entry): Promise<boolean> => {
+      setSaving(true); setSaveError(null); setStaleSave(false)
+      const expected = overwrite ? undefined : baselineRef.current
+      try {
+        await (expected === undefined ? onSave(filePath, content) : onSave(filePath, content, expected))
+        if (baselineRef.current !== undefined) baselineRef.current = content
+        // The disk now holds `content`, so whatever the shared `['file-read',
+        // path]` entry holds predates it: dropped, not rewritten. This panel puts
+        // no body into the shared cache -- it only reads the disk -- and a
+        // consumer opening the path inside the window refetches. The post-save
+        // catch-up read is a fresh fetch either way (see readFromDisk).
+        evictFileRead()
+        if (editGenRef.current === editGen) setDirty(false)
+        invalidateFileDiffs(qc, filePath)
+        return true
+      }
+      catch (err) {
+        if ((err as { code?: unknown } | null)?.code === 'file_changed') setStaleSave(true)
+        else setSaveError(err instanceof Error ? err.message : i18nT('components.markdownPanel.save_failed'))
+        return false
+      }
+      finally { if (inFlightRef.current === entry) inFlightRef.current = null; setSaving(false) }
     }
-    catch (err) { setSaveError(err instanceof Error ? err.message : i18nT('components.markdownPanel.save_failed')) }
-    finally { setSaving(false) }
+    const begin = (): Promise<boolean> => {
+      const prior = inFlightRef.current
+      if (prior) return prior.content === content ? prior.p : prior.p.then(ok => ok && begin())
+      // Set before the write starts: a host onSave that throws at once settles it in this call.
+      const entry: Entry = { p: Promise.resolve(false), content }
+      inFlightRef.current = entry
+      entry.p = run(entry)
+      return entry.p
+    }
+    return begin()
   }, [filePath, content, partial, onSave, qc, evictFileRead])
+  const handleSave = useCallback(() => saveBuffer(false), [saveBuffer])
+  const handleOverwrite = useCallback(() => saveBuffer(true), [saveBuffer])
+  useEffect(() => { if (!dirty) setStaleSave(false) }, [dirty])
+  // No hand-off: the buffer holds the unsaved edits this save refused to write.
+  const staleNotice = staleSave && dirty ? (
+    <ErrorNotice className="mx-3 my-2" testId="markdown-panel-stale-save" message={i18nT('components.markdownPanel.file_changed_on_disk')} actions={<>
+      <Btn disabled={saving || refreshing} onClick={handleCancel} data-testid="markdown-panel-stale-reload">{i18nT('components.markdownPanel.reload_from_disk')}</Btn>
+      <Btn disabled={saving || refreshing} onClick={() => { void handleOverwrite() }} data-testid="markdown-panel-stale-overwrite">{i18nT('components.markdownPanel.overwrite_disk')}</Btn>
+    </>} />
+  ) : null
 
   const handleSaveRef = useRef(handleSave)
   useEffect(() => { handleSaveRef.current = handleSave }, [handleSave])
@@ -1423,7 +1465,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       reportActionError(i18nT('components.markdownPanel.binary_file_cannot_be_added'))
       return
     }
-    if (dirty) await handleSave()
+    if (dirty && !(await handleSave())) return
     artifactState.snapshot()
   }, [undecodedBytes, dirty, handleSave, artifactState, reportActionError])
 
@@ -1538,6 +1580,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
               </div>
             </div>
           </div>
+          {staleNotice}
           {lastCopy && <MissingFileBanner onDownload={downloadLastCopy} onCopy={() => { void copyLastCopy() }} copied={lastCopyCopied} partial={partialCopy} />}
           {/* In markdown preview the scroll box runs flush to the panel's right
               border so the outline rail sits on that edge; pr-6 keeps the text
@@ -1640,7 +1683,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             <button className="p-1.5 rounded-md border border-border text-muted hover:text-text hover:border-border-strong cursor-pointer transition-all" onClick={() => { void guardDraft(() => setFullscreen(false)) }} title={i18nT('components.markdownPanel.exit_full_screen_esc')} aria-label={i18nT('components.markdownPanel.exit_full_screen')}><Minimize2 size={14} /></button>
           </div>
         </div>
-        {panelNotices && <div className="px-16">{panelNotices}</div>}
+        {(panelNotices || staleNotice) && <div className="px-16">{panelNotices}{staleNotice}</div>}
         {isMarkdown && !editing && onSubmitComments && hint.show && <div className="px-16"><CommentHint image={hint.image} isNew={hint.isNew} onDismiss={hint.dismiss} /></div>}
         {lastCopy && <div className="px-4 sm:px-16"><MissingFileBanner onDownload={downloadLastCopy} onCopy={() => { void copyLastCopy() }} copied={lastCopyCopied} partial={partialCopy} /></div>}
         {/* Body */}

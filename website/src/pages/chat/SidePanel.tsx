@@ -277,7 +277,7 @@ interface SidePanelProps {
   /** Only shape the copyable deep link a pin row offers. */
   slotTitle?: string
   chatMode?: string
-  onFileSave: (filePath: string, content: string) => Promise<void>
+  onFileSave: (filePath: string, content: string, expected?: string) => Promise<void>
   /** Close the whole panel (hides the side column). ABSENT means the panel is
    *  permanent: no close control renders in the strip and Escape inside a view
    *  does nothing. A host whose panel the user opens and dismisses passes it:
