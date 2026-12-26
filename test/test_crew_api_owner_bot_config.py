@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import sys
 from typing import Any
 
 import pytest
@@ -22,6 +23,8 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from guide_route_helpers import FakeState, run_guide_app
 from member_goals_helpers import ORDINARY, _seed, _slug
+from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
+from stray_line_helpers import too_deep_to_decode
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
@@ -29,6 +32,7 @@ from kiro_crew.dashboard import crew_api_owner_bot_config as bot_config
 from kiro_crew.dashboard import handlers, route_access
 from kiro_crew.dashboard import routes as routes_pkg
 from kiro_crew.dashboard.crew_api_scopes import OWNER, ROUTES
+from kiro_crew.dashboard.handlers.core import _SENSITIVE_MASK
 
 BASE = "/v1/crew/owner/bots/{slug}"
 TWINS = [
@@ -188,6 +192,51 @@ def test_a_field_the_route_does_not_know_is_400_and_nothing_is_written(bot, audi
 def test_a_body_that_is_not_an_object_is_400(bot, body) -> None:
     status, served = _send(bot, "PATCH", _path(bot), body)
     assert (status, served["error"]["code"]) == (400, "invalid_request")
+
+
+def _deep(levels: int) -> str:
+    return "[" * levels + "]" * levels
+
+
+# Past the interpreter's limit, so a Python walk of it overflows whatever the limit is.
+_PAST_THE_WALK = sys.getrecursionlimit() + 100
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        # Built in the test, under the fixture, on the stack that decodes it.
+        (None, "the body is not JSON"),
+        # Past the mask walk.
+        ('{"starters": ' + _deep(_PAST_THE_WALK) + "}", "the body is nested too deeply"),
+        # A masked value ahead of the deep one: a walk that stops at it would miss it.
+        (
+            json.dumps({"description": _SENSITIVE_MASK, "expected_kiro_agent": "x"})[:-1]
+            + ', "kiro_agent": '
+            + _deep(_PAST_THE_WALK)
+            + "}",
+            "the body is nested too deeply",
+        ),
+    ],
+    # The payloads are huge: kept out of the node id.
+    ids=("decoder", "field-mask", "compare-mask"),
+)
+@pytest.mark.usefixtures("cyclic_gc_quiesced")
+def test_a_body_nested_too_deeply_is_400_and_nothing_is_written(bot, audit, data, message) -> None:
+    body = too_deep_to_decode() if data is None else data
+
+    async def go(client):
+        r = await client.patch(
+            _path(bot),
+            data=body,
+            headers={"X-Test-Auth": "owner", "Content-Type": "application/json"},
+        )
+        return r.status, await r.json()
+
+    status, served = run_guide_app(go, bot["state"], extra_routes=[*TWINS, *_owner_routes()])
+    assert (status, served["error"]["code"]) == (400, "invalid_request")
+    assert served["error"]["message"] == message
+    assert audit.ours() == []
 
 
 def test_a_stale_approval_mode_keeps_the_twins_conflict_code(bot) -> None:
