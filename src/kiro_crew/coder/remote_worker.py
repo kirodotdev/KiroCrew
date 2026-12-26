@@ -411,6 +411,11 @@ class RemoteWorkerLaunch:
         self._gone_reported = False
         self._lost_watch: "asyncio.Future[None] | None" = None
 
+    @property
+    def guest_found_gone(self) -> bool:
+        """True once a check found the guest gone for good."""
+        return self._gone_reported
+
     def on_guest_gone(self, callback: Callable[[], Any]) -> None:
         """Call ``callback`` once, when a connection failure finds the guest gone;
         at once when it was already found gone."""

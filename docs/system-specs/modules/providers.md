@@ -1332,7 +1332,8 @@ A sprite or boxd machine can vanish while its session runs. When a
 workspace connection fails or starts redialling, and again on each further
 failed redial (`RemoteLink`'s `on_redial`), the relay reports it
 (`RemoteWorkerLaunch.report_trouble`); a relay that has started closing reports
-nothing. A link whose lease ran out without a "gone" answer starts a watch
+nothing. A link whose lease ran out without a "gone" answer, or a connection
+that failed before its link existed (its worker did not start), starts a watch
 (`report_lost`) that asks again on a backoff (30 s, doubling to 300 s) while
 that relay is still the launch's, for at most 30 minutes, so a gateway that was
 offline or a machine whose deletion shows late is still found gone. The launch
@@ -1350,9 +1351,11 @@ then resets the session through the gateway's
 `SessionManager.reset_after_turns` (registered at boot) with `provider=` the
 provider that lost the machine: only a session still holding that provider is
 reset, a busy one when its turn ends, and that deferred reset is declined in
-the pop's lock hold when a provider was adopted in place meanwhile. A session
-still starting, which that reset cannot find yet, is asked again every second
-for up to 120 s while the runtime that lost the machine runs. Its next message starts a fresh runtime. A deleted machine is
+the pop's lock hold when a provider was adopted in place meanwhile. A start
+whose machine was found gone before its session setup finished fails
+(`SessionEnvironmentUnavailable`) and registers no session. One found gone
+after that, which the reset cannot find until it registers, is asked again
+every second for up to 120 s while the runtime that lost the machine runs. Its next message starts a fresh runtime. A deleted machine is
 replaced there (`created`), and the conversation resumes and says the workspace
 is new; another machine under the name is refused there, as at any start
 (`check_identity`), and never touched.

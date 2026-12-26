@@ -222,6 +222,7 @@ class WorkspaceRelay(_Relay):
         self._active += 1
         worker_id = ""
         link = None
+        opening = False
         try:
             try:
                 line = await asyncio.wait_for(reader.readline(), _TOKEN_READ_TIMEOUT)
@@ -231,13 +232,18 @@ class WorkspaceRelay(_Relay):
             if not hmac.compare_digest(presented, self._token):
                 logger.warning("remote workspace %s: refused a relay connection", self.name)
                 return
+            opening = True
             link, worker_id = await self._open_link()
+            opening = False
             self._workers.add(worker_id)
             self._links.add(link)
             await self._pump(reader, writer, link)
         except Exception as exc:  # the bridge sees the stream end; record why
             logger.warning("remote workspace %s: connection failed: %s", self.name, exc)
             self._report_trouble()
+            if opening:
+                # No link exists to report LOST, so the launch keeps asking instead.
+                self._report_lost()
         finally:
             if worker_id:
                 # Recorded before anything is awaited, so a reset during this cleanup
@@ -282,10 +288,17 @@ class WorkspaceRelay(_Relay):
 
         if state in (RECONNECTING, LOST):
             self._report_trouble()
-        if state == LOST and not self._closing:
-            report_lost = getattr(self.launch, "report_lost", None)
-            if callable(report_lost):
-                report_lost()
+        if state == LOST:
+            self._report_lost()
+
+    def _report_lost(self) -> None:
+        """Tell the launch its guest could not be reached and nothing will redial it,
+        so a provider whose guest can vanish keeps checking (``report_lost``)."""
+        if self._closing:
+            return
+        report_lost = getattr(self.launch, "report_lost", None)
+        if callable(report_lost):
+            report_lost()
 
     def _report_trouble(self) -> None:
         """Tell the launch a connection to its guest failed, so a provider whose

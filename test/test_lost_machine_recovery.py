@@ -266,6 +266,34 @@ def test_a_lost_link_starts_the_watch_unless_its_relay_is_closing():
 
 
 @sync
+async def test_a_connection_whose_worker_never_starts_starts_the_lost_link_watch():
+    # No link exists to go LOST, so one failed lookup must not be the only check.
+    from kiro_crew.remote_session.relay import WorkspaceRelay
+
+    reports: list[str] = []
+
+    async def start_worker(*args) -> int:
+        raise RuntimeError("guest unreachable")
+
+    launch = SimpleNamespace(
+        report_trouble=lambda: reports.append("trouble"),
+        report_lost=lambda: reports.append("lost"),
+        new_worker_id=lambda: "w-1",
+        start_worker=start_worker,
+    )
+    relay = WorkspaceRelay(launch, ["true"], b"t" * 32, name="vm-test", prestart=False)
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"t" * 32 + b"\n")
+    writer = SimpleNamespace(close=lambda: None)
+    await relay._handle(reader, writer)
+    relay._closing = True
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"t" * 32 + b"\n")
+    await relay._handle(reader, writer)
+    assert reports == ["trouble", "lost"]
+
+
+@sync
 async def test_a_machine_lost_while_its_session_starts_is_retired_once_it_is_registered(
     monkeypatch,
 ):
