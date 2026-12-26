@@ -37,7 +37,7 @@ import os
 import re
 import shutil
 import signal
-import socket
+import socket  # noqa: F401 - host_pod_job_token binds its listeners through j.socket
 import subprocess
 import sys
 import time
@@ -1307,13 +1307,7 @@ def left(deadline: float, phase: str) -> float:
 
 def port_free(port: int) -> None:
     """Refuse ``port_busy`` when *port* on the loopback is taken, before a receiver starts."""
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        probe.bind(("127.0.0.1", port))
-    except OSError:
-        raise JobError("port_busy", str(port)) from None
-    finally:
-        probe.close()
+    return job_token.port_free(sys.modules[__name__], port)
 
 
 def receive(name: str, port: int, size: int, digest: str) -> str:
