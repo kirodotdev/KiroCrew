@@ -19444,6 +19444,7 @@
         "launch_cancelled_same_settings": "キャンセルしました。同じ設定でクルーを起動するには「別のクルーを起動」を選んでください。",
         "launch_done": "完了 — 新しいクルーの準備ができ、「自分の Crew」に表示されます。",
         "launch_done_unsigned": "クルーは準備でき、「自分の Crew」に表示されていますが、まだ Kiro にサインインしていません。上のサインインを完了してください。",
+        "launch_denied_policy": "AWS 管理者は、拒否されたアクションだけでなくランチャーポリシー全体を、この起動の AWS プロファイル ({{profile}}) のユーザー、ロール、または IAM Identity Center の許可セットにアタッチすることもできます。",
         "launch_failed_title": "起動に失敗しました",
         "launch_failed_check_crews": "起動は完了しませんでした。もう一度起動する前に「自分の Crew」を確認してください。",
         "launch_failed_crew_listed": "起動は完了しませんでした。このクルーは「自分の Crew」に表示されており、そこで修正または削除できます。",
