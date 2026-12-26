@@ -31,9 +31,11 @@ async def decided_message_handling(slot: Any, message: str) -> tuple[bool, dict 
 
     A BOOLEAN rather than the point's choice string, so the caller holds no copy of
     that vocabulary and cannot drift from it: every refusal -- the seam off, the
-    session unsampled, a timeout, an answer outside the two options, a failed
+    session unsampled, a refused request, a failed
     import -- is ``False``, which is the steer path a manual Steer and the
-    composer's default have always taken.
+    composer's default have always taken. A request the provider was called with
+    that gave no answer (a timeout, a provider error, an answer outside the two
+    options) is ``True`` with no record, because nothing was decided.
 
     Called for a send the dashboard's own human made while a turn is running, and
     nowhere else (the busy branch's ``_person_send`` conjunct): an app token, an
@@ -61,6 +63,8 @@ async def decided_message_handling(slot: Any, message: str) -> tuple[bool, dict 
         )
         if decided is None:
             return False, None
+        if decided.get("error"):
+            return decided.get("choice") == message_steer.CHOICE_QUEUE, None
         # The row is written BEFORE the path is taken, and the receipt is stamped
         # only when it landed: the strip's thumbs POST this turn id, so a receipt
         # from a row `append` refused would invite a verdict about a decision the
