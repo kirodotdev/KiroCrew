@@ -503,8 +503,9 @@ export default function SketchDialog({ open, onOpenChange, onInsert, returnFocus
             // Offline the attach is refused upstream; holding the button keeps
             // the sketch open and unmarked instead of closing on a refusal.
             disabled={!hasElements || exporting || !paneOnline}
-            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.add_files')))}
             title={hasElements || loadFailed ? undefined : i18nT('components.sketchDialog.draw_something_first')}
+            // After `title`, so the reconnect tooltip wins while offline.
+            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.add_files')))}
             aria-label={i18nT('components.sketchDialog.attach_to_message')}
           >
             {exporting

@@ -67,6 +67,15 @@ describe('surfaces open when the pane goes offline', () => {
     expect(type.defaultPrevented).toBe(true)
   })
 
+  it('lets a pointer select text in a held field and still refuses a held button', () => {
+    const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><textarea aria-label="answer" defaultValue="Zurich" /><input aria-label="count" type="number" defaultValue="3" /><button>Send</button></OfflineInert></>)
+    act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
+    const press = (el: Element) => { const e = new Event('pointerdown', { bubbles: true, cancelable: true }); el.dispatchEvent(e); return e.defaultPrevented }
+    expect(press(screen.getByLabelText('answer'))).toBe(false)
+    expect(press(screen.getByLabelText('count'))).toBe(true)
+    expect(press(screen.getByText('Send'))).toBe(true)
+  })
+
   it('refuses ArrowUp in a held number field and keeps the caret keys', () => {
     const { store } = renderWithProviders(<><OfflineWatcher /><OfflineInert><input aria-label="count" type="number" defaultValue="3" /></OfflineInert></>)
     act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })

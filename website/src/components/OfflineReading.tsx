@@ -34,6 +34,16 @@ function editsField(e: KeyboardEvent, el: Element): boolean {
   return true
 }
 
+/** A field whose pointer presses only place the caret or select text. A
+ *  number or date field steps on its spinner, so it is left out. */
+const TEXT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password'])
+const POINTER_KINDS = new Set(['click', 'dblclick', 'pointerdown', 'mousedown'])
+function holdsText(el: Element): boolean {
+  if (el instanceof HTMLTextAreaElement) return true
+  if (el instanceof HTMLInputElement) return TEXT_TYPES.has(el.type)
+  return el.getAttribute('contenteditable') === 'true'
+}
+
 /**
  * Feeds the offline clock and, when the socket is back, asks again for every
  * read that failed while the link was down and never loaded, so their stale errors do not
@@ -63,6 +73,10 @@ export function OfflineWatcher() {
       if (!ctl || ctl.getAttribute('role') === 'menuitem' || ctl.hasAttribute('data-offline-local')) return
       const el = ctl.hasAttribute('data-offline') || ctl.closest('[data-offline-inert]') ? ctl : null
       if (!el) return
+      // A pointer press in a held text field focuses it and selects its text
+      // for copying; its edits are refused by the key, cut, paste, drop and
+      // beforeinput cases.
+      if (POINTER_KINDS.has(e.type) && holdsText(el)) return
       if (e instanceof KeyboardEvent) {
         const typing = el.tagName === 'INPUT'
         // A menu trigger also opens on the arrow keys.

@@ -74,6 +74,11 @@ vi.mock('@excalidraw/excalidraw/index.css', () => ({}))
 // An embedded pane reads offline; a render with no dashboard store reads online.
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
 
+/** The fake canvas mounts only after the dialog is placed and the lazy pad
+ *  module and its stylesheet import settle, a chain that can outrun the
+ *  default query deadline on a loaded coverage worker. */
+const LAZY_CANVAS = { timeout: 10_000 }
+
 describe('SketchDialog', () => {
   beforeEach(() => {
     fake.elements = [{ id: 'rect-1' }]
@@ -95,11 +100,13 @@ describe('SketchDialog', () => {
     const onOpenChange = vi.fn()
     const { store } = renderWithProviders(<SketchDialog open onOpenChange={onOpenChange} onInsert={onInsert} />)
     act(() => { store.dispatch(sseConnected()) })
-    await screen.findByTestId('fake-excalidraw')
+    await screen.findByTestId('fake-excalidraw', {}, LAZY_CANVAS)
     const insert = screen.getByRole('button', { name: 'Attach to message' })
     await waitFor(() => expect(insert).not.toBeDisabled())
     act(() => { store.dispatch(sseDisconnected()) })
     expect(insert).toBeDisabled()
+    // The reconnect tooltip says why it is held.
+    expect(insert.getAttribute('title')).toBeTruthy()
     fireEvent.click(insert)
     expect(onInsert).not.toHaveBeenCalled()
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
@@ -114,7 +121,7 @@ describe('SketchDialog', () => {
     fake.exportToBlob.mockImplementationOnce(() => new Promise<Blob>((r) => { finish = r }))
     const { store } = renderWithProviders(<SketchDialog open onOpenChange={onOpenChange} onInsert={onInsert} />)
     act(() => { store.dispatch(sseConnected()) })
-    await screen.findByTestId('fake-excalidraw')
+    await screen.findByTestId('fake-excalidraw', {}, LAZY_CANVAS)
     const insert = screen.getByRole('button', { name: 'Attach to message' })
     await waitFor(() => expect(insert).not.toBeDisabled())
     fireEvent.click(insert)
