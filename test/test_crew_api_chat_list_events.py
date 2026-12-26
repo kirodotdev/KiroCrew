@@ -312,9 +312,9 @@ async def test_no_entry_point_names_a_chat_the_list_leaves_out(
     judged: list[str] = []
     real = rows_mod.listed
 
-    def spy(row, slot_, is_owner, *, shared):
+    def spy(row, slot_, is_owner, **rules):
         judged.append(row["key"])
-        return real(row, slot_, is_owner, shared=shared)
+        return real(row, slot_, is_owner, **rules)
 
     monkeypatch.setattr(rows_mod, "listed", spy)
     list_events.observe(state, state.serialize_slots())

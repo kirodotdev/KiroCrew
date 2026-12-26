@@ -2017,7 +2017,7 @@ class ChatSummary(BaseModel):
     """
     title: Annotated[str | None, Field(max_length=80)]
     """
-    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet.
+    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.
     """
 
 

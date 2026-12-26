@@ -120,7 +120,8 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/bots/{bot_id}/reports": "crew_api.bots.reports.resolve",
     "/v1/crew/bots/{bot_id}/wake": "crew_api.bots.wake",
     crew_api_chat_names.PATH: "crew_api.chats.list",
-    # The machine owner alone: no app is served it (not in APP_SERVED_ROUTES).
+    # The machine owner or a Shared Crew teammate (crew_api_teammate): no app is served it
+    # (not in APP_SERVED_ROUTES).
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
     # One change to one chat (crew_api_chat_edit), the owner only.
     crew_api_chat_names.CHAT_PATH: "crew_api.chats.update",

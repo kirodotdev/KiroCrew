@@ -96,14 +96,16 @@ def _forget_token_state_stores():
 def _forget_crew_api_chat_places():
     """Start and end every test with no chat list place remembered.
 
-    ``crew_api_chats._served_places`` keeps where the chat list last served each chat
-    id, so one test's ``after`` would otherwise start at a place another test served.
+    ``crew_api_chats._served_places`` and ``_teammate_places`` keep where the chat list
+    last served each chat id, so one test's ``after`` would otherwise start at a place
+    another test served.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.dashboard.crew_api_chats")
         if module is not None:
-            getattr(module, "_served_places", {}).clear()
+            for held in ("_served_places", "_teammate_places"):
+                getattr(module, held, {}).clear()
 
     clear()
     try:
