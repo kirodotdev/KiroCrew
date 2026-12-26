@@ -1161,6 +1161,36 @@ runs the downloaded driver, so there is nothing to install or restart (see
   Driving it would let the agent change its own security settings, including this
   one. On macOS the refusal covers every window of the dashboard's process, not
   just the visible one, and the refusal names the target so it is clear why.
+- **Known system sign-in and permission prompts are refused.** The agent cannot
+  read or answer the prompts Kiro Crew knows by the program that shows them: on
+  macOS the administrator sign-in, the Accessibility prompt and system alerts; on
+  Windows User Account Control and the Windows Security sign-in prompt; on Linux
+  the polkit sign-in agents of KDE, MATE, LXDE, LXQt and Xfce. They ask you for a
+  decision, so answer them yourself. An allowed-apps list cannot change this. Not
+  covered: a prompt another program shows (GNOME's own sign-in prompt is one), and
+  a prompt whose program Kiro Crew cannot read (on Linux one another account runs,
+  on Windows one it is not allowed to open).
+- **An open terminal is refused.** The agent cannot read or type into Terminal,
+  iTerm2, Windows Terminal, PowerShell, GNOME Terminal and the other terminals Kiro
+  Crew knows by name. A line typed there runs as you, outside the agent's sandbox,
+  and the agent has its own shell for that work. To let the agent use one that is
+  open, add its identifier from the list below to `allowed_apps`, exactly as
+  written. A list that is not empty also limits the agent to the apps on it, and
+  no entry lets the agent start one of these. A refusal can show a longer name than
+  the identifier, such as `gnome-terminal-server` for `gnome-terminal`. A terminal
+  inside another app, such as an editor's terminal panel, is not covered, and
+  neither is one whose program Kiro Crew cannot read (on Linux one another account
+  runs, such as one started with `sudo`; on Windows one it may not open). The
+  identifiers: on macOS `com.apple.Terminal`, `com.googlecode.iterm2`,
+  `com.mitchellh.ghostty`, `net.kovidgoyal.kitty`, `com.github.wez.wezterm`,
+  `org.alacritty`, `dev.warp.Warp`, `co.zeit.hyper`; on Windows
+  `windowsterminal.exe`, `openconsole.exe`, `conhost.exe`, `cmd.exe`,
+  `powershell.exe`, `powershell_ise.exe`, `pwsh.exe`, `mintty.exe`, `git-bash.exe`,
+  `git-cmd.exe`, `bash.exe`, `sh.exe`, `wsl.exe`; on Linux `gnome-terminal`,
+  `org.gnome.Terminal`, `kgx`, `org.gnome.Console`, `ptyxis`,
+  `app.devsuite.Ptyxis`, `konsole`, `org.kde.konsole`, `xterm`, `uxterm`,
+  `xfce4-terminal`, `mate-terminal`, `lxterminal`, `qterminal`, `tilix`,
+  `com.gexperts.Tilix`, `urxvt`, `rxvt`, `alacritty`, `wezterm`.
 - **Apps are started by name only.** The agent can launch an app by the name the
   system shows for it, such as Calculator. A path or a web address is refused on
   every platform, before anything is looked up. A command line is never run
@@ -1188,7 +1218,7 @@ runs the downloaded driver, so there is nothing to install or restart (see
   On macOS and Linux an entry still matches the app's name for now.
 - **On macOS, `extra_denied_apps` can name a helper program by its bundle's id.** A
   program that ships in a `.bundle` folder with no `.app` above it, such as the one
-  that draws the administrator sign-in (`com.apple.SecurityAgent`), is listed by its
+  named `ScreensharingAgent` (`com.apple.screensharing.agent`), is listed by its
   process name and has no bundle id in the app list. An `extra_denied_apps` entry
   matches that bundle's id as well as the name. `allowed_apps` and the `app` argument
   of a tool call do not read the id: they match such a program by its name only.

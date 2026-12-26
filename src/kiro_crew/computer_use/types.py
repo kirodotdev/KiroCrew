@@ -563,10 +563,13 @@ IMAGE_OMITTED_NOTES: dict[str, str] = {
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
 #: say so reads as complete: a model shown an empty list told the user nothing was
 #: open while they were looking at a browser on the Kiro Crew dashboard. No hidden
-#: app is named or counted, so nothing refused reaches the model.
+#: app is named or counted, so nothing refused reaches the model. It names blocked
+#: targets by kind, not by row, so it holds whichever built-in rows and operator
+#: lists apply: what ``policy.check_app`` refuses is what the listing leaves out.
 UNLISTED_APPS_NOTE = (
-    "Kiro Crew, apps with a window titled Kiro Crew, and apps blocked in "
-    "Computer Use settings are never listed."
+    "Kiro Crew, apps with a window titled Kiro Crew, and other blocked targets "
+    "(built in, such as a system sign-in or permission prompt, or blocked in "
+    "Computer Use settings) are never listed."
 )
 NO_APPS_NOTE = (
     "No application computer use may drive has an on-screen window. "
@@ -1324,9 +1327,10 @@ class PolicyConfig:
     ``allowed_apps`` is an optional allow-list (empty = every app that is not
     denied). An entry matches a name, and on Windows it covers a window only when the
     program file Windows reports for it is installed where this account cannot change
-    it (``app_identity``). ``extra_denied_apps`` can only ADD to the built-in denylist;
-    there is deliberately no mechanism to remove a built-in entry, so the
-    floor in ``policy.py`` cannot be edited away from the dashboard.
+    it (``app_identity``). ``extra_denied_apps`` can only ADD to the built-in denylist.
+    Exactly one built-in row, ``terminal``, can be lifted, by an entry that equals one
+    of its identifiers (``policy._admits_terminal``); the other rows have no override,
+    so the rest of the floor in ``policy.py`` cannot be edited away from the dashboard.
 
     ``bot_name`` is the one field that does not come from the keystone: it is
     ``dashboard.bot_name`` from ``config.json``, the name the dashboard puts in its
@@ -1449,6 +1453,9 @@ class DeniedApp:
     reason: str
     bundle_prefixes: tuple[str, ...] = field(default_factory=tuple)
     name_substrings: tuple[str, ...] = field(default_factory=tuple)
+    # Matched against the PROGRAM only: its bundle id or program file, never a window
+    # title, so a document named like an entry does not make its window match.
+    program_prefixes: tuple[str, ...] = field(default_factory=tuple)
     # Matched against the resolved WINDOW TITLE, not the app identity. Needed
     # because a host application can display someone else's UI: KiroCrew's own
     # dashboard served in a browser tab has Chrome's bundle id and Chrome's process

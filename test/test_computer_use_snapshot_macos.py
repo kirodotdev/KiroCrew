@@ -1439,11 +1439,11 @@ class TestWalkTimeBudget:
 
 
 class TestDenylistCaseFolding:
-    """Case-insensitive matching, now over the ONE retained entry.
+    """Case-insensitive matching, exercised on ``kirocrew_self``.
 
-    The terminal / credential-manager / system-settings / auth-prompt entries are
-    gone, so this exercises ``kirocrew_self`` — the rule that keeps the keystone
-    (and therefore the primary enable) out of the agent's reach.
+    That is the rule that keeps the keystone (and therefore the primary enable) out of
+    the agent's reach. The other built-in rows share the matcher and are covered by
+    ``test_computer_use_os_trust_refusal.py``.
     """
 
     def test_matching_is_case_insensitive_on_both_sides(self):

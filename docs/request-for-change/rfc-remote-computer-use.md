@@ -858,11 +858,13 @@ The CLI on a Linux host is unchanged for every choice main offers.
   Mac, on a record the Mac resolved, so it cannot type into a password field,
   type a denied command, drive or launch the Kiro Crew window, capture a
   secure window, or move the real pointer except through a `global` gesture
-  it names, which is the local rule too. Terminals stay drivable, as they are locally
-  (`check_app` keeps them off its denylist), but the text scan runs on the Mac
-  for every typed string. The scan is a pattern check, not a boundary: a
-  compromised gateway that reaches an open terminal can still run commands
-  as the Mac user, which is why the capability text names that outcome.
+  it names, which is the local rule too. A terminal that the built-in `terminal` row of
+  `check_app` names is refused, as it is locally, and under the empty operator
+  policy no allow-list can admit one; a terminal the row misses stays drivable,
+  and the text scan runs on the Mac for every typed string. The row is a list and the scan a
+  pattern check, not a boundary: a compromised gateway that reaches an open
+  terminal the row does not name can still run commands as the Mac user, which
+  is why the capability text names that outcome.
 - **The confinement exemption.** Every other connector child runs inside a
   folder fence. The executor does not, because it must reach every window.
   What bounds it instead is the fixed argv (the gateway names a kind, never a

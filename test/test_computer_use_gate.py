@@ -198,13 +198,13 @@ class TestAppDisclosure:
         """Nothing to show, rather than a policy refusal."""
         assert gate.app_is_disclosable(bundle_id="", display_name="") is False
 
-    def test_a_formerly_denylisted_app_is_now_disclosable(self):
-        """Terminals and password managers are not hidden from the list."""
+    def test_the_gate_hides_no_app_by_its_kind(self):
+        """The gate hides no app by its kind; the target policy decides that."""
         for bundle in ("com.apple.Terminal", "com.1password.app", "com.apple.systempreferences"):
             assert gate.app_is_disclosable(bundle_id=bundle, display_name="") is True
 
 
-class TestTheOneRetainedRefusalIsNotHere:
+class TestBuiltInAppRefusalsAreNotHere:
     def test_kirocrew_self_is_refused_by_policy_not_by_the_gate(self):
         """The keystone's un-reachability is what that refusal protects.
 
@@ -221,12 +221,23 @@ class TestTheOneRetainedRefusalIsNotHere:
         # And the gate itself has no opinion about it.
         assert gate.require_computer_use(TOOL_LIST_APPS, session_key="dashboard:main") is None
 
-    def test_a_terminal_is_no_longer_refused_by_policy(self):
+    def test_an_os_grant_prompt_is_refused_by_policy_not_by_the_gate(self):
+        from kiro_crew.computer_use import policy
+        from kiro_crew.computer_use.types import AppRef, PolicyConfig
+
+        prompt = AppRef(name="SecurityAgent", pid=1, bundle_id="com.apple.SecurityAgent")
+        assert policy.check_app(prompt, PolicyConfig()) is not None
+        # The gate's only per-app question is a shape check, and it passes the prompt.
+        assert gate.app_is_disclosable(bundle_id=prompt.bundle_id, display_name=prompt.name)
+
+    def test_a_terminal_is_refused_by_policy_not_by_the_gate(self):
         from kiro_crew.computer_use import policy
         from kiro_crew.computer_use.types import AppRef, PolicyConfig
 
         term = AppRef(name="Terminal", pid=1, bundle_id="com.apple.Terminal")
-        assert policy.check_app(term, PolicyConfig()) is None
+        assert policy.check_app(term, PolicyConfig()) is not None
+        # The gate's only per-app question is a shape check, and it passes the terminal.
+        assert gate.app_is_disclosable(bundle_id=term.bundle_id, display_name=term.name)
 
 
 class TestNothingInTreeStillCallsThisGateFailClosed:

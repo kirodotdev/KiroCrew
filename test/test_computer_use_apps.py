@@ -554,6 +554,7 @@ def test_a_deny_reads_the_id_of_a_program_in_a_bundle_with_no_app_above_it(
     assert policy.check_app(app, denied, verify_anchor=lambda ref: None) is not None
     listed = PolicyConfig(allowed_apps=("SecurityAgent",), extra_denied_apps=("com.apple.",))
     assert policy.check_app(app, listed) is not None
+    assert "sign in as an administrator" in (policy.check_app(app, PolicyConfig()) or "")
     # With no list, a program whose bundle's id no built-in row names is allowed.
     assert policy.check_app(free, PolicyConfig()) is None
     assert policy.check_app(free, denied) is None

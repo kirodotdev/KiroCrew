@@ -57,6 +57,8 @@ from kiro_crew.platform import redact_via_context
 
 # ── Categories (stable ids: they appear in the dashboard payload and in tests) ──
 CATEGORY_KIROCREW_SELF = "kirocrew_self"
+CATEGORY_OS_AUTHORIZATION = "os_authorization"
+CATEGORY_TERMINAL = "terminal"
 
 # ── The built-in target denylist (a FLOOR — code, not configuration) ──
 #
@@ -68,21 +70,22 @@ CATEGORY_KIROCREW_SELF = "kirocrew_self"
 # ``denied_rule_for`` lowercases the table entry as well as the subject. Comparing
 # only a lowercased subject against a mixed-case entry made that one row
 # unmatchable, which is a security row that reads as protection and does nothing.
-# ``extra_denied_apps`` can only ADD to this list; there is deliberately no
-# mechanism to remove an entry, so the floor cannot be edited away from the
-# dashboard or by a prompt-injected agent.
+# ``extra_denied_apps`` can only ADD to this list. Exactly one row, ``terminal``, can
+# be lifted, by an operator's ``allowed_apps`` entry (``_admits_terminal``). The other
+# rows have no override, so they cannot be edited away from the dashboard or by a
+# prompt-injected agent.
 #
 # Honest scope statement: this list
 # is *enumerable*, not provably complete. An app that embeds a shell without a
 # recognizable bundle id — a terminal pane inside an IDE, an in-app JS console —
-# is not covered. That is why the governance ``apps`` ruleset exists as the
-# enterprise force-pin on top, and why the input-text scan below is a second,
-# independent layer.
+# is not covered, and nothing stands behind the list for it: there is no governance
+# ruleset for apps, and the built-in command rows of the input-text scan below ship
+# off.
 _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
     DeniedApp(
         category=CATEGORY_KIROCREW_SELF,
-        # The ONE app that stays refused, and the only one that is not a judgement
-        # call about the operator's own machine.
+        # Refused because driving it would let the agent change its own ceiling, which
+        # is not a judgement call about the operator's own machine.
         #
         # KiroCrew's Settings UI is where the computer-use primary enable lives, and
         # that enable is on the keystone precisely so the AGENT cannot reach it (the
@@ -92,10 +95,10 @@ _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
         # entirely. Refusing our own bundle is what keeps "the operator, out of band,
         # is the only one who can widen this" true.
         #
-        # The denylist deliberately covers nothing else -- not terminals, password
-        # managers, System Settings, or system auth dialogs: on a personal machine
-        # the agent is trusted with the desktop, and a shipped list of "apps you may
-        # not automate" was both incomplete by construction and in the operator's way.
+        # Beyond the rows of this table, the denylist deliberately covers nothing --
+        # not password managers or System Settings: on a personal machine the agent is
+        # trusted with the desktop, and a shipped list of "apps you may not automate"
+        # was both incomplete by construction and in the operator's way.
         reason=(
             "KiroCrew's own dashboard can change the agent's security settings, "
             "which must only be done by the operator out-of-band"
@@ -110,6 +113,108 @@ _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
         # renamed bot's tab shows ``dashboard.bot_name`` instead, which
         # ``denied_rule_for`` matches beside this table (``_shows_bot_name``).
         title_substrings=("kiro crew", "kirocrew"),
+    ),
+    DeniedApp(
+        category=CATEGORY_OS_AUTHORIZATION,
+        # An administrator sign-in, an elevation consent and a privacy permission prompt
+        # each exist to get a decision from the person at the machine, so answering one
+        # is never the agent's task. A password box in one is already refused as a
+        # secure field (``check_input_target``); this row refuses the prompt as a
+        # target, so its Allow, OK and Yes buttons, which need no password, cannot be
+        # addressed either. Program PREFIXES only (``_program_subjects``), never a title
+        # or a display name: a prompt is known by the program that draws it, and a
+        # document or a browser tab can be named anything. Every row runs on every
+        # platform, so a program whose own bundle id or file name starts with an entry
+        # is refused on each of them, and so is a launch request, which has only a name.
+        # Fail-safe either way: an entry that names nothing leaves that window as
+        # drivable as it was, and one that names too much refuses visibly. The macOS ids
+        # were read from the bundles' own ``Info.plist``; the Windows and Linux entries
+        # are published program names, not checked on a live listing, and whether a
+        # synthetic press reaches each prompt is not measured. A window whose program
+        # the driver cannot name is not matched. shortcut: GNOME draws its polkit prompt
+        # inside gnome-shell, which no identity can name without refusing the shell, so
+        # only the secure-field refusal covers it; name it once a driver can tell them apart.
+        reason="it asks the operator to grant a permission or sign in as an administrator",
+        program_prefixes=(
+            # macOS bundle ids
+            "com.apple.SecurityAgent",
+            "com.apple.accessibility.universalAccessAuthWarn",
+            "com.apple.UserNotificationCenter",
+            # Windows program files
+            "consent.exe",
+            "credentialuibroker.exe",
+            # Linux polkit agents, by executable name
+            "polkit-",
+            "lxpolkit",
+            "lxqt-policykit-agent",
+            "xfce-polkit",
+        ),
+    ),
+    DeniedApp(
+        category=CATEGORY_TERMINAL,
+        # A terminal runs each line typed into it as the operator, outside the agent's
+        # OS sandbox, so one keystroke there is an arbitrary command that the sandbox's
+        # read-only seal on the keystone files does not reach. The launch guards refuse
+        # to START the ones they name for that reason (``launch_macos._REFUSED_BUNDLES``,
+        # ``launch_windows._REFUSED_EXECUTABLES``, ``launch_linux.ERR_TERMINAL``); this
+        # row refuses one that is open and, through both launch checks, the launch of
+        # any it names. The one row an operator can lift (``_admits_terminal``), it MUST
+        # stay the last row: ``denied_rule_for`` answers the first row that matches, so
+        # a lift never passes over another row. Program PREFIXES only, as the row above:
+        # a bare word is listed only when it is not an ordinary word, because each one
+        # also refuses a program whose own name starts with it. shortcut: Linux
+        # terminals named by an ordinary word (kitty, foot, terminator) are left out;
+        # add one with an exact-name match if it is wanted. Missed, with nothing behind
+        # the row: a terminal run by an interpreter, an unlisted Flatpak id, a renamed
+        # copy, a terminal inside another app (an IDE's panel), and one whose program
+        # the driver cannot read (another account's on Linux, such as one under sudo).
+        reason="a terminal runs typed commands outside the agent's sandbox",
+        program_prefixes=(
+            # macOS bundle ids
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "com.mitchellh.ghostty",
+            "net.kovidgoyal.kitty",
+            "com.github.wez.wezterm",
+            "org.alacritty",
+            "dev.warp.Warp",
+            "co.zeit.hyper",
+            # Windows program files
+            "windowsterminal.exe",
+            "openconsole.exe",
+            "conhost.exe",
+            "cmd.exe",
+            "powershell.exe",
+            "powershell_ise.exe",
+            "pwsh.exe",
+            "mintty.exe",
+            "git-bash.exe",
+            "git-cmd.exe",
+            "bash.exe",
+            "sh.exe",
+            "wsl.exe",
+            # Linux executable names and Flatpak ids
+            "gnome-terminal",
+            "org.gnome.Terminal",
+            "kgx",
+            "org.gnome.Console",
+            "ptyxis",
+            "app.devsuite.Ptyxis",
+            "konsole",
+            "org.kde.konsole",
+            "xterm",
+            "uxterm",
+            "xfce4-terminal",
+            "mate-terminal",
+            "lxterminal",
+            "qterminal",
+            "tilix",
+            "com.gexperts.Tilix",
+            "urxvt",
+            "rxvt",
+            "alacritty",
+            "wezterm",
+        ),
     ),
 )
 
@@ -163,7 +268,8 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     bundle id, the process name, or only one of the two, and the third covers the
     case where none of them is ours at all:
 
-    * ``bundle_prefixes`` / ``name_substrings`` — the app's own identity;
+    * ``bundle_prefixes`` / ``name_substrings`` / ``program_prefixes`` — the app's own
+      identity, the last by the program alone (:func:`_program_subjects`);
     * ``title_substrings`` — the resolved WINDOW TITLE. Load-bearing for the
       self-target rule: KiroCrew's dashboard served into a browser tab presents
       Chrome's (or Safari's) bundle id and process name, so identity matching cannot
@@ -199,7 +305,10 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
         # that bundle's id as its bundle id. Nothing but a deny reads the field.
         app = replace(app, bundle_id=app.program_bundle_id)
     bundles, names, title = _deny_subjects(app)
+    programs = _program_subjects(app)
     for rule in _DENIED_BUNDLE_PREFIXES:
+        if any(prog.startswith(p.lower()) for prog in programs for p in rule.program_prefixes):
+            return rule
         # Both sides are lowercased. Lowercasing only the *subject* was a real
         # defect: ``com.apple.userNotificationCenter`` is stored mixed-case (that
         # is how Apple ships the bundle id), so no lowercased bundle could ever
@@ -244,6 +353,14 @@ def _deny_subjects(app: AppRef) -> tuple[tuple[str, ...], tuple[str, ...], str]:
     return tuple(b for b in bundles if b), tuple(n for n in names if n), title
 
 
+def _program_subjects(app: AppRef) -> tuple[str, ...]:
+    """The bundle id and program file name of *app*: the program, never a title."""
+    # A hosted Windows window has neither: its ``bundle_id`` is its title, its file the host's.
+    bundle = "" if app.anchor == ANCHOR_HOST_TITLE else (app.bundle_id or "").strip().lower()
+    image = app.image_path if app.anchor == ANCHOR_IMAGE_PATH else ""
+    return tuple(s for s in (bundle, app_identity.program_file_name(image)) if s)
+
+
 def title_is_denied(title: str, bot_name: str = "") -> bool:
     """Whether *title* alone trips the built-in denylist's title rule.
 
@@ -277,7 +394,9 @@ def check_app(
 
     Order is deliberate and tightest-first:
 
-    1. the built-in denylist (a floor — never overridable);
+    1. the built-in denylist, a floor. No operator list overrides it, except that the
+       ``terminal`` row yields to an ``allowed_apps`` entry that names the terminal
+       exactly (:func:`_admits_terminal`);
     2. the operator's ``extra_denied_apps`` additions;
     3. the operator's ``allowed_apps`` allow-list, when non-empty.
 
@@ -285,6 +404,7 @@ def check_app(
     their way past it, and an empty allow-list means "everything not denied"
     rather than "nothing" — the allow-list is an optional narrowing, not the
     primary enable (that lives on the keystone state file).
+    An admitted terminal still passes steps 2 and 3 like any other app.
 
     *verify_anchor* is the dispatch's identity check (``service.anchor_verifier``). An
     allowed-apps entry that matches by name is honoured only when that check answers
@@ -292,7 +412,7 @@ def check_app(
     matched, so an empty list or a name outside it costs no check.
     """
     rule = denied_rule_for(app, cfg.bot_name)
-    if rule is not None:
+    if rule is not None and not _admits_terminal(rule, app, cfg.allowed_apps):
         return REFUSAL_DENIED_APP.format(app=app.bundle_id or app.name, reason=rule.reason)
 
     bundle = (app.bundle_id or "").strip().lower()
@@ -331,6 +451,34 @@ def check_app(
     if reason is None:
         return None
     return REFUSAL_DENIED_APP.format(app=app.bundle_id or app.name, reason=reason)
+
+
+def _admits_terminal(rule: DeniedApp, app: AppRef, allowed: tuple[str, ...]) -> bool:
+    """Whether the operator's allow-list names the terminal *rule* refused *app* as.
+
+    Only the ``terminal`` row yields, and only to an entry that EQUALS one of its
+    identifiers, case-folded, and that *app*'s own identity starts with: the bundle
+    id, or for a Windows image-path ref the name of the program file Windows reports.
+    A substring of an identifier (a vendor prefix such as ``com.apple.``) admits
+    nothing, unlike the ordinary allow match (:func:`_matches_operator_pattern`).
+    Neither a title nor a hosted window's title-as-identity is read, and a launch
+    target is not admitted: an entry lets the agent drive a terminal that is open,
+    never start one. ``True`` only passes over the built-in row: the app still has to
+    clear the operator's deny list, then the allow-list's own match and the driver's
+    program check when the call carries one (:func:`_allow_refusal`).
+    """
+    if rule.category != CATEGORY_TERMINAL:
+        return False
+    named = {entry.strip().lower() for entry in allowed} & {
+        prefix.lower() for prefix in rule.program_prefixes
+    }
+    if app.anchor == ANCHOR_IMAGE_PATH:
+        identity = app_identity.program_file_name(app.image_path)
+    elif app.anchor == ANCHOR_UNSET:
+        identity = (app.bundle_id or "").strip().lower()
+    else:
+        identity = ""
+    return any(identity.startswith(entry) for entry in named)
 
 
 def _allow_refusal(
@@ -439,8 +587,8 @@ def check_input_target(
        the same generic matchers the bash gate uses. This is explicitly a
        SECOND layer, not the primary control: the maintainers' own position
        (recorded in ``security.py``) is that chasing shell-parser completeness
-       in a text matcher is a losing game, which is why terminals are refused
-       wholesale by :func:`check_app`. The residual false-positive risk (prose
+       in a text matcher is a losing game, which is why :func:`check_app` refuses a
+       terminal unless the allow-list admits it. The residual false-positive risk (prose
        that happens to look like a destructive command) is accepted: these
        patterns are command-shaped, and refusing to type is recoverable while
        typing ``rm -rf`` into a shell is not.

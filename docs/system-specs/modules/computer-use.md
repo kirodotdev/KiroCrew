@@ -571,13 +571,18 @@ neighbouring capture owned by another call or process.
 
 **`computer_list_apps` omits only what the target policy refuses and what it cannot
 name.** `policy.check_app` drops Kiro Crew, any window titled Kiro Crew (or titled
-like the dashboard tab of a renamed bot), and the apps
+like the dashboard tab of a renamed bot), the OS grant prompts and the terminals
+the built-in table names (a terminal `allowed_apps` admits is listed), and the apps
 the operator's `extra_denied_apps` and `allowed_apps` exclude. There is no per-app
 governance axis, so `gate.app_is_disclosable` is a shape check: an app with neither a
-bundle id nor a display name is dropped because there is nothing to show. Terminals
-and password managers appear in the list like everything else. Every listing ends
+bundle id nor a display name is dropped because there is nothing to show. Password
+managers and System Settings appear in the list like everything else. Every listing ends
 with `UNLISTED_APPS_NOTE`, so neither a short list nor an empty one reads as every
 app that is open; the note names no hidden app and counts none.
+It names what is left out by kind: Kiro Crew, any other blocked target, with a system
+sign-in or permission prompt as its example of a built-in one, and apps blocked in
+Computer Use settings. An app `policy.check_app` allows is not a blocked target and is
+listed.
 
 ### Result shape: text only, by construction
 
@@ -935,8 +940,10 @@ Mechanics:
 - The only writer is the dashboard PUT handler, which does not route through the
   agent tool gate.
 - `allowed_apps` is an optional narrowing (empty = everything not denied);
-  `extra_denied_apps` can only ADD. There is deliberately no mechanism to remove
-  a built-in denylist entry.
+  `extra_denied_apps` can only ADD. Exactly one built-in denylist row, `terminal`,
+  can be lifted, by an `allowed_apps` entry that equals one of its identifiers; the
+  other built-in rows have no override
+  ([What still refuses](#what-still-refuses)).
 - `virtual_desktop` turns on the private desktop of a Linux gateway with no desktop
   session (`enable_state.virtual_desktop`, strict identity against `True`, off by
   default). The apps Computer Use opens there run outside the agent's sandbox, so it
@@ -1126,8 +1133,8 @@ order still matters:
    person uses the mouse or keyboard (`_dispatch`'s step 3e).
 4. **Audit-only gates** — `gate.require_computer_use` for every call and
    `gate.require_pointer_move` only for a named real-pointer gesture.
-5. **The target policy** — `policy.check_app`, including the built-in self-window
-   refusal and the operator's allow/deny lists.
+5. **The target policy** — `policy.check_app`, including the built-in refusals
+   ([What still refuses](#what-still-refuses)) and the operator's allow/deny lists.
 6. **Freshness and input checks** — deferred missing/expired-state errors,
    then, for a coordinate `auto` click on a backend that names `point_click_roles`,
    the control its live hit test finds on top at the point, matched against the
@@ -1149,6 +1156,8 @@ and gives a downstream edition one place to reintroduce a decision.
 |---|---|---|
 | Feature off | `enable_state` + `tools` step 2 | The keystone is on `security._SENSITIVE_HOME_DIRS`, so the agent can neither read nor write it. This is the whole security model now. |
 | Kiro Crew's own window | `policy.check_app` | Driving our own Settings UI would let the agent click the enable above — a self-escalation loop that would make the keystone pointless. Matched on bundle id, process name **and window title** — see below. |
+| OS grant prompts | `policy.check_app` (`CATEGORY_OS_AUTHORIZATION`) | An administrator sign-in, an elevation consent and a privacy permission prompt each exist to get a decision from the person at the machine, so answering one is never the agent's task. The password box in one is already a secure field; this refuses the prompt as a target, so its Allow, OK and Yes buttons, which need no password, cannot be addressed either. Matched by the PROGRAM only, as a prefix of its bundle id or of its program file's name (`program_prefixes`, read by `policy._program_subjects`): macOS `com.apple.SecurityAgent`, `com.apple.accessibility.universalAccessAuthWarn` and `com.apple.UserNotificationCenter`; Windows `consent.exe` and `credentialuibroker.exe`; Linux `polkit-`, `lxpolkit`, `lxqt-policykit-agent` and `xfce-polkit`. A title or a display name is never a subject of this row, so a window that is not one of these programs is not refused whatever it is titled (Notepad on `polkit-rules.txt`), and a hosted Windows window, whose `bundle_id` holds its title, is never matched by it. The entries are prefixes and run on every platform, so a program whose own bundle id or file name starts with one is refused wherever it runs (a Linux tool named `polkit-explorer`, a file named `consent.exe` in any folder). `allowed_apps` cannot admit one. The row is read wherever a call asks `check_app`: a targeted tool, the list, and both launch checks, so a `computer_launch_app` request that starts with one of these identifiers is refused before anything starts (a launch request has only a name, so the name stands for the program there). The table is read before the operator's lists, so a prompt those lists would also refuse answers this row's reason. Stated rather than discovered: GNOME's polkit prompt is drawn by gnome-shell, which no identity can name without refusing the shell, so only the secure-field refusal covers it; a prompt drawn by a process outside the list is not covered; a window whose program the driver cannot name reaches the row with no subject and is not matched, which is the case for a Linux process whose `/proc/<pid>/exe` cannot be read (one another account runs) and for a Windows process that `OpenProcess` refuses; the macOS administrator sign-in's program, `SecurityAgent`, lives in `SecurityAgent.bundle` with no `.app` above it, and the built-in macOS driver hands the row that bundle's id in `AppRef.program_bundle_id`, which `denied_rule_for` reads as a bundle id, so the entry `com.apple.SecurityAgent` matches it (whether that window is listed at all was not observed); `com.apple.UserNotificationCenter` also shows alerts that grant nothing, and those are refused with it; the macOS ids were read from the bundles' own `Info.plist`, and the Windows and Linux entries are the published program names, not checked against a live listing; and whether a synthetic press reaches each prompt is not measured (Windows keeps `consent.exe` on the secure desktop by default), so the row is a floor that fails safe, not a measured closure. Pinned by `test_computer_use_os_trust_refusal.py`, and for the sign-in program as the macOS driver lists it by `test_a_deny_reads_the_id_of_a_program_in_a_bundle_with_no_app_above_it`. |
+| Terminals | `policy.check_app` (`CATEGORY_TERMINAL`) | A terminal runs each line typed into it as the operator, outside the agent's OS sandbox, so one keystroke there is an arbitrary command the sandbox's read-only seal on the keystone files does not reach. The launch guards refuse to start the terminals they name; this row refuses one that is open, and the agent has its own sandboxed shell tool for that work. Matched by the PROGRAM only, as the OS grant prompt row is (a prefix of its bundle id, program file or executable name, never a title, so an editor showing `terminal.py` or a document named `cmd.exe notes` is not refused): macOS `com.apple.Terminal`, `com.googlecode.iterm2`, `com.mitchellh.ghostty`, `net.kovidgoyal.kitty`, `com.github.wez.wezterm`, `org.alacritty`, `dev.warp.Warp`, `co.zeit.hyper`; Windows `windowsterminal.exe`, `openconsole.exe`, `conhost.exe`, `cmd.exe`, `powershell.exe`, `powershell_ise.exe`, `pwsh.exe`, `mintty.exe`, `git-bash.exe`, `git-cmd.exe`, `bash.exe`, `sh.exe`, `wsl.exe`; Linux `gnome-terminal`, `org.gnome.Terminal`, `kgx`, `org.gnome.Console`, `ptyxis`, `app.devsuite.Ptyxis`, `konsole`, `org.kde.konsole`, `xterm`, `uxterm`, `xfce4-terminal`, `mate-terminal`, `lxterminal`, `qterminal`, `tilix`, `com.gexperts.Tilix`, `urxvt`, `rxvt`, `alacritty`, `wezterm`. **The one built-in row an operator can lift:** an `allowed_apps` entry that equals one of these identifiers, case-folded, admits the terminal whose own identity starts with it (never the title, never a hosted window, and on Windows the program file the kernel reports); a substring of an identifier, such as a vendor prefix, lifts nothing. The refusal names the app's own identity, which can be longer than the identifier the entry must equal (`gnome-terminal-server` for `gnome-terminal`). The admitted terminal still passes `extra_denied_apps` and the allow-list's own check, so the driver's program check (`verify_anchor`) decides it on Windows as it does for any allowed app, and a non-empty `allowed_apps` narrows Computer Use to the listed apps as it always does. **Launches.** Both launch checks ask `check_app` (the request's raw string, then the resolved app), so the row reaches them: a listed terminal the platform's launch guard does not name is refused before it starts (Ghostty on macOS, which `launch_macos._REFUSED_BUNDLES` lacks); a request spelled as a row identifier (`xterm`, `cmd.exe`) answers this refusal instead of the guard's sentence; and no `allowed_apps` entry admits a launch target, so an admitted terminal can be driven while it is open and never started. The owner's desktop check (`desktop_check.pick_targets`) asks `check_app` with the operator's lists, so it passes over a terminal unless an entry admits it. The table is read before the operator's lists, so a terminal those lists would also refuse answers this row's reason. The self and OS grant prompt rows are read first and never yield. Stated rather than discovered: every row runs on every platform, so a program whose own identity starts with a listed word is refused wherever it runs, which is why only distinctive words are listed and Linux terminals named by an ordinary word (kitty, foot, terminator) are not; the identity is the name the shipper or starter chose, so a terminal run by an interpreter, an unlisted Flatpak id, a renamed copy, a terminal inside another app (an IDE's panel) and, on Windows, an interpreter's own console window that no listed program hosts are missed; so is a terminal whose program the driver cannot name, which reaches the row with no subject: a Linux process whose `/proc/<pid>/exe` cannot be read (one another account runs, such as a terminal started with `sudo`) and a Windows process that `OpenProcess` refuses; and editors, script runners and file managers reach the same files in more steps. A floor where one input becomes a command, not a fence. Pinned by `test_computer_use_os_trust_refusal.py` and, through the dispatcher, `test_computer_use_allowed_apps_dispatch.py`. |
 | Password fields | `policy.check_input_target` + `render` + `capture_macos` | A privacy floor, not a policy knob: the value is never read, never rendered, and a window holding one is never photographed. |
 | Operator's own app lists | `policy.check_app` | `allowed_apps` / `extra_denied_apps` on the keystone. The operator's choice, not a shipped ceiling. A deny entry matches the bundle id, name or window title, and on Windows also the program file's name. An allow entry matches the bundle id or name, never the title, and is honoured only when the driver vouches for the program behind it: on Windows, a program file installed for all users that this account cannot change. See [What an allowed-apps entry matches](#what-an-allowed-apps-entry-matches). |
 | Stale / drifted element index | `index` + `service.verify_fingerprint`, or the backend's own lookup (`lookup_checks_drift`, mapped by `service.drift_refusal`) | Correctness, not authorization: acting on a stale index clicks the wrong control. |
@@ -1274,10 +1283,11 @@ over:
 
 * **unattended surfaces** — cron, subagent, taskrunner, webhook, workflow and
   channel sessions all drive the desktop. There is no `UNATTENDED_SURFACES` rule;
-* **terminals, password managers, System Settings and system auth dialogs** — all
+* **password managers and System Settings** — all
   readable and drivable. The shipped denylist that covered them was incomplete by
-  construction (an IDE's embedded terminal was never matched) and got in the
-  operator's way on their own machine;
+  construction and got in the
+  operator's way on their own machine. An open terminal and the OS's own grant
+  prompts are refused ([What still refuses](#what-still-refuses));
 * **the real-pointer path** — `click_method: "global"` needs no second opt-in and no
   governance permit. It still has to be NAMED by the model (`auto` never resolves to
   it), so the cursor is never warped by accident, and every use is audited under its
@@ -8816,9 +8826,12 @@ ONLY one, and the consequences should be stated rather than discovered:
 * **typing into a terminal window reaches a shell without passing the command deny
   floor.** The `BUILTIN_DENIED_RULES` table's rules are matched against a `bash` tool call's
   command string; a `computer_type_text` into Terminal.app is not one, so
-  `security.py` sees none of it. There is no per-app terminal denylist entry: one
-  is incomplete by construction (an IDE's embedded terminal never matches it) and
-  blocks legitimate use on the operator's own machine. The sensitive-text scan still inspects what is typed, but
+  `security.py` sees none of it. `policy.check_app` refuses the terminals its
+  `terminal` row names ([What still refuses](#what-still-refuses)), which is a floor
+  and not a fence: the row is incomplete by construction (an IDE's embedded terminal
+  never matches it), and an operator who needs a terminal driven admits it through
+  `allowed_apps`. For a terminal the row misses or the operator admits, the
+  sensitive-text scan still inspects what is typed, but
   it is a credential/secret filter, not the command floor. Stated here because it is
   the sharpest edge of the one-opt-in posture.
 
@@ -8826,6 +8839,16 @@ This is a single-user-machine posture: the operator is trusted with their own
 desktop, and the product optimises for the feature being usable rather than for
 containing a compromised agent. A deployment that needs the latter should not enable
 computer use.
+
+The refusal of OS grant prompts under [What still refuses](#what-still-refuses)
+does not come from that posture: a prompt that asks the person at the machine for
+a decision is not the agent's to answer on any machine. It does not contain a
+compromised agent either.
+
+Nor does the refusal of terminals there: one keystroke into a terminal is an
+arbitrary command outside the agent's sandbox, for work the agent's own shell tool
+does inside it. It contains no compromised agent either, because every app Computer
+Use drives runs outside that sandbox.
 
 ### Other accepted residuals
 
@@ -11522,7 +11545,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/types_tools.py` | The tool names and their read and mutate classes, and the vocabulary and bounds of a call's arguments: click methods, Windows named actions, mouse buttons, coordinate and click-count bounds, drag shapes and steps, tree budgets and length caps, scroll directions and pages |
 | `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
 | `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` and `key_character()` for a live-layout driver) over macOS's Carbon keycodes, which are US key positions, + CG flag masks (`parse_key()`) |
-| `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
+| `computer_use/policy.py` | The built-in app refusals ([What still refuses](#what-still-refuses)) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, the shared index's sweep of expired entries, drift message, and `ReadAgain`, the drift or stale refusal after which the window is read again |
 | `computer_use/refresh_diff.py` | The changed-rows refresh behind `computer_use.refresh_diff`: `Shown` (the lines one session was shown of one window), `keep`, `refreshed`, the rules and the words (`REPLACED`, `ONLY_CHANGED`, `GONE_ROWS`), platform-free |
