@@ -1391,8 +1391,9 @@ def _limits_of(cfg: PodConfig, name: str) -> pod_limits.PodLimits:
 def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
     """Restart a pod in place: stop it, keep its home, start it from its env file.
 
-    ``--memory`` / ``--cpu`` are recorded first, so the restart is how a new
-    ceiling reaches a running pod. Needs a pod that has been ``up`` before (its
+    ``--memory`` / ``--cpu`` are recorded once every refusal has passed and the pod
+    is stopped (``restart_pod``), so the restart is how a new ceiling reaches a
+    running pod and a refused restart records nothing. Needs a pod that has been ``up`` before (its
     env file pins the checkout); ``down`` deletes that file, so a pod that was
     torn down is brought back with ``up`` instead. No token is minted: the home,
     and with it the pod's secret and any open dashboard session, is kept, and
@@ -1409,15 +1410,13 @@ def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
                 f"pod {name!r} has no env file pinning its checkout, so there is "
                 f"nothing to restart. Start it with `kirocrew pod up {name}`."
             )
-        if limit_updates:
-            rt.write_env_file(cfg, name, limit_updates)
         port = rt.derive_port(cfg, name)
         if port == cfg.live_port:
             _audit("pod.restart", "denied", f"name={name}", error="port is the live plane")
             _die(f"refusing: pod port is the live plane :{cfg.live_port}")
         superseded = rt.published_credential(cfg, name, port)
         refusal_mark = _refusal_stamp(cfg, name)
-        cp = rt.restart_pod(cfg, name)
+        cp = rt.restart_pod(cfg, name, limit_updates)
         if cp.returncode != 0:
             _audit("pod.restart", "failure", f"name={name} port={port}", error="restart failed")
             _die(f"restarting pod {name} failed: {(cp.stderr or cp.stdout or '').strip()}")

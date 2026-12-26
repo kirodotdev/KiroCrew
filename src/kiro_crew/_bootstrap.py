@@ -47,13 +47,14 @@ from pathlib import Path
 from typing import Callable, TextIO, TypeVar
 
 # Module scope, not function-local: these are the only package imports this file
-# can safely make at import time. dep_sync, desktop_stdio and stdlib_shadow import
-# the standard library only (each asserted by a test) and `version_line` needs nothing beyond
-# the package itself (`kiro_crew.__init__` imports only the standard library), so
+# can safely make at import time. dep_sync, desktop_stdio, pythonpath_anchor and
+# stdlib_shadow import the standard library only (each asserted by a test) and
+# `version_line` needs nothing beyond the package itself (`kiro_crew.__init__` imports only the standard library), so
 # none can raise the ModuleNotFoundError this file exists to heal.
 from kiro_crew import dep_sync, version_line
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
 from kiro_crew.inherited_signal_ignores import kept_across_exec, release_inherited_ignores
+from kiro_crew.pythonpath_anchor import anchor_pythonpath
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
 
 _PIP_TIMEOUT_SECS = 300
@@ -184,6 +185,9 @@ def main() -> None:
     # Before anything reads argv or the environment: under a legacy locale the
     # process restarts itself in UTF-8 mode here.
     reexec_in_utf8_mode()
+    # Before anything changes directory or spawns: a child started elsewhere must
+    # find what a relative PYTHONPATH named here.
+    anchor_pythonpath()
     # Windows desktop: aim stdout/stderr at the shell's launch log before
     # anything below prints or raises (no-op otherwise).
     redirect_desktop_stdio()
