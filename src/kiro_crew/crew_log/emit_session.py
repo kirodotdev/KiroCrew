@@ -1405,8 +1405,8 @@ def _uncarried_holders(older: "tuple[str, ...]") -> "tuple[frozenset[str], tuple
 
 def _settled_units(
     session_id: str, slot: str, older: "tuple[str, ...]"
-) -> "tuple[frozenset[str], list[str]]":
-    """``(settled, retry)``: the units of *older* a carry neither closes nor re-checks.
+) -> "tuple[frozenset[str], list[str], str]":
+    """``(settled, retry, cap)``: the units of *older* a carry neither closes nor re-checks.
 
     Only the units after the previous carry's watermark are looked at, at most
     :data:`_EXAMINED_MAX` of them, oldest first, beside the ones its ``previous`` links reach back
@@ -1441,7 +1441,7 @@ def _settled_units(
     # Every unit after the watermark (older is in succession order), or every older unit with no
     # watermark in reach, and what that carry left pending: a close it queued and a process
     # declined or lost is asked again here.
-    after = older[older.index(mark) + 1 :] if mark in older else older
+    after = older[older.index(mark) + 1 :] if mark is not None and mark in older else older
     # Only the oldest batch of them: the rest are left as they are, neither read nor closed, and
     # the watermark this carry writes stops at the batch's newest, so the next carry takes the next.
     cap = after[_EXAMINED_MAX - 1] if len(after) > _EXAMINED_MAX else ""

@@ -1732,9 +1732,7 @@ def test_a_record_a_joined_spelling_gains_while_the_carry_folds_is_carried(monke
             states = read(*args, **kwargs)
             if not recorded:
                 recorded.append(True)
-                session_ledger.record_update(
-                    CHANNEL_KEY, session_id="ua", event="late-alias-event"
-                )
+                session_ledger.record_update(CHANNEL_KEY, session_id="ua", event="late-alias-event")
                 assert_drained()
             return states
 
