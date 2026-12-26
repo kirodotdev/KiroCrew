@@ -9,16 +9,16 @@ and the person can see a second card. A gateway that is not listening at all sti
 reads as down.
 
 A read timeout is injected where the tool opens its request (``http.client``
-raises ``TimeoutError`` there), so no test waits on a clock; a refusal goes to a
-real loopback port that is bound but not listening.
+raises ``TimeoutError`` there), so no test waits on a clock; a refusal is
+injected there too, as urllib raises it for a refused connect.
 """
 
 from __future__ import annotations
 
+import errno
 import http.client
 import socket
 import urllib.error
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -74,16 +74,20 @@ def timed_out(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def no_gateway(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """A port bound but not listening: every connect is refused.
+def no_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing listens on the gateway's port: the connect is refused.
 
-    The tool's own budget stays: a refusal answers at once (Windows retries a refused
-    loopback connect for about two seconds first, well inside it).
+    Injected, not a real port. A port that is bound but not listening is refused
+    on Linux only: on macOS the connect is not refused, so it waits and reads as
+    a lost answer. A port that is freed first can be taken by another test's server
+    before the connect.
     """
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
-        held.bind(("127.0.0.1", 0))
-        _aim_at(monkeypatch, held.getsockname()[1])
-        yield
+
+    def _urlopen(_req: Any, timeout: float) -> Any:
+        raise urllib.error.URLError(ConnectionRefusedError(errno.ECONNREFUSED, "refused"))
+
+    monkeypatch.setattr(mcp_core, "_api_urlopen", _urlopen)
+    _aim_at(monkeypatch, 9)
 
 
 @pytest.mark.parametrize("op", sorted(_CALLS))
