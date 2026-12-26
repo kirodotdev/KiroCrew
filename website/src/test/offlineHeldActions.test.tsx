@@ -64,6 +64,8 @@ describe('gateway actions held offline', () => {
       onStartInWorktree={onStartInWorktree} onStartInNewChat={vi.fn(async () => {})} onSkip={onSkip} projectDir="/work/repo" projectIsRepo />)
     const start = screen.getAllByRole('button').find(b => b.getAttribute('aria-disabled') === 'true')
     expect(start).toBeTruthy()
+    // The reconnect tooltip says why it is held, over the button's own title.
+    expect(start!.getAttribute('title')).toMatch(/reconnect/i)
     fireEvent.click(start!)
     expect(onStartInWorktree).not.toHaveBeenCalled()
   })

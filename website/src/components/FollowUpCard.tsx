@@ -248,9 +248,10 @@ function FollowUpCard({
                 <button
                   onClick={() => startSession(item, index)}
                   disabled={busy || busyIndex !== null}
-                  {...startHeld}
                   aria-describedby={footerId}
                   title={i18nT('components.followUpCard.create_worktree_and_open_session', { path: projectDir })}
+                  // After `title`, so the reconnect tooltip wins while offline.
+                  {...startHeld}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed bg-accent text-accent-fg hover:bg-accent-hover border-none"
                 >
                   <GitBranch size={13} aria-hidden="true" />
@@ -267,7 +268,6 @@ function FollowUpCard({
                 <button
                   onClick={() => startSession(item, index)}
                   disabled={busy || busyIndex !== null}
-                  {...startHeld}
                   aria-describedby={footerId}
                   title={
                     insideRepo
@@ -276,6 +276,7 @@ function FollowUpCard({
                         ? i18nT('components.followUpCard.open_new_chat_in_project', { path: projectDir })
                         : i18nT('components.followUpCard.open_new_chat')
                   }
+                  {...startHeld}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed bg-accent text-accent-fg hover:bg-accent-hover border-none"
                 >
                   <MessageSquarePlus size={13} aria-hidden="true" />

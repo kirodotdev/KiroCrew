@@ -18,6 +18,7 @@ import type { AppStore } from '../store'
 import { isEmbeddedPane } from './embedded'
 import { i18nT } from '../i18n/t'
 import { registerModuleStateReset } from './moduleStateReset'
+import { notePaneOffline } from './paneOffline'
 
 /** How long the "Back online" state shows after the socket returns. */
 export const BACK_ONLINE_MS = 2600
@@ -69,14 +70,9 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
 
 /** Feed the connection flag in, from the one always-mounted watcher. */
 export function noteConnection(offline: boolean, now: number = Date.now()): void {
+  notePaneOffline(offline)
   if (offline && !wasOffline) { wasOffline = true; backAt = null; emit() }
   else if (!offline && wasOffline) { wasOffline = false; backAt = now; emit() }
-}
-
-/** Whether an embedded pane is offline right now, for code outside React and
- *  outside the store's reach (the API client). False in a top-level page. */
-export function paneOfflineNow(): boolean {
-  return READS_OFFLINE && wasOffline
 }
 
 /** The moment the socket last came back, or null. */
@@ -86,7 +82,7 @@ export function backOnlineAt(): number | null {
 
 /** Test seam. */
 export function resetOfflineClock(): void {
-  backAt = null; wasOffline = false; emit()
+  backAt = null; wasOffline = false; notePaneOffline(false); emit()
 }
 // Each test starts online: an outage one test ends on would refuse the next
 // test's writes (paneOfflineNow).

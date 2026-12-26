@@ -25,7 +25,7 @@ import {
 } from '../../hooks/useScreenSnip'
 import { useTheme } from '../../hooks/useTheme'
 import { i18nT } from '../../i18n/t'
-import { offlineUploadHint, usePaneOnline } from '../../lib/offlineReading'
+import { offlineUploadHint, readsOfflineNow, usePaneOnline } from '../../lib/offlineReading'
 import { store, type AppDispatch } from '../../store'
 import { openActivityPanel, switchSlot } from '../../store/chatSlice'
 import { openCrewSession } from './command-center/CrewWorkerList'
@@ -937,12 +937,14 @@ export function useChatPageResourcesController({
    *  free between the two. */
   const handleSnipComplete = useCallback((file: File) => {
     // Offline the upload is refused, so the capture and its crop stay open:
-    // releasing the selection again once the pane is back attaches it.
-    if (!paneOnline) { setUploadHint(offlineUploadHint()); return }
+    // releasing the selection again once the pane is back attaches it. Read
+    // from the store when the encode lands: the overlay bound this callback
+    // when the crop was released, and the link can drop during the encode.
+    if (readsOfflineNow(store.getState().dashboard)) { setUploadHint(offlineUploadHint()); return }
     uploadFiles([file], snipSlotRef.current)
     endSnipHold()
     setSnipFrame(null)
-  }, [uploadFiles, snipSlotRef, endSnipHold, setSnipFrame, paneOnline, setUploadHint])
+  }, [uploadFiles, snipSlotRef, endSnipHold, setSnipFrame, setUploadHint])
   /** Escape, the Cancel button, or an encode failure (onError then onCancel). */
   const handleSnipCancel = useCallback(() => {
     endSnipHold()

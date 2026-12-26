@@ -37,7 +37,7 @@ import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './q
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
-import { paneOfflineNow } from '../lib/offlineReading'
+import { paneOfflineNow } from '../lib/paneOffline'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'

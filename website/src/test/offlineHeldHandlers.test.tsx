@@ -113,7 +113,8 @@ describe('gateway handlers refuse offline', () => {
   })
 
   it('keeps a finished screen crop open when its upload is refused offline', () => {
-    const local = createTestStore({})
+    // The controller reads the app store, as the page it serves does.
+    const local = store
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client: queryClient }, createElement(Provider, { store: local }, createElement(ThemeProvider, null, children)))
@@ -129,9 +130,13 @@ describe('gateway handlers refuse offline', () => {
       capture: { setUploading: noop, setUploadError: noop, setUploadHint, setResizedInfo: noop, snipSlotRef: ref('chat-1'), setSnipFrame },
     } as unknown as Parameters<typeof useChatPageResourcesController>[0]
     const { result } = renderHook(() => useChatPageResourcesController(props), { wrapper })
-    act(() => { local.dispatch(sseConnected()); local.dispatch(sseDisconnected()) })
+    act(() => { local.dispatch(sseConnected()) })
+    // The overlay holds the callback it was given when the crop was released;
+    // the link drops while the PNG encodes, so that callback is the online one.
+    const boundAtRelease = result.current.handleSnipComplete
+    act(() => { local.dispatch(sseDisconnected()) })
     setSnipFrame.mockClear()
-    act(() => { result.current.handleSnipComplete(new File(['png'], 'crop.png', { type: 'image/png' })) })
+    act(() => { boundAtRelease(new File(['png'], 'crop.png', { type: 'image/png' })) })
     expect(setSnipFrame).not.toHaveBeenCalled()
     expect(setUploadHint).toHaveBeenLastCalledWith(offlineUploadHint())
   })
