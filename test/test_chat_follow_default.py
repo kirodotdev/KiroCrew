@@ -234,12 +234,19 @@ class TestCountAndConfirm:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])
+    @pytest.mark.parametrize(
+        ("pinned_backend", "landed"), [(True, ""), (False, "auto")], ids=["pin", "no-pin"]
+    )
     async def test_a_backend_override_checks_its_templates_model_pin(
-        self, tmp_path, monkeypatch, closed
+        self, tmp_path, monkeypatch, closed, pinned_backend, landed
     ):
         from kiro_crew import model_registry
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
         from kiro_crew.agent_sdk.capabilities import capabilities_for
+        from kiro_crew.decisions import gate
+
+        monkeypatch.setattr(gate, "is_enabled", lambda *_a, **_kw: True)
+        backend = ACP_BACKEND_CODEX if pinned_backend else ACP_BACKEND_KAS
 
         template = "slot-template"
         pin = "slot-model"
@@ -280,7 +287,7 @@ class TestCountAndConfirm:
             model=OLD,
             agent=template,
             agent_kind="template",
-            backend=ACP_BACKEND_CODEX,
+            backend=backend,
         )
         state = _make_state(tmp_path)
         slot = None
@@ -291,7 +298,7 @@ class TestCountAndConfirm:
                 OLD,
                 agent=template,
                 agent_kind="template",
-                backend=ACP_BACKEND_CODEX,
+                backend=backend,
             )
 
         async with TestClient(TestServer(_app(state))) as client:
@@ -299,7 +306,7 @@ class TestCountAndConfirm:
             assert shown["count"] == 1
             assert await _confirm(client, shown["digest"]) == {"ok": True, "changed": 1}
 
-        assert (slot.model if slot is not None else _head(path)["model"]) == ""
+        assert (slot.model if slot is not None else _head(path)["model"]) == landed
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("with_messages", [False, True], ids=["empty-window", "full-window"])
