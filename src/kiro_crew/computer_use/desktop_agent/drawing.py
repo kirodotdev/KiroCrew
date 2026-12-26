@@ -593,7 +593,8 @@ def _item(
     place = di.Place(frame, display, element, start)
     mark = di.make(raw, place, scrub, lambda text, size: measured[text, size])
     if why := ds.why_not(mark, window, screen):
-        raise di.ItemRefused(why)
+        free = ds.free_of_settings(display, screen) if why == ds.WHY_SETTINGS else ""
+        raise di.ItemRefused(why + free)
     if not di.within(mark, display):
         raise di.ItemRefused("it would go past the edge of its display; draw it further in")
     return mark, window, display

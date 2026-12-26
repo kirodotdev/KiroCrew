@@ -11453,7 +11453,10 @@ counts as over everything below it. A window covers a mark on whatever layer it 
 desktop's own parts and Kiro Crew's floating ones, and only where it lies over a stroke with its
 edge, over a text's rectangle, or over an element the item names: a ring or an arrow never shows the
 way to a control that is hidden. The ghost beside a stroke is judged as a mark is, and stands where
-no window covers it. For an item on the display, which lies over ordinary windows, only a window
+no window covers it. A text is refused over a System Settings window also where other windows cover
+that one, since macOS does not say whether a window hides what is behind it. The refusal says so,
+and names the largest side of the display that is free of it, in the fractions the tool takes
+(`free_of_settings`), so the model can write there at once. For an item on the display, which lies over ordinary windows, only a window
 over the drawing's own layer counts, and only over the ghost: no drawing stays without what says
 whose it is. A window can be drawn on only on layer 0.
 
