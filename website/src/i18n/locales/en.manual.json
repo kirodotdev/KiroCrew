@@ -11581,7 +11581,7 @@
         "accept_webhooks": "Accept webhooks",
         "accept_webhooks_hint": "When off, every webhook is refused. Connections and tokens are kept.",
         "connections": "Connections",
-        "connections_hint": "A connection lets a program on this computer send messages to one chat or Bot.",
+        "connections_hint": "A connection lets a program on this computer send messages to one chat or Bot. Each connection has a token: the password its program sends.",
         "new_connection": "New connection",
         "no_connections": "No connections yet",
         "target_chat": "Chat: {{name}}",
