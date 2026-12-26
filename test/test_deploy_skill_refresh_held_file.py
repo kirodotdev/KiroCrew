@@ -97,6 +97,7 @@ def copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home / "skills" / "artifact-deploy"
 
 
+LOCK = ".inject-switch.lock"
 OLD = {
     deploy._MANAGED_MARKER: "",
     "SKILL.md": "old",
@@ -123,7 +124,7 @@ def _tree(root: Path) -> dict[str, str]:
 def _assert_only(copy: Path, tree: dict[str, str]) -> None:
     """*copy* holds *tree*, and nothing else is left in ``skills`` or beside it."""
     assert _tree(copy) == tree
-    assert os.listdir(copy.parent) == [copy.name]
+    assert sorted(os.listdir(copy.parent)) == [LOCK, copy.name]
     assert os.listdir(copy.parent.parent) == ["skills"]
 
 
@@ -203,7 +204,7 @@ def test_a_name_that_is_taken_is_left_alone(copy: Path, monkeypatch: pytest.Monk
 
     assert _tree(copy) == NEW
     assert [_tree(folder) for folder in kept] == [OLD, OLD]
-    assert sorted(os.listdir(copy.parent)) == sorted([copy.name, *(f.name for f in kept)])
+    assert sorted(os.listdir(copy.parent)) == sorted([LOCK, copy.name, *(f.name for f in kept)])
 
 
 def test_any_other_rename_error_ends_the_start_and_changes_nothing(
@@ -417,7 +418,7 @@ def test_a_full_disk_after_a_kill_between_the_renames_leaves_a_managed_copy(
     deploy._register_core_skills()
 
     assert _tree(copy) == NEW
-    assert sorted(os.listdir(copy.parent)) == [".old-aaaa", copy.name]
+    assert sorted(os.listdir(copy.parent)) == [LOCK, ".old-aaaa", copy.name]
 
 
 def test_a_finished_copy_that_cannot_be_moved_does_not_end_the_start(
@@ -606,7 +607,7 @@ def test_a_folder_that_takes_the_name_between_the_renames_is_not_removed(
         deploy._register_core_skills()
 
     assert _tree(copy) == {"SKILL.md": "mine"}
-    (aside,) = copy.parent.glob(".*")
+    (aside,) = copy.parent.glob(".old-*")
     assert _tree(aside) == OLD
 
 

@@ -16,8 +16,9 @@ import os
 import shutil
 import stat
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from kiro_crew import pinned_fs
 from kiro_crew.atomic_write import replace_with_retry
@@ -435,7 +436,16 @@ def _linked_component(base: Path, name: str) -> Path | None:
     return None
 
 
-def _dest_opted_out_of_injection(dest_dir: Path) -> bool:
+@contextmanager
+def inject_switch_lock(skills_dir: Path) -> Iterator[None]:
+    """Hold every skill's switch in *skills_dir*; OSError if it is not had in five seconds."""
+    from kiro_crew.platform_compat import file_lock, open_lock_file
+
+    with open_lock_file(skills_dir / ".inject-switch.lock") as fd, file_lock(fd, timeout=5.0):
+        yield
+
+
+def _dest_opted_out_of_injection(dest_dir: Path) -> bool | None:
     """Did the user flip the Context-budget switch OFF on this installed builtin?
 
     The switch writes ``inject_on_trigger: false`` into the installed
@@ -444,21 +454,22 @@ def _dest_opted_out_of_injection(dest_dir: Path) -> bool:
     destination BEFORE the update claims the directory, so the opt-out can be
     carried onto the freshly installed packaged copy.
 
-    Returns False on any read/parse failure: a carry is a best-effort
-    convenience, never a reason to abort an install. Only a top-level
+    Returns None on a read/parse failure, which the builtin sync takes as
+    False: a carry is best effort there. A missing file is False. Only a top-level
     ``inject_on_trigger: false`` counts, matching the writer and
     ``_parse_frontmatter`` (an indented occurrence is prose, not the setting).
     """
     skill_file = dest_dir / "SKILL.md"
     try:
         content = safe_read_file(str(skill_file))
+    except FileNotFoundError:
+        return False
     except (OSError, PermissionError, ValueError):
-        return False
+        return None
     try:
-        meta = parse_frontmatter(content, SKILL_LOADER)
+        return _authoring._opts_out(_authoring._loader_read(content))
     except (OSError, ValueError):
-        return False
-    return str(meta.get("inject_on_trigger", "")).strip().lower() == "false"
+        return None
 
 
 def _carried_skill_md(src_dir: Path) -> bytes | None:
@@ -609,7 +620,7 @@ def _ensure_builtin_skills(base: Path, only: str | None = None) -> list[tuple[st
             dest_file = dest_dir / "SKILL.md"
             # Set only when a diverged destination carried the user's
             # Context-budget opt-out; applied as the packaged copy is written.
-            carry_opt_out = False
+            carry_opt_out: bool | None = False
             # The manifest's own mtime is not a proxy for the skill's: a
             # release that only changes ``scripts/`` leaves ``SKILL.md``
             # byte-identical with its packaged mtime, so a manifest-only

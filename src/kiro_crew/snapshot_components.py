@@ -108,7 +108,9 @@ APPS_DIR = "apps"
 #: `crew_teams.document_lock` opens around every write: empty, this host's runtime state,
 #: and recreated by the first locked write on the restoring host. Matched by POSITION, not
 #: by name -- ``.lock`` is a name an operator's workspace can easily hold.
-_HOST_LOCAL_PATHS: frozenset[tuple[str, ...]] = frozenset({("crew-teams", ".lock")})
+_HOST_LOCAL_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    {("crew-teams", ".lock"), ("skills", ".inject-switch.lock")}
+)
 
 
 def _is_host_local(rel_parts: tuple[str, ...]) -> bool:
