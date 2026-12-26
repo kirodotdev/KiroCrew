@@ -109,6 +109,7 @@ export function notePriority(n: { priority?: string }): Priority {
  *  maps do not hold falls back to them. */
 const SYSTEM_NOTE_TITLE_KEY = {
   bot_limits_held: 'components.notifications.systemNote.bot_limits_held_title',
+  bot_turn_limit_paused: 'components.notifications.systemNote.bot_turn_limit_paused_title',
   turn_limit: 'components.notifications.systemNote.turn_limit_title',
   default_model_applied: 'components.notifications.systemNote.default_model_applied_title',
   default_model_failed: 'components.notifications.systemNote.default_model_failed_title',
@@ -183,6 +184,7 @@ type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
  *  its title is copy and its body shows as stored. */
 const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, string> = {
   bot_limits_held: 'components.notifications.systemNote.bot_limits_held_body',
+  bot_turn_limit_paused: 'components.notifications.systemNote.bot_turn_limit_paused_body',
   turn_limit: 'components.notifications.systemNote.turn_limit_body',
   default_model_applied: 'components.notifications.systemNote.default_model_applied_body',
   default_model_failed: 'components.notifications.systemNote.default_model_failed_body',

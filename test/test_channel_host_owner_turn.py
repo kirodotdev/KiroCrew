@@ -117,11 +117,14 @@ async def _host_delivery(
     allow_conversations: tuple[str, ...] = (),
     env: dict[str, str] | None = None,
     by_session_key: bool = False,
+    posts: list[tuple[str, str, str, dict[str, Any]]] | None = None,
+    refuse_first_post: bool = False,
 ) -> AsyncIterator[Callable[[dict[str, Any]], Any]]:
     """The running host's delivery callback for one Slack bot whose chat is *slot*.
 
     The entry names a Bot whose own chat is *slot*; *by_session_key* binds it to
-    the chat's session key by hand instead.
+    the chat's session key by hand instead. Each tool the host calls as a bot is
+    added to *posts* as ``(server, bot, tool, args)``.
     """
     captured: list[Any] = []
     release = asyncio.Event()
@@ -132,6 +135,17 @@ async def _host_delivery(
 
         async def run(self) -> None:
             await release.wait()
+
+        async def bot_call(
+            self, server: str, bot: str, tool: str, args: dict[str, Any]
+        ) -> dict[str, Any]:
+            nonlocal refuse_first_post
+            if refuse_first_post:
+                refuse_first_post = False
+                raise OSError("post refused")
+            if posts is not None:
+                posts.append((server, bot, tool, args))
+            return {"ok": True}
 
     async def resolve(_state: Any, _key: str) -> Any:
         return slot
@@ -728,6 +742,9 @@ async def test_an_id_listed_beside_the_wildcard_still_follows_the_grants_in_a_di
     assert _ran_with_no_card(slot, client)
 
 
+_EN_MANUAL = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+
+
 def _bot_post(n: int, **data: str) -> dict[str, Any]:
     """Another Bot's *n*-th post in the listed channel."""
     post = _message(BOT, conversation_id=CHANNEL, sender_is_bot="true", **data)
@@ -741,10 +758,12 @@ async def _counting_delivery(
     *,
     limit: int,
     outcomes: tuple[bool, ...] = (),
+    notes: MagicMock | None = None,
     **connection: Any,
 ) -> AsyncIterator[Callable[[dict[str, Any]], Any]]:
     """The host's delivery under a bot turn limit of *limit*, the turn itself stood
-    in for: each try answers the next of *outcomes*, then True (a turn started)."""
+    in for: each try answers the next of *outcomes*, then True (a turn started).
+    Dashboard notifications go to *notes* when given."""
     left = list(outcomes)
 
     async def start(*_args: Any, **_kwargs: Any) -> bool:
@@ -753,6 +772,8 @@ async def _counting_delivery(
     monkeypatch.setattr(deliver, "deliver_to_session", start)
     monkeypatch.setattr(boot, "wildcard_bot_turn_limit", lambda orch: limit)
     state, _client = _runner_state(tmp_path)
+    if notes is not None:
+        state.notify = notes
     slot = _granting(state, "trust")
     async with _host_delivery(monkeypatch, tmp_path, state, slot, **connection) as host_deliver:
         yield host_deliver
@@ -825,12 +846,116 @@ async def test_a_held_bot_post_is_counted_only_once_its_turn_starts(
         assert await host_deliver(_bot_post(2)) is DROPPED
 
 
+async def _notices_settled() -> None:
+    """Let the notices the delivery scheduled finish (each is one awaited fake call)."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_thread_at_the_bot_turn_limit_tells_people_once_until_a_person_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first refused post says so once, in the dashboard and in the thread; the
+    drops after it are silent; a person's message starts the count and the next hit
+    says so again."""
+    posts: list[tuple[str, str, str, dict[str, Any]]] = []
+    notes = MagicMock()
+    async with _counting_delivery(
+        monkeypatch,
+        tmp_path,
+        limit=2,
+        notes=notes,
+        posts=posts,
+        refuse_first_post=True,
+        **_EVERYONE,
+    ) as host_deliver:
+        in_thread = {"thread_id": "100.0"}
+        taken = [await host_deliver(_bot_post(n, **in_thread)) for n in (1, 2, 3)]
+        await _notices_settled()
+        assert not posts and notes.call_count == 1
+        taken.extend([await host_deliver(_bot_post(n, **in_thread)) for n in (4, 5)])
+        await _notices_settled()
+        assert taken == [True, True, DROPPED, DROPPED, DROPPED]
+        assert len(posts) == 1, posts
+        server, bot, tool, args = posts[0]
+        assert (server, bot, tool) == (SERVER, "momo", "reply_in_thread")
+        assert args["conversation"] == CHANNEL and args["thread_id"] == "100.0"
+        assert args["text"] == (
+            "Posts from unlisted bots are paused in this thread: 2 in a row reached the limit. "
+            "Reply in this thread and mention me to start the count again."
+        )
+        assert notes.call_count == 1
+        assert notes.call_args.kwargs["url"] == "/members?member=Momo"
+        assert notes.call_args.kwargs["i18n"] == {
+            "id": "bot_turn_limit_paused",
+            "params": {"name": "Momo", "limit": 2},
+        }
+        # The English the note keeps is the bell's own copy, filled in.
+        catalog = json.loads(_EN_MANUAL.read_text(encoding="utf-8"))
+        copy = catalog["components"]["notifications"]["systemNote"]
+        assert notes.call_args.args[1] == copy["bot_turn_limit_paused_title"]
+        body = copy["bot_turn_limit_paused_body"].replace("{{name}}", "Momo")
+        assert notes.call_args.args[2] == body.replace("{{limit}}", "2")
+
+        person = _message(WILD, conversation_id=CHANNEL, thread_id="100.0")
+        assert await host_deliver(person) is True
+        taken = [await host_deliver(_bot_post(n, **in_thread)) for n in (6, 7, 8, 9)]
+        await _notices_settled()
+        assert taken == [True, True, DROPPED, DROPPED]
+        assert len(posts) == 2 and notes.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_top_level_at_the_bot_turn_limit_is_told_at_the_top_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A conversation's top level keeps one count, so its line goes there too, where a
+    person's message starts that count again."""
+    posts: list[tuple[str, str, str, dict[str, Any]]] = []
+    notes = MagicMock()
+    async with _counting_delivery(
+        monkeypatch, tmp_path, limit=1, notes=notes, posts=posts, by_session_key=True, **_EVERYONE
+    ) as host_deliver:
+        assert [await host_deliver(_bot_post(n)) for n in (1, 2, 3)] == [True, DROPPED, DROPPED]
+        await _notices_settled()
+    assert notes.call_args.kwargs["url"] is None
+    assert [(tool, args["conversation"]) for _s, _b, tool, args in posts] == [
+        ("send_message", CHANNEL)
+    ]
+    assert posts[0][3]["text"] == (
+        "Posts from unlisted bots are paused here: 1 in a row reached the limit. "
+        "Post a new message here, not in a thread, and mention me to start the count again."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_chat_app_other_than_slack_gets_the_notification_and_no_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posts: list[tuple[str, str, str, dict[str, Any]]] = []
+    notes = MagicMock()
+    async with _counting_delivery(
+        monkeypatch,
+        tmp_path,
+        limit=1,
+        notes=notes,
+        posts=posts,
+        channel_type="teams",
+        **_EVERYONE,
+    ) as host_deliver:
+        await host_deliver(_bot_post(1))
+        await host_deliver(_bot_post(2))
+        await _notices_settled()
+    assert posts == [] and notes.call_count == 1
+
+
 def test_the_bot_turn_limit_is_the_built_in_slack_s_own_and_never_under_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: None)
     orch = SimpleNamespace(_cfg=KiroCrewConfig())
-    assert boot.wildcard_bot_turn_limit(orch) == orch._cfg.slack.trusted_bot_turn_limit == 5
+    assert boot.wildcard_bot_turn_limit(orch) == orch._cfg.slack.trusted_bot_turn_limit == 200
     orch._cfg.slack.trusted_bot_turn_limit = 0
     assert boot.wildcard_bot_turn_limit(orch) == 1
 

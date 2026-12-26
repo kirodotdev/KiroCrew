@@ -87,6 +87,73 @@ def wildcard_bot_turn_limit(orch: Any) -> int:
     return max(1, (live.snapshot() or orch._cfg).slack.trusted_bot_turn_limit)
 
 
+BOT_TURN_LIMIT_SLACK_THREAD_TEXT = (
+    "Posts from unlisted bots are paused in this thread: {limit} in a row reached the limit. "
+    "Reply in this thread and mention me to start the count again."
+)
+BOT_TURN_LIMIT_SLACK_TOP_LEVEL_TEXT = (
+    "Posts from unlisted bots are paused here: {limit} in a row reached the limit. "
+    "Post a new message here, not in a thread, and mention me to start the count again."
+)
+
+
+async def tell_bot_turn_limit(
+    orch: Any,
+    call: Callable[[str, dict[str, Any]], Awaitable[Any]],
+    *,
+    name: str,
+    member: str,
+    send_note: bool,
+    unmark_line: Callable[[], None] | None,
+    data: dict[str, Any],
+    limit: int,
+) -> None:
+    """Tell people that a thread refused a bot's post at the bot turn limit.
+
+    Sends only what the ledger reserved for this pause (``first_refusal``): the
+    dashboard note naming the Bot *name* when *send_note*, and when *unmark_line* is
+    given the Slack line, posted by *call* (the receiving bot's own tool call) where
+    the count is kept: the thread, or the conversation's top level. A failed line
+    calls *unmark_line*, so the next refused post tries it again. Best-effort: the
+    drop stands whatever this manages to send.
+    """
+    from urllib.parse import quote
+
+    state = orch.dashboard_state
+    if send_note and state is not None:
+        try:
+            state.notify(
+                "agent",
+                "Posts from unlisted bots paused in a thread",
+                f"{name} reached the limit of posts in a row from unlisted bots in one thread "
+                f"or channel ({limit}), so it now ignores their posts there. A person's message "
+                "in that same place that mentions the bot starts the count again.",
+                url=f"/members?member={quote(member, safe='')}" if member else None,
+                i18n={"id": "bot_turn_limit_paused", "params": {"name": name, "limit": limit}},
+            )
+        except Exception:  # noqa: BLE001 - the Slack line below still reports it
+            logger.warning("channel host: bot turn limit notification failed", exc_info=True)
+    if unmark_line is None:
+        return
+    conversation = str(data.get("conversation_id") or "")
+    thread_id = str(data.get("thread_id") or "")
+    template = (
+        BOT_TURN_LIMIT_SLACK_THREAD_TEXT if thread_id else BOT_TURN_LIMIT_SLACK_TOP_LEVEL_TEXT
+    )
+    text = template.format(limit=limit)
+    try:
+        if thread_id:
+            await call(
+                "reply_in_thread",
+                {"conversation": conversation, "thread_id": thread_id, "text": text},
+            )
+        else:
+            await call("send_message", {"conversation": conversation, "text": text})
+    except Exception as exc:  # noqa: BLE001 - retry on the next refusal
+        unmark_line()
+        logger.warning("channel host: bot turn limit line not posted (%s)", exc)
+
+
 def running_turn(orch: Any, session_key: str) -> asyncio.Future[Any] | None:
     """The turn *session_key*'s chat runs now, or None: no dashboard, no open
     chat, or one that runs none. Its end is when a held message is tried again;
@@ -623,6 +690,9 @@ async def _start_channel_host(
     #: Per bot and thread, the turns in a row that bots heard only through ``*``
     #: started (``deliver``). Kept in memory: a restart starts each count again.
     wild_bot_turns = TrustedBotTurnLedger()
+    #: The notices of a thread at that limit still being sent, held so none is
+    #: collected mid-flight.
+    limit_notices: set[asyncio.Task[None]] = set()
 
     def takes(server: str, bot: str, conversation: str, event_id: str = "") -> bool:
         """Whether *bot* takes an event from *conversation*: its own conversation
@@ -686,8 +756,28 @@ async def _start_channel_host(
         wild_bot = (
             data.get("sender_is_bot") == "true" and data.get("user_id") not in spec.allow_senders
         )
-        if wild_bot and wild_bot_turns.count(thread) >= wildcard_bot_turn_limit(orch):
+        limit = wildcard_bot_turn_limit(orch)
+        if wild_bot and wild_bot_turns.count(thread) >= limit:
             logger.info("channel host: %s: a thread reached the bot turn limit; dropped", server)
+            send_note = wild_bot_turns.first_refusal(thread, "note") is not None
+            unmark_line = (
+                wild_bot_turns.first_refusal(thread, "line") if member == "slack" else None
+            )
+            if send_note or unmark_line is not None:
+                notice = asyncio.create_task(
+                    tell_bot_turn_limit(
+                        orch,
+                        lambda tool, args: host.bot_call(server, bot, tool, args),
+                        name=spec.crew_bot or bot,
+                        member=spec.crew_bot,
+                        send_note=send_note,
+                        unmark_line=unmark_line,
+                        data=data,
+                        limit=limit,
+                    )
+                )
+                limit_notices.add(notice)
+                notice.add_done_callback(limit_notices.discard)
             return DROPPED
         # Such a message starts a turn that follows the chat's grants, as a
         # dashboard message does; every other message's turn is untrusted.
@@ -752,7 +842,7 @@ async def _start_channel_host(
         if relay is not None
         else {}
     )
-    host = ChannelHost(
+    host: ChannelHost = ChannelHost(
         allowed,
         home / STATE_DIRNAME,
         deliver,

@@ -4423,6 +4423,8 @@
       "systemNote": {
         "bot_limits_held_title": "有个 Bot 现在会先问你再做某些操作",
         "bot_limits_held_body": "为 {{name}} 设置的部分限制无法按原样生效。它在做这些限制涉及的每个操作前都会先问你，并且会一直这样问。每次问你时，选择批准或拒绝即可。",
+        "bot_turn_limit_paused_title": "话题中未列入名单的机器人的消息已暂停",
+        "bot_turn_limit_paused_body": "在同一话题或频道中，未列入名单的机器人连续发言次数已达上限（{{limit}}），因此 {{name}} 现在会忽略这些机器人在此处的消息。有人在同一位置发消息并提及该机器人后，计数会重新开始。",
         "turn_limit_title": "对话已暂停：达到轮次上限",
         "turn_limit_body": "一个 {{surface}} 对话已达到轮次上限并已暂停。请在仪表板中重置它以继续。",
         "default_model_applied_title": "默认模型已生效",
@@ -20183,7 +20185,7 @@
       "bot_channels_senders": "它听谁的消息",
       "bot_channels_senders_hint": "Slack 成员 ID 或个人资料链接，用逗号分隔。只填你自己的 ID，就只听你的。在 Slack 里打开个人资料，点击 More 菜单，选择 Copy member ID 或 Copy link to profile。",
       "bot_channels_senders_trust_hint": "在 {{trust}} 下，你在这里列出的 Slack 机器人可以直接运行工具，不先问你，和你列出的人一样。* 让下面的频道和群组私信里的所有人和机器人也可以这样，但从不包括一对一私信。",
-      "bot_channels_senders_bot_limit_hint": "使用 * 时，没有按 ID 列出的机器人在一个话题里只能连续获得几轮（默认 5 轮），之后要等有人在那里发言。",
+      "bot_channels_senders_bot_limit_hint": "使用 * 时，没有按 ID 列出的机器人在一个话题里只能连续获得有限的轮数（默认 200 轮），之后要等有人在那里发言。",
       "bot_channels_conversations": "它在哪些频道里听",
       "bot_channels_conversations_hint": "留空即应用所在的每个频道，一对一私信始终能送达。先邀请应用：在频道里输入 /invite @ 加应用名称。复制频道 ID：点击频道名称，滚动到 About 底部。",
       "bot_channels_relay_conversations_hint": "至少列出一个频道 ID：Bot 只在这些频道里收听，从不接收私信。",

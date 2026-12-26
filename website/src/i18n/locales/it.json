@@ -4567,6 +4567,8 @@
       "systemNote": {
         "bot_limits_held_title": "Un Bot ora chiede prima di alcune azioni",
         "bot_limits_held_body": "Alcuni limiti impostati per {{name}} non si sono potuti applicare così come sono. Per questo ti chiede prima di ogni azione che riguardano, e continuerà a farlo. Approva o rifiuta ogni azione quando te lo chiede.",
+        "bot_turn_limit_paused_title": "Messaggi dei bot fuori elenco in pausa in un thread",
+        "bot_turn_limit_paused_body": "{{name}} ha raggiunto il limite di messaggi consecutivi dei bot fuori elenco in un thread o canale ({{limit}}) e ora ignora i loro messaggi in quel punto. Se una persona menziona il bot in un messaggio nello stesso punto, il conteggio riparte.",
         "turn_limit_title": "Conversazione in pausa: limite di turni",
         "turn_limit_body": "Una conversazione {{surface}} ha raggiunto il limite di turni ed è in pausa. Reimpostala dalla dashboard per continuare.",
         "default_model_applied_title": "Modello predefinito applicato",
@@ -21129,7 +21131,7 @@
       "bot_channels_senders": "Chi ascolta",
       "bot_channels_senders_hint": "ID membro o link al profilo di Slack, separati da virgole. Metti solo il tuo ID perché ascolti solo te. In Slack apri un profilo, fai clic su More e scegli Copy member ID o Copy link to profile.",
       "bot_channels_senders_trust_hint": "Con {{trust}}, un bot Slack che indichi qui può eseguire strumenti senza chiedertelo, come una persona che indichi. * permette a tutte le persone e a tutti i bot nei canali e nei messaggi diretti di gruppo indicati sotto di fare lo stesso, mai in un messaggio diretto a due.",
-      "bot_channels_senders_bot_limit_hint": "Con *, un bot che non hai indicato con il suo ID ha solo pochi turni di fila in un thread (5 per impostazione predefinita), poi aspetta che una persona scriva lì.",
+      "bot_channels_senders_bot_limit_hint": "Con *, un bot che non hai indicato con il suo ID ha un numero limitato di turni di fila in un thread (200 per impostazione predefinita), poi aspetta che una persona scriva lì.",
       "bot_channels_conversations": "In quali canali ascolta",
       "bot_channels_conversations_hint": "Vuoto significa tutti i canali in cui si trova l'app; i messaggi diretti individuali arrivano sempre. Invita prima l'app: scrivi /invite @ e il suo nome nel canale. Per copiare un ID canale, fai clic sul nome e scorri in About.",
       "bot_channels_relay_conversations_hint": "Indica almeno un ID canale: il Bot ascolta solo in quei canali, mai nei messaggi diretti.",

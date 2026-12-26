@@ -256,7 +256,7 @@ class SlackConfig:
         ),
     )
     trusted_bot_turn_limit: int = field(
-        default=5,
+        default=200,
         metadata=_meta(
             "Trusted Bot Turn Limit",
             "Maximum consecutive turns a thread may run on trusted-bot messages "
@@ -264,7 +264,9 @@ class SlackConfig:
             "gateways). A message from an allowed human resets the count. "
             "Minimum 1; values below 1 are treated as 1. On a Bot connected to Slack "
             "through a channel server, the same limit bounds the turns in a row a "
-            "thread takes from bots heard only through * in allow_senders.",
+            "thread takes from bots heard only through * in allow_senders. The first "
+            "bot post refused at the limit posts one line in the thread saying so, and "
+            "on a channel server also sends a dashboard notification.",
             tags=["slack"],
         ),
     )

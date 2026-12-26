@@ -544,17 +544,13 @@ async def _route_message(
     #    user id — a bot_id target fails, so the turn would run with an
     #    undeliverable reply. Matches the transport-path gate that also
     #    excludes review mode.
-    # 2. Turn cap: a thread that has already run slack.trusted_bot_turn_limit
-    #    consecutive trusted-bot turns admits no more until an allowed human
-    #    posts in it. Without the cap, two mutually trusted gateways admit
-    #    each other's replies as fresh turns indefinitely (unbounded
-    #    successful-reply loop); the count is per thread and resets on a
-    #    processed human message, so legitimate mesh exchanges keep working
-    #    under human supervision.
+    # 2. Turn cap: a thread that has run slack.trusted_bot_turn_limit trusted-bot
+    #    turns in a row admits no more until an allowed human posts there, which
+    #    resets the count; else two mutually trusted gateways answer each other
+    #    without end. Its first refusal per hit posts one line in the thread.
     _thread_key = f"{channel}:{thread_ts or msg_ts}"
-    _turn_capped = from_trusted_bot and _trusted_bot_turns.count(_thread_key) >= max(
-        1, slack_cfg(orch).slack.trusted_bot_turn_limit
-    )
+    _turn_limit = max(1, slack_cfg(orch).slack.trusted_bot_turn_limit) if from_trusted_bot else 0
+    _turn_capped = from_trusted_bot and _trusted_bot_turns.count(_thread_key) >= _turn_limit
     # A shared user (slack.shared_access) is checked with Slack before the gate
     # reads it, so a newly listed person is admitted on their first message.
     await prime_shared_user(sender_id, orch)
@@ -955,6 +951,9 @@ async def _route_message(
     # Only reached for messages the bot would actually respond to,
     # preventing notification spam in observe/mention channels.
     if not _user_authorized:
+        if _turn_capped and activation != ACTIVATION_REVIEW:
+            await _post_turn_limit_notice(orch, channel, thread_ts or msg_ts, _turn_limit)
+            return
         if orch.slack:
             try:
                 await orch.slack.post_ephemeral(
@@ -1831,6 +1830,7 @@ from kiro_crew.slack.events_inbound import _handle_message_deleted  # noqa: E402
 from kiro_crew.slack.events_inbound import _maybe_prompt_owner  # noqa: E402
 from kiro_crew.slack.events_inbound import _past_own_mention  # noqa: E402
 from kiro_crew.slack.events_inbound import _post_stop_notice  # noqa: E402
+from kiro_crew.slack.events_inbound import _post_turn_limit_notice  # noqa: E402
 from kiro_crew.slack.events_inbound import _thread_follow_admits  # noqa: E402
 from kiro_crew.slack.events_inbound import _trusted_bot_turns  # noqa: E402
 from kiro_crew.slack.events_inbound import _unaddressed_reply  # noqa: E402
