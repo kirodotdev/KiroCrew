@@ -1024,14 +1024,8 @@ class TestBuildFailureRestoreRespectsRestorableStale:
         stale_dir.mkdir(parents=True)
         (stale_dir / "my-work.txt").write_text("important", encoding="utf-8")
 
-        real_to_thread = asyncio.to_thread
-
-        async def _to_thread_fail_rename(fn, *args, **kwargs):
-            # Fail only the restore rename (stale_dir.rename), pass everything
-            # else (the rmtree of the failed fresh clone) through.
-            if getattr(fn, "__name__", "") == "rename":
-                raise OSError("simulated restore rename failure")
-            return await real_to_thread(fn, *args, **kwargs)
+        def _fail_rename(_src, _dst):
+            raise OSError("simulated restore rename failure")
 
         with (
             patch("kiro_crew.apps.registry.app_source_dir", return_value=app_source),
@@ -1043,7 +1037,7 @@ class TestBuildFailureRestoreRespectsRestorableStale:
                 "kiro_crew.apps.registry._run_app_build",
                 new=AsyncMock(return_value={"ok": False, "name": "testapp"}),
             ),
-            patch.object(reg.asyncio, "to_thread", side_effect=_to_thread_fail_rename),
+            patch.object(reg, "rename_with_retry", _fail_rename),
             patch("kiro_crew.apps.registry.sel"),
         ):
             log_lines: list[str] = []

@@ -2891,6 +2891,14 @@
       "guidable": false
     },
     {
+      "id": "security.bots-missing",
+      "label": "Bots are missing from your settings",
+      "tab": "security",
+      "route": "/settings/security/posture?highlight=security.bots-missing",
+      "description": "When Bots go missing from your settings, put the earlier settings back or keep the change.",
+      "guidable": false
+    },
+    {
       "id": "security.denied-commands",
       "label": "Denied Commands",
       "tab": "security",

@@ -1712,10 +1712,13 @@ write passes the files or folders it writes. Each path must resolve to a place s
 inside the system temp folder, `$KIROCREW_SCRATCH` or a folder the run registered (the
 rootdir `conftest.py` registers pytest's basetemp); anywhere else raises. A home, its
 `.kiro`, `.kiro/crew` and `.kiro/crew/scratch` folders, the `KIROCREW_HOME` data home and
-its `scratch` folder, `KIROCREW_SCRATCH_ROOT`, a file system root and a relative path permit nothing. A registered folder is resolved when it is registered. On Windows `USERPROFILE` and `HOMEDRIVE` + `HOMEPATH`, read when the module loads, name the account's home; with neither set, only the temp folder permits. This stops a mistaken write, not a deliberate bypass. A file swapped between the
+its `scratch` folder, `KIROCREW_SCRATCH_ROOT`, a file system root and a relative path permit nothing. A registered folder is resolved when it is registered. On Windows the profile folder the system keeps for the account, `HOMEDRIVE` + `HOMEPATH` and `USERPROFILE`, read when the module loads, name the account's home; with none of them, only the temp folder permits. This stops a mistaken write, not a deliberate bypass. A file swapped between the
 check and the write is out of scope, a hard link inside a temporary folder to a live file
 is not detected, and a data home kept inside a permitted folder counts as temporary.
 `test/test_real_data_home.py` fails a helper that writes without the call.
+A script that writes under a root its caller names (the harness probes, the nested Codex
+probe) calls `refuse_outside_root()` from the same module first: `HOME` and `KIROCREW_HOME`
+must be inside that root, and a root that is a real home, or links into one, is refused.
 
 It also carries the [Determinism contract](#determinism-contract-read-this-first)'s
 floors. Two of them act: `_kiro_crew_package_attr_floor` puts back every `kiro_crew.*`

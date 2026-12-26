@@ -138,6 +138,22 @@ def _shared_crew_teammate(request: web.Request) -> bool:
     return is_shared_crew_teammate(request)
 
 
+def _teammate_outside_session(request: web.Request, slot: Any) -> bool:
+    """Whether *request* is a teammate's on a slot that is not a session (no slot, or a Bot's).
+
+    In a session a teammate's pick is the owner's own, Trust's owner marker included
+    (the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session");
+    in a Bot's chat it stays a teammate's, as before.
+    """
+    if not _shared_crew_teammate(request):
+        return False
+    from kiro_crew.dashboard.deny_override import is_teammate_session
+    from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
+
+    # A teammate whose access is not live is outside every session.
+    return not is_teammate_session(slot) or not still_admitted(sender_of(request))
+
+
 def _pending_elicitation_ids(slot: Any) -> set[str]:
     """Request ids of this slot's elicitation rows that a person has not answered.
 
@@ -247,7 +263,12 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         SEL history stays comparable across releases."""
         if request_app:
             return f"app:{request_app}"
-        return cron_creator or dashboard_label
+        if cron_creator:
+            return cron_creator
+        # A teammate's pick names them, so the record says who changed the chat.
+        if _shared_crew_teammate(request):
+            return ":".join((dashboard_label, str(request.get("user") or "teammate")))
+        return dashboard_label
 
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
@@ -351,7 +372,9 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         if denied is not None:
             return denied
 
-    owner_set = not request_app and not cron_creator and not _shared_crew_teammate(request)
+    owner_set = (
+        not request_app and not cron_creator and not _teammate_outside_session(request, slot)
+    )
     from kiro_crew.dashboard import mode_scope
 
     # No await before ``begin_pick``: it fixes this pick's place in the order.
@@ -374,17 +397,44 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     # after this read keeps its job-wake mark (``deny_override.clear_wake_foreign``).
     wake_since = (
         wake_foreign_writes(slot)
-        if owner_set and slot is not None and slot_is_owners(slot)
+        if owner_set
+        and not _shared_crew_teammate(request)
+        and slot is not None
+        and slot_is_owners(slot)
         else None
     )
     # Before this pick's first write: an All chats press in flight yields to it.
+    from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
+
+    # A teammate's admission, apart from the pick order: asked before the pick takes its
+    # place, and once more at the grant write (``apply_approval_mode``'s *admitted*). One
+    # made in a session also ends once the chat closes or stops being one.
+    still: Callable[[], bool] | None = None
+    if _shared_crew_teammate(request):
+        from kiro_crew.shared_crew.turn_sender import sender_of, still_admitted
+
+        still = (
+            (lambda: teammate_still_acting(request, slot))
+            if owner_set
+            else (lambda: still_admitted(sender_of(request)))
+        )
+    if still is not None and not still():
+        return teammate_access_ended()
     undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
     answer = await mode_scope.before_pick(
-        state, mode, slot, owner_set=owner_set, audit_caller=audit_caller, pick=undo_pick
+        state,
+        mode,
+        slot,
+        owner_set=owner_set,
+        audit_caller=audit_caller,
+        pick=undo_pick,
+        admitted=still,
     )
     if answer is not None:
         if answer.status != 200:
             undo_pick()
+            if still is not None and not still():
+                return teammate_access_ended()
         return answer
     try:
         answer = await apply_approval_mode(
@@ -398,6 +448,7 @@ async def api_chat_mode(request: web.Request) -> web.Response:
             owner_set=owner_set,
             still_live=mode_scope.apply_fence(undo_pick, slot, mode),
             clears_wake_mark=wake_since,
+            admitted=still,
         )
     except BaseException:
         undo_pick()
@@ -406,6 +457,8 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
     else:
         undo_pick()
+        if still is not None and not still():
+            return teammate_access_ended()
     return answer
 
 
@@ -422,6 +475,7 @@ async def apply_approval_mode(
     cascade_may_raise: bool = True,
     owner_set: bool = False,
     clears_wake_mark: int | None = None,
+    admitted: Callable[[], bool] | None = None,
 ) -> web.Response:
     """Apply an approval mode to ONE resolved slot (or every slot when ``slot`` is None).
 
@@ -442,14 +496,19 @@ async def apply_approval_mode(
     lowering one of its workers): *slot*'s tie to the caller may be unverified,
     so its children are never raised on its behalf.
 
-    *owner_set* is True only for the machine owner's own dashboard request: a
-    ``trust`` it sets marks ``_trust_owner_set``; every other caller's leaves it
-    False.
+    *owner_set* marks ``_trust_owner_set`` for the machine owner's request or a
+    teammate's pick in a session. It does not grant permission to clear wake marks.
+
+    *admitted*, a teammate's admission, is asked with *still_live* at each grant write
+    and in the worker that arms YOLO: False changes nothing and answers 403.
 
     *clears_wake_mark* is set only for the owner's own pick on this one chat, to the
     chat's foreign-write count when the pick began: a ``trust`` that took effect also
     clears *slot*'s job-wake mark, unless a foreign write came since.
     """
+    if admitted is not None:
+        fence, admitted_now = still_live, admitted
+        still_live = lambda: admitted_now() and (fence is None or fence())  # noqa: E731
     # Every caller reaches the mutation through here, so the session-mode policy is
     # checked here too, not only in ``api_chat_mode``.
     if mode in ("trust", "trust_reads") and not session_mode_permitted(mode):
@@ -505,7 +564,17 @@ async def apply_approval_mode(
         # deactivate() writes a SEL event, so it is offloaded exactly like the
         # sibling activate() — never run on the gateway loop. Safe after
         # the resolution above: every branch mutates the captured slot, never
-        # re-indexing state._slots.
+        # re-indexing state._slots. A pick past its fence (a newer one, a teammate
+        # whose access ended) ends nothing either.
+        if still_live is not None and not still_live():
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": "the approval is no longer waiting",
+                    "code": "approval_not_waiting",
+                },
+                status=409,
+            )
         await asyncio.to_thread(safety_override().deactivate, "dashboard")
 
     if still_live is not None and mode != "yolo" and not still_live():
@@ -528,9 +597,15 @@ async def apply_approval_mode(
 
         def _read_stops_then_arm() -> tuple[Callable[..., str], Any]:
             stops = _deny_scope.rule_stops_now()
+            if admitted is not None and not admitted():
+                return stops, None
             return stops, safety_override().activate("dashboard")
 
         _stop_of, result = await asyncio.to_thread(_read_stops_then_arm)
+        if result is None:
+            from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+            return teammate_access_ended()
         if not result.active:
             # Arming can be refused for two reasons and the client needs to tell
             # them apart: an ``approval_modes`` deny of ``yolo`` is a permanent
@@ -583,6 +658,11 @@ async def apply_approval_mode(
                 state.sessions.set_approval_policy(_reads_key, "")
         else:
             await _end_trust_scopes(list(state._slots.values()), audit_caller)
+            if admitted is not None and not admitted():
+                # After the last await, before every slot's flag.
+                from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+                return teammate_access_ended()
             for s in state._slots.values():
                 s._trust = False
                 s._trust_reads = True
@@ -696,6 +776,11 @@ async def apply_approval_mode(
                 mgr._channels[linked_ch]._save()
         else:
             await _end_trust_scopes(list(state._slots.values()), audit_caller)
+            if admitted is not None and not admitted():
+                # After the last await, before every slot's flag.
+                from kiro_crew.dashboard.deny_override import teammate_access_ended
+
+                return teammate_access_ended()
             for s in state._slots.values():
                 s._trust = False
                 s._trust_reads = False

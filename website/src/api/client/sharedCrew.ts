@@ -74,6 +74,14 @@ export function createSharedCrewEndpoints({ get, post, put, del, j, jSharedCrewP
       const body = await j(r) as { owner_ok?: unknown } | null
       return typeof body?.owner_ok === 'boolean' ? body.owner_ok : null
     },
+    /** Whether the gateway admits this caller as a Shared Crew teammate now
+     *  (`/api/auth/me`'s `teammate_admitted`); `null` when not reported. */
+    viewerTeammateAdmitted: async (): Promise<boolean | null> => {
+      const r = await get('/api/auth/me')
+      if (r.status === 404) return null
+      const body = await j(r) as { teammate_admitted?: unknown } | null
+      return typeof body?.teammate_admitted === 'boolean' ? body.teammate_admitted : null
+    },
     /** The actions this Crew keeps for its owner, for a viewer who is not the
      *  owner (`/api/auth/me`'s `owner_only_actions`); `null` when not reported. */
     viewerOwnerOnlyActions: async (): Promise<string[] | null> => {

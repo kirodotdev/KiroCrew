@@ -230,6 +230,17 @@ describe("WSL list output parser (parseWslListOutput)", () => {
     assert.equal(distros.length, 1);
     assert.equal(distros[0].name, "ValidUbuntu");
   });
+
+  it("filters known Podman helpers without hiding prefixed user distros", () => {
+    const output = `
+  NAME                    STATE           VERSION
+  podman-net-usermode      Running         2
+  podman-machine-default   Stopped         2
+  podman-machine-dev       Running         2
+`;
+    const distros = parseWslListOutput(output);
+    assert.deepEqual(distros.map((distro) => distro.name), ["podman-machine-dev"]);
+  });
 });
 
 describe("WSL detection runner (detectWsl2)", () => {
@@ -313,6 +324,50 @@ describe("WSL detection runner (detectWsl2)", () => {
     assert.equal(result.available, false);
     assert.equal(result.reason, "wsl-error");
     assert.match(result.error, /WSL is not installed/);
+  });
+
+  it("filters helper distros and keeps a real distro as the default", async () => {
+    const output = `
+  NAME                    STATE           VERSION
+* docker-desktop          Running         2
+  docker-desktop-data     Running         2
+  rancher-desktop         Running         2
+  rancher-desktop-data    Running         2
+  podman-machine-default  Running         2
+  Ubuntu                  Stopped         2
+`;
+    const mockExecFile = (file, args, options, callback) => {
+      callback(null, Buffer.from(output, "utf8"), Buffer.from(""));
+    };
+
+    const result = await detectWsl2({
+      platform: "win32",
+      execFileFn: mockExecFile,
+    });
+
+    assert.equal(result.available, true);
+    assert.deepEqual(result.distros.map((distro) => distro.name), ["Ubuntu"]);
+    assert.equal(result.defaultDistro, "Ubuntu");
+  });
+
+  it("reports no WSL2 distros when only helper distros are present", async () => {
+    const mockExecFile = (file, args, options, callback) => {
+      callback(
+        null,
+        Buffer.from("  NAME              STATE    VERSION\n* docker-desktop    Running  2\n", "utf8"),
+        Buffer.from("")
+      );
+    };
+
+    const result = await detectWsl2({
+      platform: "win32",
+      execFileFn: mockExecFile,
+    });
+
+    assert.equal(result.available, true);
+    assert.deepEqual(result.distros, []);
+    assert.equal(result.defaultDistro, null);
+    assert.equal(result.reason, "no-wsl2-distros");
   });
 
   it("handles when WSL is present but has no WSL2 distros", async () => {
