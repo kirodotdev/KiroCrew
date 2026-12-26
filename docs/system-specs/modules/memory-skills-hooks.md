@@ -4149,9 +4149,11 @@ runtime action can repair it.
 
 `memory_stores.migrate_legacy_member_stores(config)` is the one repair. It runs
 from `repair_legacy_member_stores()` at process start on both surfaces — the CLI
-prologue in `cli.main` for every CLI subcommand (except `doctor`, which only
-reports, and the `mcp-*` stdio servers, which are children of a gateway that
-already ran it) and, for the gateway, its memory preparation worker after the
+prologue in `cli.main` for every CLI subcommand (except `gateway`, below;
+`doctor`, which only reports; `slack-posts`, which only lists the Slack post
+record and resolves no member; `security report`, which writes only its own
+evidence file and must not rewrite the config first; and the `mcp-*` stdio
+servers, which are children of a gateway that already ran it) and, for the gateway, its memory preparation worker after the
 dashboard socket is accepting requests, before pending restores are activated
 and before any consumer resolves a member. The `gateway` subcommand is exempt
 from the prologue on purpose: the gateway boot path admits no new work before
