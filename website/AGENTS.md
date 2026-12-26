@@ -11,6 +11,7 @@ open before touching that area. The backend router is [`../AGENTS.md`](../AGENTS
 | layout of a page, panels, headers | [page-layout](docs/page-layout.md) |
 | narrow screens, gutters, page zoom, touch gestures | [narrow-viewport](docs/narrow-viewport.md) |
 | themes, colors, CSS vars, stable class hooks | [theming-contract](docs/theming-contract.md) |
+| a design proposal, or the values a screen uses: type sizes, radii, spacing, default colors | [DESIGN.md](DESIGN.md) |
 | Tailwind: a new utility for a token, `src/tailwind-theme.css`, `src/index.css`'s Tailwind header, safe-area utilities | [frontend-conventions § Styling](docs/frontend-conventions.md#styling) |
 | shared components, a11y, URL sanitization, data fetching, the stack, adding a dependency | [frontend-conventions](docs/frontend-conventions.md) |
 | any user-facing string, date, number, or sort order | [frontend-conventions § UI copy](docs/frontend-conventions.md#ui-copy-show-dont-describe) (what to write, and what to cut) + [i18n-catalog](docs/i18n-catalog.md) + [i18n gates](../docs/ci/i18n-gates.md) |
