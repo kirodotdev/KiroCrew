@@ -95,6 +95,7 @@ describe('adoption notice on the app detail page', () => {
   it.each([
     [{ state: 'pending', reason: 'network_timeout' }, 'network', 'keeps_builtin_until'],
     [{ state: 'blocked', reason: 'tree_digest_mismatch' }, 'verification', 'keeps_builtin'],
+    [{ state: 'pending', reason: 'network_timeout', copyGone: true }, 'network', 'unavailable_until'],
   ] as const)('renders a failed attempt (%o) through ErrorNotice with the agent hand-off', (adoption, remedy, keeps) => {
     render(<AppDetailAdoptionNotice adoption={adoption} name={NAME} builtinOwned />)
     const alert = screen.getByRole('alert')

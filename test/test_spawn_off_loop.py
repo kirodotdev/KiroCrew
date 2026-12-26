@@ -85,7 +85,7 @@ def _kill_leftover_children(held: _HeldPopen) -> None:
 
 @contextlib.contextmanager
 def _sigchld_child_watcher() -> Iterator[None]:
-    """The SIGCHLD watcher the macOS gateway installs, on interpreters that have it."""
+    """The SIGCHLD watcher a gateway without pidfd or kqueue installs, where it exists."""
     if not hasattr(asyncio, "SafeChildWatcher"):
         yield  # CPython 3.14+: the loop reaps its own children.
         return

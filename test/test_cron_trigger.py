@@ -547,7 +547,10 @@ class TestCronTriggerCLI:
         from kiro_crew.cli_commands import _cron
 
         port, cfg_dir = mock_dashboard
-        _MockDashboardHandler.forced_response = (409, b'{"error":"job is already running"}')
+        _MockDashboardHandler.forced_response = (
+            409,
+            b'{"error":"job is already running","code":"already_running"}',
+        )
         args = argparse.Namespace(cron_action="trigger", job_id="abc12345")
 
         with (
@@ -637,13 +640,14 @@ class TestCronTriggerToolDefinition:
 class TestCronTriggerCLIInAgentShell:
     """``kirocrew cron trigger`` from an agent's sandboxed shell names its own session."""
 
-    def _run(self, monkeypatch, *, sandboxed: bool):
+    def _run(self, monkeypatch, *, sandboxed: bool, windows: bool = False):
         import argparse
         from unittest.mock import patch as _patch
 
         from kiro_crew.cli_commands import _cron
 
         monkeypatch.setattr("kiro_crew.sandbox_launch_mark.launched_in_sandbox", lambda: sandboxed)
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", windows)
         monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:alice")
         args = argparse.Namespace(cron_action="trigger", job_id="abc12345")
         with _patch(
@@ -657,6 +661,12 @@ class TestCronTriggerCLIInAgentShell:
         call = self._run(monkeypatch, sandboxed=True)
         assert call.kwargs["identity_headers"]["X-Session-Key"] == "dashboard:alice"
         assert call.kwargs["via_socket"] is True
+
+    def test_a_windows_agent_shell_keeps_the_tcp_call(self, monkeypatch):
+        """Windows has no gateway socket and no per-session hold: socket-only is unreachable."""
+        call = self._run(monkeypatch, sandboxed=True, windows=True)
+        assert call.kwargs.get("identity_headers") is None
+        assert not call.kwargs.get("via_socket")
 
     def test_host_terminal_names_nothing(self, monkeypatch):
         call = self._run(monkeypatch, sandboxed=False)
@@ -687,3 +697,33 @@ def test_a_socket_only_trigger_never_falls_back_to_tcp(tmp_path, monkeypatch):
     )
     assert (ok, status, sent) == (False, None, [])
     assert "cannot reach gateway" in msg
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        ({"error": "job is already running", "code": "already_running"}, 409),
+        ({"error": "cron store busy, please retry", "code": "cron_store_busy"}, None),
+        ({"error": "the gateway is restarting", "code": "restarting"}, None),
+    ],
+)
+def test_only_the_already_running_409_reads_as_already_running(
+    tmp_path, monkeypatch, body, expected
+):
+    """A busy store or a restart answers 409 too; only the running job's 409 maps to
+    ALREADY_RUNNING_STATUS, so `kirocrew cron trigger` exits 75 only for that one."""
+    import io as _io
+    import json as _json
+    import urllib.error as _ue
+
+    from kiro_crew import cron_trigger
+
+    def refuse(req, *a, **k):
+        raise _ue.HTTPError(
+            req.full_url, 409, "Conflict", {}, _io.BytesIO(_json.dumps(body).encode())
+        )
+
+    monkeypatch.setattr(cron_trigger, "loopback_urlopen", refuse)
+    ok, msg, status = cron_trigger.trigger_cron_job_status("abc12345", 1, tmp_path / "secret")
+    assert (ok, status) == (False, expected)
+    assert body["error"] in msg

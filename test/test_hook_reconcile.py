@@ -92,6 +92,7 @@ def _harness(monkeypatch):
     """
     calls: list[tuple[str, str]] = []
     state: dict[str, Any] = {"current": {}, "disable_result": {}, "denied": ""}
+    monkeypatch.setattr(hr, "_policy_refusal", lambda _name: "")
 
     async def fake_enable(name, app_info, **kwargs):
         calls.append(("enable", name))
@@ -221,6 +222,73 @@ async def test_denied_app_loads_once_trust_is_granted(_harness):
     set_denied("")
     await hr.reconcile_once([app])
     assert calls == [("enable", "watchtower")], "a now-admitted denied app must load"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trust_came_later", ["", "same files", "changed files"])
+async def test_an_app_the_policy_excludes_loads_once_the_policy_admits_it(
+    _harness, monkeypatch, backoff_clock, trust_came_later
+):
+    calls, (set_current, _, set_denied) = _harness
+    app = _app_info("watchtower")
+    set_current(app)
+    if trust_came_later:
+        set_denied("third-party execution not granted")
+        await hr.reconcile_once([app])
+        set_denied("")
+        calls.clear()
+    if trust_came_later == "changed files":
+        app = _app_info("watchtower", version="2.0.0")
+        set_current(app)
+    asked: list[str] = []
+    policy = {"watchtower": "not in the allow-set"}
+    monkeypatch.setattr(
+        hr, "_policy_refusal", lambda name: asked.append(name) or policy.get(name, "")
+    )
+    await hr.reconcile_once([app])
+    await hr.reconcile_once([app])
+    assert calls == [] and asked == ["watchtower"], "asked again only after the backoff"
+    policy.clear()
+    _past_any_backoff(backoff_clock)
+    await hr.reconcile_once([app])
+    # A changed record is torn down first: an older module may still run behind it.
+    torn_down = [("disable", "watchtower")] if trust_came_later == "changed files" else []
+    assert calls == [*torn_down, ("enable", "watchtower")]
+
+
+@pytest.mark.parametrize("listed", ["1.4.0", "1.5.0"])
+def test_a_version_that_only_the_record_names_is_the_one_that_is_asked(monkeypatch, listed):
+    """An app that registers itself can leave the version out of its manifest."""
+    from types import SimpleNamespace
+
+    from kiro_crew import extension_governance
+    from kiro_crew.apps import manager
+    from kiro_crew.apps.backend_runtime import restart
+
+    record = SimpleNamespace(version="1.4.0", origin="external")
+    monkeypatch.setattr(restart, "_app_activation_denied", lambda *_a, **_k: None)
+    monkeypatch.setattr(restart, "_read_installed", lambda _name: record)
+    monkeypatch.setattr(manager, "_read_installed", lambda _name: record)
+    monkeypatch.setattr(restart, "get_app_manifest", lambda _name: SimpleNamespace(version=""))
+    monkeypatch.setattr(
+        extension_governance,
+        "app_version_denied",
+        lambda _name, version: "" if version == listed else "not in the list",
+    )
+    refused = hr._policy_refusal("watchtower")
+    assert ("'1.4.0' is not permitted" in refused) if listed == "1.5.0" else refused == ""
+
+
+@pytest.mark.asyncio
+async def test_a_policy_that_excludes_a_running_app_unloads_nothing(_harness, monkeypatch):
+    calls, (set_current, _, _) = _harness
+    app = _app_info("watchtower")
+    set_current(app)
+    await hr.reconcile_once([app])
+    monkeypatch.setattr(hr, "_policy_refusal", lambda _name: "not in the allow-set")
+    await hr.reconcile_once([app])
+    assert calls == [("enable", "watchtower")]
+    assert hi.loaded_hook_manifest("watchtower") is not None
 
 
 @pytest.mark.asyncio

@@ -11,7 +11,7 @@ Writes: ``_channel_window_mtime``, ``_dirty_flag``, ``_dirty_gen``,
 ``_disk_older_rebases``, ``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
 ``_guarded_history_writes``, ``_lazy_tail``, ``_lazy_window``, ``_messages``,
 ``_metadata_persist_inflight``, ``_pending_rewrite``, ``_question_pending``,
-``_resumed_count``, ``_rotation_owed``, ``_row_links_memo``, ``_row_redacted_memo``,
+``_resumed_count``, ``_rotation_owed``, ``_rotation_retry_at``, ``_row_links_memo``, ``_row_redacted_memo``,
 ``_row_summary_memo``, ``_slot_links_memo``, ``_unknown_row_fields_bytes``,
 ``_window_loader_thread``, ``total_messages``.
 Reads only: ``_buffers``, ``_coordinator_approvals``, ``_full_chat_waits``, ``_on_card_event``,
@@ -49,6 +49,7 @@ from kiro_crew.dashboard.state_parts.transcript_rows import (
     parse_cls_meta,
 )
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.history import (
     TabFiles,
     latest_transcript_ts,
@@ -277,6 +278,8 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # The transcript is due for a size rotation that the last save left to the
     # periodic flush, because a turn or a request was waiting for that save.
     self._rotation_owed = False
+    # Not before this ``time.monotonic()``: a rotation that could not write waits.
+    self._rotation_retry_at = 0.0
     # Count of in-memory window messages the LAST save persisted to disk
     # (the on-disk window region). Trimming may only fold a leading window
     # message into the frozen prefix once it is known to be on disk; this
@@ -497,6 +500,10 @@ def append(
         # reopening a session is not writing in it.
         if note_participant:
             note_author(self, meta)
+    if self._turn_out_of_memory and mint_mid and role != "queued":
+        # A webhook message opened this turn: no memory pass may read what it writes. A
+        # message only waiting behind the turn (``queued``) belongs to its own turn.
+        meta = with_out_of_memory(meta)
     if meta:
         msg["meta"] = meta
     # Stamp a per-row delivery identity. A client sees the SAME row through

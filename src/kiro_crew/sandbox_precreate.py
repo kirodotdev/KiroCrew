@@ -697,6 +697,8 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The self-update wheel staging directory, by the same rule: the engine first creates it
     # at an update, which can start while a sandbox is already running.
     _UPDATE_STAGING_LEAF,
+    # The kept ``config.json`` versions, by the same rule: the first save can come later.
+    "config-history",
     # The pending update approval, by the same rule: the first arm can come while a sandbox
     # is already running.
     "update-approval",
@@ -741,6 +743,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The pinned-order store is created on the first reorder, so it is
     # materialised here for the same reason as tag-grants.
     "pinned-order",
+    # The owner-action grants store is created on the first grant, so it is
+    # materialised here for the same reason as tag-grants.
+    "owner-action-grants",
     # The crewmate-teams store is created on the first team the owner makes, so a
     # sandbox spawned before that finds the name absent and the mask is vacuous
     # for its lifetime; materialised empty at 0700 so the bind always has a

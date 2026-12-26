@@ -387,6 +387,7 @@ def test_a_launch_runs_the_owners_launch_stamped_with_the_app_and_an_expiry(
         "error_source",
         "counts_against_limit",
         "forget_allowed_at",
+        "may_remain",
         "live",
         "error",
         "pods",
@@ -992,6 +993,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
         "removal",
         "profile",
         "api_key_sign_in",
+        "billing",
+        "shapes",
     }
     assert set(answer["limits"]) == {
         "max_live_per_app",
@@ -1013,8 +1016,8 @@ def test_overview_is_one_read_and_one_row(granted, rows, limits, state) -> None:
     first = rows[0]
     assert (first["operation"], first["outcome"]) == ("hosts.overview", "allowed")
     assert (
-        first["resources"] == "providers=2 hosts=1"
-    )  # the built-in lane and core's own attach lane
+        first["resources"] == "providers=3 hosts=1"
+    )  # the built-in lane, the Lightsail lane and core's own attach lane
     assert [r["operation"] for r in rows] == [
         "hosts.overview",
         "hosts.providers",

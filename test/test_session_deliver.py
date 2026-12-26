@@ -197,7 +197,7 @@ class TestIdle:
             patch("kiro_crew.dashboard.chat_runner.spawn_guarded_turn", return_value=MagicMock()),
         ):
             assert await sd.deliver(state, slot, CRON_TEXT, sd.cron("nightly")) == (
-                sd.DELIVERED_TURN
+                sd.DELIVERED_QUEUED
             )
 
         assert run_chat.call_args.args[2] == "parked earlier"
@@ -435,6 +435,8 @@ class TestRunning:
         assert entry["meta"] == {
             "resourceServer": "srv",
             "resourceSubscription": RESOURCE_ID,
+            # Server-written text: its drained turn runs no slash command.
+            "commands_off": True,
             **admission,
         }
 

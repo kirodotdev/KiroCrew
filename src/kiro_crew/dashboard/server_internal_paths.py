@@ -46,6 +46,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # handler re-asserts ``internal_auth`` and hands it to the declaring app's own
         # route. One fixed core path for every app, so no app route is admitted here.
         "/api/app-tools/call",
+        # An app tool's request for an owner action (``handlers/owner_actions.py``):
+        # posted by the ``kirocrew-core`` server with the calling chat's verified key.
+        # MCP-only, no browser caller; the handler re-asserts ``internal_auth``.
+        "/api/owner-actions/agent/request",
         # The ``app_store_search`` tool's read of the store listing; no browser page
         # calls it (the store reads ``/api/apps/registry``). A loopback cookie still
         # reaches it, as it does every strict path, and sees the same rows there.
@@ -192,6 +196,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # fall through to cookie auth and are refused before the handler's own
         # session recognition can run.
         "/api/resource-subscriptions",
+        # MCP-only: the ``webhook_connection`` tool. A browser owner uses
+        # /api/webhooks/tokens.
+        "/api/webhook-connections",
         # MCP-only (the four kirocrew-work tools); no browser caller. Prefix
         # matching covers "/record", "/brief" and "/report". Without this entry
         # the tools' internal-secret calls fall through to cookie auth and are

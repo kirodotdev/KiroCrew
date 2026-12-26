@@ -5118,7 +5118,7 @@ A member-mode slot's transcript is the Bot's whole working record: the
 `[Subagent completion event]` envelopes, every tool call, and the say-nothing
 reply a quiet Heartbeat, `[Worker report]` or work-ledger patrol turn ends on: a
 patrol wake with no news for the user says nothing, and a finished task is
-reported in full (the Bot's own patrol rule in `conductor.patrol`). The Members page's chat pane shows **only what
+reported with its evidence (the Bot's own patrol rule in `conductor.patrol`). The Members page's chat pane shows **only what
 the Bot says to the user** and the user's own messages. Everything else stays in the slot's history and is filtered at render time by `filterCrewmateChat`
 (`website/src/components/chat/crewmateBubbles.ts`), which `ChatPane` applies
 when its host passes `crewmate`. Ordinary chats never pass it and are drawn
@@ -5754,7 +5754,8 @@ parts:
   workspace with no crew alias, as a hand-off opens it. An app's turn for one of its own Bots
   (`ctx.members.run`, [app-kit-platform](app-kit-platform.md) §54) runs on the
   worker the same way (`cron_worker_execution`, the app named on the record, in the
-  Bot's workspace folder), on a
+  Bot's workspace folder), starting on the model and effort a hand-off to that worker
+  takes (`worker_session_defaults`; a model the harness refuses runs on the default), on a
   session of the app's own keyed under the Bot's thread
   (`members.member_app_turn_session_key`,
   `dashboard:member-<id>.memory-<store>.app-<app>`). That key is not the thread:

@@ -1318,17 +1318,19 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         secret_path = config_dir() / ".local_secret"
         # Local: a module-level name here would be served by the ``cli_commands``
         # facade, whose name set is pinned.
-        from kiro_crew.cron_trigger import ALREADY_RUNNING_STATUS, trigger_cron_job_status
-
+        #
         # From an agent's sandboxed shell the gateway holds the trigger to the jobs
         # its own session made, so the shell names that session as the cron MCP
         # server does: the gateway-injected key and, when it has one, its signed
         # token, over the Unix socket, where the kernel attests a key sent without a
-        # token. A host terminal names nothing, as before.
+        # token. A host terminal names nothing, as before. Windows has no such hold
+        # and no gateway socket (``_platform_has_sandbox``), so it keeps the TCP call.
+        from kiro_crew import platform_compat
+        from kiro_crew.cron_trigger import ALREADY_RUNNING_STATUS, trigger_cron_job_status
         from kiro_crew.sandbox_launch_mark import launched_in_sandbox
 
         identity: dict[str, str] = {}
-        if launched_in_sandbox():
+        if launched_in_sandbox() and not platform_compat.IS_WINDOWS:
             from kiro_crew.mcp_core_parts.gateway import session_identity_headers
             from kiro_crew.mcp_core_parts.identity import require_strict_session_key
 

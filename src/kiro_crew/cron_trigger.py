@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import re
 import urllib.error
@@ -26,6 +27,10 @@ _TIMEOUT_SECS = 10  # endpoint returns immediately after starting execution
 
 #: HTTP status the run endpoint answers when the job already has a run in flight.
 ALREADY_RUNNING_STATUS = 409
+#: The ``code`` of the gateway's 409 for a job already running. Only that 409 is
+#: :data:`ALREADY_RUNNING_STATUS`: a busy store or a restart answers 409 too, and no
+#: run started for either.
+ALREADY_RUNNING_CODE = "already_running"
 
 #: ``code`` of the run endpoint's 404 for a job that ran and was then removed.
 RAN_AND_REMOVED_CODE = "job_removed_after_run"
@@ -165,10 +170,24 @@ def trigger_cron_job_status(
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return False, _not_found_message(job_id, e), e.code
+        status: int | None = e.code
+        if e.code == ALREADY_RUNNING_STATUS:
+            # Read once: the code decides the status, the reason is shown.
+            try:
+                raw = e.read(8192)
+            except (OSError, http.client.HTTPException):
+                raw = b""
+            try:
+                code = json.loads(raw).get("code") if raw else None
+            except (ValueError, AttributeError):
+                code = None
+            if code != ALREADY_RUNNING_CODE:
+                status = None  # a 409 for any other reason: no run is in progress
+            e = urllib.error.HTTPError(e.url, e.code, e.msg, e.hdrs, io.BytesIO(raw))
         reason = http_error_reason(e)
         if reason:
-            return False, f"Error: HTTP {e.code}: {reason}", e.code
-        return False, f"Error: HTTP {e.code}", e.code
+            return False, f"Error: HTTP {e.code}: {reason}", status
+        return False, f"Error: HTTP {e.code}", status
     except (urllib.error.URLError, OSError) as e:
         # A timeout means the gateway took the trigger and is still working, so
         # it is up but busy, not gone. The trigger POST is not idempotent, so

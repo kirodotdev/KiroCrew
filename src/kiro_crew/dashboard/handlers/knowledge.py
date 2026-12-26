@@ -274,6 +274,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         grant_allows_knowledge_change,
         knowledge_document_refusal,
     )
+    from kiro_crew.dashboard.external_turns import (  # noqa: F401
+        EXTERNAL_TURN_CODE,
+        EXTERNAL_TURN_ERROR,
+        external_turn_active,
+    )
     from kiro_crew.dashboard.handlers._shared import next_part  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import open_multipart  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import read_bounded_json  # noqa: F401

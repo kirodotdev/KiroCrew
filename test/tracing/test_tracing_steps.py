@@ -270,7 +270,7 @@ async def test_a_child_tool_approval_sits_under_the_childs_own_turn(spans, by, e
         _record_crew_log_tool_approval_requested=lambda info, **kw: ("", 0),
         _record_crew_log_approval_decided=lambda origin, **kw: None,
     )
-    info = SimpleNamespace(id="sa2", _awaiting_approval=False)
+    info = SimpleNamespace(id="sa2", _awaiting_approval=False, _late_approvals=None)
     ask = SimpleNamespace(
         request_id=1, event=SimpleNamespace(tool_name="shell", title="t", tool_call_id="tc-9")
     )

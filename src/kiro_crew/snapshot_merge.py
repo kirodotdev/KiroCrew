@@ -778,8 +778,8 @@ def _merge_notifications(src_path: Path, dst_path: Path) -> None:
 
     Both handles are binary and framing comes from :func:`strict_raw_records`:
     text mode drops the ``\\r`` of ``\\r\\n``, splits a record at a bare ``\\r``,
-    and under a single-byte locale lets invalid UTF-8 into the live file, after
-    which its loader returns no rows at all.
+    and under a single-byte locale lets invalid UTF-8 into the live file, whose
+    loader skips such a line.
 
     The posture is abort (raise), never skip or warn: a skipped record is a
     deleted one, and callers (``apply_import_zip``, the dashboard handler) report
@@ -974,9 +974,8 @@ def _install_notifications(src_path: Path, dst_path: Path) -> None:
 
     The no-live-file sibling of ``_merge_notifications``, with the same posture: ABORT on
     a record the destination's reader cannot decode, never install it.
-    ``_load_notifications`` decodes the whole file in one ``try`` that returns ``[]``, so
-    one invalid byte hides every row, and the next ``_rewrite_notifications`` (any
-    delete, ack or clear) persists that empty view.
+    ``_load_notifications`` skips a line that is not valid UTF-8, so installing one would
+    report an import of a note the bell never shows.
 
     It does not call the merge with an empty destination: the merge opens the
     destination for read first (a missing one would hit its fail-closed arm), and it

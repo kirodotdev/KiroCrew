@@ -1,6 +1,6 @@
 """Background compaction for KAS dashboard chats (``rfc-background-compaction.md``).
 
-The owner's decisions in section 7 each have a test here: the preview off changes
+The owner's decisions in section 7 each have a test here: the setting off changes
 nothing; a cron chat is never covered; the switch runs on a warm cache, and only at a
 turn start, never while a turn holds the session; a session KAS compacted on its own
 drops the summary; the lines follow the autocompact setting held at 80%; Crew's own
@@ -48,9 +48,9 @@ def _clean_tables():
 
 @pytest.fixture
 def preview(monkeypatch) -> dict[str, bool]:
-    """The ``background_compaction`` preview, on unless a test turns it off."""
+    """``session.background_compaction``, on unless a test turns it off."""
     flag = {"on": True}
-    monkeypatch.setattr(scope, "preview_on", lambda cfg=None: flag["on"])
+    monkeypatch.setattr(scope, "enabled", lambda cfg=None: flag["on"])
     return flag
 
 
@@ -186,6 +186,28 @@ async def _replay(state, slot) -> str:
 
 
 @pytest.mark.parametrize(
+    ("session", "expected"),
+    [
+        ({}, True),
+        ({"background_compaction": False}, False),
+        ({"background_compaction": True}, True),
+        ({"background_compaction": "false"}, True),
+    ],
+)
+def test_the_setting_is_on_by_default_and_reads_only_a_real_bool(session, expected):
+    """``session.background_compaction`` is on unless a real ``false`` is stored."""
+    from kiro_crew.config.loader_builders import _build_session_config
+
+    cfg = SimpleNamespace(session=_build_session_config(session))
+    assert scope.enabled(cfg) is expected
+
+
+def test_an_unreadable_config_reads_as_on():
+    """The reader falls back to the default, on, when the config cannot be read."""
+    assert scope.enabled(SimpleNamespace()) is True
+
+
+@pytest.mark.parametrize(
     ("setting", "lines"),
     [(50.0, (40.0, 50.0)), (70.0, (60.0, 70.0)), (80.0, (70.0, 80.0)), (85.0, (70.0, 80.0))],
 )
@@ -253,11 +275,11 @@ async def test_a_summary_starts_at_a_turn_end_past_the_start_line(tmp_path, prev
     assert len(bg_calls) == 1
 
 
-# ── preview off, cron, other harnesses (decision 3) ─────────────────────────
+# ── setting off, cron, other harnesses (decision 3) ─────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_with_the_preview_off_nothing_starts_or_switches(tmp_path, preview, bg_calls):
+async def test_with_the_setting_off_nothing_starts_or_switches(tmp_path, preview, bg_calls):
     preview["on"] = False
     sessions = _Sessions(79.0)
     state, slot = _chat(tmp_path, sessions)
@@ -343,10 +365,10 @@ async def test_a_stop_during_the_switch_keeps_the_seed_once_the_session_is_gone(
 
 
 @pytest.mark.asyncio
-async def test_a_preview_turned_off_during_the_switch_keeps_the_session(
+async def test_the_setting_turned_off_during_the_switch_keeps_the_session(
     tmp_path, preview, bg_calls, monkeypatch
 ):
-    """Read again under the discard's lock: an off preview refuses the discard."""
+    """Read again under the discard's lock: an off setting refuses the discard."""
     sessions = _Sessions(80.0)
     state, slot = _chat(tmp_path, sessions)
     assert await _start(state, slot, sessions) == "started"
@@ -751,7 +773,7 @@ async def test_a_summary_dropped_before_it_is_sent_spends_nothing(tmp_path, prev
 
 
 @pytest.mark.asyncio
-async def test_a_preview_turned_off_before_the_summary_is_sent_spends_nothing(
+async def test_the_setting_turned_off_before_the_summary_is_sent_spends_nothing(
     tmp_path, preview, bg_calls, caplog
 ):
     sessions = _Sessions(80.0)
@@ -765,11 +787,11 @@ async def test_a_preview_turned_off_before_the_summary_is_sent_spends_nothing(
 
     assert bg_calls == []
     assert KEY not in chat_runner._BG_COMPACT_SUMMARIES
-    assert "dropped_preview_off" in caplog.text
+    assert "dropped_setting_off" in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_a_preview_turned_off_after_the_switch_replays_the_ordinary_tail(
+async def test_the_setting_turned_off_after_the_switch_replays_the_ordinary_tail(
     tmp_path, preview, bg_calls, monkeypatch
 ):
     from kiro_crew import session_ledger
@@ -1089,7 +1111,7 @@ async def test_a_turn_start_checks_the_switch_before_its_claim_unless_the_cap_tr
 
 
 @pytest.mark.asyncio
-async def test_a_conductors_cold_trim_still_runs_with_the_preview_on(tmp_path, preview):
+async def test_a_conductors_cold_trim_still_runs_with_the_setting_on(tmp_path, preview):
     from test_conductor_context_cap import _cfg
     from test_conductor_context_cap import _Provider as _CapProvider
     from test_conductor_context_cap import _Sessions as _CapSessions

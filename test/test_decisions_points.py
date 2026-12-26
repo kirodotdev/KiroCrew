@@ -43,7 +43,7 @@ class _FakeLoader:
         self.sized = []
         self.seen_project = "unset"
 
-    def load_skill(self, name, project_dir=None):
+    def load_visible_skill(self, name, project_dir=None):
         self.sized.append(name)
         return self._bodies.get(name)
 
@@ -1211,7 +1211,7 @@ def test_tokens_saved_is_negative_when_the_pick_costs_more():
 
 def test_an_unreadable_body_measures_as_nothing():
     class _NoBody(_FakeLoader):
-        def load_skill(self, name, project_dir=None):
+        def load_visible_skill(self, name, project_dir=None):
             raise OSError("gone")
 
     loader = _NoBody(rows=[], meta={})

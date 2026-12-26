@@ -222,6 +222,29 @@ async def test_deny_unified_history_when_the_store_cannot_confirm_owners() -> No
     state.crons.get_history().get_all_history.assert_not_awaited()
 
 
+@pytest.mark.parametrize("store_call", ["get_job_async", "list_jobs_async"])
+@pytest.mark.parametrize(
+    "exc_name,reason", [("CronStoreBusy", "busy"), ("CronStoreUnreadable", "unreadable")]
+)
+async def test_an_owner_check_the_store_cannot_answer_leaves_an_error_row(
+    monkeypatch, store_call, exc_name, reason
+) -> None:
+    import kiro_crew.cron as cron_mod
+
+    rows: list[dict] = []
+    monkeypatch.setattr(
+        sic, "sel", lambda: SimpleNamespace(log_api_access=lambda **e: rows.append(e))
+    )
+    state = _cron_state()
+    setattr(state.crons, store_call, AsyncMock(side_effect=getattr(cron_mod, exc_name)("x")))
+    req = _cron_request(state, "history", "j-alice", "internal", ALICE)
+    handler = cron.api_cron_history if store_call == "get_job_async" else cron.api_cron_history_all
+    resp = await handler(req)
+    assert resp.status == 409
+    assert [(r["caller"], r["outcome"]) for r in rows] == [(ALICE, "error")]
+    assert reason in rows[0]["error"]
+
+
 @pytest.mark.parametrize("route,status", [("run", 404), ("cancel", 404), ("history", 403)])
 async def test_a_missing_job_answers_the_routes_own_404_only_on_run_and_cancel(
     route, status
@@ -496,7 +519,17 @@ async def test_deny_refine_naming_a_session_nothing_attests(tmp_path, monkeypatc
     assert state._refine_task is None
 
 
+def _sel_rows(monkeypatch) -> list[dict]:
+    rows: list[dict] = []
+    monkeypatch.setattr(
+        sic, "sel", lambda: SimpleNamespace(log_api_access=lambda **e: rows.append(e))
+    )
+    return rows
+
+
 async def test_deny_a_refine_replaced_while_the_caller_is_verified(tmp_path, monkeypatch) -> None:
+    """The ownership check's ``allowed`` row is followed by the refusal's own row."""
+    rows = _sel_rows(monkeypatch)
     state = _tr_state(_tr_runner(tmp_path))
     real = sic.own_target_refusal
 
@@ -510,6 +543,7 @@ async def test_deny_a_refine_replaced_while_the_caller_is_verified(tmp_path, mon
     resp = await tr.api_taskrunner_refine_cancel(req)
     assert (resp.status, _body(resp)["code"]) == (409, "refine_changed")
     state._refine_task.cancel.assert_not_called()
+    assert [(r["outcome"], r["error"]) for r in rows][-1] == ("error", "the refine changed")
 
 
 async def test_a_refine_that_ends_during_the_check_answers_409_not_500(
@@ -538,7 +572,9 @@ async def test_a_run_deleted_after_the_check_is_not_found_not_its_namesake(
     tmp_path, monkeypatch
 ) -> None:
     """Deny: the admitted run goes away while the body is read, and another session's run
-    is named like its id; the edit answers 404 and touches neither."""
+    is named like its id; the edit answers 404 and touches neither, and the recheck's
+    refusal is recorded after the check's ``allowed`` row."""
+    rows = _sel_rows(monkeypatch)
     runner = _tr_runner(tmp_path)
     real = sic.own_target_refusal
 
@@ -561,6 +597,7 @@ async def test_a_run_deleted_after_the_check_is_not_found_not_its_namesake(
     resp = await tr.api_taskrunner_update_task(req)
     assert (resp.status, _body(resp)["code"]) == (404, "task_not_found")
     runner.update_task.assert_not_awaited()
+    assert [(r["caller"], r["outcome"]) for r in rows][-1] == (ALICE, "denied")
 
 
 async def test_scoped_status_names_only_a_visible_runs_agent(tmp_path, monkeypatch) -> None:

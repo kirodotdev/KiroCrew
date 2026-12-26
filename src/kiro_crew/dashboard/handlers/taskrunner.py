@@ -100,7 +100,7 @@ async def _foreign_run_refusal(request: web.Request, reference: object) -> web.R
 _OWN_RUN_SESSION = "taskrunner.own_run_session"
 
 
-def _run_gone_refusal(request: web.Request, task_id: str) -> web.Response | None:
+async def _run_gone_refusal(request: web.Request, task_id: str) -> web.Response | None:
     """Synchronously, right before the act: 404 when the admitted run is gone or changed hands.
 
     A route that awaits between its check and its act (a body read, an admission)
@@ -114,6 +114,8 @@ def _run_gone_refusal(request: web.Request, task_id: str) -> web.Response | None
         session, runner._run_session_keys.get(task_id, "")
     ):
         return None
+    # The ownership check recorded ``allowed``; this recheck's refusal gets its own row.
+    await _sandboxed.audit(request, session, "the run is gone or no longer the caller's own")
     return web.json_response({"error": "not found", "code": "task_not_found"}, status=404)
 
 
@@ -131,6 +133,8 @@ async def _foreign_refine_refusal(request: web.Request) -> web.Response | None:
     if (refusal := await _sandboxed.own_target_refusal(request, origin)) is not None:
         return refusal
     if state._refine_task is not task or state._refine_origin != origin:
+        session = await _sandboxed.attested_session(request)
+        await _sandboxed.audit(request, session, "the refine changed", outcome="error")
         return web.json_response(
             {"error": "the refine changed; ask again", "code": "refine_changed"}, status=409
         )
@@ -801,7 +805,7 @@ async def api_taskrunner_pause(request: web.Request) -> web.Response:
     if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
         return foreign
     runner = state.task_runner
-    if (gone := _run_gone_refusal(request, task_id)) is not None:
+    if (gone := await _run_gone_refusal(request, task_id)) is not None:
         return gone
     run = runner._runs.get(task_id)
     if not run:
@@ -918,7 +922,7 @@ async def api_taskrunner_update_task(request: web.Request) -> web.Response:
     if data_err is not None:
         return data_err
     assert data is not None  # read_bounded_json returns (dict, None) on success
-    if (gone := _run_gone_refusal(request, task_id)) is not None:
+    if (gone := await _run_gone_refusal(request, task_id)) is not None:
         return gone
     try:
         result = await state.task_runner.update_task(task_id, index, data)
@@ -1003,7 +1007,7 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
     run_principal = None if run_admission.work is None else run_admission.work.budget_key
     if (refused := await _link_existing_run(run_admission, str(task_id))) is not None:
         return refused
-    if (gone := _run_gone_refusal(request, task_id)) is not None:
+    if (gone := await _run_gone_refusal(request, task_id)) is not None:
         await run_admission.abandon()
         return gone
     try:

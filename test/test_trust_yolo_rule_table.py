@@ -163,6 +163,9 @@ TERMINAL_RUN = Kind(
 )
 #: A late answer to an approval card (``chat_turn/approval_defer._pass_on_answer``).
 APPROVAL_ANSWERED = Kind("approval_answered", {"_synthetic_payload": True, "_text_injected": True})
+#: A program's message on a webhook connection (``session_deliver.webhook``, drained by
+#: ``chat_turn/queue_drain.py``).
+WEBHOOK_MESSAGE = Kind("webhook_message", {"_turn_actor": "resource", "_synthetic_payload": True})
 
 
 def answered(**marks: Any) -> dict[str, Any]:
@@ -190,6 +193,7 @@ KINDS = (
     Kind("owner_program_wake", _PROGRAM_WAKE, key="member-alice"),
     APPROVAL_ANSWERED,
     Kind("approval_answered_of_the_owners_marked_turn", answered(user=True, owner=True)),
+    WEBHOOK_MESSAGE,
 )
 
 #: The mode of a chat on neither.
@@ -408,6 +412,16 @@ async def test_an_ordinary_call_and_a_browser_script_ask_nobody(chat_of, kind, m
     assert browser and all(browser)
     # The gateway read the turn as a job's wake exactly where the kind is one.
     assert wakes == [kind.job_wake]
+
+
+@both_modes
+@pytest.mark.asyncio
+async def test_a_message_on_an_apps_connection_takes_neither_mode(chat_of, mode):
+    """The card mark its queue entry carries (``session_deliver.webhook(untrusted=True)``)."""
+    chat = chat_of(WEBHOOK_MESSAGE, mode)
+    await chat.turn(_edit(1), _card_origin=True)
+    assert list(chat.cards) == ["req-1"]
+    assert chat.approved == []
 
 
 @pytest.mark.asyncio

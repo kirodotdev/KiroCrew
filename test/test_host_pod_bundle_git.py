@@ -7,6 +7,7 @@ What is pinned, each against a real ``git`` in ``tmp_path``:
 * only the fill's fetch may start a transport, so an older git that ignores
   ``GIT_NO_LAZY_FETCH`` still runs no remote's ``uploadpack`` from a read;
 * the fill's fetch downloads no ``fetch.bundleURI`` feed the checkout configures;
+* a git too old to read ``GIT_NO_LAZY_FETCH`` still finds the versions a thin pack lacks;
 * a fill that times out is a note, and the bundle goes whole;
 * a listing over its cap is refused, never read as complete;
 * a long stderr never stalls a call, and its newest 8 KiB come back;
@@ -44,6 +45,20 @@ def unsandboxed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         sandbox, "sandboxed_spawn_argv", lambda argv, mode, env=None: (argv, dict(env or {}), None)
     )
+
+
+@pytest.fixture()
+def older_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every git the bundle runs reads no ``GIT_NO_LAZY_FETCH``, as a git before 2.45 does."""
+    import kiro_crew.sandbox_rlimit as rlimit
+
+    real = rlimit.popen_limited
+
+    def _older_git(argv: Any, **kwargs: Any) -> Any:
+        kwargs["env"] = {k: v for k, v in kwargs["env"].items() if k != "GIT_NO_LAZY_FETCH"}
+        return real(argv, **kwargs)
+
+    monkeypatch.setattr(rlimit, "popen_limited", _older_git)
 
 
 @pytest.fixture()
@@ -182,7 +197,7 @@ def test_a_process_git_leaves_holding_stderr_does_not_hold_the_call_past_its_dea
 
 @posix_only
 def test_a_read_starts_no_transport_even_where_git_ignores_no_lazy_fetch(
-    bare, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    bare, older_git: None, tmp_path: Path
 ) -> None:
     work, _public, base, head = bare
     marker = tmp_path / "uploadpack-ran"
@@ -193,20 +208,76 @@ def test_a_read_starts_no_transport_even_where_git_ignores_no_lazy_fetch(
     )
     script.chmod(0o755)
     _git(work, "config", "remote.origin.uploadpack", shlex.quote(str(script)), lazy=False)
-    import kiro_crew.sandbox_rlimit as rlimit
-
-    real = rlimit.popen_limited
-
-    def _older_git(argv: Any, **kwargs: Any) -> Any:
-        # A git before 2.45 reads no GIT_NO_LAZY_FETCH.
-        kwargs["env"] = {k: v for k, v in kwargs["env"].items() if k != "GIT_NO_LAZY_FETCH"}
-        return real(argv, **kwargs)
-
-    monkeypatch.setattr(rlimit, "popen_limited", _older_git)
     blob = _git(work, "rev-parse", f"{base}:f.txt", lazy=False)
     hb.missing_bases(str(work), [base], head, hb.time.monotonic() + hb.BUILD_SECS)
     hb._git(str(work), "cat-file", "-p", blob)
     assert not marker.exists()
+
+
+def test_a_git_that_ignores_no_lazy_fetch_still_finds_the_absent_versions(
+    bare, older_git: None
+) -> None:
+    """Such a git (macOS ships one) stops at the first absent version instead of naming it."""
+    work, _public, base, head = bare
+    blob = _git(work, "rev-parse", f"{base}:f.txt", lazy=False)
+    missing = hb.missing_bases(str(work), [base], head, hb.time.monotonic() + hb.BUILD_SECS)
+    assert [(m.oid, m.path) for m in missing] == [(blob, "f.txt")]
+
+
+def test_a_git_that_ignores_no_lazy_fetch_sees_a_filled_version_past_an_absent_one(
+    bare, older_git: None
+) -> None:
+    """After a fill, the version sent can still be absent; the filled one is still found."""
+    work, _public, base, head = bare
+    _git(work, "cat-file", "-p", f"{base}:f.txt")
+    current = _git(work, "rev-parse", f"{head}:f.txt", lazy=False)
+    assert hb._git(str(work), "cat-file", "-e", current)[0] != 0
+    assert hb.missing_bases(str(work), [base], head, hb.time.monotonic() + hb.BUILD_SECS) == []
+
+
+def test_a_git_that_ignores_no_lazy_fetch_still_reads_the_size_a_fill_is_bounded_by(
+    bare, older_git: None
+) -> None:
+    work, _public, base, head = bare
+    _git(work, "cat-file", "-p", f"{head}:f.txt")
+    size = int(_git(work, "cat-file", "-s", f"{head}:f.txt", lazy=False))
+    missing = hb.missing_bases(str(work), [base], head, hb.time.monotonic() + hb.BUILD_SECS)
+    assert [(m.path, m.current_size) for m in missing] == [("f.txt", size)]
+
+
+def test_a_probe_out_of_time_leaves_its_versions_absent_and_unfilled(
+    bare, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A size the probe had no time to read cannot bound a fill, so none is fetched."""
+    work, public, base, head = bare
+    blob = _git(work, "rev-parse", f"{base}:f.txt", lazy=False)
+    monkeypatch.setattr(hb, "_PROBE_SECS", 0)
+    missing = hb.missing_bases(str(work), [base], head, hb.time.monotonic() + hb.BUILD_SECS)
+    assert [(m.oid, m.size_read) for m in missing] == [(blob, False)]
+    assert hb.fill_missing(str(work), missing, f"file://{public}").startswith("not fetched:")
+    assert hb._git(str(work), "cat-file", "-e", blob)[0] != 0
+
+
+def test_a_version_whose_sent_version_is_absent_too_is_not_filled(bare) -> None:
+    """With the version sent absent as well, no size bounds the fill, so none is fetched."""
+    work, public, base, head = bare
+    blob = _git(work, "rev-parse", f"{base}:f.txt", lazy=False)
+    missing = hb.missing_bases(str(work), [base], head, hb.time.monotonic() + hb.BUILD_SECS)
+    assert [(m.oid, m.size_read) for m in missing] == [(blob, False)]
+    assert hb.fill_missing(str(work), missing, f"file://{public}").startswith("not fetched:")
+    assert hb._git(str(work), "cat-file", "-e", blob)[0] != 0
+
+
+def test_a_fill_no_size_bounds_is_not_offered_again_in_the_note(
+    bare, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The note names only the command when fetch_bases would refuse the same fill."""
+    work, _public, _base, head = bare
+    _git(work, "remote", "set-url", "origin", PUBLIC_URL, lazy=False)
+    monkeypatch.setattr(hb, "repo_exec_config_reason", lambda *_a, **_k: "")
+    bundle = hb.build(str(work), head, fetch_bases=True)
+    assert "fetch_bases=True" not in bundle.note and "run this in that same clone" in bundle.note
+    assert bundle.pack == "whole" and "not fetched: no size was read" in bundle.note
 
 
 def test_an_object_only_fill_downloads_no_configured_bundle_feed(
@@ -242,6 +313,7 @@ def test_a_fill_that_times_out_leaves_the_bundle_whole_with_a_note(
     bare, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     work, _public, _base, head = bare
+    _git(work, "cat-file", "-p", f"{head}:f.txt")
     _git(work, "remote", "set-url", "origin", PUBLIC_URL, lazy=False)
     real = hb._git
 

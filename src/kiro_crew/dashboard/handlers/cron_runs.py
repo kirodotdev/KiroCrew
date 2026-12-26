@@ -155,11 +155,29 @@ async def _foreign_job_refusal(
     try:
         job = await request.app["state"].crons.get_job_async(job_id, strict=True)
     except (CronStoreBusy, CronStoreUnreadable) as exc:
+        await _audit_store_unconfirmed(request, exc, "crons.owner_check", f"job_id={job_id}")
         return _store_unconfirmed(exc)
     if job is None and missing_ok:
         return web.json_response({"error": "job not found", "code": "job_not_found"}, status=404)
     owner = str(getattr(job, "session_key", "") or "") if job else ""
     return await _sandboxed.own_target_refusal(request, owner, f"cron:{job_id}" if job else "")
+
+
+async def _audit_store_unconfirmed(
+    request: web.Request, exc: Exception, operation: str, resources: str
+) -> None:
+    """The ``error`` row for a sandboxed owner check the cron store could not answer."""
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
+
+    reason = "cron store busy" if isinstance(exc, CronStoreBusy) else "cron store unreadable"
+    await _sandboxed.audit(
+        request,
+        await _sandboxed.attested_session(request),
+        reason,
+        outcome="error",
+        operation=operation,
+        resources=resources,
+    )
 
 
 async def _sandboxed_caller(request: web.Request) -> bool:
@@ -198,6 +216,7 @@ async def _sandboxed_own_jobs(
     try:
         jobs = await state.crons.list_jobs_async(include_disabled=True, strict=True)
     except (CronStoreBusy, CronStoreUnreadable) as exc:
+        await _audit_store_unconfirmed(request, exc, "crons.history_all", "")
         return _store_unconfirmed(exc)
     own = {
         j.id
@@ -292,6 +311,9 @@ async def api_cron_run(request: web.Request) -> web.Response:
     initiator = await run_initiator(request)
     # trigger_run is await-free, so although the awaits above let two concurrent
     # requests both reach it, only one passes its guard.
+    # Local: a module-level name here would be served by the ``cron`` facade.
+    from kiro_crew.cron_trigger import ALREADY_RUNNING_CODE
+
     if getattr(state.crons, "claims_held", lambda: False)() is True:
         # A restart's committed hold stands (restart_gate._arm_commit_hold): a
         # run started now would be cut by the stop that follows, so none starts.
@@ -303,7 +325,9 @@ async def api_cron_run(request: web.Request) -> web.Response:
             status=409,
         )
     if not state.crons.trigger_run(job_id, initiator=initiator):
-        return web.json_response({"error": "job is already running"}, status=409)
+        return web.json_response(
+            {"error": "job is already running", "code": ALREADY_RUNNING_CODE}, status=409
+        )
     state.push_refresh("crons")
     safe_name = redact_credentials(redact_exfiltration_urls(job.name)[0])[0]
     return web.json_response({"ok": True, "name": safe_name})

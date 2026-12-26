@@ -29,6 +29,7 @@
     "route_crew": "Route to crew",
     "select_crew": "Select crew",
     "register_hook": "Register webhook",
+    "webhook_connection": "Manage webhook connection",
     "autonudge_stop": "Stop nudge loop",
     "ask_question": "Ask question",
     "nothing_to_do": "Nothing to report",

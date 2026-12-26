@@ -252,7 +252,7 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
             # runs off the loop and reads every spec, and the bounded gate would
             # send each one to the resolver pool again.
             data = parse_agent_spec_text(safe_read_file(str(af), canonical_gate=True), af)
-        except (ValueError, OSError) as exc:
+        except (ValueError, RecursionError, OSError) as exc:
             # Its agent may be one this scan now leaves out; the scan is partial.
             _SCAN_STATE.complete = False
             skipped.append(af.stem)
