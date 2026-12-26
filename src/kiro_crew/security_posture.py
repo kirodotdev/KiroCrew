@@ -595,9 +595,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/routes_lifecycle.py",
         "apps/routes_listing.py",
         "apps/routes_registry.py",
-        # Same partition: scrubs the skipped built-in's reason that
-        # apps/routes_listing.py returns on GET /api/apps.
-        "apps/builtin_unavailable.py",
         # Redacts an automatic update's error text before it becomes a bell note,
         # the same scrub routes_registry applies to a manual registry install's
         # error. The note then goes through the notification coordinator, which

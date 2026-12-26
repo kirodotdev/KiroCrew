@@ -73,23 +73,6 @@ def builtin_released(name: str) -> bool:
         return False
 
 
-def builtin_package_released(package: str) -> bool:
-    """:func:`builtin_released` for a ``BUILTIN_NAMES`` package dir, without importing it.
-
-    The manifest name is read from the shipped ``app.json`` of the package whose
-    directory is *package*; no manifest found keeps today's behaviour (False).
-    """
-    from kiro_crew.apps.execution import _shipped_builtin_apps
-
-    try:
-        for root, manifest_name in _shipped_builtin_apps():
-            if root.name == package:
-                return builtin_released(manifest_name)
-    except Exception:  # noqa: BLE001 - an unanswerable question keeps today's routes
-        logger.debug("builtin package release check failed for %s", package, exc_info=True)
-    return False
-
-
 def _release_candidates() -> frozenset[str]:
     """The only names :func:`builtin_released` can answer True for: pinned or marked.
 
@@ -120,40 +103,6 @@ def released_builtin_names() -> frozenset[str]:
                 released.add(name)
         except Exception:  # noqa: BLE001 - one unreadable record keeps today's behaviour
             logger.debug("builtin release check failed for %s", name, exc_info=True)
-    return frozenset(released)
-
-
-def released_builtin_packages(packages: list[str] | tuple[str, ...]) -> frozenset[str]:
-    """The *packages* whose app :func:`builtin_released` answers True for, in one walk.
-
-    The boot route loop asks this once for every ``BUILTIN_NAMES`` package, so the
-    shipped manifests are read once rather than once per package, and only a
-    pinned or marked app's record is read. With no pin and no marker it returns
-    at once, walking nothing. A package the question cannot be answered for is
-    left out (today's behaviour: it registers).
-    """
-    from kiro_crew.apps.execution import _shipped_builtin_apps
-
-    candidates = _release_candidates()
-    if not candidates:
-        return frozenset()
-    wanted = set(packages)
-    released: set[str] = set()
-    try:
-        names = {
-            root.name: name
-            for root, name in _shipped_builtin_apps()
-            if root.name in wanted and name in candidates
-        }
-    except Exception:  # noqa: BLE001 - an unanswerable question keeps today's routes
-        logger.debug("builtin package release check failed", exc_info=True)
-        return frozenset()
-    for package, manifest_name in names.items():
-        try:
-            if builtin_released(manifest_name):
-                released.add(package)
-        except Exception:  # noqa: BLE001 - one unreadable record keeps its routes
-            logger.debug("builtin release check failed for %s", package, exc_info=True)
     return frozenset(released)
 
 

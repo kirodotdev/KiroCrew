@@ -53,7 +53,7 @@ contract.
 
 The handlers of `cron`, `spawn`, `learn`, `artifact`, `memory`, `app`, `eval`,
 `security`, `policy`, `tailnet`, `telemetry`, `secrets`, `pod`, `agent`, `workspace` and
-`usage`, and the `mcp-<app>` server of a built-in app, each live in a
+`usage` each live in a
 `cli_commands_<command>.py` module beside `kiro_crew/cli_commands.py`. `main()` imports
 each one from its module through a function-local import (see
 [Import Weight Contract](#import-weight-contract)), so a command loads its own module,
