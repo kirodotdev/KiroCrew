@@ -106,16 +106,19 @@ def test_an_op_no_gateway_listens_for_still_reads_as_down(op: str, no_gateway: N
 
 
 @pytest.mark.parametrize("op", _CARD_OPS)
-def test_a_card_op_is_told_to_wait_for_its_unwatched_card_to_close(
-    op: str, timed_out: None
-) -> None:
+def test_a_card_op_is_told_its_repeat_waits_on_the_open_card(op: str, timed_out: None) -> None:
     out = mod.browser("browser", {"op": op, "args": _CALLS.get(op, {})})
     assert isinstance(out, str)
-    assert f"wait about {mod._CARD_CLOSE_WAIT_MINUTES} minutes before you call it again" in out
+    # The gateway hands a repeat of the same call its open card while that card still
+    # shows the same details (``browser_card_ask``), so the person answers that card; a
+    # card whose details changed (an upload's files) is replaced, and the new one counts.
+    assert "still shows the same details, the repeat waits on it" in out
+    assert "an upload whose files changed), tell the user to answer the new card" in out
+    assert "does nothing" not in out
+    assert "wait about" not in out
     # A card op may run with no card (Trust or YOLO): the agent checks before repeating it.
     assert "Check whether it took effect before you repeat it" in out
-    assert out.index("Check whether it took effect") < out.index("wait about")
-    assert "an older card for this step, if they still see one, does nothing" in out
+    assert out.index("Check whether it took effect") < out.index("Repeat it with")
 
 
 def test_an_ask_is_told_a_second_ask_is_refused_not_shown(timed_out: None) -> None:
@@ -184,15 +187,6 @@ def test_only_a_failure_at_connect_means_nothing_reached_the_gateway(
 def test_the_card_ops_are_the_gateways_card_ops() -> None:
     assert _CARD_OPS, "the gateway names no card op"
     assert mod._CARD_OPS == frozenset(_CARD_OPS)
-
-
-def test_the_told_wait_outlasts_an_unwatched_cards_life() -> None:
-    from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
-
-    # ``_watch_agent_ask`` closes an unpolled card after the stale bound, checked once
-    # per tick of at most 15 s.
-    closes_by = DashboardState._AGENT_ASK_STALE_SECS + 15
-    assert mod._CARD_CLOSE_WAIT_MINUTES * 60 > closes_by
 
 
 def test_an_agent_socket_listener_that_is_not_the_gateway_reads_as_nothing_sent(
