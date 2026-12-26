@@ -11596,7 +11596,8 @@ wedged owner frame still reads as a gate stall.
 | `denied_commands` | The keystone opt-out read (`load_denied_commands_state`), the boot parse and both live-reload splices, the governance force-pin lookup, and the effective regex set and operator notes the gate hands `PolicyAuthority.is_denied` |
 | `governance_gate` | The ceiling ∩ profile tool decision (`_governance_denial`), the `capabilities.spawn` decision, the `capabilities.script_hooks` gate, and their SEL audit rows |
 | `tool_identity` | What a call IS: the gate's typed input (`ToolCall`, whose `from_event` is the one event-field extraction; `hook_gate_kwargs` is its keyword form), the `spawn_run` identity test, the first-party-app and builtin-agent registry readers and writers, the host-known read-only built-in test, the computer-use observation test (`_cu_read_only_auto_approve`) and the short-stamp alias it and the deny tiers resolve through, the first-party read-only MCP tool test the `read-only` row accepts under a surface's Reads mode, the canonical `@server/tool` reference, title normalization and the pattern matchers |
-| `gate_tiers` | What each row of the tool gate checks: one tier body per `GATE_TIERS` row (the three per-target rules included), `GateFacts` (the call, the asking surface, and what the tiers derive from them — the one platform-context snapshot and every value built from it derived on first use and kept; the effective deny set is resolved once from that one snapshot, and the enabled rule ids and the deny-rules tier both read that one result) |
+| `gate_spec_tiers` | The rows that read the agent spec: what `toolsSettings` lets a KAS built-in do (the shell and write allowlists, the spec's denies, and the grant, `grant_spec_builtin`) |
+| `gate_tiers` | What each other row of the tool gate checks: one tier body per `GATE_TIERS` row (the three per-target rules included), `GateFacts` (the call, the asking surface, and what the tiers derive from them — the one platform-context snapshot and every value built from it derived on first use and kept; the effective deny set is resolved once from that one snapshot, and the enabled rule ids and the deny-rules tier both read that one result) |
 | `gate_table` | The table's own soundness: its projection onto the checks that judge a shell command line (`shell_rules`) and why a tier table is not a sound gate (`gate_tier_problems`) |
 | `search_targets` | The file-search deny target: the scope-only grammar, its percent encoding, the home-variable substitution and the lexical root normalization |
 | `windows_paths` | UNC shape, the extended-length fold, the trusted-root probe gate, the read tier's unfamiliar-share test and the drive letters mapped to a share, OS-layer representability and one link target's normalization |
@@ -11782,7 +11783,7 @@ pins the order, the soundness check, one scenario per row and every deny under e
 grant, and pins `SHELL_DENY_TIERS` to the projection.
 
 New work goes to the owner of its responsibility. A new gate check is a tier body in
-`gate_tiers` plus its row in `GATE_TIERS`, placed by kind; a new fact about a call is a
+`gate_tiers` (`gate_spec_tiers` when it reads the agent spec) plus its row in `GATE_TIERS`, placed by kind; a new fact about a call is a
 `ToolCall` field filled by `from_event`. A new module-level value goes here; a new
 `HookManager` method goes to `hook_manager`, a new store method to `script_hooks`, and
 a new result or config type to `hook_types`.

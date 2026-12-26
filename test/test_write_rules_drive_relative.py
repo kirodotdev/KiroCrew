@@ -17,7 +17,7 @@ import types
 import pytest
 
 from kiro_crew import hooks
-from kiro_crew.hook_runtime import gate_tiers
+from kiro_crew.hook_runtime import gate_spec_tiers
 from kiro_crew.platform import allowed_paths as ap
 from kiro_crew.platform import spec_denied_gate
 from kiro_crew.security import paths as security_paths
@@ -35,7 +35,7 @@ def windows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The write gates read paths the Windows way, without touching the filesystem."""
     nt_os = types.SimpleNamespace(path=ntpath, name="nt", sep="\\")
     # The gate's tiers run with ``kiro_crew.hooks`` as their globals.
-    for module in (hooks, gate_tiers, spec_denied_gate, paths_resolver):
+    for module in (hooks, gate_spec_tiers, spec_denied_gate, paths_resolver):
         monkeypatch.setattr(module, "os", nt_os)
     monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
     monkeypatch.setattr(security_paths, "_resolved_forms_bounded", _lexical_forms)
@@ -54,7 +54,7 @@ DENIED = [_entry(CWD + r"\secret.txt")]
 
 
 def _uncovered(target: str) -> str | None:
-    return gate_tiers._write_target_uncovered(target, ALLOWED, CWD)
+    return gate_spec_tiers._write_target_uncovered(target, ALLOWED, CWD)
 
 
 def _denied(target: str) -> bool | None:
@@ -91,7 +91,7 @@ def test_relative_absolute_and_alias_targets_stay_covered(windows: None, target:
 
 def test_a_relative_target_with_a_space_stays_covered(windows: None) -> None:
     entries = [_entry(CWD + r"\allowed dir\**")]
-    assert gate_tiers._write_target_uncovered(r"allowed dir\x.txt", entries, CWD) is None
+    assert gate_spec_tiers._write_target_uncovered(r"allowed dir\x.txt", entries, CWD) is None
 
 
 def test_a_target_outside_the_allowlist_stays_uncovered(windows: None) -> None:
@@ -120,7 +120,7 @@ def test_posix_paths_keep_their_verdicts(tmp_path) -> None:
     """Off Windows ``C:allowed`` is an ordinary relative name under the session directory."""
     cwd = str(tmp_path)
     entries = [ap.anchor(ap.parse(cwd + "/C:allowed/**"), "", "")]
-    assert gate_tiers._write_target_uncovered("C:allowed/x.txt", entries, cwd) is None
+    assert gate_spec_tiers._write_target_uncovered("C:allowed/x.txt", entries, cwd) is None
     deny = [ap.anchor(ap.parse(cwd + "/C:secret.txt"), "", "")]
     assert spec_denied_gate._path_denied("C:secret.txt", deny, cwd) is True
     assert spec_denied_gate._path_denied("C:other.txt", deny, cwd) is False
