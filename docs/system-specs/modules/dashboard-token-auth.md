@@ -2560,7 +2560,7 @@ place on the host, whether it names a session or not, and is skipped on Windows:
 - `POST /v1/chat/completions` holds it the same way (`openai_compat.api_completions`):
   with an attested session the turn runs with `_directive_user_origin=False` and
   the `crew` actor; with none it is refused 403 `session_required` in the route's
-  OpenAI error shape, before any slot is created. The aws-control container front
+  OpenAI error shape, before any slot is created. The crew container front
   posts here with `X-Internal-Secret` and no app token from the host. It clears its
   dumpable flag, so the gateway cannot place it on the host: this route refuses it, and
   over loopback TCP the session-less check above refuses it first, with the same status

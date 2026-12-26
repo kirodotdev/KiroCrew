@@ -149,6 +149,7 @@ The remaining gap is therefore an **A/B task-lift harness** (Tier 2), plus a flo
 | `knowledge/ingestion_budget.py` | `ImportChunkBudget` / `ImportChunkBudgetError` — the explicit-import cross-file chunk ceiling and its refusal |
 | `knowledge/ingestion_rebuild.py` | `rebuild_embeddings` — the signature-gated corpus re-embed; `start_rebuild_job` (its single-flight job row), `count_stale_items` (the watcher's trigger count) |
 | `knowledge/ingestion_jobs.py` | `reclaim_interrupted_ingest_jobs` — the startup sweep that moves source-ingest job rows a stopped gateway left `processing` to `abandoned`; `record_failed_extractions` — a completed job row's `error` naming how many of its chunks are marked (`EXTRACTION_INCOMPLETE_PREFIX`) |
+| `knowledge/partial_index.py` | which stored documents hold only their first part, and up to which line: `partial_lines` (one document), `partial_documents` and `partial_sources` (per source). See *A document past the piece cap says so* |
 | `knowledge/dedup.py` | Cross-source deduplication |
 | `knowledge/connectors/` | `BaseConnector`, `local_folder` + `bedrock_kb` source connectors |
 | `mcp_tools/knowledge.py` | `local_knowledge_search` MCP tool handler |
@@ -228,7 +229,7 @@ path. New budget work goes to `ingestion_budget.py`, new re-embed or job-row wor
 | `CHUNK_TOKEN_SIZE` | `800` | `chunker.py` | Target chunk size in estimated tokens (`_word_count`): a space-separated word is 1.3; in a script written without spaces (`_UNSPACED`: CJK, kana, Thai, Lao, Myanmar, Khmer, full-width forms) each character is 1, and other characters in that run about 4 per token. A run with no unspaced script is one word however long. An unspaced run too large for one chunk is cut into slices of the source |
 | `CHUNK_OVERLAP` | `200` | `chunker.py` | Chunk overlap, in the same estimated tokens; an unspaced tail is cut to this budget rather than copied whole |
 | `MAX_CHUNKS_PER_FILE` | `50` | `chunker.py` | Most chunks one document becomes. A document that splits into more merges neighbouring chunks (`_merge_plan`, `_fit_cap`) instead of dropping its tail |
-| `MAX_MERGE_WIDTH` | `4` | `chunker.py` | Most pieces one stored chunk merges, so a stored chunk stays a few times `CHUNK_TOKEN_SIZE`. A document past `MAX_CHUNKS_PER_FILE` x `MAX_MERGE_WIDTH` pieces keeps the first ones and logs a warning naming how many were indexed |
+| `MAX_MERGE_WIDTH` | `4` | `chunker.py` | Most pieces one stored chunk merges, so a stored chunk stays a few times `CHUNK_TOKEN_SIZE`. A document past `MAX_CHUNKS_PER_FILE` x `MAX_MERGE_WIDTH` pieces keeps the first ones, logs a warning naming how many were indexed and marks each kept chunk (*A document past the piece cap says so*) |
 | `VECTOR_RRF_WEIGHT` | `2.0` | `retrieval.py` | Weight of the vector leg in RRF fusion |
 | `DEFAULT_MODEL` | `"qwen3-embedding:0.6b"` | `embedder.py` | Embedding model the in-process runtime loads, and the fallback id when the active backend cannot be reached to name itself; the live identity is `get_shared_embedder().model_id` |
 | `TIMEOUT` | `10` | `embedder.py` | Retained for config compatibility (`knowledge.embed_timeout_secs`, positive-only; 0/unset/negative → this default). The in-process runtime has no per-request call for it to bound |
@@ -391,6 +392,24 @@ ingest. A document over `knowledge.max_ingest_file_mb` is refused as `status: er
 pipeline's size message: nothing is stored, its intent marker is cleared (kept while an
 earlier attempt's orphans remain), and the pipeline's WARNING is its only application-log
 record.
+
+**A document past the piece cap says so.** The chunker sets `partial` on every chunk of a
+document whose tail it dropped, and both ingest bodies store it as `items.indexed_lines`
+(whole lines kept; 0 when the cut falls inside the first line) and `items.document_lines`
+(the last line of the document's text). Both are NULL on every other chunk, on an imported
+one, and on one stored before the columns existed until its document is read again. The
+mark belongs to the chunk rows, so a replace and a delete need no code for it. A duplicate
+collapse leaves the surviving copy its own mark or none, never the deleted copy's: two
+chunkers can cut the same text at different places. `sync_status`, the file row and the job
+row stay as for a whole document.
+Three readers report it: `GET /api/knowledge/sources` answers a per-source `partial`
+(`documents`, two files of the same text counting twice, plus the two line figures when
+the source holds that one document only),
+`GET /api/knowledge/sources/{id}/files` puts the figures on the cut file, and
+`add_agent_document` returns them on `added` and `duplicate` alike, so
+`knowledge_add_document` says how far the document is searchable instead of calling it
+searchable. `idx_items_partial` keeps the polled list off the items table.
+`test/test_knowledge_partial_index.py` pins all of this.
 
 **The Auto-added row has nothing to sync.** Kiro Crew fetches nothing for it: its
 documents arrive only when the agent submits text. Its uri `agent://` is a control uri,

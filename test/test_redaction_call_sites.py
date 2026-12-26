@@ -33,14 +33,10 @@ _PAD = "a" * 40  # enough query to make the URL pass flag the address
 def _helpers() -> list[tuple[str, object]]:
     from kiro_crew import snapshot_redact
     from kiro_crew.apps import routes
-    from kiro_crew.apps.builtins.aws_control.backend import accounts
-    from kiro_crew.apps.builtins.aws_control.backend.backup_parts import egress_text
 
     return [
         ("snapshot_redact._scrub", lambda s: snapshot_redact._scrub(s)[0]),
         ("apps.routes._redact_warning", routes._redact_warning),
-        ("aws_control.accounts._safe_field", accounts._safe_field),
-        ("aws_control.egress_text._redact_egress", egress_text._redact_egress),
     ]
 
 
