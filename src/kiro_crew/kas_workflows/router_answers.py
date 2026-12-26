@@ -320,29 +320,19 @@ async def _send(
 def _note_delivery(
     self: KasWorkflowRouter, claim: AnswerClaim, person: bool, outcome: str, cause: str
 ) -> None:
-    """:func:`_audit_delivery` started as its own task, so :func:`_send` hands its answer
-    back with no yield: a caller re-holding a refused answer does so before a Stop can
-    run."""
-    if not person:
-        return
-    tasks = getattr(self, "_delivery_audits", None)
-    if not isinstance(tasks, set):
-        tasks = set()
-        self._delivery_audits = tasks  # type: ignore[attr-defined]
-    task = asyncio.ensure_future(_audit_delivery(self, claim, person, outcome, cause))
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    """:func:`_audit_delivery` for a *person*'s answer, started as its own task
+    (``_spawn``), so :func:`_send` hands its answer back with no yield: a caller
+    re-holding a refused answer does so before a Stop can run."""
+    if person:
+        self._spawn(_audit_delivery(self, claim, outcome, cause))
 
 
 async def _audit_delivery(
-    self: KasWorkflowRouter, claim: AnswerClaim, person: bool, outcome: str, cause: str
+    self: KasWorkflowRouter, claim: AnswerClaim, outcome: str, cause: str
 ) -> None:
     """The security-log row that follows a person's answer, logged before its send, when
     the frame was never written (``not_delivered``) or written but not confirmed
-    (``delivery_unconfirmed``): same request id, so the earlier row reads with it. Nothing
-    for a send that is no *person*'s answer."""
-    if not person:
-        return
+    (``delivery_unconfirmed``): same request id, so the earlier row reads with it."""
     workflow = self.mirror.run_for_step_session(claim.session_id)
     try:
         await asyncio.to_thread(
