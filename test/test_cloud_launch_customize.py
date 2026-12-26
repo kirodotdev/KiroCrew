@@ -267,6 +267,84 @@ class TestAmiArchitectureCheck:
         assert ec2.assert_ami_matches_tier("ami-0abc1234", tier, "dev", "us-west-2") is None
 
 
+class TestCustomInstanceType:
+    """``--instance-type``: the dashboard's custom type, from the terminal wizard."""
+
+    def _launch(self, monkeypatch, custom) -> tuple[int, list, list, list]:
+        from kiro_crew.cloud import instance_types
+        from kiro_crew.cloud.launch_state import LaunchState
+
+        def fake_run(args, profile="", region="", **kw):
+            # The failed launch looks for a stack it left; there is none.
+            assert args[:2] == ["cloudformation", "describe-stacks"]
+            return 254, "", "ValidationError: Stack with id x does not exist"
+
+        deployed: list = []
+        asked: list = []
+        looked_up: list = []
+
+        def fake_custom_tier(name, profile, region):
+            looked_up.append((name, profile, region))
+            return custom(name)
+
+        def fake_deploy(**kw):
+            deployed.append(kw)
+            raise aws.AWSError("stopped after the deploy call", missing_action="x:Y")
+
+        monkeypatch.setattr(wizard.LaunchState, "load", classmethod(lambda cls, *a: LaunchState()))
+        monkeypatch.setattr(
+            wizard.iam,
+            "reachability_check",
+            lambda *a, **k: {
+                "reachable": True,
+                "account": "1",
+                "ec2_reachable": True,
+                "cloudformation_reachable": True,
+                "ssm_reachable": True,
+            },
+        )
+        monkeypatch.setattr(wizard, "_ensure_session_manager_plugin", lambda **k: True)
+        monkeypatch.setattr(wizard, "_select_existing_launch", lambda *a, **k: None)
+        monkeypatch.setattr(wizard, "_clear_prior_pointer", lambda *a: True)
+        monkeypatch.setattr(aws, "run_aws", fake_run)
+        monkeypatch.setattr(instance_types, "custom_tier", fake_custom_tier)
+        monkeypatch.setattr(wizard, "_deploy_with_progress", fake_deploy)
+        monkeypatch.setattr(wizard.ui, "confirm", lambda q, **k: asked.append(q) or True)
+        rc = wizard.launch(profile="dev", region="us-east-1", instance_type="m8g.12xlarge")
+        return rc, deployed, asked, looked_up
+
+    def test_the_custom_tier_reaches_the_deploy(self, monkeypatch, capsys):
+        def custom(name):
+            return sizes.SizeTier(
+                key="custom",
+                label=name,
+                instance_type=name,
+                arch=sizes.ARCH_ARM64,
+                vcpu=48,
+                ram_gb=192,
+                disk_gb=60,
+                approx_usd_per_hr=0.0,
+            )
+
+        rc, deployed, asked, looked_up = self._launch(monkeypatch, custom)
+        out = capsys.readouterr().out
+        assert rc == 1  # the fake deploy stops the launch
+        assert looked_up == [("m8g.12xlarge", "dev", "us-east-1")]
+        assert [kw["tier"].instance_type for kw in deployed] == ["m8g.12xlarge"]
+        assert len(asked) == 1
+        assert "Instance type: m8g.12xlarge  arm64 · 192 GB · 48 vCPU" in out
+        assert "$0.00" not in out
+
+    def test_a_type_the_region_does_not_offer_stops_before_anything(self, monkeypatch, capsys):
+        def custom(name):
+            raise ValueError(f"{name} is not offered in us-east-1")
+
+        rc, deployed, asked, _ = self._launch(monkeypatch, custom)
+        assert rc == 1
+        assert deployed == [] and asked == []
+        assert "m8g.12xlarge is not offered in us-east-1" in capsys.readouterr().out
+
+
 class TestUserDataSizeWithPackages:
     def test_worst_case_packages_fit_under_the_ceiling(self):
         # The existing size guard renders every !Sub variable at its worst
