@@ -14,6 +14,7 @@ row waiting only for a stagger tick behind the cap) keeps the existing text.
 from __future__ import annotations
 
 import json
+import urllib.error
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -602,6 +603,14 @@ class TestSpawnSubAgentsReleasesDeferredMembers:
         )
         releases = [c for c in calls if c[1].endswith("/release-deferred")]
         assert len(releases) == 2, "re-sent on the next probe, then not again"
+
+    def test_a_release_that_was_never_sent_is_sent_again(self, monkeypatch) -> None:
+        never_sent = spawn_tools.mcp_core._transport_failure(
+            urllib.error.URLError(FileNotFoundError(2, "no agent socket")), True
+        )
+        _out, calls = self._wave(monkeypatch, "subagent:p7", release_answers=[never_sent])
+        releases = [c for c in calls if c[1].endswith("/release-deferred")]
+        assert len(releases) == 2, "nothing reached the gateway, so it is sent on the next probe"
 
     def test_a_release_that_got_a_store_outage_is_sent_again(self, monkeypatch) -> None:
         _out, calls = self._wave(

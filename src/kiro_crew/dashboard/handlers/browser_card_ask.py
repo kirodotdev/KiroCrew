@@ -72,6 +72,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.browser_harness import ops as harness_ops
+from kiro_crew.browser_harness.op_classes import CARD_OPS
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
@@ -79,12 +80,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: The ops that ask on every call, and what each can do, for the card.
-OPS: dict[str, str] = {
-    "js": "runs a script that can read and change anything the page shows",
-    "cdp": "can read every site's cookies and control every tab",
-    "http_get": "fetches a URL directly, outside the browser",
-    "upload": "sends files from this computer to the page",
-}
+OPS: dict[str, str] = CARD_OPS
 #: The two choices on the card; only :data:`ALLOW` runs the call.
 ALLOW = "Allow"
 DENY = "Deny"
