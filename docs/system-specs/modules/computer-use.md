@@ -9321,6 +9321,19 @@ at most, and never past the display's right edge at the page's zoom, where the s
 move the window left. Beside the voice's stop, and beside any two other
 buttons (New or Send, and the switch; a failed voice's two ways out), a hairline sets the button apart, so it stands in a
 group of its own.
+
+A click on the panel makes Kiro Crew the active app, whatever it lands on. macOS lets a click
+pass without that only on a real `NSPanel`, whose own start sets the window server's bit for
+it; Electron's `type: 'panel'` is an `NSWindow` with that style read back, and nothing Electron
+offers sets the bit. So the front is given back as the panel hides (`front-return.js`): the shell
+reads at that click which app was in front before (`lsappinfo`'s list, front first) and at the
+hide opens its bundle, as a click on its Dock tile would. It does so only for a click on the
+panel that made Kiro Crew active, while no other app and no other window of Kiro Crew had the
+keys since, when the panel hides with the keys, is not asked for again meanwhile, and that app
+still runs. Known limits: until the panel hides, Kiro Crew stays in front after a
+click, also after Send or Allow, since the keys followed the click and the next words may be for
+the panel; and Finder is not brought back, since opened with no window it makes one.
+
 The button
 and the Escape that hides are one act (`useDesktopAgentPanel.ts` `hidePanel`): listening,
 or a start of it still out, ends as Stop listening ends it, the field keeps its draft and

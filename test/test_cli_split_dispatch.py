@@ -379,6 +379,22 @@ def test_ledger_sweep_passes_its_purge_options(
     assert calls == [((), {"purge": True, "older_than_days": 7.0, "purge_unreadable": False})]
 
 
+def test_slack_posts_passes_its_filters_and_defaults_to_seven_days(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Call] = []
+    sent_log = importlib.import_module("kiro_crew.slack.sent_log")
+    monkeypatch.setattr(sent_log, "run_command", _recorder(calls))
+    _run(monkeypatch, "slack-posts")
+    _run(
+        monkeypatch, "slack-posts", "--days", "3", "--channel", "C1", "--sender", "cron:", "--json"
+    )
+    assert calls == [
+        ((), {"days": 7, "channel": "", "sender": "", "as_json": False}),
+        ((), {"days": 3, "channel": "C1", "sender": "cron:", "as_json": True}),
+    ]
+
+
 def test_computer_forwards_its_remaining_arguments(
     booted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

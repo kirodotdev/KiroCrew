@@ -1,7 +1,7 @@
 """End to end over real HTTP: two fake Bots and one person in one channel.
 
 Starts the server as its own process (``python -m kirocrew_channel_bot_messaging``) on
-a free loopback port and talks MCP Streamable HTTP to it, as Kiro Crew's channel
+a loopback port the OS picks and talks MCP Streamable HTTP to it, as Kiro Crew's channel
 host does. Each fake Bot holds an action key (its model tools) and an events key
 (the Events extension's ``events/poll`` and ``events/stream``); the person acts
 through the UI key.
@@ -12,9 +12,10 @@ channel of its own, and a fake Bot starts its cursor after what came before.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
-import socket
+import re
 import subprocess
 import sys
 import threading
@@ -233,40 +234,24 @@ class FakeBot:
         raise AssertionError(f"{self.name} never saw it; got {got}")
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-#: Starts tried when the port _free_port handed out was taken before the child bound it.
-START_TRIES = 5
-
-
-class _PortTaken(Exception):
-    """The child exited because another listener bound its port first."""
+#: The line uvicorn logs once the server listens. For ``CHANNEL_PORT=0`` it names
+#: the port the OS chose as it bound. uvicorn colours the address when its stdout
+#: is a terminal, and on Windows the null device reports as one.
+LISTENING = re.compile(rb"running on (?:\x1b\[[0-9;]*m)?http://127\.0\.0\.1:(\d+)")
+#: Numbers each start's log file.
+_STARTS = itertools.count()
 
 
 def _start(state: Path) -> tuple[subprocess.Popen[bytes], str]:
-    """The server on a free port. The child needs its port number before it can
-    listen (``CHANNEL_PORT``), so another process can bind that number between
-    _free_port and the child: then a new port is tried (D9)."""
-    for _ in range(START_TRIES - 1):
-        try:
-            return _start_once(state)
-        except _PortTaken:
-            continue
-    return _start_once(state)
-
-
-def _start_once(state: Path) -> tuple[subprocess.Popen[bytes], str]:
-    port = _free_port()
+    """The server on a port the OS picks as it binds (``CHANNEL_PORT=0``), read back
+    from its log: no port number is free between a pick and the bind, so no other
+    process can take it first."""
     gate = state / "posture_gate.py"
     gate.write_text(POSTURE_GATE, encoding="utf-8")
     env = {
         **os.environ,
         "PYTHONPATH": str(PKG),
-        "CHANNEL_PORT": str(port),
+        "CHANNEL_PORT": "0",
         "CHANNEL_ACCOUNT": "test",
         "CHANNEL_STATE_DIR": str(state),
         "CHANNEL_ACTION_KEYS": json.dumps(KEYS["action"]),
@@ -275,8 +260,9 @@ def _start_once(state: Path) -> tuple[subprocess.Popen[bytes], str]:
         "CHANNEL_POSTURE_GATE": json.dumps({"argv": [sys.executable, str(gate)], "env": {}}),
     }
     # Its log goes to a file, not a pipe nobody reads: every request logs a line,
-    # and a full pipe (4 KiB on Windows) would stop the server mid-test.
-    log = state / f"server-{port}.log"
+    # and a full pipe (4 KiB on Windows) would stop the server mid-test. One file
+    # per start: a second server on the same store must not truncate the first's.
+    log = state / f"server-{next(_STARTS)}.log"
     # The test terminates it: spawned with no signal ignored, as under nohup.
     with unblocked_signals(), open(log, "wb") as err:
         proc = subprocess.Popen(
@@ -285,21 +271,31 @@ def _start_once(state: Path) -> tuple[subprocess.Popen[bytes], str]:
             stdout=subprocess.DEVNULL,
             stderr=err,
         )
-    url = f"http://127.0.0.1:{port}/mcp"
 
-    def listening() -> bool:
+    def still_running() -> None:
         if proc.poll() is not None:
-            text = log.read_text(encoding="utf-8", errors="replace")
-            # Linux and macOS say "Address already in use"; Windows says WinError 10048.
-            if "address already in use" in text.lower() or "10048" in text:
-                raise _PortTaken(port)
-            raise AssertionError(text or "exited")
-        Mcp(url, "ui-key")
-        return True
+            raise AssertionError(log.read_text(encoding="utf-8", errors="replace") or "exited")
+
+    def bound_port() -> int:
+        found = LISTENING.search(log.read_bytes())
+        if found:
+            return int(found[1])
+        still_running()
+        return 0
+
+    def answering(url: str) -> Mcp:
+        still_running()
+        return Mcp(url, "ui-key")
 
     try:
+        port = wait_until(bound_port, describe=lambda: "server did not start")
+        url = f"http://127.0.0.1:{port}/mcp"
         # Waits on the server answering, not on a fixed time.
-        wait_until(listening, ignoring=(httpx.HTTPError,), describe=lambda: "server did not start")
+        wait_until(
+            lambda: answering(url),
+            ignoring=(httpx.HTTPError,),
+            describe=lambda: "server did not answer",
+        )
     except BaseException:
         proc.kill()
         raise
@@ -325,22 +321,16 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path
         _stop(proc)
 
 
-def test_a_port_taken_before_the_child_binds_it_is_tried_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real = _free_port
-    with socket.socket() as held:
-        # Bound, not listening: the child's bind fails, and nothing answers on it.
-        held.bind(("127.0.0.1", 0))
-        taken = int(held.getsockname()[1])
-        handed = iter([taken])
-        # The first number handed out is one another listener already holds.
-        monkeypatch.setitem(globals(), "_free_port", lambda: next(handed, 0) or real())
-        proc, url = _start(tmp_path)
-        try:
-            assert f":{taken}/" not in url
-        finally:
-            _stop(proc)
+def test_the_server_binds_a_port_the_os_picks_and_names_it(server: tuple[str, Path]) -> None:
+    url, _ = server
+    assert ":0/" not in url
+    assert "post_as_person" in Mcp(url, "ui-key").tools()
+
+
+def test_the_port_is_read_from_a_coloured_listening_line() -> None:
+    line = b"\x1b[32mINFO\x1b[0m:     Uvicorn running on \x1b[1mhttp://127.0.0.1:38977\x1b[0m (Press CTRL+C to quit)"
+    found = LISTENING.search(line)
+    assert found is not None and found[1] == b"38977"
 
 
 def _channel(url: str, conversation: str) -> Mcp:

@@ -12,10 +12,10 @@ SHIPPED_PINS = [
     {
         "name": "personal-shopper",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-personal-shopper",
-        "commit": "2de66b467755be0104ec6b23884815c5213db409",
-        "version": "0.1.2",
-        "treeSha256": "b77353e2e427c43191de6d42f45308b6b88b0a97a877395deead6e2e1c38e63b",
-        "archiveSha256": "aaa144450e1cf6b4b3f882717aabfb1b7de6ce717d9de9636f5bc57a62884498",
+        "commit": "d5efadb7cfc5bb89849437bd934e4c807f4eae49",
+        "version": "0.1.3",
+        "treeSha256": "88616290c0a15d36ebab99f75fa80e9ff993d33df8fc4169dcbd703f84c9e4a9",
+        "archiveSha256": "dce1a0c4ab9af8d93d4369f108ba95d4dc21b9c06c278e3445308289c1d30406",
         "minAppSdkLevel": 1,
         "legacyNav": {"route": "/personal-shopper", "icon": "ShoppingBag"},
         # ``adoption_pin.py freeze personal-shopper``: the copy at the parent of
@@ -522,10 +522,10 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "0a6f93d75675aa6836b08555e3472b757dd261fa",
-        "version": "1.0.19",
-        "treeSha256": "3c90dbcf10c1ad782fb945684fcd2ba5d8df1cce93aa4de3b4a0c341c1d9f0d6",
-        "archiveSha256": "903cbcacd29a4acfff78bb64fcc1ff264ca9bf8edd8710de94cf2138ba041629",
+        "commit": "5146c8fc789c3e17b1b40e328344b03051f9aeb6",
+        "version": "1.0.20",
+        "treeSha256": "c83b753fed6ab3eb62a00456fd2cd8951acd340c1d1bec405615c7e4c6182c1b",
+        "archiveSha256": "5dc3d237ebb2454c1bf947cc9060c4d054d67085b711457a319158d1a37820a7",
         "minAppSdkLevel": 98,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
         # ``adoption_pin.py freeze auto-improvement``: the copy at the parent of the
@@ -600,10 +600,10 @@ SHIPPED_PINS = [
     {
         "name": "design-tweak",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-tweak",
-        "commit": "03a79a52ab2e670b2e72d658408b15611acae2c2",
-        "version": "0.10.2",
-        "treeSha256": "a059ae1f5d9c478e774728262764f90d820828b56fc6a4ae4fced30b65b83a64",
-        "archiveSha256": "9a89fe334c4be9b84f30da4857d937cdc6e8272cb01a2725937d668bc1dff26e",
+        "commit": "0da4879d121a304e87a66cef2af8327f75316947",
+        "version": "0.10.3",
+        "treeSha256": "d83169876b22200a8b779947f5838a06d93a93d750189093cd1769f058670956",
+        "archiveSha256": "fada85afb862165f5582bc693d5127d99a4769a2cb6ee23396e52e41874b50d7",
         "minAppSdkLevel": 22,
         "legacyNav": {"route": "/design-tweak", "icon": "Paintbrush"},
         # ``adoption_pin.py freeze design-tweak``: the copy at the parent of the
@@ -705,10 +705,10 @@ SHIPPED_PINS = [
     {
         "name": "spec-builder",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder",
-        "commit": "d23249373e9fedc8f4d5c3d828edb376a52f396a",
-        "version": "0.1.4",
-        "treeSha256": "0722f5c7a1259c49a37cacbf0288e5919d989b6192173a78cc5ffba7f5c916c9",
-        "archiveSha256": "97a0bfd48fb0d5fb00dc81338bfd5b6677efcf402b9d69bdb20ba0dc90e381f1",
+        "commit": "fad4c2c6e65d15e0927a0bdce9f1b48498e00ccf",
+        "version": "0.1.5",
+        "treeSha256": "d47f242a1611ecd5b31616f0a48091eff952fcebc291022a1efacdd35f70737b",
+        "archiveSha256": "ed801e07e844d96e5459f8bb773e9eec33663e3c6f41552e34b1ea3ac15e9a7e",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
         # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
@@ -778,10 +778,10 @@ SHIPPED_PINS = [
     {
         "name": "aws-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-        "commit": "c888b25dd209fd2de66add270cfaff98f5f69313",
-        "version": "0.1.16",
-        "treeSha256": "e5a505daff5959c1d3ed45b9f1fc4b1517da946394157fbfff7737e81ab0e809",
-        "archiveSha256": "d2c4974cd29c3df7b1d0359f7a8b3aae76dc1c961d7b41a42c98d539e78ca041",
+        "commit": "7376e833fb200acb60c05e9addabd46252414e68",
+        "version": "0.1.17",
+        "treeSha256": "417c1d29f076ae5beea417cc597c30c1c3b7146dd66274d7f179c7bf0c9c2884",
+        "archiveSha256": "9b9dfd5309a10066663d656f4a249df96a26f6aac4d81a052e2162cb818e6b06",
         "minAppSdkLevel": 68,
         "legacyNav": {"route": "/aws-control", "icon": "Cloud"},
         "disclosure": {
@@ -1247,10 +1247,10 @@ SHIPPED_PINS = [
     {
         "name": "md-notebook",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-        "commit": "2125c49f867db2902c2e15a52aa1c0f901aa4c65",
-        "version": "1.0.5",
-        "treeSha256": "6988022483f2836336f88cd6c703d6a03b24a891b08b81892d6bdb4bbc22c029",
-        "archiveSha256": "10494185c45ffe2b76c1b610a4ccaebbe8d1132d6e5c44c8a909879654a322da",
+        "commit": "421fbc0d867b9fa5194515244b4fea4a7a11b96e",
+        "version": "1.0.7",
+        "treeSha256": "4066147a349dc6aeb4200ad5188c29f3fa39bca2add7fdb9ba09ff59b3b8cfef",
+        "archiveSha256": "d6ba6b2320163b2bf2fe2d8a91cb8b276462708a03a9e5d8e2c4a8d4be638917",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/md-notebook", "icon": "NotebookPen"},
         # ``adoption_pin.py freeze md-notebook``: the copy at the parent of the commit
@@ -1264,10 +1264,10 @@ SHIPPED_PINS = [
     {
         "name": "code-review-sage",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-code-review-sage",
-        "commit": "4031b962789d123a28b3d7abbb6995ad70f8c4b8",
-        "version": "0.9.7",
-        "treeSha256": "f96629f079102948cd177046e9978de2bd0ee0f9d8d82762d0d9a47c6aacae7a",
-        "archiveSha256": "89cfd7672eb3a57bc6a599ec105a1330b2ddd88599f865903fdeb4d1ef34ee37",
+        "commit": "3d7a5dd6a557fadae4b6fe584a576a374654832a",
+        "version": "0.9.9",
+        "treeSha256": "4e4a4472bf9b7ce416b256d028d0d595672cebe42dc90d2579950f7a7fb75915",
+        "archiveSha256": "ac96836bdaa3df4e3639205ea2a370d91bec680af6c080132bf425eac8e91ef1",
         "minAppSdkLevel": 44,
         "legacyNav": {"route": "/code-review-sage", "icon": "ScanSearch"},
         # ``adoption_pin.py freeze code-review-sage``: the copy at the parent of the
@@ -1370,10 +1370,10 @@ SHIPPED_PINS = [
     {
         "name": "ops-mission-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-        "commit": "53f3c161225c88412d224ec29800036ce6acee24",
-        "version": "0.2.7",
-        "treeSha256": "a5b4623293b4809a85a2df738b30d792dc9faa8cd1284e4d29251e3d2eab6dcb",
-        "archiveSha256": "e02cc8418df1b52389ec5e2960b4f7965add1b01787ed3d21f129f5c92e39474",
+        "commit": "461bdb170a3da2d6bd05579a880ee7742c40a4ae",
+        "version": "0.2.9",
+        "treeSha256": "e3b9683e7115f687956f8466ec9a6c9f61bd92c3f0ae262200f16058e1915234",
+        "archiveSha256": "86e27d3fd4b9ca809de0c9e7f7fc9de3ac16b20942921432ace210c533f19205",
         "minAppSdkLevel": 59,
         "legacyNav": {"route": "/ops-mission-control", "icon": "Radio"},
         # ``adoption_pin.py freeze ops-mission-control``: the copy at the parent of the
@@ -1532,10 +1532,10 @@ SHIPPED_PINS = [
     {
         "name": "mochi",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-mochi",
-        "commit": "692a8053cd06914ba5bb0266647e3d4a6945721e",
-        "version": "0.1.2",
-        "treeSha256": "9b928161b5c78f006a14caadcd01299fba3b6b96c17b1b8df51a26440c4b4f43",
-        "archiveSha256": "4077abff58161922013cedd3bd590d001edba4bdb35cca45cdf9b79c06412c00",
+        "commit": "0d6acbb980fedae08e002c1586517355e417f459",
+        "version": "0.1.3",
+        "treeSha256": "fabf4d07aee5ed0c0a626436fadeb3965f7e8481b49a15ad5e989ac5ccd56a11",
+        "archiveSha256": "b623d7927151b170ef77ffdb0cfca21148dd20fd21303149732dea9ed716b084",
         "minAppSdkLevel": 28,
         "legacyNav": {"route": "/mochi", "icon": "Cat"},
         # ``adoption_pin.py freeze mochi``: the copy at the parent of the commit
@@ -1705,6 +1705,102 @@ SHIPPED_DISCLOSURES = {
     },
     "file-explorer": {"permissions": {"api": ["/apps/file-explorer/api"]}},
     "pptx-maker": {"permissions": {"api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"]}},
+    "personal-shopper": {
+        "permissions": {"api": ["/api/apps/personal-shopper", "/api/apps/personal-shopper/*"]}
+    },
+    "design-tweak": {
+        "permissions": {
+            "api": [
+                "/apps/design-tweak/api",
+                "/apps/design-tweak/api/*",
+                "=/api/chat",
+                "/api/chat/slots",
+            ]
+        },
+        "agentTools": {
+            "tools": [
+                {
+                    "name": "design_tweak_update_thread",
+                    "description": "Report progress on one Design Tweak comment thread, so its dot in the live preview updates as you apply the batched edits. This is the ONLY way an agent session can update a thread: the raw `POST /thread` the skill once documented needs a dashboard credential the session does not hold (the credential-exfil safety floor blocks minting one), so it 403s and the dots never change. The MCP server process holds the credential and you never see one. Pass `request_id` (the request's id) and usually `comment_id` (the `cid` of the specific comment you are working) so the note lands on that comment's bubble; omit `comment_id` only for a note that spans the whole batch. Post a short `text` note when you start a comment and at each meaningful step; when that comment is finished, send `status='done'` so its dot turns green. `status` accepts only `done` — the tool reports forward progress and exposes no destructive thread action (it cannot clear or dismiss a request). `text` or `status` is required. Never write the request file yourself; progress is reported ONLY through this tool.",
+                    "entry": "design_tweak_update_thread@5a64bf635d64aaf9be38dfdc57baa31afc36ccdc21f5adbd613291a7bfd28b3e",
+                }
+            ]
+        },
+    },
+    "spec-builder": {
+        "permissions": {
+            "chatSlots": True,
+            "api": [
+                "/api/apps/spec-builder",
+                "/api/apps/spec-builder/*",
+                "/api/chat",
+                "/api/chat/*",
+                "=/api/models",
+                "=/api/recent-projects",
+            ],
+        }
+    },
+    "md-notebook": {"permissions": {"api": ["/apps/md-notebook/api", "/api/knowledge"]}},
+    "code-review-sage": {
+        "permissions": {
+            "unattended": True,
+            "chatLaunch": {
+                "keyPrefix": "sage-followup-",
+                "agents": ["code-review-sage-reviewer", "kirocrew"],
+                "folder": "Sage Review",
+                "memoryModes": ["persistent"],
+            },
+            "githubCli": [
+                "GET user",
+                "GET user/repos",
+                "GET users/{login}/events",
+                "GET repos/{owner}/{repo}/pulls",
+                "GET repos/{owner}/{repo}/pulls/{number}",
+                "GET repos/{owner}/{repo}/pulls/{number}/files",
+                "GET repos/{owner}/{repo}/pulls/{number}/reviews",
+                "GET repos/{owner}/{repo}/pulls/{number}/reviews/{id}/comments",
+                "search prs --review-requested=@me",
+                "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+                "DELETE repos/{owner}/{repo}/pulls/{number}/reviews/{id}",
+            ],
+            "api": [
+                "/api/apps/code-review-sage",
+                "/api/apps/code-review-sage/*",
+                "/api/source/pull-request",
+                "=/api/artifacts",
+            ],
+        }
+    },
+    "ops-mission-control": {
+        "permissions": {
+            "webhookSource": True,
+            "slack": True,
+            "api": [
+                "/api/apps/ops-mission-control",
+                "/api/apps/ops-mission-control/*",
+                "/api/chat",
+                "/api/chat/*",
+                "/api/approvals",
+                "/api/approvals/*",
+            ],
+        },
+        "agentTools": {
+            "tools": [
+                {
+                    "name": "ops_mission_control_api",
+                    "description": "Call the Ops Mission Control app's HTTP API with the gateway's own credential. This is the ONLY way an agent session reaches that API: raw HTTP has no credential and is refused with 403, and no CLI or environment variable provides one. Use it for every call an ops-mission-control SOP asks for — reading state/signals/incidents/rotation/ledger, claiming and transitioning incidents, arming the rotation, posting ledger entries. Paths are rooted at the app base (pass '/state', not the full URL) and only the SOP surface is reachable: provider configuration, settings, webhook ingest and the human proposal-decision routes are deliberately not callable from here.",
+                    "entry": "ops_mission_control_api@f9ca1fe718864cb1c9edc263002b47823add681f2c819b806eff25b82380ab8c",
+                }
+            ]
+        },
+    },
+    "mochi": {
+        "permissions": {
+            "mcpInventory": True,
+            "desktopCapabilities": ["screenCapture", "localFiles", "gatewayChoice"],
+            "api": ["/api/apps/mochi", "/api/apps/mochi/*"],
+        }
+    },
 }
 for _row in SHIPPED_PINS:
     if _row["name"] in SHIPPED_DISCLOSURES:
