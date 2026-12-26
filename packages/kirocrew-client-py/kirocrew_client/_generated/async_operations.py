@@ -618,7 +618,7 @@ async def get_bot_messaging_home(
     crew_api_version: str | None = None,
     x_request_id: str | None = None,
 ) -> httpx.Response:
-    """Open a Bot's home channel, the chat its Bot page shows"""
+    """Open a Bot's home channel"""
     result: httpx.Response = await t.call(
         "PUT",
         "/v1/crew/bot-messaging/bots/{bot}/home",

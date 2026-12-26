@@ -358,7 +358,7 @@ export const listArtifactVersions = <ThrowOnError extends boolean = false>(optio
 });
 
 /**
- * Open a Bot's home channel, the chat its Bot page shows
+ * Open a Bot's home channel
  */
 export const getBotMessagingHome = <ThrowOnError extends boolean = false>(options: Options<GetBotMessagingHomeData, ThrowOnError>): RequestResult<GetBotMessagingHomeResponses, GetBotMessagingHomeErrors, ThrowOnError> => (options.client ?? client).put<GetBotMessagingHomeResponses, GetBotMessagingHomeErrors, ThrowOnError>({
     security: [{

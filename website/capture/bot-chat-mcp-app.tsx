@@ -66,7 +66,7 @@ createRoot(document.getElementById('root')!).render(
               transcript={STATE === 'follow' ? { sessionId: 'capture:bot-chat-mcp-app', scrollerStyle: { paddingTop: 121, paddingBottom: 136, minHeight: 0 } } : undefined}
               messages={filterCrewmateChatWithLiveCards(ROWS)}
               running={false}
-              renderers={[...crewmateLiveCardRenderers(SLOT, false, { appInPanel: STATE === 'panel', onOpenApp: () => {} }), ...createTranscriptRenderers({ slot: SLOT, crewmate: BOT, crewmateTranscript: () => ROWS })]}
+              renderers={[...crewmateLiveCardRenderers(SLOT, { appInPanel: STATE === 'panel', onOpenApp: () => {} }), ...createTranscriptRenderers({ slot: SLOT, crewmate: BOT, crewmateTranscript: () => ROWS })]}
             />
           </div>
         </MemoryRouter>

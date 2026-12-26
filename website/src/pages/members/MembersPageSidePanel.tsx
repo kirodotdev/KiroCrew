@@ -778,11 +778,9 @@ export function MembersPageSidePanel({
           // box; the person sends it. The composer is revealed (focused on
           // desktop) so the result of the click is where the reader looks. A
           // suggested prompt replaces the one before it while untouched...
-          // With the Bot's home channel on its page, the click shows the Bot's
-          // own chat, where the draft is (stageDashboardDraft).
-          onAct={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, activeSlug, text, false) : undefined}
+          onAct={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, text, false) : undefined}
           // ...while a page's reply is added after the others, so several cards are answered in one message.
-          onActKeep={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, activeSlug, text, true) : undefined}
+          onActKeep={activeSlot ? (text: string) => stageDashboardDraft(activeSlot, text, true) : undefined}
           // One click sends it into THIS crewmate's thread, only when the person turned
           // "Send replies in one click" on for it (off, the default: no send is offered,
           // so a page's `send` fills the composer exactly as `act` does and nothing
