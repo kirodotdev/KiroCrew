@@ -95,6 +95,7 @@ RECOMMENDED: tuple[Requirement, ...] = (
 REFUSED_NOT_LINUX = "not_linux"
 REFUSED_ROOT = "root"
 REFUSED_NO_PIDFD = "no_pidfd"
+REFUSED_PIDFD_BLOCKED = "pidfd_blocked"
 REFUSED_NO_SANDBOX = "no_sandbox"
 REFUSED_UNSAFE_A11Y_CONFIG = "unsafe_a11y_config"
 REFUSED_A11Y_BUS_OUTSIDE = "a11y_bus_outside"
@@ -108,6 +109,7 @@ PERMANENT_REFUSALS = frozenset(
         REFUSED_NOT_LINUX,
         REFUSED_ROOT,
         REFUSED_NO_PIDFD,
+        REFUSED_PIDFD_BLOCKED,
         REFUSED_NO_SANDBOX,
         REFUSED_UNSAFE_A11Y_CONFIG,
         REFUSED_A11Y_BUS_OUTSIDE,
@@ -124,6 +126,11 @@ ERR_ROOT = (
 ERR_NO_PIDFD = (
     "The private desktop needs a Linux kernel with pidfd support (5.3 or later), so that "
     "every program it starts can be stopped."
+)
+ERR_PIDFD_BLOCKED = (
+    "The private desktop needs the pidfd_open system call, so that every program it starts "
+    "can be stopped, and a syscall filter on this host (a container's or sandbox's seccomp "
+    "profile) refuses it. Run the gateway where that filter allows pidfd_open."
 )
 ERR_NO_SANDBOX = (
     "The private desktop needs the agent sandbox in effect: set agent.sandbox to a "
@@ -486,6 +493,8 @@ def availability(
     if uid is None or uid == 0:
         return refused(REFUSED_ROOT, ERR_ROOT)
     if not supervised_tree.can_stop_a_tree():
+        if supervised_tree.pidfd_refused_by_policy():
+            return refused(REFUSED_PIDFD_BLOCKED, ERR_PIDFD_BLOCKED)
         return refused(REFUSED_NO_PIDFD, ERR_NO_PIDFD)
     if not _sandbox_in_effect():
         return refused(REFUSED_NO_SANDBOX, ERR_NO_SANDBOX)
