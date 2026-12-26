@@ -2774,6 +2774,26 @@
         "version": "Version {{semver}}",
         "version_label": "Version",
         "signin_timed_out": "La connexion n'a pas abouti. Reconnecte-toi."
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "Connecter une machine",
+          "host_check": "Vérifier une machine connectée",
+          "host_detach": "Déconnecter une machine",
+          "host_forget": "Oublier une machine retirée",
+          "host_sign_in_code": "Afficher le code de connexion d'une machine",
+          "host_attached_for_others": "Lister les machines connectées pour d'autres apps",
+          "pod_sign_in_set_mode": "Choisir comment les pods se connectent",
+          "pod_sign_in_set_key": "Enregistrer la clé de connexion des pods",
+          "pod_sign_in_remove_key": "Retirer la clé de connexion des pods",
+          "gateway_restart": "Redémarrer la passerelle",
+          "gateway_cutover": "Déplacer la passerelle vers un autre checkout"
+        },
+        "heading": "Ce que ses outils peuvent te demander",
+        "risk_low": "Risque faible : approuvé pour toi avec « Faire confiance à tous les outils » ou YOLO",
+        "risk_high": "Risque élevé : approuvé pour toi avec « Faire confiance à tous les outils » ou YOLO",
+        "risk_owner_types": "Tu le saisis : aucun mode d'approbation n'y répond à ta place",
+        "risk_no_question": "S'exécute sans demander"
       }
     },
     "artifactBody": {
@@ -5203,6 +5223,16 @@
       "tell_kiro_about_you": "Parlez de vous à Kiro",
       "your_role": "Votre rôle",
       "translucent_panels_short_desc": "Laisse le contenu transparaître à travers la barre du haut et la zone de message, comme du verre dépoli."
+    },
+    "pageIntro": {
+      "schedule_title": "Première visite\u202f? Ce qu’est une planification",
+      "schedule_body": "Une planification exécute une tâche à heures fixes et te rend compte du résultat, même quand cette fenêtre est fermée. Exemple\u202f: un point sur tes pull requests chaque jour ouvré à 8 h 45.",
+      "schedule_body_while_running": "Une planification exécute une tâche à heures fixes et te rend compte du résultat tant que Crew est en cours d’exécution. Exemple\u202f: un point sur tes pull requests chaque jour ouvré à 8 h 45.",
+      "schedule_example_prompt": "Chaque jour ouvré à 8 h 45, fais-moi un point sur mes pull requests ouvertes",
+      "set_up_in_chat": "En créer une dans le chat",
+      "turn_off": "Désactiver les guides de page",
+      "close": "Fermer ce guide",
+      "save_failed": "Impossible d’enregistrer ton choix. Ferme à nouveau le guide de page à ta prochaine visite."
     },
     "pastedChip": {
       "collapse_paste": "Réduire le contenu collé",
@@ -7813,6 +7843,24 @@
       "kind_schedule_create": "Nouvelle tâche planifiée",
       "kind_schedule_update": "Modification de tâche planifiée",
       "kind_secret_save": "Secret",
+      "kind_owner_action": "Action du propriétaire",
+      "owner_action_notice": {
+        "attach_notice": "Un pod y tourne en tant que {{user}} et peut lire et modifier les fichiers de cet utilisateur.",
+        "attach_key_notice": "Un pod y tourne en tant que {{user}}, peut lire et modifier les fichiers de cet utilisateur et reçoit la clé API Kiro des pods."
+      },
+      "owner_action_pod_hint": "Un pod est une copie de {{productName}} qui fait le travail de cette app ; {{user}} est le compte qu'il utilise sur cette machine.",
+      "owner_action_undo_attach": "Pour revenir en arrière plus tard, demande à l'app de déconnecter cette machine.",
+      "owner_action_undo_key": "Pour revenir en arrière plus tard, demande à l'app de retirer la clé des pods enregistrée : elle est alors supprimée de chaque machine rattachée, et un pod déjà en marche continue de s'en servir pour se connecter jusqu'à son redémarrage.",
+      "owner_action_key_hint": "Chaque nouveau pod garde une copie de cette clé sur sa machine et se connecte à Kiro avec. Un pod est une copie de {{productName}} qui fait le travail d'une app.",
+      "owner_action_unanswered": "Si personne ne répond à temps, la carte expire et rien ne change.",
+      "kind_owner_action_grant": "Autoriser sans demander ?",
+      "primary_owner_action_grant": "Autoriser",
+      "primary_owner_action_revoke": "Arrêter",
+      "kind_owner_action_revoke": "Ne plus autoriser sans demander",
+      "decline_owner_action_revoke": "Continuer d'autoriser",
+      "primary_owner_action": "Autoriser une fois",
+      "primary_owner_action_lasting": "Autoriser",
+      "decline_owner_action": "Ne pas autoriser",
       "kind_setting_change": "Paramètre",
       "kind_template_update": "Modèle d'agent",
       "kind_template_mcp_server": "Serveur MCP",
@@ -9346,6 +9394,16 @@
       "bots_made_hint": "L’app peut les utiliser par la Crew API sans que tu les coches.",
       "bots_none": "Tu n’as pas encore de Bots.",
       "bots_save": "Enregistrer l’accès Bot",
+      "owner_grants_title": "Autorisé sans demander",
+      "owner_grant_attach": "Rattacher les machines correspondant à {{glob}}",
+      "owner_grant_detach": "Détacher les machines correspondant à {{glob}}",
+      "owner_grant_detach_clean": "Détacher les machines correspondant à {{glob}} et supprimer leur dossier host-pods",
+      "owner_grant_mode": "Passer les pods en {{modes}}",
+      "owner_grant_ends": "Se termine le {{date}}",
+      "owner_grant_uses": "Utilisations restantes : {{n}}",
+      "owner_grant_revoke": "Révoquer",
+      "owner_grants_failed": "Impossible de charger ces autorisations. Recharge la page pour réessayer.",
+      "owner_grant_revoke_failed": "Impossible d'arrêter cette autorisation. Réessaie.",
       "bots_saved": "Enregistré.",
       "grants_reconsent_events": "Événements WebSocket : permet à l’app de recevoir ou d’envoyer ces événements du tableau de bord en temps réel.",
       "grants_reconsent_link_hosts": "Hôtes de liens : permet aux cartes de survol de l’app de voir les liens vers ces sites dans les messages du chat.",
@@ -9428,6 +9486,7 @@
         "staged": "La version de l’App Store de {{name}} est téléchargée et vérifiée. {{name}} y passe au prochain redémarrage de {{productName}}.",
         "keeps_builtin_until": "D’ici là, elle reste une app intégrée.",
         "keeps_builtin": "Elle reste une app intégrée.",
+        "unavailable_until": "Tant que sa version de l’App Store n’est pas installée, cette app n’est pas disponible et aucune de ses tâches planifiées ne s’exécute.",
         "installed_needs_newer_host": "La version installée de {{name}} nécessite une version plus récente de {{productName}}. Mets à jour {{productName}} ; tes données restent inchangées."
       },
       "grants_reconsent_composer_actions": "Boutons de l'éditeur : permet à l'app d'ajouter ces boutons au menu + de l'éditeur. Un clic insère le texte de l'app dans ton brouillon ; l'app ne peut ni voir le brouillon ni l'envoyer.",
@@ -9481,7 +9540,8 @@
       "owner_ceilings_add_row": "Ajouter une ligne",
       "owner_ceilings_remove_row": "Retirer la ligne",
       "owner_ceilings_ask_why": "Demander à l'agent pourquoi",
-      "owner_ceilings_ask_why_prompt": "Explique-moi ce problème et comment le corriger à la main. Tu ne peux ni ouvrir ni modifier ce fichier toi-même. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Explique-moi ce problème et comment le corriger à la main. Tu ne peux ni ouvrir ni modifier ce fichier toi-même. {{message}}",
+      "owner_grant_for_app": "{{what}}, pour {{app}}"
     },
     "appPage": {
       "loading_app": "Chargement de l'application…",
@@ -13807,9 +13867,6 @@
         "pod_host_sign_in_desc_summary": "Les machines de test Dev Fleet se connectent en ton nom, sauf si elles ont leur propre connexion. Leurs chats comptent dans ton forfait.",
         "visual_refresh": "Refonte visuelle",
         "visual_refresh_desc": "Un nouveau style du tableau de bord, encore en cours. Rien n’a encore changé.",
-        "background_compaction": "Résumer à l'avance les longues discussions Kiro Agent",
-        "background_compaction_desc": "{{productName}} rédige à l'avance un résumé d'une longue discussion, pour qu'elle s'arrête moins souvent pour raccourcir son historique. Les tâches planifiées ne sont pas concernées.",
-        "background_compaction_cost": "Chaque résumé est une requête de plus au modèle de la discussion et consomme des crédits.",
         "crew_client": "Kiro Managed Environments",
         "crew_client_desc": "Ajoute des machines distantes gérées par Kiro au bouton Ajouter une Crew, dans Paramètres > Crew distante. Tant que tu utilises leur connexion d’entreprise, tu ne peux pas discuter avec l’agent sur cet ordinateur.",
         "app_browser_sdk": "Accès des apps au navigateur",
@@ -13832,7 +13889,7 @@
         "crew_reply_status": "État des exécutants sous la réponse",
         "crew_reply_status_desc": "Une ligne sous la dernière réponse d’un conductor indique ce que font ses exécutants. Un clic ouvre Exécutants.",
         "first_run_cards": "Trois cartes de départ dans un nouveau chat",
-        "first_run_cards_desc": "Un clic sur une carte envoie son texte aussitôt.",
+        "first_run_cards_desc": "Un clic sur une carte envoie son texte aussitôt. Affiche aussi des guides de page, qui disent à quoi sert une page.",
         "crew_api_data": "Artefacts via la Crew API",
         "crew_api_data_desc": "Concerne : la liste des artefacts, la liste des versions d'un artefact et ses commentaires. Désactive-le si l'une de ces pages ne se charge pas.",
         "kas_subagents_permissions": "Un sous-agent exécute sans approbation seulement ce que son chat exécute sans approbation. Une liste denyByDefault s’applique toujours, même si le shell est préapprouvé.",
@@ -17949,7 +18006,11 @@
         "default_session_folder_none": "Aucun (non classé)",
         "default_session_folder_deleted": "Dossier supprimé",
         "default_session_folder_save_failed": "Impossible d'enregistrer le dossier par défaut. Réessaie.",
-        "default_session_folder_load_failed": "Impossible de charger tes dossiers de la barre latérale, ils ne sont donc pas listés ici."
+        "default_session_folder_load_failed": "Impossible de charger tes dossiers de la barre latérale, ils ne sont donc pas listés ici.",
+        "background_compaction": "Compacter les longues discussions en arrière-plan",
+        "background_compaction_desc": "{{productName}} rédige à l'avance un résumé d'une longue discussion, pour qu'elle s'arrête moins souvent pour raccourcir son historique. Les tâches planifiées ne sont pas concernées.",
+        "background_compaction_cost": "Chaque résumé est une requête de plus au modèle de la discussion et consomme des crédits.",
+        "failed_to_save_background_compaction": "Impossible d'enregistrer la compaction en arrière-plan"
       },
       "computerUsePanel": {
         "more_title": "Plus",
@@ -19987,6 +20048,7 @@
       },
       "sttSettings": {
         "language_auto": "Détecter automatiquement la langue",
+        "language_auto_provider": "Auto",
         "allow_microphone_access_to_show_device_names": "Autorisez l'accès au microphone pour afficher les noms des périphériques",
         "aws_credentials_profile_for_transcribe_blank_def": "Profil d'identifiants AWS pour Transcribe (vide = chaîne par défaut)",
         "aws_profile_transcribe": "Profil AWS (Transcribe)",
@@ -24250,6 +24312,11 @@
       "pause": "Pause",
       "resume": "Reprendre",
       "stop": "Arrêter",
+      "hide": "Masquer « Demander à {{productName}} »",
+      "hide_only": "Masquer.",
+      "stop_and_hide": "Arrêter et masquer.",
+      "reopen_shortcut": "Rouvre-le avec {{shortcut}}.",
+      "reopen_menu_bar": "Rouvre-le depuis la barre des menus.",
       "new": "Nouveau",
       "send": "Envoyer",
       "state_failed": "Impossible de joindre {{productName}}",

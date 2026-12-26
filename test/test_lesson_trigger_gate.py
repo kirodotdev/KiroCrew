@@ -111,7 +111,7 @@ async def test_a_hook_auto_approve_goes_on_when_no_lesson_matches(tmp_path, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("withheld_by", ["session", "config", "custom_agent"])
+@pytest.mark.parametrize("withheld_by", ["session", "config", "custom_agent", "others_read_it"])
 async def test_a_session_that_withholds_lessons_gets_no_trigger_notice(
     monkeypatch, withheld_by
 ) -> None:
@@ -131,13 +131,14 @@ async def test_a_session_that_withholds_lessons_gets_no_trigger_notice(
         slot.context_withheld = frozenset({CONTEXT_GROUP_LESSONS})
     elif withheld_by == "custom_agent":
         slot.agent = "my-reviewer"
-    else:
+    elif withheld_by == "config":
         monkeypatch.setattr(
             context,
             "_config_scoped_groups",
             lambda groups, cfg=None: frozenset(groups) - {CONTEXT_GROUP_LESSONS},
         )
     turn = SimpleNamespace(session_key="s1", slot=slot, state=None, client=SimpleNamespace())
+    turn._shared_session = withheld_by == "others_read_it"
     event = SimpleNamespace(
         title="make",
         tool_name="shell",

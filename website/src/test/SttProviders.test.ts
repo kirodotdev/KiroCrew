@@ -279,6 +279,15 @@ describe('a streaming session that failed', () => {
     )
   })
 
+  it('a registered provider that cannot run says its own reason and what to sign in to', () => {
+    expect(streamErrorMessage('stt_provider_unavailable', 'Not signed in to Acme.', 'Acme account')).toBe(
+      'Not signed in to Acme. Sign in with your Acme account to use it.',
+    )
+    expect(streamErrorMessage('stt_provider_unavailable', 'Not installed.')).toBe('Not installed.')
+    // One that names no reason gets the sentence Settings shows, in the page's language.
+    expect(streamErrorMessage('stt_provider_unavailable', '')).toBe("This provider can't run right now.")
+  })
+
   it('keeps the server sentence for a code this build does not know', () => {
     // A newer gateway can name a reason this bundle has no key for. Its own prose is
     // still actionable; a generic "unavailable" would throw away the only

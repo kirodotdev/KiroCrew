@@ -2678,6 +2678,14 @@ an entry ends, so the next load is attempted at once, when:
   off, hookless or gone);
 - the reconciler stops (`stop_hook_reconciler`).
 
+**A load asks the host's policy first.** An app that does not run yet is loaded only when the
+governance `apps` scope and the admission policy admit it, the question a restart of its
+backend asks (`hook_reconcile._policy_refusal`), so an app that the command line installed or
+enabled, or a swap brought back, gets no routes, jobs or startup hook while the policy
+excludes it. The refusal counts as a failed load, so the same backoff asks again and a policy
+that admits the app later loads it. A running app is never unloaded by this question.
+Tests: `test/test_hook_reconcile.py`.
+
 **A module body that ends the process is a failed load.** `module_loader.load_app_module`
 runs a hook module's body under `except (Exception, SystemExit)`: a body that raises, calls
 `sys.exit()` or raises `SystemExit` has its app's modules rolled back and fails with an
@@ -8369,6 +8377,12 @@ the issue time. The wire format and the verifier's steps are in
    owner id ([shared-crew § What a teammate may do](shared-crew.md#what-a-teammate-may-do)).
 4. `none` for every other request.
 
+A fifth kind, `owner-action`, is never assigned here: `apps/owner_action_calls.py` signs
+it on core's own call to a route an app's `ownerActions.own` declares, after the owner said
+yes, whether or not the app opted in, and an in-gateway route receives core's
+`OwnerActionCall` object instead, which `ctx.owner_actions.call_of` recognizes
+([owner-actions § App-owned kinds](owner-actions.md#app-owned-kinds)).
+
 The proxy strips any caller-sent `X-KiroCrew-Proxy` and `X-KiroCrew-Principal`
 for every app, opted in or not, so a backend sees only the gateway's values. It
 also drops every relay identity header (`x-kiro-relay-*`, matched by prefix in any
@@ -11140,15 +11154,26 @@ runs the pinned tree from the data home, and STAGE skips it. A builtin-owned rec
 (a host that never adopted) has no shipped code left to run and holds no first-party
 status (`is_builtin_app`, `builtin_app_names`), but its name is pinned, so it is not
 an orphan and nothing cleans up its `data/` (a retired-builtin uninstall refuses with
-`not_orphaned`). STAGE and APPLY run for it as for any builtin-owned record, so the
-restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, the
+`not_orphaned`). STAGE and APPLY run for it as for any builtin-owned record, and the
+swap after a staged fetch replaces it in place, keeping `data/`, `.app_secret`, the
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth, Issue Radar the sixteenth, Ops Mission Control the seventeenth and Dev Fleet the eighteenth. The accepted cost is availability on a host that never adopted:
-the app is missing from the first boot of that release until STAGE fetches the
-pinned commit and the next restart applies it, and a host that cannot fetch keeps
-the record and its data but stays without the app until it can. A release with no copy
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth, Design Tweak the sixth, Design Critique the seventh, Notes the eighth, Papyrus the ninth, Spec Builder the tenth, Mochi the eleventh, Research Lab the twelfth, Crew Companion the thirteenth, Code Review Sage the fourteenth, Files the fifteenth, Issue Radar the sixteenth, Ops Mission Control the seventeenth and Dev Fleet the eighteenth. A host that never adopted has no app, and none of its scheduled work,
+from the first boot of that release until STAGE has fetched the pinned commit. The
+background loop then runs APPLY for that app at once, before it fetches the next (`builtin_adoption_apply._bring_back`)
+and does not wait for a restart: a shipped copy's routes, modules and stores are in use until one, but with no copy
+nothing of the app is. An app whose copy froze `hostGrants` waits for a restart too: the gateway builds
+its check of the strict internal paths once, at its start. APPLY's checks, held grants and rollback are the same, an app that
+is off comes back off, and a swap that fails is left for the next boot, as is one that waits for the owner's
+review of `config.json` (`waiting_for_review`) or for an app's own state move (`state_move_pending`). After the swap,
+the config keys and frame origins of the installed apps are read again, and
+under the lifecycle lock an enabled app's resources are registered, its cron jobs reach the running scheduler and its backend is
+started, unless the governance `apps` scope or the admission policy refuses it; then the hook reconciler loads nothing of it either (§7.4). Its seam providers are registered before that (`seams.load_adopted_app`), since the one-time load ran without it, open dashboards re-read the app list (`app_state`), the gate's app sets are read again, Bot chats that use its tools catch up, and the hook reconciler loads its routes and hooks on
+its next tick (15 s). The accepted cost is a host that cannot fetch: it keeps
+the record and its data but stays without the app until it can (a retry after 5 minutes,
+doubling up to one hour, `GONE_BACKOFF_CAP`, and a longer wait that a release with the copy saved is not waited out). Its adoption row then carries `copyGone`, and the notice on the
+app's detail page says that the app and its scheduled work wait. A release with no copy
 also has nothing to fall back on when E3 refuses the pin, so `adoption_pin.py verify`
 refuses a row with a `deletedCopy` whose pinned `app.json` sets a `minKiroCrewVersion`
 newer than the checkout's own `kiro_crew.__version__`, compared by `check_min_version`
@@ -15440,6 +15465,12 @@ remote machine by running a pod of it there. `ctx.hosts.pod`, `pod_api`, `pod_op
 `pod_close` (`apps/host_pods_sdk.py`) do that behind the same grant, on a host the app
 launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's host").
 
+* *A status read may be a kept one.* On a lane whose transport has
+  `status_cache_secs(answer)` (the Lightsail lane, whose every Run Command is billed),
+  `pod(..., "status")` reuses the host's last answer for that long, at most 900 s,
+  kept on the gateway's state (`apps/host_pods_status_cache.py`); `up`, `restart` and
+  `down` drop it. Everything core derives from the answer still runs per call. Other
+  lanes read the host on every call. The answer's shape does not change.
 * *Only the app's.* The job id resolves through `AppHostsSDK._own_job`; the instance id,
   profile and region come from that job, and the host must be a finished, standing one
   whose lane's descriptor declares a `pod_transport` (`host_not_ready`,
@@ -15457,17 +15488,37 @@ launched; the transport is in `cloud/` ([cloud](cloud.md), "Pods on an app's hos
   `{"id", "kind", "label", "short_label", "pods", "carries_pods", "bills", "sizes",
   "default_size", "attach", "removal"}`, from `RemoteProvisioner.short_label`,
   `pod_transport`, `billed_to_owner` (`False` when a lane does not say) and `attaches`, and
-  the owner's `app_hosts.sizes` (the first is the default; none on a lane that attaches).
+  the owner's `app_hosts.sizes` (the first is the default; none on a lane that attaches; on a lane that declares `size_shapes`, only its own keys: `hosts_sdk.lane_sizes`, which `launch` also admits, refusing any other key `size_not_on_lane` before anything is created).
   Since level 110, `attach` is `False` or `{"notice": attach_engine.ATTACH_NOTICE}` and
   `removal` is `"detach"` on a lane that attaches, else `"delete"`; each host view carries
   `removal` too and `attach` (`False`, or `{port, remote_user, hostname, host_key_checked,
   via_proxy, attached_at, preflight}`, `hosts_sdk._attach_view`); `remove` on an attached
   host answers the host view plus the detach's `DETACH_FACTS` (`left_behind`,
-  `pods_stopped`, `pods_left`, `cleaned`) through `hosts_sdk.remove_host_facts`. Each key is one the lanes in this repository fill; a key
+  `pods_stopped`, `pods_left`, `cleaned`) through `hosts_sdk.remove_host_facts`. Since level 114 the
+  lane row's `attach` also carries `key_notice` (`attach_engine.ATTACH_KEY_NOTICE`, the
+  line while pods sign in with the key saved for them) with `notice_id` and
+  `key_notice_id`, and the host view's `attach` also carries `key_acknowledged`,
+  `key_delivered`, `key_remove_pending` and `key_remove_error` (the pods' key on an
+  attached host is `apps/host_pods_key.py`, [cloud](cloud.md) **Sign-in**). A lane that declares them adds
+  two facts to its row: `billing` (`RemoteProvisioner.billing`: `["instance"]` on EC2,
+  `["instance", "run_command", "session"]` on Lightsail) and `shapes`
+  (`RemoteProvisioner.size_shapes`: each offered size's `{machine, vcpu, memory_gb}`); such a
+  lane offers each machine once, under the first of its size keys the owner allows. A lane
+  whose hosts' pod `status` is reused for a while adds `status_cache_secs`
+  (`RemoteProvisioner.status_cache_secs`, capped at `host_pods_status_cache.MAX_KEEP_SECS`:
+  600 on Lightsail, its transport's `STEADY_KEEP_SECS`), so a page can say how long a pod's
+  status may read stale; EC2 and attached hosts are read on every call and leave it out. Each
+  host view's `steps` rows carry `detail` (the lane's current sub-phase while the step runs,
+  redacted), and `may_remain` is `hosts_sdk.may_remain` on a host whose removal failed and
+  that is not removed, `{}` otherwise (on Lightsail: `lightsail_instance`, `region`,
+  `managed_node`, `delete_by_hand`). Each key is one the lanes in this repository fill; a key
   only a downstream lane would fill is not added. No call reads these to decide anything. The pods an app started are
-  `LaunchJob.app_pods`, written under the launch lock; every verb but `up` refuses another
-  name (`unknown_pod`). A new name an `up` added goes back when that `up` fails, except
-  after `pod_busy`. On a lane with forwards, `status`, `logs` and `pod_api` send their arguments and read their answer over a forward (`_answer`, the host job's `answer`), never in a script or its output the lane may keep; on a lane with no forwards a `pod_api` path with a query is refused `pod_send_unsupported`. Calls into a host's lane, and an `up`'s local bundle build (`host_pod_bundle.build`), run on a pool of their own (`MAX_HOST_POD_WORKERS`, 4, threads `kc-host-pods`), so a host that stops answering or a slow checkout never holds the gateway's shared pool. A token handout or a read's `answer` and the forward exchange that collects from it run on one worker call (`_listen_then_take`), so the listener's 90 seconds never run out while the second half waits behind other calls. Every forward `pod_open` opened is closed by one pre-exec stop (`app-host-pod-forwards`, `close_every_forward`) when the gateway restarts in place or ends in `os._exit`, as well as at `atexit`. Every `remove_host` pass on a host that may still run (the app's `remove`
+  `LaunchJob.app_pods`, written under the launch lock through `LaunchJobStore.update`; every
+  verb but `up` refuses another name (`unknown_pod`). A new name an `up` added goes back
+  only when nothing can run under it: that `up` failed before it sent `start`, or the host
+  answered `start` with one of `host_pods_sdk._NOTHING_STARTED`. After a lost answer, a
+  bundle that did not arrive or any other failure the name stays, so `down` and a detach
+  reach a pod that may have started. On a lane with forwards, `status`, `logs` and `pod_api` send their arguments and read their answer over a forward (`_answer`, the host job's `answer`), never in a script or its output the lane may keep; on a lane with no forwards a `pod_api` path with a query is refused `pod_send_unsupported`. Calls into a host's lane, and an `up`'s local bundle build (`host_pod_bundle.build`), run on a pool of their own (`MAX_HOST_POD_WORKERS`, 4, threads `kc-host-pods`), so a host that stops answering or a slow checkout never holds the gateway's shared pool. A token handout or a read's `answer` and the forward exchange that collects from it run on one worker call (`_listen_then_take`), so the listener's 90 seconds never run out while the second half waits behind other calls. Every forward `pod_open` opened is closed by one pre-exec stop (`app-host-pod-forwards`, `close_every_forward`) when the gateway restarts in place or ends in `os._exit`, as well as at `atexit`. Every `remove_host` pass on a host that may still run (the app's `remove`
   and each sweep retry) closes the host's forwards before its teardown, and the pass that
   records the host removed empties `app_pods`. A failed launch that left nothing, which an
   app can still read for a day, is `host_not_ready` to every pod call, counts against no
@@ -18505,7 +18556,13 @@ turns failed review:
   sensitive or a broad root), with the app named on the record (`app`), bound under the key without
   vouching (`_bind_turn_session`, listed in `test_every_binder_declares_whether_it_vouches`)
   and marked as the Bot's worker so it takes the worker's backend route
-  (`note_worker_session`). Once the session is held it must still carry that record and
+  (`note_worker_session`). It starts on the model and reasoning effort a hand-off to that
+  worker takes (`worker_start_pair`: `worker_session_defaults`, with a pin the hand-off's
+  checks refuse dropped before the open, and the Bot's own effort with it), with no retry
+  and no refusal of its own: a pin the harness refuses is left out at session start and
+  the turn runs on the default (`test_a_turn_whose_model_the_harness_refuses_still_answers`).
+  An Auto pin moves a KAS start onto `auto` before the first prompt when the session lists
+  it, as a hand-off's slot does. Once the session is held it must still carry that record and
   the Bot must still be the app's own, or the session is ended unused
   (`session_not_member`, `not_owned`).
 - *Nothing that starts other work, withheld at the spec.* The worker's spec is built per

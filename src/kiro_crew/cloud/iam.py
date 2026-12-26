@@ -362,6 +362,24 @@ def crew_exec_boundary_policy_json() -> str:
 STACK_PREFIX = "kirocrew-"
 
 
+#: Every resource a port forward of a Kiro Crew lane presents to ``ssm:StartSession``:
+#: the port-forward document and each lane's target (an EC2 instance, a crew's Fargate
+#: task, a hybrid-activated node such as a Lightsail host). The resource types
+#: ``StartSession`` authorizes are a document, an instance, a managed instance and a task
+#: (the Service Authorization Reference for Systems Manager), so a session ARN is never
+#: one of them and is not listed. Each lane's own policy builds its
+#: ``DenyStartSessionOutsideTheLane`` from this one tuple. IAM applies a Deny from every
+#: policy on a principal, so a lane whose target is missing from another lane's Deny has
+#: its forwards refused when both policies are attached.
+#: The one Session Manager document a lane's forward names, as a policy resource.
+PORT_FORWARD_DOCUMENT_ARN = "arn:aws:ssm:*::document/AWS-StartPortForwardingSession"
+START_SESSION_TARGETS: tuple[str, ...] = (
+    PORT_FORWARD_DOCUMENT_ARN,
+    "arn:aws:ec2:*:*:instance/*",
+    "arn:aws:ecs:*:*:task/kirocrew-crew-*/*",
+    "arn:aws:ssm:*:*:managed-instance/*",
+)
+
 #: IAM's cap on one customer-managed policy document, in characters with
 #: whitespace not counted (non-adjustable; over it, ``CreatePolicy`` and
 #: ``CreatePolicyVersion`` fail with LimitExceeded and IAM keeps none of it).
@@ -917,7 +935,6 @@ def policy_document() -> dict[str, Any]:
             "Resource": [
                 "arn:aws:ssm:*::document/AWS-StartPortForwardingSession",
                 "arn:aws:ssm:*::document/AWS-RunShellScript",
-                "arn:aws:ssm:*:*:session/*",
             ],
         },
         {
@@ -973,13 +990,18 @@ def policy_document() -> dict[str, Any]:
             # is not left to prose: test_no_allow_statement_inverts_its_resource_list
             # fails if any Allow here grows a NotResource.
             #
-            # The named resources are this lane's entire legitimate StartSession
-            # authorisation context: the port-forward document (the only document
-            # start_session ever names -- cloud/ssm.py's _PORT_FORWARD_DOC), the EC2
-            # and Fargate targets of the two session lanes, and the session resource
-            # itself. Because EVERY resource a real port-forward presents is named
-            # here, this Deny cannot match a legitimate call -- which holds whichever
-            # subset of them IAM evaluates, and is what makes the inversion safe.
+            # The named resources (START_SESSION_TARGETS) are the lanes' entire
+            # legitimate StartSession authorisation context: the port-forward document
+            # (the only document start_session ever names -- cloud/ssm.py's
+            # _PORT_FORWARD_DOC) and the target of each session lane: EC2, Fargate and
+            # a hybrid-activated node. The hybrid node is named here although this
+            # policy grants no session on one, because the Lightsail lane's own policy
+            # does, and IAM applies this Deny to a principal carrying both. Naming a
+            # target only exempts it: a session still needs an Allow, and every
+            # document but the port-forward one stays denied. Because EVERY resource a
+            # real port-forward presents is named here, this Deny cannot match a
+            # legitimate call -- which holds whichever subset of them IAM evaluates,
+            # and is what makes the inversion safe.
             #
             # AWS-RunShellScript is deliberately ABSENT. It is a SendCommand document,
             # this Deny's Action is StartSession alone, so SendCommand is untouched
@@ -1012,12 +1034,7 @@ def policy_document() -> dict[str, Any]:
             "Action": [
                 "ssm:StartSession",
             ],
-            "NotResource": [
-                "arn:aws:ssm:*::document/AWS-StartPortForwardingSession",
-                "arn:aws:ec2:*:*:instance/*",
-                "arn:aws:ecs:*:*:task/kirocrew-crew-*/*",
-                "arn:aws:ssm:*:*:session/*",
-            ],
+            "NotResource": list(START_SESSION_TARGETS),
         },
         # The session/instance status reads and sts:GetCallerIdentity sit in
         # CloudFormationAndResourceDiscovery: same Effect, Resource "*", no
@@ -1245,12 +1262,16 @@ def _profile_not_found_note(name: str) -> str:
     )
 
 
-def reachability_check(profile: str, region: str = "") -> dict[str, Any]:
+def reachability_check(
+    profile: str, region: str = "", *, service_reads: bool = True
+) -> dict[str, Any]:
     """Read-only reachability (NOT full verification).
 
-    Confirms the profile resolves (``sts get-caller-identity``) and that EC2 +
-    CloudFormation are reachable (harmless ``describe`` calls). Never mutates
-    anything; the first real deploy is the true permission test.
+    Confirms the profile resolves (``sts get-caller-identity``) and, unless
+    *service_reads* is false, that EC2 + CloudFormation are reachable (harmless
+    ``describe`` calls). A lane whose policy grants none of those reads passes
+    ``service_reads=False`` so its preflight makes no call its policy refuses. Never
+    mutates anything; the first real deploy is the true permission test.
     """
     result: dict[str, Any] = {
         "reachable": False,
@@ -1307,6 +1328,9 @@ def reachability_check(profile: str, region: str = "") -> dict[str, Any]:
     except json.JSONDecodeError:
         pass
     result["reachable"] = True
+    if not service_reads:
+        result["denied_reads"] = []
+        return result
 
     ec2_rc, _o, _e = aws.run_aws(
         ["ec2", "describe-vpcs", "--max-results", "5", "--output", "json"], profile, region

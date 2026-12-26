@@ -981,6 +981,7 @@ async def _end_turn_tail(
     # authority left lying on the slot. Clearing at a nested exit that was not
     # the turn's end costs only a refusal, the direction that cannot be wrong.
     slot._turn_owner_sent = False
+    slot._running_turn = None
     # The check-in mark lets a self-apply list skip a card, so it goes the same way.
     slot._turn_goal_checkin = False
     slot._turn_mode_opener = False

@@ -1,6 +1,6 @@
 /**
  * When the desktop agent's working face reveals its newest step (`Mark` in
- * `DesktopAgentOrb.tsx`): REVEAL_IN_MS after the pointer comes onto the face,
+ * `DesktopAgentOrb.tsx`), and the orb at rest its close button (`RestOrb`): REVEAL_IN_MS after the pointer comes onto the face,
  * until REVEAL_OUT_MS after it leaves, and while the keyboard's focus is
  * inside the face.
  *
@@ -9,7 +9,8 @@
  *   page moves it as well: the shell brings it back to the other end, the
  *   first stop or the last. A press that focuses a control, and a focus a
  *   program gives (the orb taking the keys when the field leaves), reveal
- *   nothing. Focus that leaves the face hides it at once.
+ *   nothing. Focus that leaves the face hides it at once. At rest (*anyFocus*)
+ *   every focus reveals: the panel then has the keyboard, however it came.
  * - A touch is a press, never a hover.
  * - A face that cannot reveal (`enabled` false) forgets the pointer and the
  *   focus, so it reveals again only on a new hover or a new Tab.
@@ -52,8 +53,9 @@ export interface OrbReveal {
   handlers: OrbRevealHandlers
 }
 
-/** Whether the face reveals, while *enabled*. */
-export function useOrbReveal(enabled: boolean): OrbReveal {
+/** Whether the face reveals, while *enabled*. *anyFocus*: a focus inside it
+ *  reveals it however it came, not only a Tab's. */
+export function useOrbReveal(enabled: boolean, anyFocus = false): OrbReveal {
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   if (!enabled && (hovered || focused)) {
@@ -138,8 +140,8 @@ export function useOrbReveal(enabled: boolean): OrbReveal {
     }, REVEAL_OUT_MS)
   }, [settle])
   const onFocus = useCallback((e: FocusEvent<HTMLElement>) => {
-    if (on.current && tabbed.current && focusVisible(e.target)) setFocused(true)
-  }, [])
+    if (on.current && (anyFocus || (tabbed.current && focusVisible(e.target)))) setFocused(true)
+  }, [anyFocus])
   const onBlur = useCallback((e: FocusEvent<HTMLElement>) => {
     const next = e.relatedTarget
     if (!(next instanceof Node) || !e.currentTarget.contains(next)) setFocused(false)

@@ -407,6 +407,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # with it, and whatever the previous turn left in `_turn_owner_sent` is
         # overwritten here. Adopted only for a turn the person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
+        slot._running_turn = turn
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)

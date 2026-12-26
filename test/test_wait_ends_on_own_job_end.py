@@ -116,11 +116,11 @@ def test_the_wait_a_notice_ended_is_told_again():
     assert held.take_for_wait(SID, "") is False
 
 
-def test_a_turn_end_drops_what_the_turn_did_not_read():
+def test_a_turn_end_ends_no_wait_for_what_the_turn_did_not_read():
     from kiro_crew.agent_sdk import held_job_notices as held
 
     held.note_held(SID, NOTICE)
-    held.note_turn_boundary(SID)
+    held.note_turn_end(SID, "end_turn")
     assert held.take_for_wait(SID, "w1") is False
 
 
@@ -167,8 +167,9 @@ def test_a_dropped_notice_is_counted_and_said(monkeypatch, caplog):
         "id), 1",
         "id), 2",
     ]
-    assert said[0].endswith("a wait one of them would have ended runs to its own end")
-    assert held._DROPPED == {"session": 5, "notice": 1, "id": 2}
+    assert "a wait one of them would have ended runs to its own end" in said[0]
+    assert said[0].endswith("and one a failed turn lost is not told")
+    assert held._DROPPED == {"session": 5, "notice": 1, "text": 0, "id": 2}
     assert list(held._HELD) == ["s5"]
     assert list(held._HELD["s5"]) == ["n2"]
 
@@ -219,12 +220,13 @@ def test_a_user_steer_read_mid_turn_leaves_a_held_notice():
     assert list(held._HELD[SID]) == [NOTICE]
 
 
-def test_the_turn_end_frame_drops_the_sessions_notices():
+def test_the_turn_end_frame_ends_the_wait_hold_of_the_sessions_notices():
+    """What the turn did not read waits for KAS to clear it (test_kas_lost_job_notices)."""
     from kiro_crew.agent_sdk import held_job_notices as held
 
     jobs.observe_frame(SID, _notice_row())
     jobs.observe_frame(SID, _turn_end())
-    assert SID not in held._HELD
+    assert held.take_for_wait(SID, "w1") is False
 
 
 @pytest.mark.parametrize("opened_by", [{"userMessageTag": "prompt_2"}, {}])

@@ -24,6 +24,7 @@ tested against a fake — no AWS calls in tests.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -49,6 +50,7 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     CANCELLED,
     DONE,
     FAILED,
+    LANE_NOTE,
     PENDING,
     RUNNING,
     STEP_ACTIVE,
@@ -62,6 +64,7 @@ from kiro_crew.cloud.launch_job_model import (  # noqa: F401 - re-exported
     STEP_SKIPPED,
     TERMINAL,
     UNREADABLE_TARGET_ERROR,
+    LaneState,
     LaunchJob,
     LaunchStep,
     SigninPrompt,
@@ -178,7 +181,7 @@ def _teardown(engine: "LaunchEngine", job: "LaunchJob") -> bool:
         if job.created_nothing:
             return True
         raise RuntimeError(NO_STACK_ID_ROLLBACK)
-    kw = _stack_kw(engine.teardown, job)
+    kw = {**_stack_kw(engine.teardown, job), **_lane_kw(engine, job)}
     return bool(engine.teardown(tag=job.tag, profile=job.profile, region=job.region, **kw))
 
 
@@ -575,6 +578,19 @@ class LaunchJobStore:
             change(job)
             self.save(job)
             return job
+
+    def save_signin(self, job: LaunchJob) -> None:
+        """Save a sign-in worker's copy of *job*, with the pods the file names now.
+
+        A pod's ``down`` can end while the sign-in runs, after the worker took its copy.
+        """
+        with self._lock:
+            now, unreadable = self._read(self._path(job.id))
+            if unreadable:
+                raise OSError(f"launch job {job.id} cannot be read")
+            if now is not None:
+                job.app_pods, job.app_pod_tips = now.app_pods, now.app_pod_tips
+            self.save(job)
 
     def keep_request(
         self, job_id: str, flag: Literal["cancel_requested", "skip_requested"]
@@ -991,7 +1007,20 @@ def mark_signed_in(job: "LaunchJob", detail: str = "Signed in.") -> None:
     s.detail = detail
     c = job.step(STEP_CONNECT)
     if c.state == STEP_DONE:
-        c.detail = "Added to My Crews."
+        c.detail = connect_done_detail(job, signed=True)
+
+
+def connect_done_detail(job: "LaunchJob", *, signed: bool) -> str:
+    """The words under a done connect step: a Lightsail host joins no crew list (its lane
+    runs no gateway), so it says the host answered its check; every other lane is in My
+    Crews."""
+    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
+
+    if job.provider_id == LIGHTSAIL_PROVISIONER_ID:
+        return "The host answered its check."
+    if signed:
+        return "Added to My Crews."
+    return "Added to My Crews. Sign in to Kiro on the crew after you connect."
 
 
 def _abort_signin(handle: SigninHandle, job: "Optional[LaunchJob]" = None) -> bool:
@@ -1083,6 +1112,33 @@ def _rollback_cancelled_stack(
         "running and billing."
     )
     logger.warning("Rollback of %s did not confirm deletion", job.tag)
+
+
+def _lane_kw(engine: "LaunchEngine", job: "LaunchJob") -> dict:
+    """What a lane kept for its own teardown (``LaneState``), for an engine that takes it."""
+    return {
+        key: job.lane_state[key]
+        for key in ("source_key", "ec2_id", "instance_arn")
+        if job.lane_state.get(key) and _accepts_keyword(engine.teardown, key)
+    }
+
+
+def _teardown_job(engine: "LaunchEngine", job: "LaunchJob") -> bool:
+    """The owner's delete of *job*'s host, with what its lane kept for the teardown."""
+    with _lane_policy(job):
+        return engine.teardown(
+            tag=job.tag, profile=job.profile, region=job.region, **_lane_kw(engine, job)
+        )
+
+
+def _lane_policy(job: "LaunchJob") -> "contextlib.AbstractContextManager[None]":
+    """A denial inside a launch or teardown of *job* names its own lane's policy."""
+    from kiro_crew.cloud import aws
+    from kiro_crew.platform.defaults import LIGHTSAIL_PROVISIONER_ID
+
+    if job.provider_id == LIGHTSAIL_PROVISIONER_ID:
+        return aws.lane_policy("kirocrew cloud iam-policy --lane aws_lightsail")
+    return contextlib.nullcontext()
 
 
 def _engine_resource_exists(engine: "LaunchEngine", job: "LaunchJob") -> bool:
@@ -1193,6 +1249,19 @@ def run_launch(
     cancel: Optional[threading.Event] = None,
     skip_signin: Optional[threading.Event] = None,
 ) -> LaunchJob:
+    """:func:`_run_launch` under the launch lane's policy command (:func:`_lane_policy`)."""
+    with _lane_policy(job):
+        return _run_launch(job, store, engine, cancel=cancel, skip_signin=skip_signin)
+
+
+def _run_launch(
+    job: LaunchJob,
+    store: LaunchJobStore,
+    engine: LaunchEngine,
+    *,
+    cancel: Optional[threading.Event] = None,
+    skip_signin: Optional[threading.Event] = None,
+) -> LaunchJob:
     """Drive ``job`` through the launch steps, persisting after each transition.
 
     Blocking (runs on a worker thread in production). Every state change is saved
@@ -1242,6 +1311,8 @@ def run_launch(
         store.save(job)
         return s
 
+    if checks_tag and job.step(STEP_PROVISION).state == STEP_PENDING:
+        job.tag_unchecked = True
     job.status = RUNNING
     if not job.tag:
         job.tag = new_tag()
@@ -1262,7 +1333,12 @@ def run_launch(
         if job.step(STEP_PREFLIGHT).state != STEP_DONE:
             s = _activate(STEP_PREFLIGHT)
             _check_signin_target_supported(engine, job)
-            engine.preflight(job.profile, job.region)
+            who = (
+                {"launched_by": job.launched_by}
+                if _accepts_keyword(engine.preflight, "launched_by")
+                else {}
+            )
+            engine.preflight(job.profile, job.region, **who)
             s.state = STEP_DONE
             store.save(job)
 
@@ -1295,6 +1371,9 @@ def run_launch(
             if _accepts_keyword(engine.provision, "on_stack_id"):
                 # Kept the moment the create returns, so every later delete names it.
                 extra["on_stack_id"] = lambda sid: _note_stack_id(job, store, sid)
+            notes = LaneState(job, functools.partial(store.save, job, durable=True))
+            if _accepts_keyword(engine.provision, "lane_state"):
+                extra["lane_state"] = notes
             try:
                 if resume is not None:
                     if not job.may_delete_unattended:
@@ -1308,6 +1387,7 @@ def run_launch(
                         region=job.region,
                         on_progress=show_progress,
                         **keep,
+                        **({"lane_state": notes} if _accepts_keyword(resume, "lane_state") else {}),
                     )
                 else:
                     job.instance_id = engine.provision(
@@ -1332,7 +1412,8 @@ def run_launch(
                 if cancel.is_set():
                     raise LaunchCancelled() from None
                 raise
-            s.detail = job.instance_id
+            note = str(job.lane_state.get(LANE_NOTE) or "")
+            s.detail = job.instance_id + (f"\n{note}" if note else "")
             s.state = STEP_DONE
             store.save(job)
 
@@ -1468,10 +1549,8 @@ def run_launch(
             # words beside "Connect" reads as ready to use. Say what is still owed
             # when the sign-in did not confirm; the card's icon shows a waiting key in
             # that case and this is the sentence under it.
-            s.detail = (
-                "Added to My Crews."
-                if job.signin_detected or job.signin_skipped
-                else "Added to My Crews. Sign in to Kiro on the crew after you connect."
+            s.detail = connect_done_detail(
+                job, signed=bool(job.signin_detected or job.signin_skipped)
             )
             store.save(job)
 
@@ -1633,7 +1712,7 @@ def run_signin_retry(
             f"{UNREADABLE_TARGET_ERROR}: refusing to sign in with the default identity. "
             "Use a release that can read it, or delete this crew and launch again."
         )
-        store.save(job)
+        store.save_signin(job)
         return job
     s.detail = ""
     job.error = ""
@@ -1648,7 +1727,7 @@ def run_signin_retry(
     # Asking to sign in now replaces an earlier choice to skip it.
     job.signin_skipped = False
     job.status = RUNNING
-    store.save(job)
+    store.save_signin(job)
     # Held separately from ``handle`` so the cancel path below can reach it
     # without making every use inside the try optional.
     started: Optional[SigninHandle] = None
@@ -1685,7 +1764,7 @@ def run_signin_retry(
                     shown_at=time.time(),
                 )
                 job.status = AWAITING_SIGNIN
-                store.save(job)  # UI now shows the new URL + code
+                store.save_signin(job)  # UI now shows the new URL + code
                 signed = handle.wait(cancel)
                 if cancel.is_set() and not signed:
                     raise LaunchCancelled()
@@ -1754,5 +1833,5 @@ def run_signin_retry(
         job.error = clip_words(str(exc), 400)
         logger.info("sign-in retry for launch job %s failed: %s", job.id, exc)
     job.status = DONE
-    store.save(job)
+    store.save_signin(job)
     return job

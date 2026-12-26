@@ -827,6 +827,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/app-tools/call", _deferred("app_agent_tools", "api_app_agent_tool_call")
     )
+    # An app tool's request for an owner action (``ctx.owner_actions.ask``): the
+    # ``kirocrew-core`` server posts it with the calling chat's verified key, and the
+    # gateway asks the owner in that chat. Same trust class as the call.
+    app.router.add_post(
+        "/api/owner-actions/agent/request",
+        _deferred("owner_actions", "api_owner_action_request"),
+    )
     # The approved third-party tools that server lists: the approvals are in a store
     # the session sandbox masks. Same trust class as the call.
     app.router.add_get(

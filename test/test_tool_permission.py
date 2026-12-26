@@ -1905,8 +1905,8 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
         consult=_alternating_gate(),
     )
     refusals, approvals = await _ladder_rungs(policy, Ask(_event(), RecordingWire([]), "k"))
-    # The run bails at its own limits.
-    refusals |= set(get_args(tool_permission.BailReason))
+    # The run bails at its own limits, and goes on from a prompt left open.
+    refusals |= {*get_args(tool_permission.BailReason), tool_permission._APPROVAL_DEFERRED.rung}
     assert refusals == set(tool_permission._SUBAGENT_REFUSALS)
     assert approvals == set(tool_permission._SUBAGENT_APPROVALS)
 

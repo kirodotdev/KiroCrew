@@ -499,8 +499,11 @@ class TestStampIsWorkflowWrittenAndGatedOnARealVerdict:
     def test_the_digest_comes_from_the_capture_step_output(self, name: str) -> None:
         workflow = _workflow(name)
         doc = yaml.safe_load(workflow)
-        binding = "DESCRIPTION_DIGEST: ${{ steps.intent.outputs.description_digest }}"
-        assert binding in workflow, name
+        # A lane that keeps its verdict without a model run read no description.
+        kept = "steps.round.outputs.mode != 'carry' && {} || ''"
+        digest = "steps.intent.outputs.description_digest"
+        value = kept.format(digest) if "id: round" in workflow else digest
+        assert f"DESCRIPTION_DIGEST: ${{{{ {value} }}}}" in workflow, name
         # The step id the binding names must exist, and must be the step that
         # sources the capture -- otherwise the digest describes another step.
         sourcing_ids = set()

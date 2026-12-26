@@ -116,6 +116,7 @@ def deploy_error(
         lines = "; ".join(f"{f['resource']}: {f['reason']}" for f in failures[:4])
         detail = f" — root cause: {lines}"
     missing = aws.map_missing_action(err)
+    denial = err
     # The whole stderr, so its describe-stack-events command keeps the full
     # stack name.
     raw = err.strip()
@@ -135,8 +136,9 @@ def deploy_error(
         for f in failures:
             if not missing and f["resource"] != "WaitCondition":
                 missing = aws.map_missing_action(f["reason"])
+                denial = f["reason"]
         if missing:
-            plain = f"grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
+            plain = aws.grant_remedy(missing, denial)
         elif refusal := account_refusal(failures, tier):
             plain = refusal
         elif capacity_zones:

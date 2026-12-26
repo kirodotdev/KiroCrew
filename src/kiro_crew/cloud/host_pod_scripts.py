@@ -12,12 +12,15 @@ into a folder named by their SHA-256 so a host keeps one copy per version) and r
 argument.
 
 A lane may keep a script where others can read it (the built-in lane does, in the
-account's command history), so a script may carry no secret. It carries none: the job's
-source, a pod name, a commit id, a port, a size, a SHA-256 (of a bundle, or of the
+account's command history), so a script carries no secret anything the lane keeps can
+read: the job's source, a pod name, a commit id, a port, a size, a SHA-256 (of a bundle, or of the
 one-time secret that ``handout`` checks), the upstream URL and branch, an API path or a line
 count. No verb prints a secret or the pod's own text either: the lane may keep the output
 the same way, so the pod's token and the answer of a read that holds the pod's text
-(``answer``) cross a port forward only.
+(``answer``) cross a port forward only. One verb reads a line on its standard input:
+``key`` takes the pods' Kiro API key sealed to a receive key whose private half only the
+host holds and deletes as it opens it (``host_pod_job_key``), so the lane keeps a pack
+nothing it holds can open, single-use and bound to one wait.
 :func:`script` refuses a value that does not match its pattern.
 """
 
@@ -46,12 +49,18 @@ CLAIMS = re.compile(r"(?:-|[0-9a-f]{40}(?:,[0-9a-f]{40}){0,7})\Z")
 REPO = host_pod_upstream.UPSTREAM_RE
 BRANCH = host_pod_upstream.BRANCH_RE
 METHOD = re.compile(r"(?:GET|HEAD)\Z")
+#: ``start``'s last argument: the up waits for the pods' key (``host_pod_job_key``), or not.
+KEY_FLAG = re.compile(r"(?:key|-)\Z")
+#: The run id of a host job's ``key_wait`` (``host_pod_job_key.RUN_RE``).
+RUN_ID = re.compile(r"[0-9a-f]{32}\Z")
+#: The sealed pack a ``key`` verb reads on standard input: one base64url word.
+PACK = re.compile(r"[A-Za-z0-9_-]{1,16384}\Z")
 API_PATH = re.compile(r"/api[A-Za-z0-9/_.~%?&=+,:-]{0,1000}\Z")
 #: An ``answer``'s read; its arguments cross the forward, never the script.
 ASKED = re.compile(r"(?:status|logs|api)\Z")
 
 VERBS: dict[str, tuple[re.Pattern[str], ...]] = {
-    "start": (NAME, COMMIT, MODE, NUMBER, NUMBER, SHA, REPO, CLAIMS, BRANCH, CLAIMS),
+    "start": (NAME, COMMIT, MODE, NUMBER, NUMBER, SHA, REPO, CLAIMS, BRANCH, CLAIMS, KEY_FLAG),
     "status": (NAME,),
     "restart": (NAME,),
     "down": (NAME,),
@@ -62,7 +71,13 @@ VERBS: dict[str, tuple[re.Pattern[str], ...]] = {
     # A read whose answer may hold the pod's text: it crosses a forward (``answer``).
     "answer": (NAME, NUMBER, DIGEST, ASKED),
     "probe": (REPO,),
+    "key": (NAME, RUN_ID),
+    "key_remove": (),
 }
+#: The verbs that read one line of standard input (:data:`PACK`), and only they.
+STDIN_VERBS = ("key",)
+#: The heredoc's end line; :data:`PACK` cannot hold it.
+_STDIN_END = "KCHP_PACK_END"
 
 #: The line the job prints its answer on.
 RESULT_MARK = "KCHP-RESULT "
@@ -127,17 +142,24 @@ JOB_FILES = (
     "host_pod_job_up.py",
     "host_pod_job.py",
 )
+#: What the job needs for the pods' key on an attached host (``host_pod_job_key``): only
+#: the attach lane's scripts carry them (``SshPodTransport.job_files``), so a launched
+#: host's Run Command stays as long as it was.
+KEY_FILES = ("host_pod_job_key.py", "api_key_seal.py", "host_pod_key.py")
+ATTACHED_JOB_FILES = JOB_FILES[:-1] + KEY_FILES + JOB_FILES[-1:]
+#: The verbs only a job with :data:`KEY_FILES` has.
+KEY_VERBS = ("key", "key_remove")
 
 
-def job_digest() -> str:
-    """The first 12 hex digits of the SHA-256 over :data:`JOB_FILES`: the folder's name."""
+def job_digest(files: tuple[str, ...] = JOB_FILES) -> str:
+    """The first 12 hex digits of the SHA-256 over *files*: the folder's name."""
     hasher = hashlib.sha256()
-    for name in JOB_FILES:
+    for name in files:
         hasher.update(name.encode("ascii") + b"\0" + Path(__file__).with_name(name).read_bytes())
     return hasher.hexdigest()[:12]
 
 
-def _job() -> tuple[str, list[tuple[str, str]]]:
+def _job(files: tuple[str, ...] = JOB_FILES) -> tuple[str, list[tuple[str, str]]]:
     """``(sha12, [(file name, base64 of its gzipped source)])``, read from the package."""
     packed = [
         (
@@ -146,13 +168,28 @@ def _job() -> tuple[str, list[tuple[str, str]]]:
                 gzip.compress(Path(__file__).with_name(name).read_bytes(), mtime=0)
             ).decode("ascii"),
         )
-        for name in JOB_FILES
+        for name in files
     ]
-    return job_digest(), packed
+    return job_digest(files), packed
 
 
-def script(verb: str, *args: str) -> str:
-    """The Run Command script that runs *verb* with *args* on the host."""
+def script(
+    verb: str,
+    *args: str,
+    stdin: str = "",
+    files: tuple[str, ...] = JOB_FILES,
+) -> str:
+    """The Run Command script that runs *verb* with *args* on the host.
+
+    *stdin* is the one line a verb of :data:`STDIN_VERBS` reads (and must have): it is
+    written into the script as a quoted heredoc, the job's standard input, never an
+    argument. *files* is :data:`JOB_FILES`, or :data:`ATTACHED_JOB_FILES` for the attach
+    lane, the only one whose job has :data:`KEY_VERBS`.
+    """
+    if files not in (JOB_FILES, ATTACHED_JOB_FILES):
+        raise ScriptRefused("the job's files are not one of core's sets")
+    if verb in KEY_VERBS and files != ATTACHED_JOB_FILES:
+        raise ScriptRefused(f"{verb} runs on an attached host only")
     patterns = VERBS.get(verb)
     if patterns is None:
         raise ScriptRefused(f"unknown verb {verb!r}")
@@ -161,7 +198,10 @@ def script(verb: str, *args: str) -> str:
     for value, pattern in zip(args, patterns):
         if not isinstance(value, str) or not pattern.match(value):
             raise ScriptRefused(f"an argument of {verb} is not one")
-    digest, packed = _job()
+    if (verb in STDIN_VERBS) != bool(stdin) or (stdin and not PACK.match(stdin)):
+        raise ScriptRefused(f"the standard input of {verb} is not one")
+    feed = f" <<'{_STDIN_END}'\n{stdin}\n{_STDIN_END}" if stdin else ""
+    digest, packed = _job(files)
     writes = [f' && echo {data} | $B64D | gunzip > "$T/{name}"' for name, data in packed]
     moves = [f' && mv -f "$T/{name}" "$K/{name}"' for name, _data in packed]
     quoted = " ".join(shlex.quote(a) for a in (verb, *args))
@@ -201,17 +241,21 @@ def script(verb: str, *args: str) -> str:
         '  rm -rf "$T" 2>/dev/null\n'
         '  [ -f "$J" ] || exit 3\n'
         "fi\n"
-        f'exec "$KCHO_PY" "$J" {quoted}\n'
+        f'exec "$KCHO_PY" "$J" {quoted}{feed}\n'
     )
 
 
 __all__ = [
+    "ATTACHED_JOB_FILES",
     "JOB_FILES",
+    "KEY_FILES",
+    "KEY_VERBS",
     "JOB_PYTHON",
     "NO_TOOLS",
     "REPO_URL",
     "RESULT_MARK",
     "TOOLS",
+    "STDIN_VERBS",
     "UNIT_FILES",
     "VERBS",
     "ScriptRefused",

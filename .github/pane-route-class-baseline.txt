@@ -216,6 +216,7 @@ GET /api/memory/provider/items/{id}/revisions
 GET /api/memory/provider/migrations
 GET /api/memory/provider/migrations/{id}
 GET /api/outbox
+GET /api/owner-actions/grants
 GET /api/projects
 GET /api/projects/{id}
 GET /api/ready
@@ -533,6 +534,10 @@ POST /api/notifications/agent
 POST /api/notifications/agent/dismiss
 POST /api/notifications/push
 POST /api/outbox/notify
+POST /api/owner-actions/agent/request
+POST /api/owner-actions/grants
+POST /api/owner-actions/grants/revoke
+POST /api/owner-actions/perform
 POST /api/pinned-memory
 POST /api/pods/host-sign-in/refused
 POST /api/pods/host-sign-in/token
@@ -635,7 +640,9 @@ POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/chats
+POST /v1/crew/chats/{chat_id}/close
 POST /v1/crew/chats/{chat_id}/messages
+POST /v1/crew/chats/{chat_id}/reopen
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
 POST /v1/crew/memory/recall

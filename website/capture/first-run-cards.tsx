@@ -10,6 +10,7 @@
  * - ?scene=crew    Crew serves three suggestions, and "Show more ideas" is pressed.
  * - ?scene=settings  the preview's own row in Settings > Developer > Feature Previews.
  * - ?scene=page  the whole chat page (the REAL ChatPage): sidebar, start screen and message box.
+ * - ?scene=schedule  the page guide on the REAL SchedulePage, without jobs.
  * ?theme=dark|light
  */
 import { configureStore } from '@reduxjs/toolkit'
@@ -26,6 +27,7 @@ import notificationsReducer from '../src/store/notificationsSlice'
 import { ThemeProvider } from '../src/hooks/useTheme'
 import { api } from '../src/api/client'
 import WelcomeView from '../src/components/WelcomeView'
+import SchedulePage from '../src/pages/SchedulePage'
 import { FeaturePreviewsSection } from '../src/pages/settings/FeaturePreviewsSection'
 import { i18nT } from '../src/i18n/t'
 import { PREVIEW_FIRST_RUN_CARDS } from '../src/utils/previewFlags'
@@ -44,6 +46,7 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   const path = new URL(url, location.href).pathname
   if (path.startsWith('/api/')) {
+    if (scene === 'schedule') return Promise.resolve(Response.json(path.endsWith('folders') ? [] : { jobs: [], agents: [], owner_ok: true }))
     // The chat page types some answers as a bare list; the other scenes read none of them.
     const list = scene === 'page' && /commands|skills|agents$|sessions|files|history|models|artifacts|folders|slots$|tags$|pins$|tag-columns$/.test(path)
     const body = scene === 'page' && /^\/api\/chat\/slots\/[^/]+$/.test(path) ? JSON.stringify({ key: 'capture', title: 'New chat', running: false, has_more: false, total: 0, messages: [] }) : list ? '[]' : '{}'
@@ -85,6 +88,8 @@ createRoot(document.getElementById('root')!).render(
     <ThemeProvider>
       {ChatPage ? (
         <div id="page" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}><ChatPage /></div>
+      ) : scene === 'schedule' ? (
+        <div className="h-screen flex flex-col bg-bg text-text" data-capture-root><SchedulePage /></div>
       ) : scene === 'phone' ? (
         // A frame has its own viewport, so the page inside lays out at phone width.
         // Sized by style: a class named only under capture/ is not in the built CSS.

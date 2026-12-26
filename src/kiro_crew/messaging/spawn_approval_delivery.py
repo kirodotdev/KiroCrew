@@ -44,7 +44,7 @@ a Slack widget write a grant a Telegram turn can read.
 from __future__ import annotations
 
 import logging
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT
 from kiro_crew.messaging.identity import channel_inbound_permitted
@@ -207,6 +207,73 @@ async def deliver_spawn_approval(
             exc_info=True,
         )
         return None
+
+
+#: What a channel's owner question answers when its wait elapsed with no press: nobody
+#: said no, so it is not a deny.
+OWNER_NO_PRESS = "no_press"
+#: A channel's owner question: ``async def(request_id, text, session_key)``, ``True`` when
+#: the channel's owner approved, ``False`` for a deny, :data:`OWNER_NO_PRESS` for a wait
+#: that elapsed unpressed, ``None`` when it could not be shown there.
+OwnerQuestionHook = Callable[[str, str, str], Awaitable["bool | str | None"]]
+
+
+def owner_answer_of(answer: Any) -> "bool | str | None":
+    """A spawn prompt's answer read as an owner question's: a host decision (its wait
+    elapsed with nobody pressing, ``unpressed_wait_answer``) is :data:`OWNER_NO_PRESS`."""
+    if answer is None:
+        return None
+    if isinstance(answer, HostSpawnDecision):
+        return OWNER_NO_PRESS
+    return answer is True
+
+
+def owner_question_surface(session_key: str) -> "OwnerQuestionHook | None":
+    """The owner-question prompt of the channel that owns *session_key*, or ``None``.
+
+    The same registration as the spawn prompt, so no second registry can drift from the
+    first: a channel whose spawn hook is defined next to a ``deliver_owner_question(self,
+    request_id, text, session_key)`` (its dispatch module) asks owner questions with the
+    same keyboard, bound to the same dispatcher.
+    """
+    import functools
+    import sys
+
+    hook = resolve_channel_delivery(session_key)
+    owner = getattr(hook, "__self__", None)
+    func = getattr(hook, "__func__", None)
+    module = sys.modules.get(getattr(func, "__module__", "") or "")
+    ask = getattr(module, "deliver_owner_question", None)
+    if owner is None or not callable(ask):
+        return None
+    return functools.partial(ask, owner)
+
+
+async def deliver_owner_question(
+    request_id: str, text: str, session_key: str
+) -> "bool | str | None":
+    """Ask the channel's owner *text* in the conversation of *session_key*.
+
+    ``True`` for the owner's approve, ``False`` for a deny, :data:`OWNER_NO_PRESS` for a
+    wait that elapsed with no press, ``None`` when there is no prompt for that channel, the
+    ``channels`` ceiling denies it (a press could not come back), or the prompt failed.
+    """
+    ask = owner_question_surface(session_key)
+    if ask is None:
+        return None
+    channel = channel_namespace_of(session_key)
+    if not await channel_inbound_permitted(channel):
+        return None
+    try:
+        answer = await ask(request_id, text, session_key)
+    except Exception:
+        logger.warning(
+            "Owner question on %s for %s failed", channel or "unknown", request_id, exc_info=True
+        )
+        return None
+    if answer is None or answer == OWNER_NO_PRESS:
+        return answer
+    return answer is True
 
 
 async def unpressed_wait_answer(channel: str, request_id: str) -> "HostSpawnDecision | None":

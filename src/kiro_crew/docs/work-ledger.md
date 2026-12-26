@@ -184,6 +184,13 @@ first `work_brief` always finds its item; the other order leaves a running
 worker with no binding, which is neither visible in the ledger nor recoverable.
 A bound item with no seed is visible, and gets seeded on the next cycle.
 
+A binding alone does not make a session an item's worker: the item must name
+that session back. A bind that is cut off between its two writes can leave a
+binding to an item that later names another worker, a peer crew's session or
+nobody. Such a session gets `not_bound` from `work_brief` and `work_report`,
+as a session with no binding does, and nothing is written. A board whose cache
+is flagged dirty still answers `cache_dirty`.
+
 The seed is the worker's whole contract. A worker session inherits no context
 from the conductor beyond it.
 

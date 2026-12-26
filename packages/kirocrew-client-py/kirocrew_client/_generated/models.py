@@ -197,6 +197,10 @@ class Features(BaseModel):
     }
     approvals: bool | None = None
     background: bool | None = None
+    chat_close: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.
+    """
     chat_create: bool | None = None
     """
     Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
@@ -233,6 +237,30 @@ class Limits(BaseModel):
     """
     Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
     """
+
+
+class ChatClosed(BaseModel):
+    """
+    What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+    """
+
+    already_closed: bool
+    """
+    True when the chat was closed before this request, which then changed nothing.
+    """
+    closed_workers: list[str]
+    """
+    The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named.
+    """
+    failed_workers: list[str]
+    """
+    The ids of the workers that could not be closed. Each is still open; close it by its own id.
+    """
+    id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat's id. It stays the same while the chat is closed and once it is reopened.
+    """
+    object: Literal["chat.closed"]
 
 
 class ChatInstance(BaseModel):
@@ -286,6 +314,22 @@ class ChatMessageRequest(BaseModel):
     """
     The message, as typed in the dashboard. Not only white space.
     """
+
+
+class ChatReopened(BaseModel):
+    """
+    What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545.
+    """
+
+    already_open: bool
+    """
+    True when the chat was open before this request, which then changed nothing.
+    """
+    id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
+    """
+    The chat's id, the one it had before it was closed.
+    """
+    object: Literal["chat.reopened"]
 
 
 class ChatSummaryCrew(BaseModel):
@@ -1935,7 +1979,7 @@ class ChatSummary(BaseModel):
     crew: ChatSummaryCrew | None = None
     id: Annotated[str, Field(pattern="^chat_[0-9a-f]{32}$")]
     """
-    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.
+    Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it.
     """
     instance: str
     """
@@ -1973,7 +2017,7 @@ class ChatSummary(BaseModel):
     """
     title: Annotated[str | None, Field(max_length=80)]
     """
-    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet.
+    Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved.
     """
 
 
