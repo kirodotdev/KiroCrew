@@ -143,8 +143,8 @@ def test_both_registered_link_templates_are_held() -> None:
 @pytest.fixture()
 def _gate(monkeypatch):
     """``authorize_target`` and its prewarms; ``gate.allow`` decides like session control."""
-    from kiro_crew.dashboard.session_control_parts import app_reach, caller_access
-    from kiro_crew.dashboard.session_control_parts import target_authorization as ta
+    # Through the facade: each name is bound by more than one family member.
+    from kiro_crew.dashboard import session_control as sc
 
     gate = SimpleNamespace(allow=False, calls=[])
 
@@ -154,9 +154,9 @@ def _gate(monkeypatch):
             raise SessionControlError("session control is off", 403, "session_control_disabled")
         return state._slots[target]
 
-    monkeypatch.setattr(ta, "authorize_target", authorize)
-    monkeypatch.setattr(app_reach, "prewarm_app_reach", AsyncMock())
-    monkeypatch.setattr(caller_access, "prewarm_enabled_check", AsyncMock())
+    monkeypatch.setattr(sc, "authorize_target", authorize)
+    monkeypatch.setattr(sc, "prewarm_app_reach", AsyncMock())
+    monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     return gate
 
 
@@ -411,7 +411,7 @@ async def test_deny_a_peer_send_that_changes_the_chats_settings(tmp_path, _gate)
 
 async def test_deny_a_peer_send_the_recheck_refuses(tmp_path, _gate, monkeypatch) -> None:
     """Admitted, then the chat is mirrored before delivery: the recheck refuses it."""
-    from kiro_crew.dashboard.session_control_parts import target_authorization as ta
+    from kiro_crew.dashboard import session_control as sc
 
     state = _make_state(tmp_path)
     state.get_or_create_slot("s1")._titled = True
@@ -423,7 +423,7 @@ async def test_deny_a_peer_send_the_recheck_refuses(tmp_path, _gate, monkeypatch
             raise SessionControlError("mirrored", 403, "mirrored_target")
         return state._slots[target]
 
-    monkeypatch.setattr(ta, "authorize_target", authorize)
+    monkeypatch.setattr(sc, "authorize_target", authorize)
     status, body, seen = await _chat(state, "s1", BOB)
     assert (status, body.get("code")) == (403, "mirrored_target")
     assert not seen
