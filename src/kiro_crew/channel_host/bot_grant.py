@@ -133,6 +133,19 @@ def granted_servers(bot: str) -> dict[str, dict[str, Any]]:
     return {alias: dict(entry) for alias, entry in boot.host_grants.get(bot, {}).items()}
 
 
+def alias_for(crew_bot: str, server: str, bot: str) -> str:
+    """The alias *crew_bot*'s chat mounts *server*'s facade for *bot* under, "" for none.
+
+    Read from the grants the running host serves, as :func:`granted_servers` is.
+    """
+    want = ["--server", server, "--bot", bot]
+    for alias, entry in granted_servers(crew_bot).items():
+        args = entry.get("args") or []
+        if args[-4:] == want:
+            return alias
+    return ""
+
+
 def with_granted_servers(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
     """*spec* plus the facades granted to the Bot whose own chat *session_key* is. Blocking.
 

@@ -1003,6 +1003,19 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 web_term=turn._web_ask,
             )
             tool_result = ToolHookResult(action=TOOL_ALLOW)
+        # A text reply where the turn's channel messages came from asks nobody: the
+        # gate above passed it, and the hooks still fire below (``reply_grant``).
+        from kiro_crew.channel_host import reply_grant
+
+        _channel_reply = (
+            tool_result.action == TOOL_ALLOW
+            and not _held
+            and not turn._web_ask
+            and reply_grant.allows(turn._channel_replies, event)
+            and not _operator_confirms_call(state, event)
+        )
+        if _channel_reply:
+            tool_result = ToolHookResult(action=TOOL_AUTO_APPROVE)
         if tool_result.action == TOOL_AUTO_APPROVE:
             # The hook layer granted this by NAME (its
             # `auto_approve_tools` globs, or the read-only allowlist).
@@ -1131,6 +1144,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     tool_kind=event.tool_kind,
                     outcome="auto_approved",
                     request_id=event.request_id,
+                    metadata={"tier": reply_grant.TIER} if _channel_reply else None,
                 )
                 await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE

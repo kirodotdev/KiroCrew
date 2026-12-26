@@ -663,6 +663,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # to the queue entry; a consumption echo releases them after an accepted
     # steer has stamped its own row.
     self._steer_attachment_meta = {}
+    self._turn_channel_replies = set()
     # Pending steers the composer's own human sent, held with the lists above
     # and released the same ways. Requeue stamps ``COMPOSER_SEND_META`` on the
     # entry, so the sub-agent hold lets it drain instead of parking it.

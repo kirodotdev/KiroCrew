@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
-from kiro_crew.dashboard.slot_queue_repository import stamp_live_sender
+from kiro_crew.dashboard.slot_queue_repository import stamp_channel_replies, stamp_live_sender
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -124,6 +124,11 @@ class Origin:
     #: chat's own approval mode. A queue entry carries no such mark, so its drain
     #: runs it as any peer's.
     owner: bool = False
+    #: The ``(alias, conversation)`` pairs a channel message came from: the turn it
+    #: starts, the turn a drain joins it to, or the running turn it steers may reply
+    #: there in text without asking (``channel_host.reply_grant``). Host-set only; a
+    #: queue entry carries it in memory only.
+    replies_to: frozenset = frozenset()
 
 
 def cron(label: str, *, steer: bool = False) -> Origin:
@@ -149,6 +154,7 @@ def peer(
     caller_key: str = "",
     outside_text: bool = False,
     owner: bool = False,
+    replies_to: frozenset = frozenset(),
 ) -> Origin:
     """A peer session's text.
 
@@ -163,6 +169,7 @@ def peer(
     *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
     *outside_text* marks text the owner's crew did not write (:attr:`Origin.outside_text`).
     *owner* marks the host owner's own verified words (:attr:`Origin.owner`).
+    *replies_to* is where a channel message came from (:attr:`Origin.replies_to`).
     """
     return Origin(
         ORIGIN_PEER,
@@ -177,6 +184,7 @@ def peer(
         caller_key=caller_key,
         outside_text=outside_text,
         owner=owner,
+        replies_to=replies_to,
     )
 
 
@@ -408,6 +416,12 @@ async def _deliver_running(
             nudge_meta=dict(origin.nudge or {}),
         )
         if outcome == STEER_STEERED:
+            # The running turn took the text, so it may answer where it came from.
+            # shortcut: a steer that is requeued instead starts its own turn with no
+            # pairs (its reply asks); stamp the requeued entry once that path keeps meta.
+            from kiro_crew.dashboard.slot_queue_repository import add_turn_channel_replies
+
+            add_turn_channel_replies(slot, origin.replies_to)
             return DELIVERED_STEERED
         if outcome == STEER_REQUEUED:
             return DELIVERED_REQUEUED
@@ -726,7 +740,14 @@ async def _deliver_peer(
 
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
         if origin.untrusted:
-            await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
+            await _run_chat(
+                run_state,
+                run_slot,
+                prompt,
+                _sound_automation=True,
+                _card_origin=True,
+                _channel_replies=origin.replies_to,
+            )
         elif origin.owner:
             # The owner's own words: a turn of the chat's mode, as a typed send's.
             await _run_chat(
@@ -735,6 +756,7 @@ async def _deliver_peer(
                 prompt,
                 _directive_user_origin=True,
                 _directive_owner_origin=True,
+                _channel_replies=origin.replies_to,
             )
         else:
             await _run_chat(
@@ -744,6 +766,7 @@ async def _deliver_peer(
                 _sound_automation=True,
                 _live_sender_key=origin.caller_key,
                 _outside_text=origin.outside_text,
+                _channel_replies=origin.replies_to,
             )
 
     if origin.start_only:
@@ -774,6 +797,9 @@ async def _deliver_peer(
     if not started and creator_vouches(state, slot, origin.caller_key):
         for queue_id in {item["id"] for item in slot._queue} - ids_before:
             stamp_live_sender(slot, queue_id, origin.caller_key)
+    if not started and origin.replies_to:
+        for queue_id in {item["id"] for item in slot._queue} - ids_before:
+            stamp_channel_replies(slot, queue_id, origin.replies_to)
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED

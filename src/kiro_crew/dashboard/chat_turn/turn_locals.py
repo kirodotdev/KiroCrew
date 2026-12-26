@@ -135,6 +135,9 @@ class _ChatTurn:
     _sound_automation: "bool | None"
     # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
     _live_sender_key: "str"
+    # The ``(alias, conversation)`` pairs the turn's channel messages came from: a text
+    # reply into one goes without asking (``channel_host.reply_grant``).
+    _channel_replies: "set[tuple[str, str]]"
     # That key when it vouched as the turn opened, else empty: what a retry carries on,
     # so Trust picked on the creator meanwhile does not speak for this turn's text.
     _vouched_sender: "str"
@@ -579,6 +582,7 @@ class _ChatTurn:
         _turn_actor: "str",
         _sound_automation: "bool | None",
         _live_sender_key: "str" = "",
+        _channel_replies: "frozenset[tuple[str, str]]" = frozenset(),
         _approval_opener: "str" = "",
         _outside_text: "bool" = False,
         regenerate_hint: "str",
@@ -637,6 +641,12 @@ class _ChatTurn:
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
         self._live_sender_key = _live_sender_key
+        self._channel_replies = set(_channel_replies)
+        if _prompt_depth == 0:
+            # The running turn's set, which a channel steer adds to
+            # (``slot_queue_repository.add_turn_channel_replies``); the next turn
+            # replaces it.
+            slot._turn_channel_replies = self._channel_replies
         self._approval_opener = _approval_opener
         self._vouched_sender = ""
         self._outside_text = _outside_text

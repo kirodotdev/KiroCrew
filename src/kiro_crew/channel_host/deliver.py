@@ -396,6 +396,7 @@ async def deliver_to_session(
     verified: bool = False,
     owner: bool = False,
     delivery_id: str = "",
+    replies_to: frozenset[tuple[str, str]] = frozenset(),
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -432,6 +433,8 @@ async def deliver_to_session(
     True once the row is on disk, with no second turn. Before a turn starts the saved
     chat is read too, without its archive: another tab of the session, or a long chat,
     holds a window without the row.
+    *replies_to* is the ``(alias, conversation)`` the message came from: the turn it
+    starts or joins may reply there in text without asking (``reply_grant``).
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -501,7 +504,9 @@ async def deliver_to_session(
             state,
             slot,
             text,
-            session_deliver.peer(steer=True, owner=owner, outside_text=not owner),
+            session_deliver.peer(
+                steer=True, owner=owner, outside_text=not owner, replies_to=replies_to
+            ),
             author=author,
         )
         if steered not in (session_deliver.DELIVERED_STEERED, session_deliver.DELIVERED_REQUEUED):
@@ -540,6 +545,7 @@ async def deliver_to_session(
                 start_only=admit is not None,
                 owner=owner,
                 outside_text=not untrusted and not owner,
+                replies_to=replies_to,
             ),
             queue_meta=(
                 {session_deliver.DELIVERY_ID_META_KEY: delivery_id} if delivery_id else None

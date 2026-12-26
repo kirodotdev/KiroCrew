@@ -810,6 +810,30 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   While Kiro Workflows can run (off by default, its switch hidden), an untrusted
   message waits under Trust or YOLO, as it did before; a listed sender's live
   message does not (Delivery, below; #55103, #53194).
+- **A reply goes free.** A text reply into a conversation the turn's channel
+  messages came from runs with no approval card, in a trusted or an untrusted
+  turn alike, so a chat never waits on a yes to answer (`reply_grant`). The host
+  sets the mark, never the text or the model: `boot.deliver` passes
+  `deliver_to_session(replies_to={(alias, conversation)})`, where *alias* is the
+  name the Bot's chat mounts the server's facade under (`bot_grant.alias_for`;
+  an entry bound to a session key has none, so its replies ask). The turn keeps
+  the set of pairs whose messages are in it: its own (`Origin.replies_to`, the
+  turn's `_channel_replies`), every entry a queue drain joins
+  (`slot_queue_repository.CHANNEL_REPLIES_KEY`, in memory only, so a restart or an
+  edit drops it), and a channel message steered into the running turn
+  (`add_turn_channel_replies`). A dashboard steer adds nothing and clears
+  nothing; a wake, a cron, a sub-agent's call and a turn no channel message
+  started have none, so they ask as before. `tool_approval` asks
+  `reply_grant.allows` after the deny tiers, governance and the hook gate passed
+  the call, and not for a call a Bot limit holds, an organisation's `ask` rule
+  names or an operator `confirm_tools` pattern names. A yes is an approval that
+  still fires the PreToolUse hooks and writes an `auto_approved` audit row with
+  `tier: channel_reply`. Only `send_message` and `reply_in_thread`, with a
+  verified MCP identity and trusted, unredacted arguments whose `conversation` is
+  in the set; a file, an edit, a reaction, a read, another server's tool and a
+  reply anywhere else keep today's rule. The facade (`facade_bridge.ChannelBridge`)
+  and the server (`kirocrew_channel_kit.guard.Guard`) scrub the reply's text on
+  the way out, as they do every call's.
 
   In code, `deliver.listed_message` says so: the event is a plain message
   (`kind` is `message`), its `data.live` is `"true"`, its `vouched` call answers
