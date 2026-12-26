@@ -11,9 +11,10 @@ import re
 import stat
 import uuid
 import weakref
+from collections.abc import Callable
 from ctypes import wintypes
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 try:  # Windows-only module; absent on POSIX.
     import msvcrt
@@ -177,7 +178,9 @@ async def commit_step(run: Project, step: Task) -> str:
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
     A commit that raises sets ``step.uncommitted_work`` while the worktree
     holds changes. ``git add -A`` stages all that git does not ignore, so a
-    commit that succeeds, or finds nothing to commit, clears every mark.
+    successful add clears every mark; a recoverable per-file add error that
+    leaves an unindexable file behind keeps every existing mark and marks the
+    current step instead.
     One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
@@ -186,20 +189,510 @@ async def commit_step(run: Project, step: Task) -> str:
         return await _commit_in_turn(run, step)
 
 
+class _GitCommandError(RuntimeError):
+    """A git command that exited non-zero, keeping its status and stderr."""
+
+    def __init__(self, message: str, *, returncode: int, stderr: str, command: str) -> None:
+        super().__init__(message)
+        self.returncode = returncode
+        self.stderr = stderr
+        self.command = command
+
+
+#: Stderr fragments git prints for ``git add --ignore-errors`` failures on
+#: individual files (reserved, trailing-dot, or invalid names on NTFS). Any
+#: other add failure is fatal and must not commit an older staged index.
+_RECOVERABLE_ADD_ERROR_SIGNS = (
+    "short read while indexing",
+    "unable to index",
+    "invalid path",
+    "unable to add",
+)
+
+#: Stderr fragments of a fatal add/index write that must never be treated as
+#: a recoverable per-file failure, even if another sign appears in the text.
+_FATAL_ADD_ERROR_SIGNS = (
+    "unable to write new index file",
+    "index.lock",
+)
+
+#: Caps on one ``git ls-files`` argv, so listing a whole directory's worth of
+#: old entries stays below the Windows command-line limit.
+_LS_FILES_CHUNK_ITEMS = 100
+_LS_FILES_CHUNK_BYTES = 24_000
+
+#: Streaming read shape for ``git ls-files -z``. The listing is parsed record by
+#: record instead of going through ``_git``'s bounded output buffer, so a
+#: repository with more than ``git_coord_output.MAX_KEPT_BYTES`` of tracked
+#: paths still completes. The wall-clock bound matches the worktree git calls.
+_LS_FILES_STREAM_CHUNK_BYTES = 64 * 1024
+_LS_FILES_STDERR_BYTES = 64 * 1024
+_LS_FILES_TIMEOUT_SECS = 120.0
+
+
+def _is_recoverable_add_error(exc: Exception) -> bool:
+    """True when *exc* is git's per-file add failure, not a fatal add abort.
+
+    ``git add --ignore-errors`` keeps going past an unindexable file and still
+    exits 1, while a fatal failure (a held ``index.lock``, a failed mandatory
+    clean filter) exits non-zero without writing the new index. Only the former
+    may commit the changes already staged.
+    """
+    if isinstance(exc, _GitCommandError):
+        if exc.returncode != 1:
+            return False
+        text = exc.stderr
+    else:
+        text = str(exc)
+    if any(line.lstrip().lower().startswith("fatal:") for line in text.splitlines()):
+        return False
+    lowered = text.lower()
+    if any(sign in lowered for sign in _FATAL_ADD_ERROR_SIGNS):
+        return False
+    return any(sign in lowered for sign in _RECOVERABLE_ADD_ERROR_SIGNS)
+
+
+_DirListing = tuple[set[str], dict[str, list[str]], set[str]]
+_T = TypeVar("_T")
+
+
+def _scan_dir_entries(names: list[str], real_dirs: set[str]) -> _DirListing:
+    folded: dict[str, list[str]] = {}
+    for name in names:
+        folded.setdefault(name.casefold(), []).append(name)
+    return set(names), folded, real_dirs
+
+
+def _scan_dir_fd(fd: int) -> _DirListing | None:
+    """List one open directory fd without following any entry symlink."""
+    try:
+        names = os.listdir(fd)
+        real_dirs: set[str] = set()
+        for name in names:
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode) and not _is_link(st):
+                real_dirs.add(name)
+    except OSError:
+        return None
+    return _scan_dir_entries(names, real_dirs)
+
+
+def _scan_dir_path(directory: str) -> _DirListing | None:
+    """List *directory* only when it is a real directory, not a link/reparse point."""
+    pinned: int | None = None
+    try:
+        st = os.lstat(directory)
+        if _is_link(st) or not stat.S_ISDIR(st.st_mode):
+            return None
+        if os.name == "nt":
+            # Hold a no-reparse handle for the whole listing: Windows refuses a
+            # directory symlink or junction here, and the directory cannot be
+            # swapped for a link while os.scandir resolves it by path.
+            from kiro_crew.platform_compat_links import pin_directory
+
+            pinned = pin_directory(directory, links_only=True)
+        with os.scandir(directory) as entries:
+            names: list[str] = []
+            real_dirs: set[str] = set()
+            for entry in entries:
+                names.append(entry.name)
+                try:
+                    # Fresh lstat: DirEntry.stat(follow_symlinks=False) on Windows
+                    # can carry the followed attributes of a directory reparse
+                    # point, which would let the walk descend into its target.
+                    entry_st = os.lstat(os.path.join(directory, entry.name))
+                except OSError:
+                    continue
+                if stat.S_ISDIR(entry_st.st_mode) and not _is_link(entry_st):
+                    real_dirs.add(entry.name)
+    except OSError:
+        return None
+    finally:
+        if pinned is not None:
+            os.close(pinned)
+    return _scan_dir_entries(names, real_dirs)
+
+
+def _resolve_case_only_renames(
+    tracked: list[str],
+    tracked_set: set[str],
+    folded_tracked: dict[str, list[str]],
+    scan: Callable[[tuple[str, ...]], _DirListing | None],
+) -> list[tuple[str, str]]:
+    renames: list[tuple[str, str]] = []
+    for path in tracked:
+        if len(folded_tracked[path.casefold()]) > 1:
+            continue
+        parts = path.split("/")
+        actual_parts: list[str] = []
+        rel: tuple[str, ...] = ()
+        renamed = False
+        for index, part in enumerate(parts):
+            scanned = scan(rel)
+            if scanned is None:
+                renamed = False
+                break
+            names, folded, real_dirs = scanned
+            if part in names:
+                chosen = part
+            else:
+                matches = folded.get(part.casefold(), [])
+                if len(matches) != 1:
+                    renamed = False
+                    break
+                chosen = matches[0]
+                renamed = True
+            actual_parts.append(chosen)
+            if index < len(parts) - 1:
+                if chosen not in real_dirs:
+                    renamed = False
+                    break
+                rel = (*rel, chosen)
+        if renamed:
+            new = "/".join(actual_parts)
+            if new not in tracked_set:
+                renames.append((path, new))
+    return renames
+
+
+def _same_disk_entry(old_path: str, new_path: str) -> bool:
+    """True when both spellings resolve to one on-disk entry, never through a link.
+
+    On a case-insensitive filesystem the old spelling resolves to the same entry
+    as the new one. On a case-sensitive filesystem the old spelling is gone (or
+    is a different file), so a deleted tracked path must not be paired with an
+    unrelated case variant on disk. A tracked symlink leaf is accepted when
+    both spellings are the same link itself (no-follow stat identity), so a
+    case-only rename of a tracked symlink is not silently dropped. Directory
+    components are never followed through a symlink or reparse point.
+    """
+    try:
+        old_st = os.lstat(old_path)
+        new_st = os.lstat(new_path)
+    except OSError:
+        return False
+    if _is_link(old_st) and _is_link(new_st):
+        # Both spellings name the same link itself: the rename is a case-only
+        # change of the link's own name, not a descent through it. Compare the
+        # no-follow stat identities so a case-insensitive filesystem's two
+        # spellings of one link match, while two distinct links (different
+        # targets) do not.
+        return os.path.samestat(old_st, new_st)
+    if _is_link(old_st) or _is_link(new_st):
+        return False
+    try:
+        return os.path.samefile(old_path, new_path)
+    except OSError:
+        return False
+
+
+def _disk_case_only_renames(work_dir: str, tracked: list[str]) -> list[tuple[str, str]]:
+    """Tracked paths whose exact spelling is gone but a case variant is on disk.
+
+    Only a rename whose old and new spellings resolve to the same on-disk entry
+    is returned. Directory components are never followed through a symlink or
+    reparse point, and a path whose casefold collides with another tracked path
+    is skipped.
+    """
+    tracked_set = set(tracked)
+    folded_tracked: dict[str, list[str]] = {}
+    for path in tracked:
+        folded_tracked.setdefault(path.casefold(), []).append(path)
+
+    cache: dict[tuple[str, ...], _DirListing | None] = {}
+
+    def verified(renames: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        return [
+            (old, new)
+            for old, new in renames
+            if _same_disk_entry(os.path.join(work_dir, old), os.path.join(work_dir, new))
+        ]
+
+    if os.name == "nt":
+
+        def scan_path(parts: tuple[str, ...]) -> _DirListing | None:
+            if parts not in cache:
+                directory = os.path.join(work_dir, *parts) if parts else work_dir
+                cache[parts] = _scan_dir_path(directory)
+            return cache[parts]
+
+        return verified(_resolve_case_only_renames(tracked, tracked_set, folded_tracked, scan_path))
+
+    root_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        root_fd = os.open(work_dir, root_flags)
+    except OSError:
+        return []
+    try:
+
+        def scan_fd(parts: tuple[str, ...]) -> _DirListing | None:
+            if parts not in cache:
+                fd = os.dup(root_fd)
+                try:
+                    for component in parts:
+                        child = os.open(component, root_flags, dir_fd=fd)
+                        os.close(fd)
+                        fd = child
+                    cache[parts] = _scan_dir_fd(fd)
+                except OSError:
+                    cache[parts] = None
+                finally:
+                    os.close(fd)
+            return cache[parts]
+
+        return verified(_resolve_case_only_renames(tracked, tracked_set, folded_tracked, scan_fd))
+    finally:
+        os.close(root_fd)
+
+
+def _chunks(items: list[_T], cost: Callable[[_T], int]) -> list[list[_T]]:
+    chunks: list[list[_T]] = []
+    chunk: list[_T] = []
+    chars = 0
+    for item in items:
+        item_cost = cost(item)
+        if chunk and (
+            len(chunk) >= _LS_FILES_CHUNK_ITEMS or chars + item_cost > _LS_FILES_CHUNK_BYTES
+        ):
+            chunks.append(chunk)
+            chunk = []
+            chars = 0
+        chunk.append(item)
+        chars += item_cost
+    if chunk:
+        chunks.append(chunk)
+    return chunks
+
+
+async def _core_ignorecase(work_dir: str) -> bool:
+    """True when git's effective ``core.ignorecase`` for *work_dir* is true.
+
+    An unset key makes ``git config --get`` exit 1, which answers False: a
+    case-sensitive repository never has a case-only rename to fix up, and
+    pairing a deleted tracked path with an unrelated case variant would stage
+    the wrong file.
+    """
+    try:
+        value = await _git(work_dir, "config", "--bool", "--get", "core.ignorecase")
+    except RuntimeError:
+        return False
+    return value.strip().lower() == "true"
+
+
+async def _stage0_entries(work_dir: str, paths: list[str]) -> dict[str, tuple[str, str]]:
+    """The stage-0 ``(mode, blob)`` of the tracked *paths*, omitting unmerged ones."""
+    stage0: dict[str, tuple[str, str]] = {}
+    unmerged: set[str] = set()
+    for chunk in _chunks(paths, lambda path: len(path) + 1):
+        listed = await _git(
+            work_dir,
+            "--literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+            *chunk,
+            errors="surrogateescape",
+        )
+        for record in listed.split("\0"):
+            if not record:
+                continue
+            header, sep, path = record.partition("\t")
+            fields = header.split(" ")
+            if not sep or len(fields) != 3:
+                continue
+            mode, sha, stage = fields
+            if stage == "0" and path not in unmerged:
+                stage0[path] = (mode, sha)
+            else:
+                unmerged.add(path)
+                stage0.pop(path, None)
+    return stage0
+
+
+async def _stream_ls_files_z(work_dir: str) -> list[str]:
+    """Tracked paths from ``git --literal-pathspecs ls-files -z``, streamed.
+
+    ``_git`` keeps stdout only up to ``git_coord_output.MAX_KEPT_BYTES`` and
+    raises rather than return part of a value. A repository whose tracked-path
+    listing exceeds that would otherwise block every step commit, even with no
+    rename to fix. Here each NUL-delimited record is decoded as its chunk arrives
+    (a path split across reads stays buffered until its NUL), while the spawned
+    process keeps ``_git``'s sandbox, locale and Windows long-path settings and is
+    killed and reaped on timeout, error or cancellation.
+    """
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    args = ("--literal-pathspecs", "ls-files", "-z")
+    command = " ".join(("git", *args))
+    long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
+    locale_env = wt._c_locale_env()
+    argv, proc_env, cleanup = await sandboxed_spawn_argv_async(
+        ["git", *long_paths, *args],
+        env=locale_env,
+        _prepare=sandboxed_spawn_argv,
+    )
+    proc_env = {
+        **proc_env,
+        "LC_ALL": locale_env["LC_ALL"],
+        "LANGUAGE": locale_env["LANGUAGE"],
+    }
+    paths: list[str] = []
+    seen: set[str] = set()
+    stderr = bytearray()
+    try:
+        proc = await create_subprocess_limited(
+            *argv,
+            cwd=work_dir,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=proc_env,
+        )
+        try:
+            async with asyncio.timeout(_LS_FILES_TIMEOUT_SECS):
+                assert proc.stdout is not None and proc.stderr is not None
+                stderr_task = asyncio.create_task(_drain_ls_files_stderr(proc.stderr, stderr))
+                try:
+                    pending = b""
+                    while chunk := await proc.stdout.read(_LS_FILES_STREAM_CHUNK_BYTES):
+                        records = (pending + chunk).split(b"\0")
+                        pending = records.pop()
+                        for record in records:
+                            if record:
+                                _record_ls_files_path(record, paths, seen)
+                    if pending:
+                        _record_ls_files_path(pending, paths, seen)
+                    await proc.wait()
+                    await stderr_task
+                finally:
+                    if not stderr_task.done():
+                        stderr_task.cancel()
+                    await asyncio.gather(stderr_task, return_exceptions=True)
+        except BaseException as exc:
+            await platform_compat.kill_and_reap(proc)
+            if isinstance(exc, TimeoutError):
+                raise RuntimeError(
+                    f"{command} in {work_dir} timed out after {_LS_FILES_TIMEOUT_SECS:g}s"
+                ) from None
+            raise
+        if proc.returncode != 0:
+            said = bytes(stderr).decode(errors="replace")
+            raise _GitCommandError(
+                f"{command} failed: {said}",
+                returncode=proc.returncode if proc.returncode is not None else 1,
+                stderr=said,
+                command=command,
+            )
+        return paths
+    finally:
+        if cleanup:
+            Path(cleanup).unlink(missing_ok=True)
+
+
+def _record_ls_files_path(record: bytes, paths: list[str], seen: set[str]) -> None:
+    path = record.decode("utf-8", "surrogateescape")
+    if path not in seen:
+        seen.add(path)
+        paths.append(path)
+
+
+async def _drain_ls_files_stderr(stream: asyncio.StreamReader, stderr: bytearray) -> None:
+    while chunk := await stream.read(_LS_FILES_STREAM_CHUNK_BYTES):
+        room = _LS_FILES_STDERR_BYTES - len(stderr)
+        if room > 0:
+            stderr.extend(chunk[:room])
+
+
+async def _replace_case_only_renames(run: Project) -> None:
+    """Move tracked index entries to the case variants actually on disk.
+
+    Only a repository whose effective ``core.ignorecase`` is true can record a
+    case-only rename; on a case-sensitive repository a casefold match is a
+    deleted path beside an unrelated file. Each old entry keeps its mode and
+    blob (a tracked ignored file stays tracked) and is replaced atomically by
+    one ``git update-index --index-info`` write, so a failure leaves the old
+    index intact. Paths are literal (``--literal-pathspecs``).
+    """
+    if not await _core_ignorecase(run.work_dir):
+        return
+    tracked = await _stream_ls_files_z(run.work_dir)
+    renames = await asyncio.to_thread(_disk_case_only_renames, run.work_dir, tracked)
+    stage0 = await _stage0_entries(run.work_dir, [old for old, _new in renames])
+    payload = bytearray()
+    for old, new in renames:
+        mode_sha = stage0.get(old)
+        if mode_sha is None:
+            continue
+        mode, sha = mode_sha
+        # A SHA-256 repository spells object IDs with 64 hex digits; git's index
+        # format is object-format-agnostic, so the zero ID here must match the
+        # width of the entry's own blob SHA or the whole transaction is refused.
+        zero_sha = "0" * len(sha)
+        payload += f"0 {zero_sha}\t".encode("ascii")
+        payload += old.encode("utf-8", "surrogateescape") + b"\0"
+        payload += f"{mode} {sha}\t".encode("ascii")
+        payload += new.encode("utf-8", "surrogateescape") + b"\0"
+    if not payload:
+        return
+    await _git_effect(
+        run.work_dir,
+        "--literal-pathspecs",
+        "update-index",
+        "-z",
+        "--index-info",
+        stdin_data=bytes(payload),
+    )
+
+
 async def _commit_in_turn(run: Project, step: Task) -> str:
     """Stage, commit and settle the marks, with the run's commit lock held."""
     step.commit_sha = ""
+    add_error: RuntimeError | None = None
     try:
-        await _git_effect(run.work_dir, "add", "-A")
+        await _replace_case_only_renames(run)
+        try:
+            # Keep the repository's own core.ignorecase: a forced false sees a
+            # case-only rename's old tracked path still present on NTFS/APFS and
+            # stages both spellings (and stages ignored case variants). --ignore-errors
+            # lets one unindexable name (a reserved or trailing-dot name on NTFS)
+            # cost only that file, not every later step of the run.
+            await _git_effect(run.work_dir, "add", "-A", "--ignore-errors")
+        except RuntimeError as exc:
+            if not _is_recoverable_add_error(exc):
+                raise
+            add_error = exc
         head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
         idx_tree = (await _git(run.work_dir, "write-tree")).strip()
         if head_tree != idx_tree:
             await _git_effect(run.work_dir, "commit", "-m", f"step {step.index}: {step.title}")
+            if add_error is not None:
+                logger.warning(
+                    "git add -A in %s failed but staged changes were committed; "
+                    "the unindexable file stays in the worktree: %s",
+                    run.work_dir,
+                    add_error,
+                )
+        elif add_error is not None:
+            raise add_error
     except Exception:
         step.uncommitted_work = await _worktree_has_changes(run)
         raise
-    for task in run.tasks:
-        task.uncommitted_work = False
+    if add_error is None or not await _worktree_has_changes(run):
+        for task in run.tasks:
+            task.uncommitted_work = False
+    else:
+        # The partial commit left the unindexable file behind: keep every earlier
+        # step's mark and add this step's, so a later partial commit cannot clear
+        # a passed step's protection from keeps_worktree.
+        step.uncommitted_work = True
     if head_tree == idx_tree:
         return ""
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
@@ -1144,17 +1637,25 @@ async def _is_git_repo(path: str) -> bool:
     # git runs against an agent-selected repo whose local hooks and config can
     # execute code, so route through the sandbox chokepoint (OS isolation +
     # credential-scrubbed env).
+    from kiro_crew.dashboard.handlers import worktree as wt
+
     probe = ("rev-parse", "--is-inside-work-tree")
-    argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *probe], _prepare=sandboxed_spawn_argv
+    locale_env = wt._c_locale_env()
+    argv, proc_env, cleanup = await sandboxed_spawn_argv_async(
+        ["git", *probe], env=locale_env, _prepare=sandboxed_spawn_argv
     )
+    proc_env = {
+        **proc_env,
+        "LC_ALL": locale_env["LC_ALL"],
+        "LANGUAGE": locale_env["LANGUAGE"],
+    }
     try:
         proc = await create_subprocess_limited(
             *argv,
             cwd=path,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=env,
+            env=proc_env,
         )
         await _read_git_output(proc, probe, path)
         return proc.returncode == 0
@@ -1182,7 +1683,13 @@ async def _is_git_repo(path: str) -> bool:
             Path(cleanup).unlink(missing_ok=True)
 
 
-async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool = False) -> str:
+async def _git(
+    work_dir: str,
+    *args: str,
+    errors: str = "strict",
+    partial: bool = False,
+    stdin_data: bytes | None = None,
+) -> str:
     # Agent-influenced git invocation: sandbox + scrubbed env.
     # ``errors`` decodes stdout only. Output that is compared or reused as a path
     # keeps "strict"; a read that only feeds a prompt passes "replace".
@@ -1192,18 +1699,40 @@ async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool 
     # uses no stdout at all goes through ``_git_effect``.
     # Without core.longpaths Git for Windows refuses a path past 260 characters, so a
     # run's worktree holding a deep tracked path could be neither added nor removed.
+    from kiro_crew.dashboard.handlers import worktree as wt
+
     long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
-    argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *long_paths, *args], _prepare=sandboxed_spawn_argv
+    locale_env = wt._c_locale_env()
+    argv, proc_env, cleanup = await sandboxed_spawn_argv_async(
+        ["git", *long_paths, *args],
+        env=locale_env,
+        _prepare=sandboxed_spawn_argv,
     )
+    # A test/sandbox prepare seam may ignore the passed env; keep the C locale
+    # on the env the child actually runs with, without re-adding anything the
+    # sandbox scrubbed.
+    proc_env = {
+        **proc_env,
+        "LC_ALL": locale_env["LC_ALL"],
+        "LANGUAGE": locale_env["LANGUAGE"],
+    }
     try:
         proc = await create_subprocess_limited(
             *argv,
             cwd=work_dir,
+            stdin=asyncio.subprocess.PIPE if stdin_data is not None else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=env,
+            env=proc_env,
         )
+        if stdin_data is not None and proc.stdin is not None:
+            try:
+                proc.stdin.write(stdin_data)
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # git exited early; its stderr and status explain why
+            finally:
+                proc.stdin.close()
         output = await _read_git_output(proc, args, work_dir)
     finally:
         if cleanup:
@@ -1215,7 +1744,12 @@ async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool 
         said = output.stderr.decode(errors="replace")
         if output.stderr_dropped:
             said += f"\n[{output.stderr_dropped} more bytes of stderr dropped]"
-        raise RuntimeError(f"{command} failed: {said}")
+        raise _GitCommandError(
+            f"{command} failed: {said}",
+            returncode=proc.returncode if proc.returncode is not None else 1,
+            stderr=said,
+            command=command,
+        )
     if output.stdout_dropped and not partial:
         raise RuntimeError(
             f"{command} wrote more than {git_coord_output.MAX_KEPT_BYTES} bytes to stdout "
@@ -1224,7 +1758,7 @@ async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool 
     return output.stdout.decode(errors=errors)
 
 
-async def _git_effect(work_dir: str, *args: str) -> None:
+async def _git_effect(work_dir: str, *args: str, stdin_data: bytes | None = None) -> None:
     """Run git for what it does (a commit, a reset, a worktree add): its exit decides.
 
     Its stdout is not used, so it is neither required whole nor decoded strictly. By
@@ -1234,4 +1768,4 @@ async def _git_effect(work_dir: str, *args: str) -> None:
     non-zero exit still raises with git's message. It goes through ``_git``, the one
     seam the tests replace git at.
     """
-    await _git(work_dir, *args, errors="replace", partial=True)
+    await _git(work_dir, *args, errors="replace", partial=True, stdin_data=stdin_data)
