@@ -1132,6 +1132,7 @@ class _RecordingNudgeSvc:
         loop_id: str,
         expected_generation: int,
         spent_limit: bool = False,
+        known_reset: bool = False,
     ) -> None:
         self.charges.append((slot_key, loop_id, expected_generation))
 
