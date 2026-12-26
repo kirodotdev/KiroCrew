@@ -796,8 +796,24 @@ class TestProvisionDependencyInstall:
         monkeypatch.setattr(prov, "_run", self._venv_seeding_run(co, calls, group_fails=True))
         assert prov.ensure_venv(co) is True
         assert any("--group" in c for c in calls)  # attempted --group dev
-        pip = str(prov.venv_bin_dir(co) / ("pip.exe" if platform_compat.IS_WINDOWS else "pip"))
-        assert [pip, "install", "--editable", str(co)] in calls  # then fell back
+        pip = [str(prov._venv_python(co)), "-m", "pip"]
+        assert [*pip, "install", "--editable", str(co)] in calls  # then fell back
+
+    def test_windows_upgrades_pip_through_the_venv_python(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        co = tmp_path / "wt"
+        co.mkdir()
+        monkeypatch.delenv(prov.USE_UV_ENV, raising=False)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(prov, "_find_python", lambda version="3.12": "/usr/bin/python3.12")
+        calls: list[list[str]] = []
+        monkeypatch.setattr(prov, "_run", self._venv_seeding_run(co, calls))
+        assert prov.ensure_venv(co) is True
+        python = str(co / ".venv" / "Scripts" / "python.exe")
+        pip_calls = [c for c in calls if c[1:3] != ["-m", "venv"]]
+        assert pip_calls[0] == [python, "-m", "pip", "install", "--quiet", "--upgrade", "pip"]
+        assert all(c[:3] == [python, "-m", "pip"] for c in pip_calls), pip_calls
 
 
 @pytest.mark.skipif(
