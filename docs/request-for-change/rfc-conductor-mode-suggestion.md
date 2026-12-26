@@ -6,7 +6,7 @@ created: 2026-11-19
 last-audited: 2026-12-25
 audited-at: 775e70f4eb
 doc-pr: 39471
-implementation-prs: []
+implementation-prs: [59581]
 tracking-issues: [33753]
 supersedes: []
 superseded-by: []
@@ -98,7 +98,7 @@ One short line in the interactive guidance, placed just before the `suggest_foll
 
 > (The suggest_crew_mode tool offers this chat a switch to conductor mode. Use it once, only on a turn a person sent and only when your plan has three or more independent tasks with separate done conditions. Never switch the chat yourself.)
 
-Cost: this line is 205 characters, about 50 tokens. The `suggest_followup` line is 330 characters (`turn.py`), about 80 tokens. The schema sits beside `suggest_followup`'s (`mcp_tools/control_parts/schemas.py`), which is about 4 KB. This one has no properties, so it is smaller.
+Cost: this line is 238 characters, about 60 tokens. The `suggest_followup` line is 458 characters (`turn.py`), about 110 tokens. The schema sits beside `suggest_followup`'s (`mcp_tools/control_parts/schemas.py`), which is about 4 KB. This one has no properties, so it is smaller.
 
 ## 6. Migration plan
 
