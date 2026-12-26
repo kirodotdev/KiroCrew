@@ -43,4 +43,22 @@ describe('CrewApprovalCards offline', () => {
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
     expect(api.crewWorkerApprove).not.toHaveBeenCalled()
   })
+
+  it('spaces the cards with a flex gap, which a display: contents wrapper keeps', async () => {
+    // jsdom draws no layout: `space-y-*` margins land on the section's direct
+    // children, and an online OfflineInert wrapper is `display: contents`,
+    // which takes no margin, so the cards would touch.
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    api.crewWorkerApprove.mockResolvedValue({ ok: true })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const store = createTestStore({ dashboard: { slots } } as never)
+    await act(async () => {
+      render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" /></Provider></QueryClientProvider>)
+    })
+    act(() => { store.dispatch(sseConnected()) })
+    const section = screen.getByTestId('crew-approval-cards')
+    expect(section.firstElementChild?.className).toBe('contents')
+    expect(section.className).not.toMatch(/space-y-/)
+    expect(section.className).toMatch(/\bflex\b.*\bflex-col\b.*\bgap-2\b/)
+  })
 })

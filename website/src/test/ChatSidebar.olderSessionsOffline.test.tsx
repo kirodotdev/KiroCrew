@@ -102,6 +102,8 @@ async function openThenDrop() {
 describe('Older Sessions offline', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // A test sets the confirm's answer, so each test starts from none.
+    confirm.mockReset()
     localStorage.clear()
     sessionsMock.mockResolvedValue({ sessions: [item], has_more: false })
   })
