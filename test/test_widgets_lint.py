@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from configparser import ConfigParser
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -135,7 +137,10 @@ def test_the_browser_never_asks_the_macos_keychain(
         launched.append(argv)
         return object()
 
-    monkeypatch.setattr(lint.subprocess, "Popen", _popen)
+    # The lint gets its own stand-in for ``subprocess``: patching ``Popen`` on the
+    # real module would also catch any other child this pytest worker starts.
+    stand_in = SimpleNamespace(Popen=_popen, DEVNULL=subprocess.DEVNULL)
+    monkeypatch.setattr(lint, "subprocess", stand_in)
     browser = lint.Browser("/opt/chrome", tmp_path, False)
     os.close(browser.to_browser)
     os.close(browser.from_browser)
@@ -387,7 +392,10 @@ def test_the_browser_gets_its_profile_as_home(
         return _Proc()
 
     monkeypatch.setenv("XDG_CACHE_HOME", "/real/cache")
-    monkeypatch.setattr(lint.subprocess, "Popen", _popen)
+    # The lint gets its own stand-in for ``subprocess``: patching ``Popen`` on the
+    # real module would also catch any other child this pytest worker starts.
+    stand_in = SimpleNamespace(Popen=_popen, DEVNULL=subprocess.DEVNULL)
+    monkeypatch.setattr(lint, "subprocess", stand_in)
     browser = lint.Browser("/opt/chrome", tmp_path, False)
     os.close(browser.to_browser)
     os.close(browser.from_browser)
