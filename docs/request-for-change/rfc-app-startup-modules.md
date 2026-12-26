@@ -16,6 +16,10 @@ superseded-by: []
 - Status: partial. Accepted (maintainer sign-off, PR #24058 review 6033876637). Phase 1 is on
   main from PR #33832 (`95a459b03f4`). Phase 2 is not built: the trust-revocation path in
   `dashboard/handlers/security_trusted_apps.py` calls `disable_app` and broadcasts no `app_state`.
+- Amended 2026-12-24 in section 4.4, with a matching item in section 7: an embedded
+  instance pane mounts the startup modules its own gateway admits. That is not on main yet;
+  [#56239](https://github.com/kirodotdev/KiroCrew/pull/56239) builds it. Section 10 records
+  what changed and why. Nothing else in the design changed.
 - Author: presidentarrow
 - Created: 2026-10-25
 - Related: `rfc-app-session-controls.md` (a manifest field that landed with its reader),
@@ -240,8 +244,8 @@ layout. `main.tsx` mounts `App` on every route except `/worlds-popout`, inside t
 and behind `KiroPrerequisiteGate` (through `DashboardBootstrap` in
 `website/src/components/DashboardBootstrap.tsx`), so startup components run on every dashboard route and
 never before the dashboard's prerequisites pass. The host renders nothing in the pop-out
-and embed frames `App` also serves, in an embedded instance pane (`isEmbeddedPane`), or in
-a non-owner session, such as one a Telegram, Teams or Webex allowlist link opens
+and embed frames `App` also serves, or in a non-owner session, such as one a Telegram,
+Teams or Webex allowlist link opens
 (`src/kiro_crew/dashboard/websocket_hub.py`). It reads the installed-app list through
 `useInstalledApps` (`website/src/hooks/panelTabRegistry.ts`) and renders one component per
 admitted app, keyed by name and version:
@@ -265,6 +269,15 @@ admitted app, keyed by name and version:
 - A safe reload mounts no startup component. `?safe=1` already exists
   (`captureSafeReload` in `website/src/lib/safeReload.ts`), and the desktop app adds it
   after a renderer crash or hang.
+- An embedded instance pane (`isEmbeddedPane`) mounts what its own gateway admits, as a
+  top-level tab of that crew does. The pane is that crew's full dashboard in a
+  cross-origin frame, signed in as that crew's owner, so the owner's approval there is
+  the same decision a tab of that crew honours. The pane mounts only once the framing
+  dashboard's `mc-host-model` carries `paneStartup: true`. A framing dashboard sends that
+  field only if it also passes `safe=1` into every pane URL it builds on a `?safe=1` load
+  (`website/src/utils/instancePaneRelayUrl.ts`), so its recovery reload does not import a
+  module that froze a pane a second time. Under an older framing dashboard a pane mounts
+  nothing. The framing dashboard's own startup modules never enter a pane.
 
 ### 4.5 Every tab hears about changes
 
@@ -422,6 +435,17 @@ page-only app.
 - **The main thread.** Boundaries catch thrown errors, not a hang. A component that
   freezes its tab never handles `app_state`; the way out is a safe reload, then
   disabling the app.
+- **Instance panes.** A pane runs the remote crew's admitted modules inside the framing
+  page, in the pane's frame. A direct pane loads from the loopback forward port, another
+  origin than the framing dashboard, and a relayed pane is an opaque-origin sandbox, so
+  the module cannot read the framing dashboard's DOM, storage or token. The pane frame
+  delegates `microphone`, `fullscreen`, `clipboard-write` and `display-capture`
+  (`PANE_FRAME_ALLOW` in `website/src/components/InstancesViewport.tsx`). The same app's
+  page code already gets them once the operator opens it in a pane; a startup module gets
+  them on every pane load without that click. The pane relay forwards only the routes
+  listed in `src/kiro_crew/dashboard/instance_pane_allow_data.py`, which has no
+  `/apps/<name>/api/` route, so a startup module that calls its own backend fails in a
+  relayed pane, as its page does there.
 
 ## 8. Alternatives considered
 
@@ -467,3 +491,17 @@ page-only app.
 5. Should the field be `ui.startup` or `contributes.startup`? Section 4.6 weighs the two;
    the answer changes only section 4.1 and the manifest reference. Owner: app-kit
    maintainers.
+
+## 10. Amendments
+
+- 2026-12-24: section 4.4 amended to let an embedded instance pane mount startup modules,
+  with a matching "Instance panes" item in section 7. Proposed by @presidentarrow, this
+  RFC's author. It takes effect with a maintainer's approving review of the pull request
+  that adds this entry. Why it changes: section 4.4 skipped panes as a conservative
+  default, and no review thread or entry in `docs/decisions/` gives a reason. A pane is
+  the remote crew's own dashboard signed in as its owner, so the skip made an app that
+  owner approved run in a top-level tab of that crew and do nothing in a pane of it
+  ([#56238](https://github.com/kirodotdev/KiroCrew/issues/56238)). New consequence: a
+  pane mounts what its own gateway admits, only under a framing dashboard that advertises
+  `paneStartup` and carries `safe=1` into its pane URLs. The code is
+  [#56239](https://github.com/kirodotdev/KiroCrew/pull/56239).
