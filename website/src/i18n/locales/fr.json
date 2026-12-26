@@ -18086,6 +18086,7 @@
         "theme_schedule_sun_kept_here": "Ta position et ce choix restent dans ce navigateur ou cette app, à cette adresse. Les autres adresses utilisent les heures fixes.",
         "color_mode_solid_tint": "Teinte unie",
         "color_mode_gradient": "Dégradé",
+        "color_mode_row_fill": "Remplissage de ligne",
         "intensity_soft": "Douce",
         "intensity_clear": "Nette",
         "intensity_vivid": "Vive",
