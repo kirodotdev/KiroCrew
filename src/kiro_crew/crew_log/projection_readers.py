@@ -16,6 +16,7 @@ from kiro_crew.crew_log.entry_types import (
     GOAL_FOLD_NAME,
     OBJECTS_FOLD_NAME,
     PANEL_FOLD_NAME,
+    SLOT_CARRY_ENTRY_TYPE,
     WAITING_FOLD_NAME,
 )
 from kiro_crew.crew_log.errors import CODE_BAD_DATA, CrewLogError
@@ -49,7 +50,9 @@ from kiro_crew.crew_log.projection_workstreams import _own_board_units, _workstr
 from kiro_crew.crew_log.schema import KIND_SESSION, Entry
 from kiro_crew.crew_log.session_tree import OpenedRecord, log_rank_of
 from kiro_crew.crew_log.store import (
+    _newest_close,
     session_units_for_slot,
+    unit_dir_for,
     unit_header_created_at,
     unit_header_slot,
     unit_opened_previous,
@@ -309,9 +312,10 @@ def carried_fold_states(
     over the units :func:`read_tree_projection` reads. No ``also_slots``: another slot's
     unit carries that slot's own state.
 
-    A warm cell or a savepoint answers where one exists (``cold=False``); the folds left
-    cold are then folded together, one pass per distinct unit list, so a slot whose
-    cells are all cold is read once per list rather than once per fold. A warm ledger cell
+    A warm cell or a savepoint answers where one exists (``cold=False``), which reads only
+    the entries above its watermark. A fold with neither continues from the slot's previous
+    carry (:func:`_continue_from_carry`). A fold with no state to continue from raises
+    ``SlotFoldNotReady``, naming the folds in ``args[1]``, instead of folding every unit. A warm ledger cell
     applies the own carry of the spelling its join leads with inside that spelling's
     units (``projection_slot_memo._leading_run``); a ledger whose join leads with units of
     another spelling that may hold such a carry is folded cold through
@@ -344,9 +348,162 @@ def carried_fold_states(
             states[name] = fold_slot_warm_revised(name, listed, slot=slot, cold=False)[0]
         except SlotFoldNotReady:
             cold.setdefault(listed, []).append(name)
+    unready: list[str] = []
     for listed, cold_names in cold.items():
-        states.update(fold_slot_checkpoints(cold_names, listed, slot=slot))
+        continued = _continue_from_carry(slot, listed, cold_names)
+        if continued is None:
+            unready.extend(cold_names)
+        else:
+            states.update(continued[0])
+            unready.extend(continued[1])
+    if unready:
+        # Never streamed from the first record: a carry runs for every unit a slot opens, and a
+        # slot that has run under thousands of them would read all of them each time. The caller
+        # carries nothing and has ONLY these primed, once, in the background (``slot_prime``).
+        # ``args[2]`` hands back the folds this read did finish, so a caller that primes the
+        # others does not read these again.
+        raise SlotFoldNotReady(slot, tuple(sorted(unready)), dict(states))
     return states
+
+
+#: How many units before the newest a carry looks through for the previous carry's group. A unit
+#: between that carry and the newest is one whose own carry stood down, so it is a few at most.
+CARRY_BASE_PROBES = 32
+#: How many records of a unit's head a carry reads to find a group no close names the seq of (a
+#: carry written before the close recorded it): the carry lands right after the unit opens.
+CARRY_HEAD_RECORDS = 256
+
+
+def _carry_group(
+    unit_id: str, slot: str, at: int
+) -> "tuple[int, dict[str, int], set[str] | None, list[str] | None, str | None] | None":
+    """The group of ``session/carried`` entries *slot* has in *unit_id*, or ``None``.
+
+    ``(first seq, {fold: seq}, blank)``: the group's first entry, the folds it carries, and the
+    folds it names as blank (``None`` when no entry of the group says, as in a group written
+    before the writer named them). One carry is one run of consecutive entries. *at* is the seq
+    the unit's successor's close recorded for it; ``0`` looks for the group's first entry in the
+    first :data:`CARRY_HEAD_RECORDS` records after the opening instead. Only that search is
+    limited: a group found there is read to its end.
+    """
+    handle = open_session_log(unit_id)
+    if handle is None:
+        return None
+    run: "list[tuple[int, str, Any]]" = []
+    open_units: "list[str] | None" = None
+    watermark: "str | None" = None
+    searched = 0
+    # No ``known=``: every record counts toward the head search, an ignorable app guest entry
+    # included, so the search stops at its limit; only a carry entry is read as one.
+    for entry in handle.iter_from(at if at > 0 else 2):
+        data = entry.data
+        mine = (
+            entry.type == SLOT_CARRY_ENTRY_TYPE
+            and isinstance(data, Mapping)
+            and data.get("slot") == slot
+            and isinstance(data.get("fold"), str)
+        )
+        if not mine or (run and entry.seq != run[-1][0] + 1):
+            searched += 1
+            if run or at > 0 or searched >= CARRY_HEAD_RECORDS:
+                break
+            continue
+        run.append((entry.seq, data["fold"], data.get("blank")))
+        if isinstance(data.get("open_units"), list):
+            open_units = [u for u in data["open_units"] if isinstance(u, str)]
+        if isinstance(data.get("watermark"), str):
+            watermark = data["watermark"]
+    if not run:
+        return None
+    named = [blank for _seq, _fold, blank in run if isinstance(blank, list)]
+    blank = {name for names in named for name in names if isinstance(name, str)} if named else None
+    return run[0][0], {fold: seq for seq, fold, _blank in run}, blank, open_units, watermark
+
+
+def _carried_at(listed: "tuple[str, ...]", index: int) -> int:
+    """The seq the close of the unit before ``listed[index]`` recorded for its carry, or ``0``."""
+    if index < 1:
+        return 0
+    from kiro_crew.crew_log.entry_types import SUPERSEDED_CLOSE_REASON
+
+    directory = unit_dir_for(KIND_SESSION, listed[index - 1])
+    closed = None if directory is None else _newest_close(directory)
+    data = closed.data if closed is not None else {}
+    at = data.get("carried_at")
+    if data.get("reason") == SUPERSEDED_CLOSE_REASON and data.get("successor") == listed[index]:
+        return at if isinstance(at, int) and not isinstance(at, bool) and at > 0 else 0
+    return 0
+
+
+def _continue_from_carry(
+    slot: str, listed: "tuple[str, ...]", names: "Sequence[str]"
+) -> "tuple[dict[str, Checkpoint], tuple[str, ...]] | None":
+    """*names* folded over *listed* from the slot's previous carry, never from its first unit.
+
+    The base is the nearest unit before the newest that holds a carry of *slot*, looked for in
+    the :data:`CARRY_BASE_PROBES` units before it: the previous newest, unless a carry stood down.
+    A list with no base, however short, is not folded here: the caller's budgeted prime decides. Each fold
+    starts there: a fold the group carries replaces its state, and a fold it names as blank
+    starts blank. The base unit is read from its group on, and every unit after it, up
+    to the newest, from its first record: the entries no carry has seen.
+
+    Returns ``(states, lacking)``: the folds it continued, and the ones it cannot, because the
+    group neither carries them nor names them blank (a fold a later build added, or a group
+    written before the writer named its blanks: the two look alike, so no state is assumed) or
+    carries a state that fails the shape check. The caller primes the lacking ones, and only
+    them. ``None`` when no unit of *listed* holds a carry in reach: nothing is continued.
+    """
+    base = None
+    for index in range(len(listed) - 2, max(len(listed) - 2 - CARRY_BASE_PROBES, -1), -1):
+        group = _carry_group(listed[index], slot, _carried_at(listed, index))
+        if group is not None:
+            base = (index, group)
+            break
+    if base is None:
+        # However short the list, its units may be long: only the prime, within its budget, reads
+        # from the first record.
+        return None
+    index, (first_seq, carries, blank, _open, _mark) = base
+    lacking = [
+        name for name in names if name not in carries and (blank is None or name not in blank)
+    ]
+    specs = {name: _FOLDS[require_name(name)] for name in names if name not in lacking}
+    if not specs:
+        return {}, tuple(lacking)
+    states: dict[str, dict[str, Any]] = {}
+    for name, fold_spec in specs.items():
+        state = fold_spec.start()
+        if fold_spec.bind_slot is not None:
+            fold_spec.bind_slot(state, slot)
+        states[name] = state
+    reached = 0
+    accepted: set[str] = set()
+    from kiro_crew.crew_log import read_budget
+
+    with read_budget.fold_scope(slot, "+".join(specs)):
+        for position, unit_id in enumerate(listed[index:]):
+            handle = open_session_log(unit_id)
+            if handle is None:
+                continue
+            last = 0
+            for entry in handle.iter_from(first_seq if position == 0 else 1, known=KNOWN_TYPES):
+                for name, fold_spec in specs.items():
+                    carried = carried_state(entry, name, slot)
+                    if carried is not None:
+                        states[name] = carried
+                        accepted.add(name)
+                    else:
+                        fold_spec.step(states[name], entry)
+                last = entry.seq
+            reached = last
+    # A carry whose state fails the shape check (a changed shape) is not a base for its fold.
+    lacking += [name for name in specs if name in carries and name not in accepted]
+    continued = {
+        name: Checkpoint(name=name, last_seq=reached, state=states[name])
+        for name in specs
+        if name not in lacking
+    }
+    return continued, tuple(lacking)
 
 
 def carried_fold_units(

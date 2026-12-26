@@ -411,6 +411,7 @@ from kiro_crew.config.sections_defaults import (  # noqa: F401
     CONTEXT_WARN_MARGIN_PCT,
     DEFAULT_AUTOCOMPACT_PCT,
     DEFAULT_COMPACTION_METHOD,
+    DEFAULT_CREW_LOG_CARRY_PRIME_MAX_UNITS,
     DEFAULT_HARNESS_BACKGROUND_HOLD_SECS,
     DEFAULT_MAX_PER_CREATOR,
     DEFAULT_MODEL,
@@ -419,6 +420,8 @@ from kiro_crew.config.sections_defaults import (  # noqa: F401
     DEFAULT_SEARCH_SCAN_WINDOW,
     DEFAULT_SESSION_TIMEOUT,
     DEFAULT_WATCHDOG_RSS_MAX_MB,
+    MAX_CREW_LOG_CARRY_PRIME_MAX_UNITS,
+    MAX_CREW_LOG_WRITER_LANES,
     SectionReader,
     _report_clamp,
 )

@@ -260,6 +260,9 @@ _CHILD_ONLY_FUNCTIONS: "dict[str, frozenset[str]]" = {
 #: Today's callers, per file. Lower a number when a caller moves to ``cold=False`` or a
 #: child process; never raise one or add a file.
 PINNED_COLD_FOLD_CALLERS: "dict[str, int]" = {
+    # ``_prime_lacking_folds``: the one prime a slot carry makes for a fold with no state, on the
+    # carry worker, once per slot and process, within a unit budget and a time cap.
+    "crew_log/emit_session.py": 1,
     # ``_prime_joined``: the cold group's cells built from one shared walk (``_fold_slot_cold``).
     "crew_log/projection_slot_share.py": 1,
     # The background prime: its own cold read, and the shared prime of the cells queued

@@ -508,7 +508,15 @@ def _carry_keys(raw: bytes, slot: str) -> "frozenset[str] | None":
     if entry.type == SLOT_CARRY_ENTRY_TYPE:
         fold = data.get("fold")
         if data.get("slot") == slot and isinstance(fold, str) and fold:
-            return frozenset((fold,))
+            # A carry also answers for the folds it names blank: a later carry resumes from it
+            # and does not read the unit a late write for one of them would land in.
+            blank = data.get("blank")
+            named = (
+                {name for name in blank if isinstance(name, str)}
+                if isinstance(blank, list)
+                else set()
+            )
+            return frozenset({fold, *named})
         return frozenset()
     return None
 
