@@ -1381,8 +1381,9 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     resumed_cwd = await asyncio.to_thread(state.subagents.recorded_cwd, conv_id)
     # After a restart the conversation is known by its first run's record alone.
     senders_known = await deny_override.continuation_senders_known(state, conv_id)
-    # Noted in the conversation's chats and the asking one before the task reaches it.
-    if not await deny_override.note_asking(
+    # Noted in the conversation's chats and the asking one before the task reaches it; a
+    # conversation nobody here knows is refused below as it is, noting nobody.
+    if await deny_override.run_known(state, conv_id) and not await deny_override.note_asking(
         state, request, conv_id, parent_session, arrived=arrived_senders
     ):
         return deny_override.note_refused()

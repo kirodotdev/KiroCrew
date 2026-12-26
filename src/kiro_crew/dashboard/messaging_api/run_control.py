@@ -466,9 +466,15 @@ async def api_spawn_steer(request: web.Request) -> web.Response:
                 headers={"Retry-After": "5"},
             )
         owner_grants.withhold_run(run)
-    if not await deny_override.note_asking(state, request, agent_id, arrived=asking):
-        # Noted before the text may reach the run: what comes through a restart from that
-        # chat then asks (``deny_override.continuation_senders_known``).
+    # Noted before the text may reach the run: what comes through a restart from that
+    # chat then asks (``deny_override.continuation_senders_known``). Only a live run takes
+    # text; a missing or finished one is refused below as it is, noting nobody.
+    target = state.subagents.get(agent_id)
+    if (
+        target is not None
+        and not target.done
+        and not await deny_override.note_asking(state, request, agent_id, arrived=asking)
+    ):
         return deny_override.note_refused()
     if mode == "follow_up":
         # Only the asker's: the dispatch adds whoever the run rests on by then

@@ -1151,6 +1151,20 @@ def chats_of_run(state: Any, run_id: str) -> set[str]:
     return _chats_of_run(getattr(getattr(state, "subagents", None), "_agents", None), run_id)
 
 
+async def run_known(state: Any, run_id: str) -> bool:
+    """Whether sub-agent run *run_id* is live here or has a record a continuation can
+    read; one with neither is refused as unknown before it takes any text, so it is
+    noted nowhere (:func:`note_asking`)."""
+    agents = getattr(state, "subagents", None)
+    if agents is not None and agents.get(run_id) is not None:
+        return True
+    import asyncio
+
+    from kiro_crew.subagent_persistence import read_state
+
+    return await asyncio.to_thread(read_state, run_id) is not None
+
+
 def note_refused() -> Any:
     """The answer to a request :func:`note_asking` could not note: nothing was delivered.
     No ``Retry-After``: a closed chat or a run with no chat stays so."""

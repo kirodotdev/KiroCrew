@@ -1145,3 +1145,40 @@ def test_a_turn_of_the_same_chat_still_names_its_senders(sender, named) -> None:
     _wrote(chat, owner_principal())
     assert turn_sender.note_people_of(chat, chat, (sender,)) is named
     assert (TEAMMATE.id in participants._dropped(chat)[0]) is (sender == TEAMMATE_SENDER)
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("mode", ["interrupt", "follow_up"])
+async def test_a_steer_to_a_finished_run_notes_nobody(world, mode) -> None:  # noqa: F811
+    """The run takes no text once it ended: the steer is refused and the chat's list
+    stays the owner's alone."""
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+
+    chat = _owners_chat(world)
+    run = await _spawn(world)
+    run.done = True
+    resp = await api_spawn_steer(_teammates_request(world, run.id, message="late", mode=mode))
+    assert resp.status == 409, resp.text
+    assert deny_override.teammate_wrote_in_slot(world, chat) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("route", ["steer", "follow-up", "continue"])
+async def test_a_teammates_words_to_an_unknown_run_get_the_routes_own_answer(
+    world, route  # noqa: F811
+) -> None:
+    """A stale id is answered as the route answers it (a steer's 404, a continuation's
+    refusal), not as a chat that could not be saved, and notes nobody."""
+    from kiro_crew.dashboard.handlers import messaging
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+
+    chat = _owners_chat(world)
+    if route == "continue":
+        resp = await messaging.api_spawn_continue(_teammates_request(world, "gone1", task="x"))
+    else:
+        mode = "interrupt" if route == "steer" else "follow_up"
+        resp = await api_spawn_steer(_teammates_request(world, "gone1", message="x", mode=mode))
+    assert resp.status == (400 if route == "continue" else 404), resp.text
+    assert deny_override.teammate_wrote_in_slot(world, chat) is False
