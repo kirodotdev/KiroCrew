@@ -127,6 +127,7 @@ from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     _tier_app_own_server,
     _tier_batch_guard_grant,
     _tier_deny_rules,
+    _tier_desktop_drawing,
     _tier_governance,
     _tier_mcp_auto_deny,
     _tier_operator_grants,
@@ -1726,6 +1727,7 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("operator-grants", "grant", _tier_operator_grants),
     GateTier("spec-builtin-grant", "grant", _tier_spec_builtin_grant),
     GateTier("batch-guard-grant", "grant", _tier_batch_guard_grant),
+    GateTier("desktop-drawing", "grant", _tier_desktop_drawing),
     GateTier("read-only", "classify", _tier_read_only),
 )
 

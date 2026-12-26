@@ -2594,7 +2594,12 @@ stall cron, heartbeat, task-runner, or AutoNudge turns.
 - When `is_background`, both the Slack `wait_for(pending.future, ...)` and
   `DashboardState.request_approval(..., is_background=True)` use
   `DashboardState._BACKGROUND_APPROVAL_TIMEOUT_SECS` and then **deny** on expiry —
-  letting the turn proceed/fail rather than hang. `test/test_dashboard_approval_denials.py::TestBackgroundApprovalDenyFast` pins the bounded background window and the unchanged interactive window.
+  letting the turn proceed/fail rather than hang.
+  A scheduled job's or a task step's card that its run goes on without stays open longer:
+  both windows are `late_approvals.card_secs(_BACKGROUND_APPROVAL_TIMEOUT_SECS)`, which is the
+  run's own window for such a card (`LateApprovals`' `window`:
+  [learn-cron-dashboard](learn-cron-dashboard.md), [taskrunner](taskrunner.md)) and the
+  background window for every other. `test/test_dashboard_approval_denials.py::TestBackgroundApprovalDenyFast` pins the bounded background window and the unchanged interactive window.
 - The Slack and dashboard windows reference `DashboardState._BACKGROUND_APPROVAL_TIMEOUT_SECS`
   / `DashboardState._APPROVAL_TIMEOUT` as the single source of truth.
 

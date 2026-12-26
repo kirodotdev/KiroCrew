@@ -1,3 +1,5 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
+import OwnerOnly from '../../components/OwnerOnly'
 import { Fragment, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Trans, useTranslation } from 'react-i18next'
@@ -578,6 +580,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
     mutationFn: () => api.removeBotChannel(slug, kind, member, connection?.entry ?? ''),
     onSuccess: settle,
   })
+  const held = useOwnerOnlyAction('bot_channels.connect')
   const busy = save.isPending || remove.isPending
   // A field may be left empty only when a token is stored for it, or over the relay.
   const tokenForms = relay ? [] : form.tokens
@@ -636,6 +639,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
             <DialogTitle>{t('pages.membersPage.bot_channels_remove_title', { channel })}</DialogTitle>
           </DialogHeader>
           <DialogBody>
+          <OwnerOnly action="bot_channels.connect">
             <p className="m-0 text-[13px] text-text">{t(live ? 'pages.membersPage.bot_channels_remove_body_live' : 'pages.membersPage.bot_channels_remove_body', { name, channel, settings: t('nav.settings'), secrets: t('settings.tabs.secrets.label') })}</p>
             <ErrorNotice
               title={t('pages.membersPage.bot_channels_save_error')}
@@ -643,7 +647,8 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
               askAgent
               testId="bot-channel-remove-error"
             />
-          </DialogBody>
+            </OwnerOnly>
+        </DialogBody>
           <DialogFooter>
             <Btn disabled={busy} onClick={() => setConfirming(false)} data-testid="bot-channel-remove-back">{t('pages.membersPage.bot_channels_cancel')}</Btn>
             <Btn danger busy={remove.isPending} onClick={() => remove.mutate()} data-testid="bot-channel-remove-confirm">
@@ -665,6 +670,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
           </DialogTitle>
         </DialogHeader>
         <DialogBody>
+          <OwnerOnly action="bot_channels.connect">
           <form
             className="flex flex-col gap-3"
             onSubmit={(e) => { e.preventDefault(); if (canSave) submit() }}
@@ -780,10 +786,11 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
             />
             <p className="m-0 text-[12px] text-muted">{t(live ? 'pages.membersPage.bot_channels_live_caption' : 'pages.membersPage.bot_channels_restart_caption')}</p>
           </form>
+          </OwnerOnly>
         </DialogBody>
         <DialogFooter>
           {!creating && (
-            <Btn danger className="mr-auto" disabled={busy} onClick={() => setConfirming(true)} data-testid="bot-channel-remove">
+            <Btn danger className="mr-auto" disabled={busy || held} onClick={() => setConfirming(true)} data-testid="bot-channel-remove">
               {t('pages.membersPage.bot_channels_remove')}
             </Btn>
           )}
@@ -792,7 +799,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
           {creating && (
             <Btn disabled={busy} onClick={onClose} data-testid="bot-channel-cancel">{t('pages.membersPage.bot_channels_cancel')}</Btn>
           )}
-          <Btn primary busy={save.isPending} disabled={!canSave} onClick={submit} data-testid="bot-channel-save">
+          <Btn primary busy={save.isPending} disabled={!canSave || held} onClick={submit} data-testid="bot-channel-save">
             {t('pages.membersPage.bot_channels_save')}
           </Btn>
         </DialogFooter>

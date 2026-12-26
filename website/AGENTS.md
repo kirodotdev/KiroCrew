@@ -77,6 +77,10 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 - **Security: every `dangerouslySetInnerHTML` goes through DOMPurify** via
   `md()` / `sanitize()` / `esc()` in `src/api/helpers.ts`. A bypass is an XSS bug,
   so there is no acceptable pointer for this one.
+- **An owner-only control asks the rule table.** Wrap it in `<OwnerOnly action>` or
+  read `useOwnerOnlyAction(action)`, with the action's name from `OWNER_RULES`; a
+  control with no row is a teammate's too. Steps:
+  [shared-crew](../docs/system-specs/modules/shared-crew.md#adding-a-feature-that-needs-a-permission).
 - **Never format a date, number, or sort order without naming a locale.** Route
   through the `src/i18n/format.ts` seam; naming a locale explicitly IS the opt-out.
   CI-gated, and the failure (a Chinese UI rendering `7/30/2026`) ships silently.

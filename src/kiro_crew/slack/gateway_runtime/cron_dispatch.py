@@ -655,6 +655,8 @@ async def _cron_stream_with_posttoken_resume(
     text the run delivers as it streams: through a ``StreamRedactor`` as the
     dashboard's wire is, cut at each tool call and at each continue, and dropped
     where a refusal hop cuts it, so the record holds what the delivered text holds.
+
+    *late*, the turn's open approval cards, is closed when this returns or raises.
     """
     from copy import copy
 
@@ -885,3 +887,7 @@ async def _cron_stream_with_posttoken_resume(
             except Exception:  # noqa: BLE001 -- an exception that refuses attributes keeps none
                 pass
         raise
+    finally:
+        late = stream_kwargs.get("late")
+        if late is not None:
+            late.close()

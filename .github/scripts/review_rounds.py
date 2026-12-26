@@ -10,6 +10,8 @@ review may still block on:
 * a later review settles that list and reads what the author changed since;
 * a new item on code the author did not change moves to a ``LATER`` list that does not
   block, unless it is in a dangerous class (``is_dangerous``);
+* after ``ROUND_LIMIT`` rounds every item outside a dangerous class moves there, except an
+  open one whose file the author left alone;
 * a push that changes nothing in the pull request's own patch (a rebase) carries the
   verdict over without a model call.
 
@@ -66,8 +68,8 @@ FENCE_WORDS = (
     r"\bauthz\b|\bauth\b|privileg|escalat|sandbox|traversal|\.\./|symlink|exfil|\bssrf\b|"
     r"\bcsrf\b|\bxss\b|injection|subprocess|os\.system|shell=True|\beval\(|\bexec\(|"
     r"egress|\biam\b|\bkms\b|encrypt|decrypt|\bhmac\b|signature|\bsudo\b|chmod|"
-    r"world-readable|corrupt|data[ _-]?loss|lose[ _-]?data|data[ _-]?destr|irreversib|"
-    r"unrecoverab"
+    r"world-readable|corrupt|crash[ _-]?loop|data[ _-]?loss|lose[ _-]?data|"
+    r"data[ _-]?destr|irreversib|unrecoverab"
 )
 FENCE_ANCHORS = (
     r"\bsecurity\b|residual/|harness-parity|no-test-side-effects"
@@ -79,6 +81,10 @@ NEAR_LINES = 10
 # Shared title words, as a share of all title words, that make two items the same one.
 SAME_TITLE = 0.4
 MAX_ITEMS = 40
+# An extreme case the adjudicator released: `FLAG F1 path:12 -- why it is extreme`.
+FLAG_RE = re.compile(r"FLAG F\d+ (\S+) -- (.+)")
+# The last round in which an ordinary item can block.
+ROUND_LIMIT = 5
 # A later push with more changed lines than this gets the first review's wide discovery:
 # what one pass misses in new code would count as reviewed from then on.
 WIDE_DELTA_LINES = 300
@@ -95,6 +101,8 @@ VERDICT_LANES = {
 # or this share of the patch it judged, whichever is more.
 STAY_LINES = 100
 STAY_SHARE = 0.5
+# How many items of the ``Later`` list a comment shows at least.
+LATER_SHOWN = 20
 # A comment holds 65,536 characters; the review needs most of them.
 MAX_STATE_CHARS = 12000
 
@@ -112,6 +120,8 @@ ORIGIN_RE = re.compile(r"\s+[`*_]*\(origin: validation\)[`*_]*\s*$")
 TITLE_LEAD = r"^[`*]*\s*(?:(?:--|[-—–:])\s+)?(?:\[R\d+-\d+\]\s*)?"
 TRIGGER_RE = re.compile(r"^\s*[-*]?\s*(?:\*\*)?Trigger:(?:\*\*)?\s*(.+)", re.M | re.I)
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# Text inside a hunk starts with a space, a plus or a minus, so it never matches.
+BINARY_RE = re.compile(r"^Binary files .* differ$", re.M)
 SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
@@ -119,13 +129,21 @@ SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
 def encode_state(lane: str, state: dict[str, Any]) -> str:
-    """The comment line for ``state``. Detail is dropped to fit, never an open item."""
+    """The comment line for ``state``. Detail is dropped to fit, never an open item or a release.
+
+    The reason of a release is cut last, and says so: a maintainer judges the release by it.
+    """
     state = json.loads(json.dumps(state))
-    for chars, others in ((MAX_ITEM_CHARS, 40), (700, 20), (300, 20), (0, 20), (0, 0)):
+    full = MAX_ITEM_CHARS
+    sizes = ((full, 40, full), (700, 20, full), (300, 20, full), (0, 20, full), (0, 0, full))
+    for chars, others, reason in (*sizes, (0, 0, 300), (0, 0, 100)):
         for item in state["open"]:
             item["text"] = item.get("text", "")[:chars]
         state["later"] = state["later"][:others]
         state["ruled"] = state["ruled"][:others]
+        for entry in state.get("extreme", []):
+            if len(entry[2]) > reason:
+                entry[2] = f"{entry[2][:reason]} [cut to fit]"
         raw = zlib.compress(json.dumps(state, separators=(",", ":")).encode(), 9)
         line = f"{STATE_MARKER}lane={lane} data={base64.b64encode(raw).decode()} -->"
         if len(line) <= MAX_STATE_CHARS:
@@ -346,7 +364,7 @@ def mark_repeats(found: list[dict[str, Any]], open_items: list[dict[str, Any]]) 
 
 def is_dangerous(item: dict[str, Any]) -> bool:
     """True when the adjudication fence withholds this finding from a downgrade."""
-    chain = [line for line in item["lines"] if re.search(FENCE_CHAIN, line)]
+    chain = [line for line in item["lines"] if re.search(FENCE_CHAIN, line, re.I)]
     if not chain:
         return False
     named = re.search(f"{FENCE_WORDS}|{FENCE_ANCHORS}", item["anchor"], re.I)
@@ -371,6 +389,18 @@ def is_covered(item: dict[str, Any], plan: dict[str, Any]) -> bool:
     return is_near(item, plan["lines"]) and not is_near(item, plan["ranges"])
 
 
+def round_number(state: dict[str, Any], head: str) -> int:
+    return int(state["round"]) + (state["head"] != head)
+
+
+def review_number(state: dict[str, Any], head: str) -> int:
+    """Which review of this pull request this is, for the limit. ``round`` only names the ids.
+
+    A memory line without ``reviews`` also counted carried verdicts, so it stands for one.
+    """
+    return int(state.get("reviews", 1)) + (state["head"] != head)
+
+
 def brief(item: dict[str, Any], **extra: Any) -> dict[str, Any]:
     keep = {k: item.get(k) for k in ("id", "file", "line", "anchor", "title")}
     return {**keep, **extra}
@@ -379,9 +409,14 @@ def brief(item: dict[str, Any], **extra: Any) -> dict[str, Any]:
 # ── commands ────────────────────────────────────────────────────────────────
 
 
-def _read(path: str) -> str:
-    with open(path, encoding="utf-8", errors="replace") as handle:
+def _read(path: str, newline: Optional[str] = None) -> str:
+    with open(path, encoding="utf-8", errors="replace", newline=newline) as handle:
         return handle.read()
+
+
+def _read_patch(path: str) -> str:
+    """A carriage return inside a changed line is text, and git ends no line of a patch with one."""
+    return _read(path, newline="\n")
 
 
 def _write(path: str, text: str) -> None:
@@ -421,6 +456,9 @@ def judge_again(state: dict[str, Any], delta: str, intent: str) -> tuple[str, st
         return "first", f"the goal in the description changed since {who} {head}"
     size = int(state.get("size") or 0)
     changed, limit = patch_size(delta), stay_limit(size)
+    if BINARY_RE.search(delta):
+        # A patch shows no line of a binary file, so nothing says the change is within the limit.
+        return "first", f"a binary file changed since {who} {head}, which counts as over the limit"
     if changed > limit:
         return "first", f"{changed} lines changed since {who} {head}, more than {limit}"
     if not delta:
@@ -444,7 +482,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if state and not args.delta:
         why = f"the last reviewed head {state['head']} could not be read"
     elif state:
-        delta = _read(args.delta)
+        delta = _read_patch(args.delta)
         if args.lane in VERDICT_LANES:
             mode, why = judge_again(state, delta, intent)
         elif not state["open"] and intent != state.get("intent", ""):
@@ -455,7 +493,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             # A new goal waits until the list is empty: a first review would drop the list.
             mode, why = "delta", f"the lane reviewed {state['head']} in full"
             plan["intent"] = state.get("intent", "")
-    patch, ranges = _read(args.patch), changed_lines(delta)
+    patch, ranges = _read_patch(args.patch), changed_lines(delta)
     plan.update(
         mode=mode,
         why=why,
@@ -485,9 +523,15 @@ def cmd_classify(args: argparse.Namespace) -> int:
     parts, found = split_findings(_read(args.review))
     later: list[dict[str, Any]] = []
     if plan["mode"] == "delta":
+        late = review_number(state, plan["head"]) > ROUND_LIMIT
         mark_repeats(found, state.get("open", []))
         for item in found:
-            if item["repeat"] or is_dangerous(item) or not is_covered(item, plan):
+            touched = any(same_file(item["file"], path) for path in plan["ranges"])
+            if is_dangerous(item):
+                continue
+            if late and (touched or not item["repeat"]):
+                item["moved"] = f"an ordinary item does not block after round {ROUND_LIMIT}"
+            elif item["repeat"] or not is_covered(item, plan):
                 continue
             elif any(same_item(item, old) for old in state.get("ruled", [])):
                 item["moved"] = "ruled on in an earlier round, and the code did not change"
@@ -541,7 +585,7 @@ def cmd_carry(args: argparse.Namespace) -> int:
         print(
             "This lane judges the change again when the goal in the description changes, or when "
             f"the author changes more than {STAY_LINES} lines and more than {STAY_SHARE:.0%} of "
-            "the patch it judged.\n"
+            "the patch it judged. A changed binary file counts as more than that.\n"
         )
     else:
         print("No findings.\n")
@@ -633,7 +677,19 @@ def cmd_models(args: argparse.Namespace) -> int:
 def _merge(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = list(new)
     out += [item for item in old if not any(same_item(item, seen) for seen in out)]
-    return out[:MAX_ITEMS]
+    return out[: max(MAX_ITEMS, len(new))]
+
+
+def _released(old: list[list[str]], head: str, out: str) -> list[list[str]]:
+    """``[commit, place, reason]`` of each extreme case the adjudicator released, newest first.
+
+    A maintainer judges the release by its reason, and a later push replaces the comment. So
+    this is a record of what was released at which commit, and a later run only adds to it.
+    """
+    path = os.path.join(out, "released.md")
+    rows = _read(path).split("\n") if os.path.isfile(path) else []
+    new = [[head, row[1], row[2]] for row in map(FLAG_RE.fullmatch, rows) if row]
+    return new + [entry for entry in old if entry not in new]
 
 
 def _record_verdict(
@@ -682,8 +738,11 @@ def cmd_record(args: argparse.Namespace) -> int:
         return 0
     if not plan:
         return 0
-    state = plan["state"] or {"round": 0, "head": "", "open": [], "later": [], "ruled": []}
-    round_no = state["round"] + (state["head"] != args.head)
+    none: dict[str, Any] = {"open": [], "later": [], "ruled": []}
+    state = plan["state"] or {"round": 0, "reviews": 0, "head": "", **none}
+    # A carried verdict is no review, so it does not use up a round.
+    carried = plan["mode"] == "carry"
+    round_no = int(state["round"]) if carried else round_number(state, args.head)
     _, found = split_findings(_read(args.review))
     cleared = set(args.cleared.split()) if args.cleared else set()
     mark_repeats(found, state["open"])
@@ -705,14 +764,17 @@ def cmd_record(args: argparse.Namespace) -> int:
         return 0
     moved_path = os.path.join(args.out, "moved.json")
     moved = json.loads(_read(moved_path)) if os.path.isfile(moved_path) else []
+    released = (prior or {}).get("extreme", [])
     new_state = {
         "round": round_no,
+        "reviews": int(state.get("reviews", 1)) if carried else review_number(state, args.head),
         "head": args.head,
         "fork": plan["fork"],
         "intent": plan["intent"],
         "open": opened,
         "ruled": _merge(state["ruled"], ruled),
         "later": _merge(state["later"], moved),
+        "extreme": released if carried else _released(released, args.head, args.out),
     }
     print(encode_state(args.lane, new_state))
     return 0
@@ -722,23 +784,38 @@ def cmd_footer(args: argparse.Namespace) -> int:
     """The round and the non-blocking list for the comment, from the state line on stdin."""
     state = decode_state(sys.stdin.readline(), args.lane)
     plan_path = os.path.join(args.out, "plan.json")
-    if not state or args.lane in VERDICT_LANES or not os.path.isfile(plan_path):
+    if not state or args.lane in VERDICT_LANES:
         return 0
-    plan = json.loads(_read(plan_path))
-    did = {
-        "first": "this run read the whole diff and set the list",
-        "delta": "this run settled the open items and read what the author changed since",
-        "carry": "the author changed nothing since",
-    }[plan["mode"]]
-    print(f"\n_Review round {state['round']}: {plan['why']}; {did}._")
-    if state["later"]:
-        print("\n### Later (does not block)\n")
+    if os.path.isfile(plan_path):  # an override runs no review, so it has no plan
+        plan = json.loads(_read(plan_path))
+        did = {
+            "first": "this run read the whole diff and set the list",
+            "delta": "this run settled the open items and read what the author changed since",
+            "carry": "the author changed nothing since",
+        }[plan["mode"]]
+        print(f"\n_Review round {state.get('reviews', 1)}: {plan['why']}; {did}._")
+    if state.get("extreme"):
+        print("\n### 🏷️ Released: security-class finding(s) reachable only in an extreme case\n")
         print(
-            "Found on code the author did not change since the last review. Fix a cheap one with "
-            "your next push, or list them in one follow-up issue.\n"
+            "The adjudicator confirmed each finding and judged every condition that reaches it so "
+            "extreme that it did not block at the commit named here. The reason is "
+            "machine-written. A maintainer who disagrees can ask for the fix.\n"
         )
-        for item in state["later"][:20]:
-            title = re.sub(r"^\W*BLOCKING\W*", "", str(item.get("title", "")))
+        for head, place, why in state["extreme"]:
+            print(f"- {head[:11]}, `{place}`: {why}")
+    moved_path = os.path.join(args.out, "moved.json")
+    moved = json.loads(_read(moved_path)) if os.path.isfile(moved_path) else []
+    # What this run took out of the review is shown in full, the older ones up to a limit.
+    later = _merge(state["later"], moved)[: max(LATER_SHOWN, len(moved))]
+    if later:
+        print("\n### Later (does not block)\n")
+        late = f", or after round {ROUND_LIMIT}" if state.get("reviews", 1) > ROUND_LIMIT else ""
+        print(
+            f"Found on code the author did not change since the last review{late}. Fix a cheap one "
+            "with your next push, or list them in one follow-up issue.\n"
+        )
+        for item in later:
+            title = re.sub(r"^\W*BLOCKING[^\w.`]*", "", str(item.get("title", "")))
             title = title.replace("\n", " ").replace("**", "")
             print(f"- LATER {title}")
     return 0

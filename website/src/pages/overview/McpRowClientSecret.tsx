@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { KeyRound } from 'lucide-react'
 
@@ -61,6 +62,7 @@ export default function McpRowClientSecret({ server, linked = false, onDraftChan
   const [error, setError] = useState<'save' | 'remove' | 'changed' | null>(null)
   // The failed request's journal entry, so Ask the agent carries its endpoint and code.
   const [report, setReport] = useState<ErrorReport | undefined>(undefined)
+  const held = useOwnerOnlyAction('saved_credentials.write')
   const rootRef = useRef<HTMLSpanElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   // The OAuth client the open field was opened for: a Save names it, and a row
@@ -194,12 +196,12 @@ export default function McpRowClientSecret({ server, linked = false, onDraftChan
           <span className="text-muted">{i18nT('pages.overview.mcpTab.client_secret_label')}:</span>{' '}
           <span className={server.clientSecret === 'none' ? (server.clientSecretRequired ? 'text-warn' : 'text-muted') : unavailable ? 'text-muted' : 'text-text'} data-testid="mcp-client-secret-state">{state}</span>
         </span>
-        {offersField && !editing && (
+        {offersField && !held && !editing && (
           <Btn type="button" className={SMALL} busy={busy} onClick={() => { setError(null); draftTarget.current = target; setEditing(true) }}>
             {i18nT(server.clientSecret === 'vault' ? 'pages.overview.mcpTab.client_secret_replace' : 'pages.overview.mcpTab.client_secret_add')}
           </Btn>
         )}
-        {server.clientSecret === 'vault' && !editing && (
+        {server.clientSecret === 'vault' && !held && !editing && (
           <Btn
             type="button"
             danger
@@ -218,7 +220,10 @@ export default function McpRowClientSecret({ server, linked = false, onDraftChan
           </Btn>
         )}
       </span>
-      {editing && offersField && (
+      {held && offersField && (
+        <span className="text-muted" data-testid="mcp-client-secret-owner-only">{i18nT('sharedCrew.owner_only')}</span>
+      )}
+      {editing && offersField && !held && (
         <form
           className="flex flex-wrap items-center gap-1.5"
           onSubmit={e => { e.preventDefault(); void save() }}
@@ -243,7 +248,7 @@ export default function McpRowClientSecret({ server, linked = false, onDraftChan
           </Btn>
         </form>
       )}
-      {editing && offersField && (
+      {editing && offersField && !held && (
         <span className="inline-flex items-center gap-1 text-muted">
           {i18nT('pages.overview.mcpTab.client_secret_hint')}
           <InfoTip text={i18nT('pages.overview.mcpTab.client_secret_hint_storage')} />

@@ -622,6 +622,21 @@ async def api_secrets_list(request: web.Request) -> web.Response:
     return web.json_response(payload)
 
 
+def _ask_decision_model_again(name: str) -> None:
+    """The entry *name* was saved or removed. When the decision model in use is sent it, what
+    the model last failed with may be over."""
+    from kiro_crew.config import live
+    from kiro_crew.dashboard.handlers.secrets_usage_readers import reads_decision_key
+    from kiro_crew.decisions import pause
+    from kiro_crew.decisions.impl_systemone import VAULT_SECRET_NAME
+
+    config = live.snapshot()
+    if name != VAULT_SECRET_NAME or config is None:
+        return
+    if reads_decision_key(config.decisions.provider):
+        pause.clear()
+
+
 async def api_secrets_set(request: web.Request) -> web.Response:
     """POST /api/secrets — store or update a secret or a typed item.
 
@@ -781,6 +796,7 @@ async def api_secrets_set(request: web.Request) -> web.Response:
             status=500,
         )
     logger.info("Vault entry '%s' stored via dashboard", _sanitize_for_log(name))
+    _ask_decision_model_again(name)
     return web.json_response({"ok": True, "name": name, "type": item_type, "revision": revision})
 
 
@@ -822,6 +838,7 @@ async def api_secrets_delete(request: web.Request) -> web.Response:
     else:
         await vault.delete(name)
     logger.info("Vault entry '%s' deleted via dashboard", _sanitize_for_log(name))
+    _ask_decision_model_again(name)
     return web.json_response({"ok": True, "name": name})
 
 

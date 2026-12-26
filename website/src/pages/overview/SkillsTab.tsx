@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { useState, useMemo, useEffect, useId, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useMutationState, useQueryClient } from '@tanstack/react-query'
@@ -295,6 +296,7 @@ export default function SkillsTab() {
     } else updateSkill.mutate({ key, content: assembleSkillContent(formData), base: current.hash })
   }
 
+  const deleteHeld = useOwnerOnlyAction('library.delete')
   const deleteSkill = useMutation({
     mutationFn: (key: string) => api.deleteSkill(key),
     onMutate: async (key) => {
@@ -825,7 +827,7 @@ export default function SkillsTab() {
                           would clear the second's failure notice, and the
                           optimistic snapshots would restore each other's
                           rows. One delete at a time, like the create modal. */}
-                      <Btn danger disabled={deleteSkill.isPending} onClick={async () => {
+                      <Btn danger disabled={deleteSkill.isPending || deleteHeld} title={deleteHeld ? i18nT('sharedCrew.owner_only') : undefined} onClick={async () => {
                         if (deleteSkill.isPending) return
                         const key = selectedSkill.key
                         const ok = await confirm({

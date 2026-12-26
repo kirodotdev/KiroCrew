@@ -83,6 +83,53 @@ def empty_vault_dir(tmp_path: Path) -> Path:
     return tmp_path
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["save", "delete"])
+@pytest.mark.parametrize(
+    ("name", "reference", "endpoint", "again"),
+    [
+        ("TYPESAFE_API_KEY", "secret://TYPESAFE_API_KEY", "", True),
+        ("TYPESAFE_API_KEY", "secret://TYPESAFE_API_KEY", "http://127.0.0.1:9/v1", False),
+        ("TYPESAFE_API_KEY", "", "", False),
+        ("TYPESAFE_API_KEY", "secret://TEST_KEY", "", False),
+        ("TEST_KEY", "secret://TYPESAFE_API_KEY", "", False),
+        ("TEST_KEY", "secret://TEST_KEY", "", False),
+    ],
+)
+async def test_only_the_decision_models_own_key_has_it_asked_again(
+    vault_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    name: str,
+    reference: str,
+    endpoint: str,
+    again: bool,
+) -> None:
+    """What it last failed with may have been the old key. No other entry can be."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.decisions import pause
+    from kiro_crew.decisions.impl_systemone import ProviderHttpError
+
+    config = KiroCrewConfig()
+    config.decisions.provider.api_key = reference
+    config.decisions.provider.endpoint = endpoint
+    monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: config)
+    with patch("kiro_crew.dashboard.handlers.secrets.config_dir", return_value=str(vault_dir)):
+        async with TestClient(TestServer(_app())) as client:
+            body = {"name": name, "value": "a-value"}
+            assert (await client.post("/api/secrets", json=body)).status == 200
+            pause.Attempt("m", pause.generation()).failed(ProviderHttpError(401))
+            assert pause.held("m")
+            if change == "save":
+                answered = await client.post("/api/secrets", json={**body, "value": "another"})
+            else:
+                answered = await client.delete(f"/api/secrets/{name}")
+            assert answered.status == 200
+    assert pause.held("m") is not again
+
+
 _WAKATIME_MANAGED = {"name": "WAKATIME_API_KEY", "kind": "wakatime_api_key"}
 
 

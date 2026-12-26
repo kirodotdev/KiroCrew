@@ -59,6 +59,7 @@ from kiro_crew.dashboard.token_auth import (
 )
 from kiro_crew.sel import sel as _sel_fn
 from kiro_crew.shared_crew.identity import viewer_principal
+from kiro_crew.shared_crew.teammate_rules import owner_only_actions
 
 logger = logging.getLogger(__name__)
 
@@ -445,6 +446,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
             # carries a token, a subject or an expiry -- both are one bit about
             # the request the caller just made.
             "owner_ok": owner_ok,
+            # What this caller may not do because only the owner may
+            # (``shared_crew.teammate_rules``), so the dashboard offers no control
+            # the gateway would refuse. Empty for the machine owner.
+            "owner_only_actions": [] if owner_ok else owner_only_actions(),
             # The viewer's Shared Crew principal, as the auth middleware derived
             # it (``shared_crew.identity``): id, kind and display label only.
             # Unknown when no verified evidence named a person.

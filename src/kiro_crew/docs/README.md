@@ -45,6 +45,7 @@ organized for someone browsing the repository.
 | [feature-tips.md](feature-tips.md) | Personalized tips pointing at features you have not used. |
 | [feature-videos.md](feature-videos.md) | Short intro clips for features this install has not used yet. |
 | [inbound-webhooks.md](inbound-webhooks.md) | Letting a program on this computer send a message to a chat or a Bot over HTTP. |
+| [event-watches.md](event-watches.md) | Checking a project, file, command or MCP server and waking an agent only for something new. |
 | [deploy-web.md](deploy-web.md) | Publishing artifacts to a public HTTPS URL on your own AWS. |
 | [snapshot-and-restore.md](snapshot-and-restore.md) | Backing up and restoring Kiro Crew state. |
 | [workflows.md](workflows.md) | Multi-phase agent runs you can watch, restart in part, and save for reuse. |

@@ -622,7 +622,7 @@ async def _ask_person(ask: Ask, policy: Policy, responder: Responder, held: list
         answer = await _ask_late(
             ask,
             policy,
-            _asked_for("card", *sorted(held)),
+            asked_for("card", *sorted(held)),
             lambda: responder.ask(ask),
             lambda said: said.approved and not said.by_host,
         )
@@ -633,7 +633,7 @@ async def _ask_person(ask: Ask, policy: Policy, responder: Responder, held: list
     return await _refuse(ask, policy, Refusal.person(responder.name))
 
 
-def _asked_for(*parts: str) -> str:
+def asked_for(*parts: str) -> str:
     """What a card asks for beside its call, as a fixed-size key no other *parts* share."""
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
@@ -693,7 +693,7 @@ async def _pass_rule(ask: Ask, policy: Policy, refusal: Refusal) -> frozenset[st
         return own[0]
 
     tier = str(refusal.meta.get("rule_id", "") or "")
-    kind = _asked_for("rule", tier, refusal.reason)
+    kind = asked_for("rule", tier, refusal.reason)
     said = await _ask_late(ask, policy, kind, _asked, lambda one: bool(one) and one.by_person)
     if not own:
         from kiro_crew.dashboard.child_deny_override import offered_key
@@ -1378,6 +1378,7 @@ _TASKRUNNER_REFUSALS: Mapping[str, tuple[str, str, str]] = MappingProxyType(
         "context_overflow": ("rejected", "", "context_overflow"),
         "responder": ("rejected", "", ""),
         "approval_expired": ("rejected", "", "approval_expired"),
+        "approval_deferred": ("rejected", "", "approval_deferred"),
         "headless": ("rejected", "", "headless_no_authorization"),
     }
 )

@@ -1447,9 +1447,11 @@ holds counts as introduced), the denied-command save routes' rules
 no newly disabled floor or governance-pinned rule) and the computer-use PUT's field checks
 (`computer_use.keystone_patch`, `allowed_apps` included). Refused content answers
 `409 write_refused` with a plain reason the card shows, and the file stays pending. A
-`denied_commands.json` edit that changes `ssh_self_forwarded_ports` also needs the machine
-owner itself (`ssh_forwarded_ports.may_change_ports`): a Shared
-Crew teammate or a pane-relayed request gets `403 owner_only` and the file stays pending. An app token and an
+Shared Crew teammate applies and discards nothing (`teammate_rules`,
+`config_pending.resolve`): a held edit can carry any key. A
+`denied_commands.json` edit that changes `ssh_self_forwarded_ports` is refused
+`403 owner_only` on a pane-relayed request too (`ssh_forwarded_ports.may_change_ports`),
+and the file stays pending. An app token and an
 `X-Internal-Secret` caller are not the owner, and no agent or MCP tool names these routes, so
 a sandboxed process can write the file but can never make its own edit take effect. At boot a
 differing file with a copy raises its bell note once two scans in a row list it (a heartbeat sync, or the snapshot an Apply or Discard publishes), or is taken as announced on the first scan when an unresolved note from before the restart, read or not, names that version. A deleted or unreadable file
@@ -6339,6 +6341,14 @@ surface's post-approve checks (the name-grant shim, PreToolUse script hooks) sti
 run. `may_grant_builtin_at_gate` differs from `may_skip_gate` only by omitting the
 floor clause, which exists because a static grant skips this gate; this grant is
 made inside it.
+
+**Desktop drawing** (`desktop-drawing`, the grant row after `batch-guard-grant`) runs
+`screen_draw` and `screen_clear` with no card in the desktop agent's own chat on a Mac, for the
+reason in computer-use.md, "Writing and drawing on the screen". It answers only a host-trusted
+`kirocrew-core` identity with one of the two names, from a session whose own slot is the desktop
+agent's (no sub-agent, app or other chat), and never under `classifier_only` or
+`defer_reads_to_approver`, nor when governance or a `confirm_tools` pattern wants the prompt. It
+is not marked `read_only`.
 
 **Batch-guard grant** (`batch-guard-grant`, the grant row after
 `spec-builtin-grant`) answers a write-class MCP tool the KAS session's agent spec
