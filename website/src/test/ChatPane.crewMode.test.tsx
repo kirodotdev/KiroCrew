@@ -153,7 +153,8 @@ describe('ChatPane in Split View with the conductor itself as the default agent'
     expect(options.some(t => t.includes('helper-bot') || t.includes('kirocrew-conductor'))).toBe(false)
     fireEvent.click(screen.getByRole('option', { name: /other-template/ }))
     await waitFor(() => expect(chatSlotAgent).toHaveBeenCalledWith('c1', 'other-template', 'template'))
-    await waitFor(() => expect(panelStripOf('c1').ids).toEqual(['changes']))
+    // The Board goes with conductor mode; a Dashboard tab the person had stays.
+    await waitFor(() => expect(panelStripOf('c1').ids).toEqual(['command-center', 'changes']))
   })
 
   it('offers no agent picker on a root pane once it has a message', async () => {

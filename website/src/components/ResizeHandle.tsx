@@ -10,9 +10,8 @@ const COARSE_STEP = 64
 /** The vertical drag grip on a resizable column's edge — one component so the
  * Sessions sidebar, the Crew Members roster and the workspace-style surfaces
  * (Issue Radar's rail and issue / PR lists, Task Runner's run rail, Projects)
- * all look and behave identically, as do Spec Builder's and Code Review Sage's
- * column splitters. Pair it with `useColumnResize` (or any `usePointerDrag`)
- * for `handleProps`, and `onNudge` for the arrow keys.
+ * all look and behave identically. Pair it with `useColumnResize` (or any
+ * `usePointerDrag`) for `handleProps`, and `onNudge` for the arrow keys.
  *
  * Visual contract: a 6px transparent hit strip carrying a 2px `rounded-full`
  * bar that stays invisible at rest, turns accent on hover and keyboard focus,

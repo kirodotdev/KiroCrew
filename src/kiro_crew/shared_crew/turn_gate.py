@@ -26,12 +26,13 @@ import contextlib
 import contextvars
 import inspect
 import logging
-from typing import Any, Callable, Coroutine, Iterable, Iterator, Mapping, TypeVar
+from typing import Any, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping, TypeVar
 
 from kiro_crew.metrics.feature_usage import record_channel_message
 from kiro_crew.metrics.usage_attrs import TRIGGER_MONITOR, TRIGGER_USER, set_current_trigger
 from kiro_crew.shared_crew import admission_entry
 from kiro_crew.shared_crew import admission_gate as _gate
+from kiro_crew.shared_crew import admission_parked as _parked
 from kiro_crew.shared_crew.admission import OperationKind, ReasonCode
 from kiro_crew.shared_crew.contracts import Principal
 from kiro_crew.shared_crew.work_store import new_work_id
@@ -51,6 +52,11 @@ _IN_CHANNEL_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 _QUEUED_WORK: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
     "shared_crew_queued_work", default=()
+)
+#: The drained entries were all people's own sends (none restored), so a turn
+#: admitted afresh for them waits while its chat is open, as their parked work did.
+_QUEUED_BY_PERSON: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "shared_crew_queued_by_person", default=False
 )
 
 #: Turn actors that are a person. Every other recorded actor is automation.
@@ -99,6 +105,20 @@ def cancel_unadmitted(key: str) -> bool:
     return True
 
 
+async def cancel_waiting_channel_turns(session_key: str, owner: str) -> int:
+    """End *owner*'s channel messages waiting for admission on *session_key*, as a Stop.
+
+    The session manager records a Stop only for a key with a live session, and
+    a chat's first message has none while it waits, so the Stop reaches the
+    waiting work itself: it ends at once, ``cancelled_by_user``, never runs and
+    gets no capacity note. *owner* is the caller's queue token
+    (``messaging.queue_drain.owner_token``): on a shared key (a unified DM, a
+    group) only the caller's own waiting messages end, as only their queued
+    entries are cleared. ``""`` ends nothing. How many it ended.
+    """
+    return await admission_entry.cancel_waiting_channel_turns(session_key, owner)
+
+
 @contextlib.contextmanager
 def mark_admitted(work_id: str) -> Iterator[None]:
     """Run the enclosed task creation as admitted work *work_id*."""
@@ -120,11 +140,13 @@ def independent_turn() -> Iterator[None]:
     admitted = _ADMITTED_WORK.set("")
     initiator = _INITIATOR.set("")
     queued = _QUEUED_WORK.set(())
+    by_person = _QUEUED_BY_PERSON.set(False)
     channel = _IN_CHANNEL_TURN.set(False)
     try:
         yield
     finally:
         _IN_CHANNEL_TURN.reset(channel)
+        _QUEUED_BY_PERSON.reset(by_person)
         _QUEUED_WORK.reset(queued)
         _INITIATOR.reset(initiator)
         _ADMITTED_WORK.reset(admitted)
@@ -148,15 +170,27 @@ def queued_work(entries: Iterable[Mapping[str, Any]]) -> Iterator[None]:
     (``admission_entry.admit_queued_send``); the drain's turn runs as that work
     rather than being admitted a second time.
     """
-    token = _QUEUED_WORK.set(tuple(admission_entry.queued_work_ids(entries)))
+    entries = list(entries)
+    work_ids = admission_entry.queued_work_ids(entries)
+    # Their entries left the queue for this turn, not for a cancel: keep the work.
+    _parked.note_handed_off(_gate.installed_service(), work_ids)
+    token = _QUEUED_WORK.set(tuple(work_ids))
+    person = _QUEUED_BY_PERSON.set(bool(_queued_people(entries)))
     try:
         yield
     finally:
+        _QUEUED_BY_PERSON.reset(person)
         _QUEUED_WORK.reset(token)
 
 
 def queued_initiator(entries: Iterable[Mapping[str, Any]]) -> str:
     """The budget of the one person every live queue entry names as its author, else ``""``."""
+    authors = _queued_people(entries)
+    return authors.pop() if len(authors) == 1 else ""
+
+
+def _queued_people(entries: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The budgets of the people who wrote *entries*; empty unless every one is a live person's."""
     from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
     from kiro_crew.shared_crew.attribution import is_person, message_author
     from kiro_crew.shared_crew.identity import budget_id
@@ -164,13 +198,13 @@ def queued_initiator(entries: Iterable[Mapping[str, Any]]) -> str:
     authors: set[str] = set()
     for entry in entries:
         if entry.get(RESTORED_QUEUE_KEY):
-            return ""
+            return set()
         meta = entry.get("meta")
         author = message_author(meta if isinstance(meta, Mapping) else None)
         if not is_person(author):
-            return ""
+            return set()
         authors.add(budget_id(author.id))
-    return authors.pop() if len(authors) == 1 else ""
+    return authors
 
 
 def admission_active() -> bool:
@@ -320,6 +354,7 @@ async def admit_turn(
     session_key: str,
     text: str,
     operation: OperationKind = OperationKind.CHAT_TURN,
+    wait_while: Callable[[], bool] | None = None,
 ) -> _gate.Admission | None:
     """Admit one turn charged to *budget_key*; None when it runs unadmitted.
 
@@ -336,6 +371,7 @@ async def admit_turn(
         idempotency_key="srv-" + new_work_id(),
         digest=_gate.request_digest(operation.value, session_key, text),
         request_bytes=len(text.encode("utf-8", "replace")),
+        wait_while=wait_while,
     )
     return None if admission.passthrough else admission
 
@@ -360,9 +396,11 @@ async def gate_turn(
     admitted = _ADMITTED_WORK.get()
     initiator = _INITIATOR.get()
     parked = list(_QUEUED_WORK.get())
+    by_person = _QUEUED_BY_PERSON.get()
     _ADMITTED_WORK.set("")
     _INITIATOR.set("")
     _QUEUED_WORK.set(())
+    _QUEUED_BY_PERSON.set(False)
     nested = int(kwargs.get("_prompt_depth") or 0) > 0
     if admitted or nested:
         start_total = getattr(slot, "total_messages", 0)
@@ -381,6 +419,9 @@ async def gate_turn(
             budget_key=budget,
             session_key=effective_session_key(slot) or slot.key,
             text=text,
+            # A person's drained messages (re-admitted after a merge was dropped)
+            # wait while their chat is open; every other turn keeps the expiry.
+            wait_while=(lambda: slot_is_live(state, slot)) if by_person else None,
         )
     if admission is None:
         from kiro_crew.shared_crew import access_set
@@ -441,6 +482,8 @@ async def run_admitted(
     automation: bool = False,
     operation: OperationKind = OperationKind.CHAT_TURN,
     refused: Callable[[ReasonCode | str | None], Any] | None = None,
+    stop_key: str = "",
+    owner: str = "",
 ) -> T | None:
     """Run *work* (model work that starts a runtime of its own) as one admitted turn.
 
@@ -451,6 +494,10 @@ async def run_admitted(
     the bounded Unknown bucket. Inside admitted work, or with fair admission
     off, *work* runs unchanged. A refused or unstarted turn never runs: *work*
     is closed, *refused* (sync or async) is told why, and this returns None.
+    A *stop_key* with a non-empty *owner* (a person's channel message) makes
+    the wait stoppable: that owner's Stop on that key while the turn waits
+    (:func:`cancel_waiting_channel_turns`) ends it unstarted,
+    ``cancelled_by_user``.
     """
     budget = budget_key or _INITIATOR.get()
     if not budget:
@@ -493,11 +540,25 @@ async def run_admitted(
             _gate.TASK_STORE_UNAVAILABLE_CODE if admission.store_unavailable else admission.reason
         )
         return None
+    release: Callable[[], None] = lambda: None
+    revalidate: Callable[[], Awaitable[ReasonCode | None]] | None = None
+    if stop_key and owner:
+        release = admission_entry.hold_waiting_channel_turn(stop_key, owner, admission)
+
+        async def _starting() -> ReasonCode | None:
+            # The wait is over and the turn starts: no Stop may cancel it as waiting.
+            release()
+            return None
+
+        revalidate = _starting
+
     try:
-        return await admission.run(work)
+        return await admission.run(work, revalidate=revalidate)
     except _gate.AdmissionEnded as ended:
         await _tell(ended.work.reason)
         return None
+    finally:
+        release()
 
 
 class TurnRefused(RuntimeError):
@@ -544,12 +605,21 @@ async def run_channel_turn(
     automation: bool,
     run: Callable[[], Coroutine[Any, Any, T]],
     refused: Callable[[ReasonCode | str | None], Coroutine[Any, Any, T]],
+    owner: str,
+    stop_key: str = "",
 ) -> T:
     """Run one channel transport turn through admission.
 
     A channel sender has no Shared Crew principal, so a person's message is
     charged to the bounded Unknown bucket and a monitor wake to automation.
-    *refused* answers a turn that was refused or ended before it ran.
+    *refused* answers a turn that was refused or ended before it ran. A
+    person's message that waits ends unstarted, ``cancelled_by_user``, when
+    its sender's Stop names *stop_key* (*session_key* when empty) during the
+    wait (:func:`cancel_waiting_channel_turns`). *owner* is the token the
+    channel's Stop path builds for that sender
+    (``messaging.queue_drain.owner_token``); REQUIRED, and a caller that
+    cannot name its sender passes ``""``, which no Stop reaches. A monitor
+    wake is never stopped this way.
     """
 
     async def _inside() -> T:
@@ -573,6 +643,8 @@ async def run_channel_turn(
         budget_key=_gate.AUTOMATION_PRINCIPAL.id if automation else Principal.unknown().id,
         operation=OperationKind.CHANNEL_TURN,
         refused=reasons.append,
+        stop_key="" if automation else stop_key or session_key,
+        owner="" if automation else owner,
     )
     if reasons:
         record_channel_message(session_key, admitted=False, automation=automation)
@@ -588,11 +660,18 @@ async def run_slack_message(
     *args* are the handler's own keyword arguments; the handler re-enters with
     them inside the admitted run. A refused message gets a reply in its thread.
     """
+    # Imported here: this module loads no channel module at import time.
+    from kiro_crew.slack.events_queue import _entry_owner
+
     slack = args["slack"]
     channel = args["channel"]
     reply_ts = args.get("thread_ts") or args["msg_ts"]
+    linked = getattr(args.get("sessions"), "get_session_for_thread", None)
 
     async def _refused(reason: ReasonCode | str | None) -> None:
+        if reason is ReasonCode.CANCELLED_BY_USER:
+            # Stopped by a person while it waited: not a capacity refusal.
+            return
         try:
             await slack.post_message(channel, capacity_note(reason), reply_ts)
         except Exception:  # noqa: BLE001 -- the note is best effort
@@ -604,6 +683,10 @@ async def run_slack_message(
         automation=False,
         run=lambda: handle_message(**args),
         refused=_refused,
+        # The token ``!stop`` and the queue name this sender by.
+        owner=_entry_owner(args["user_id"], channel),
+        # ``!stop`` names the session the thread is linked to, else the thread.
+        stop_key=(linked(reply_ts) if callable(linked) else None) or f"slack:{reply_ts}",
     )
 
 
@@ -612,6 +695,7 @@ __all__ = [
     "admission_on",
     "admit_turn",
     "admitted_work",
+    "cancel_waiting_channel_turns",
     "capacity_note",
     "in_channel_turn",
     "independent_turn",

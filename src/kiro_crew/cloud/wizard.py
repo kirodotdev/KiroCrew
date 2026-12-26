@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import dataclasses
 import os
-import secrets
 import sys
 import threading
 import time
@@ -25,6 +24,7 @@ from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam, login, sizes, ssm, ui
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.cloud.config import DEFAULT_REGION
+from kiro_crew.cloud.launch_job_model import new_tag as _new_tag
 from kiro_crew.cloud.launch_state import LaunchState
 from kiro_crew.cloud.login_target import KiroLoginTarget, LoginTargetError
 from kiro_crew.validation import ValidationError
@@ -82,6 +82,7 @@ def _deploy_with_progress(
                 ssm_kms_key_arn=ssm_kms_key_arn,
                 proc_sink=lambda p: deploy_proc.__setitem__("proc", p),
                 on_network_fallback=ui.info,
+                on_main_fallback=ui.warn,
             )
         except BaseException as exc:  # noqa: BLE001 - surfaced on join
             box["error"] = exc
@@ -183,7 +184,7 @@ def _stream_progress(
                         " /var/log/kirocrew-setup.log on the instance)"
                     )
                 seen_log_lines.add(logln)
-                ui.detail(f"      [box] {logln[:180]}")
+                ui.detail(f"      [box] {logln.strip()[:180]}")
                 printed = True
         now = _now()
         if printed:
@@ -258,6 +259,7 @@ def _verify_operational(
     *,
     assume_yes: bool = False,
     login_target: Optional[KiroLoginTarget] = None,
+    relogin: bool = True,
 ) -> str:
     """Confirm the box is FULLY operational: kiro-cli signed in AS THE RIGHT IDENTITY so chats work.
 
@@ -273,6 +275,8 @@ def _verify_operational(
     launch must not report success), or ``"unsigned"`` (no session, or the
     check itself failed). The three are distinct because the caller's exit code
     depends on it: a mismatch is a failed launch, an unsigned box is a warning.
+    With ``relogin=False`` a signed-out box is reported ``"unsigned"`` without
+    starting a new device code.
     """
     target = login_target or KiroLoginTarget()
     ui.info(f"Verifying the Kiro backend is signed in as {target.describe()} (so new chats work)…")
@@ -301,6 +305,8 @@ def _verify_operational(
         return "unsigned"
 
     ui.warn("Kiro backend is NOT signed in — a new chat would error.")
+    if not relogin:
+        return "unsigned"
     if not assume_yes and not ui.confirm("Sign in to Kiro now?", default=True):
         return "unsigned"
 
@@ -333,8 +339,16 @@ def _verify_operational(
         ui.detail(f"Verification code: {prompt.code}")
     login.resume_login_daemon(instance_id, profile, region, target=target)
     try:
-        with ui.Spinner(f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"):
-            signed = login.wait_until_logged_in(instance_id, profile, region, target=target)
+        with ui.Spinner(
+            f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"
+        ) as spinner:
+            signed = login.wait_until_logged_in(
+                instance_id,
+                profile,
+                region,
+                target=target,
+                on_wait=lambda left: spinner.status(login.signin_wait_status(left)),
+            )
     finally:
         prompt.close()
     if signed:
@@ -344,6 +358,9 @@ def _verify_operational(
 
 def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[str]:
     """Best-effort read of the bootstrap's phase lines over SSM (empty on any error).
+
+    The phase lines are the template's markers and install.sh's ``  [n/m] <step>``
+    headers, so the long install phase shows which step it is on.
 
     Selected on the box from the whole log, so a phase line that scrolled past
     between two polls under build output is still returned; carriage returns
@@ -355,7 +372,7 @@ def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[st
         res = ssm.run_command(
             instance_id,
             "tr '\\r' '\\n' 2>/dev/null < /var/log/kirocrew-setup.log "
-            "| grep -aE '^(=== |--- |BOOTSTRAP FAILED)' || true",
+            "| grep -aE '^(=== |--- |BOOTSTRAP FAILED|  \\[[0-9]+/[0-9]+\\] )' || true",
             profile,
             region,
             run_as="root",
@@ -392,11 +409,6 @@ def _credential_source(profile: str) -> str:
         if value:
             return f"profile {value} from {var}"
     return "the default profile"
-
-
-def _new_tag() -> str:
-    """A short, unique discovery tag: ``kc-<6 hex>``."""
-    return f"kc-{secrets.token_hex(3)}"
 
 
 def launch(
@@ -719,6 +731,9 @@ def launch(
     # condition: it holds through the operational recheck below unless that
     # recheck positively confirms the right identity.
     mismatch_seen = False
+    # A code shown and left unapproved under -y: the launch has just pointed at
+    # `cloud login`, so the recheck below must not start a second code itself.
+    code_unapproved = False
     if skip_login:
         ui.note("Skipped (--no-login). Sign in later from the crew's Settings, or run:")
         ui.detail(target.login_command())
@@ -754,13 +769,20 @@ def launch(
             try:
                 with ui.Spinner(
                     f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"
-                ):
-                    signed = login.wait_until_logged_in(instance_id, profile, region, target=target)
+                ) as spinner:
+                    signed = login.wait_until_logged_in(
+                        instance_id,
+                        profile,
+                        region,
+                        target=target,
+                        on_wait=lambda left: spinner.status(login.signin_wait_status(left)),
+                    )
             finally:
                 prompt.close()
             if signed:
                 ui.ok("Signed in.")
             else:
+                code_unapproved = True
                 ui.warn(f"Sign-in not approved within {login.signin_wait_limit()}.")
                 ui.detail(f"Sign in later with: {target.login_command()} (it shows a new code).")
         else:
@@ -791,7 +813,12 @@ def launch(
         "skipped"
         if skip_login
         else _verify_operational(
-            instance_id, profile, region, assume_yes=assume_yes, login_target=target
+            instance_id,
+            profile,
+            region,
+            assume_yes=assume_yes,
+            login_target=target,
+            relogin=not (assume_yes and code_unapproved),
         )
     )
     if mismatch_seen and signin_state != "ok":
@@ -842,6 +869,16 @@ def launch(
             f"{target.describe()} — this launch did not deliver the identity it was asked for."
         )
         ui.detail(f"Fix: {target.recovery_command()}")
+    elif signin_state == "unsigned":
+        # The warning above scrolls away behind the dashboard step: the summary
+        # repeats it, so a reader of the last lines does not open a crew whose
+        # new chats fail.
+        ui.warn("Kiro Crew is running on AWS, but Kiro is not signed in — new chats will error.")
+        if dashboard_ready and conn:
+            ui.detail(f"Dashboard: {conn.url}")
+        else:
+            ui.detail("The dashboard tunnel is not open either; reopen it: kirocrew cloud connect")
+        ui.detail(f"Next: sign in with {target.login_command()}")
     elif dashboard_ready:
         ui.note(f"{ui.GREEN}{ui.BOLD}KiroCrew is live on AWS.{ui.RESET}")
     else:
@@ -852,7 +889,7 @@ def launch(
     ui.detail("kirocrew cloud status            # state + cost estimate")
     ui.detail("kirocrew cloud connect           # reopen the dashboard")
     ui.detail("kirocrew cloud stop | start      # pause / resume (saves cost)")
-    ui.detail("kirocrew cloud destroy           # remove EVERYTHING from AWS")
+    ui.detail("kirocrew cloud destroy           # remove this crew from AWS")
     print()
 
     # Keep the SSM tunnel alive so the dashboard URL we just opened keeps
@@ -882,10 +919,14 @@ def launch(
 def _ensure_session_manager_plugin(*, assume_yes: bool = False) -> bool:
     """Ensure the local Session Manager plugin needed for SSM tunnels exists."""
     if ssm.session_manager_plugin_installed():
-        ui.ok("session-manager-plugin found")
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
+        else:
+            ui.ok("session-manager-plugin found")
         return True
     if ssm.reinstall_cannot_clear_refusal():
-        # Refused inside AWS's install tree: a reinstall rewrites the same file.
+        # Refused inside AWS's install tree in a way a reinstall does not clear,
+        # or may not: the message names the step that does.
         ui.fail(ssm.session_manager_plugin_unavailable_message())
         return False
 

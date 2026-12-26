@@ -66,11 +66,15 @@ function readPanel(file: string): string {
  * an unlisted file fails, so the choice is always conscious.
  */
 const UNMAPPED_PANELS: Record<string, string> = {
+  'SecurityPanelApprovalModes.tsx': "the top of the Security tab's How approvals work: the full text of each approval mode, read-only, no setting",
+  'SecurityPanelApprovalFlow.tsx': "the Security tab's How approvals work explainer: eight fixed example cases stepped through a drawing; it reads none of the user's rules and holds no setting",
   'MemoryPanel.tsx': 'Settings > Memory, the memory page for Global memory and each bot: records, profile docs and backups, no config setting',
   'remoteCrewTunnelError.tsx': "a Remote Crew row's connect-failure text (one sentence, the raw error folded under it); zero controls, no setting",
   'BrowserEngineSection.tsx': "the Browser tab's Engine row under More (Harness and Chromium versions) with a Redownload action; status and one action, no setting of its own",
   'BrowserStatusCard.tsx': "the Browser tab's main card (browser, status dot, one state-dependent Install / Retry / Allow / Connect / Disconnect action); it reports the engine and holds no setting",
+  'ComputerUseSetupDialog.tsx': "the Computer Use setup dialog that walks the install and macOS permission steps; it runs setup actions and holds no setting",
   'KiroHarnessFallbackNote.tsx': 'informational note ChatPanel mounts above the fallback pickers on a Kiro harness, zero controls',
+  'RotateByNote.tsx': "the Secrets tab's read-only rotate-by line and Rotation due chip under a vault entry, zero controls",
   'ChannelDisabledPanel.tsx': 'informational placeholder (locked/loading/error states), zero controls',
   'ChannelFolderBackfill.tsx': 'one action button shared by the channel panels; files existing conversations into the folder the OWNING panel configures, and holds no setting of its own',
   'CustomSoundsSection.tsx': 'the Notifications tab\'s add-a-sound form (name + tones) and the list of saved sounds; it creates entries rather than holding settings, and the sounds it saves are chosen through the per-category pickers NotificationsPanel already indexes',
@@ -79,7 +83,6 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ChannelsPanel.tsx': 'list-detail shell routing to per-channel panels; carries no controls of its own',
   'CrewVersionStatus.tsx': "a connected Remote Crew row's version badge and its Update action; it reports and acts on one crew, and holds no setting",
   'DecisionsProviderPicker.tsx': 'the Decisions card\'s provider choice writes a preset id, or a SageMaker endpoint\'s name, region and profile, through the owner-only PUT /api/decisions/provider, not a config path, so there is no configKey to index; it is reached through the card the developer.decisions entry deep-links to',
-  'ImportPanel.tsx': 'single action button launching the import wizard; no persistent settings',
   'InstanceFormFields.tsx': 'per-instance CRUD form fields (add/edit crew), not global settings',
   'McpManagement.tsx': 'rendered on the MCP Servers page (`/mcp`), not on a Settings tab — a settings deep link would be dead; its per-server switches are table rows keyed by server, not Settings* primitives',
   'McpManagementAssessment.tsx': "McpManagement.tsx's read-only Sharing assessment view, rendered on the MCP Servers page (`/mcp`), zero settings",
@@ -87,7 +90,8 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'McpManagementCwdQuestion.tsx': "McpManagement.tsx's working-folder question dialog, a per-server answer asked before sharing, rendered on the MCP Servers page (`/mcp`), zero settings",
   'McpManagementHero.tsx': "McpManagement.tsx's hero, reload banner and approval card, rendered on the MCP Servers page (`/mcp`), zero settings",
   'McpShareDiagram.tsx': "the MCP sharing hero's non-interactive Off/On picture of what sharing does, rendered on the MCP Servers page (`/mcp`); no controls",
-  'MobileLoginCard.tsx': 'mint-a-sign-in-link action card; the link it returns is a one-time credential, not a persistent setting',
+  'MobileConnectMethodsReadError.tsx': "the Security tab's notice that the phone-connect methods could not be read, with a Try again that reads them again; no setting and no control writes a config path",
+  'PhoneAccessSection.tsx': "the Remote Crew tab's phone access card: a wrapper that mounts TailnetMobileCard's guided pairing steps; no Settings* primitive and no control writes a config path",
   'OptionalSdkCard.tsx': 'read-only install-command card the Feishu, Teams and WhatsApp panels mount when their optional SDK is missing; a copy button and, for Feishu on the desktop app, a one-shot Install action, no setting and no control writes a config path',
   'PeoplePanel.tsx': 'read-only list of who has used this Crew and where access is managed; no setting and no control writes a config path',
   'PeopleCrew.tsx': 'the one People list with source chips and the name-and-picture dialog; display-only edits and one-shot actions with their own routes, no setting and no control writes a config path',
@@ -100,18 +104,22 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'SsmInvite.tsx': 'the SSM tab of the People invite dialog and its row in the People list: a one-time link form with its own create and remove routes; no setting and no control writes a config path',
   'TailscaleInvites.tsx': 'the People invite dialog: a one-time invite form and the Tailscale credential connect field, both actions with their own Connect and Disconnect routes; no setting and no control writes a config path',
   'PostureDisclosure.tsx': "read-only disclosure rows for SecurityPanel's posture section (manual entry security.live-security-posture)",
+  'PromptInstructionsEditor.tsx': "the shared prompt-instructions composite; each page that mounts it is mapped and its row is indexed from that `<PromptInstructionsEditor>` use (chat.optimize-prompt-instructions, chat.title-instructions), so the editor has no tab of its own",
   'AboutPanelUpdateChanges.tsx': "read-only list of the changes an available update brings, under About > Updates; zero controls",
   'RemoteCrewWindowsNotice.tsx': "the Remote Crew Set-up tab's Windows-gateway notice in place of the AWS checklist; text and a guide link, zero controls",
   'ReportProblemCard.tsx': 'feedback action card, no settings',
   'SettingsSearch.tsx': 'the settings search box itself — indexing it would be self-referential',
   'SlackSetupWizard.tsx': "the Slack setup wizard: one-time steps that write the same slack.* fields the Slack panel's own form (indexed) holds, so it adds no searchable setting",
   'SlackWizardDiagram.tsx': "the setup wizard's non-interactive pictures of where to click in Slack; no controls",
+  'SlackUnsavedMark.tsx': 'the two status marks the Slack panel draws at a control ("Not saved yet" at an edited field, "Saved." at a flipped switch); text only, no setting',
   'SlackManifestUpdate.tsx': "the Slack Code section's update-your-Slack-app panel (install status, copy manifest, App Manifest link, Check again); it reports and acts on the installed app and holds no setting",
   'SlackOwnerClaim.tsx': "the Slack Identity & access card's Claim in Slack block (open window, candidates, This is me, Clear owner); it acts on the owner the Owner Slack member ID setting beside it already indexes, and holds no setting of its own",
   'SttRetentionNote.tsx': "read-only \"Is my audio kept?\" line under SttSettings' provider picker; an info tip and a docs link, zero controls",
   'ThemeDroppedRulesNotice.tsx': 'informational notice, zero controls',
+  'WatchesSection.tsx': "the Webhooks tab's list of watches, each a record with its own switch, Test and Delete; no control writes a config path",
+  'NewWatchDialog.tsx': 'the New watch form the Webhooks tab opens; it creates one watch record and holds no setting',
+  'WatchTestOutcome.tsx': 'what a test check of one watch found; read-only text, zero controls',
   'TranslucentPanelsPreview.tsx': 'aria-hidden illustration under the Translucent panels switch (registry id display.translucent-panels, on DisplayPanel); it holds no control of its own',
-  'WebhooksPanel.tsx': 'status summary card; the real controls live on the /webhooks page',
 }
 
 describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
@@ -212,7 +220,7 @@ describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
  *  the Radix compound select; native lowercase tags cover hand-rolled fields. */
 const BARE_CONTROL_TAGS = [
   'Toggle', 'Switch', 'Checkbox', 'SimpleSelect', 'SearchableSelect',
-  'SegmentedControl', 'Select', 'Input', 'input', 'select', 'textarea',
+  'SegmentedControl', 'Select', 'Input', 'Textarea', 'input', 'select', 'textarea',
 ] as const
 
 type BareCounts = Partial<Record<(typeof BARE_CONTROL_TAGS)[number], number>>
@@ -223,6 +231,10 @@ type BareCounts = Partial<Record<(typeof BARE_CONTROL_TAGS)[number], number>>
  * settingsManual.ts entry; "transient" means it is not a persistent setting.
  */
 const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string }> = {
+  'DefaultApprovalModeSetting.tsx': {
+    counts: { Toggle: 1 },
+    reason: '"Apply to open chats" is an action, not a stored setting: it applies the default to open chats once and is off again after a reload, so search lands on the Default Approval Mode row it sits in (dashboard.default_approval_mode)',
+  },
   'BrowserCredentialDomains.tsx': {
     counts: { Input: 1 },
     reason: "the chip editor's entry field for a new sign-in domain -- part of the browser.credentials.domains composite the extractor indexes whole (the list carries the configKey)",
@@ -242,6 +254,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'ChatPanelLinkPatternsEditor.tsx': {
     counts: { Input: 2 },
     reason: "LinkPatternsEditor's per-row pattern/url fields — part of a composite the extractor indexes whole (chat.text-link-patterns)",
+  },
+  'PromptInstructionsEditor.tsx': {
+    counts: { textarea: 1 },
+    reason: "PromptInstructionsEditor's text box — part of a composite the extractor indexes whole from each use (chat.optimize-prompt-instructions, chat.title-instructions)",
   },
   'DecisionsCard.tsx': {
     counts: { input: 1 },
@@ -271,9 +287,11 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 4 },
     reason: 'add-a-custom-sound forms (tone card: name + per-tone number fields; audio-file card: name + file picker) — they create entries, not persistent settings',
   },
-  'MobileLoginCard.tsx': {
-    counts: { Input: 1 },
-    reason: 'read-only display of the freshly minted sign-in link (select-on-focus for manual copy) — transient, not a persistent setting',
+  'NotificationsBatteryLevel.tsx': {
+    counts: { Select: 1 },
+    reason:
+      'the Host battery level Select renders on the runtime-fetched system.battery ' +
+      'channel row and writes power.low_battery_pct (manual: notifications.sources)',
   },
   'NotificationsBridgeRoute.tsx': {
     counts: { Select: 1, input: 1 },
@@ -293,8 +311,27 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       '(notifications.play-sounds-only-during-set-hours), which reveals them',
   },
   'PortabilityTab.tsx': {
-    counts: { input: 6, SimpleSelect: 1 },
-    reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
+    counts: { input: 7, SimpleSelect: 1 },
+    reason: 'backup-restore form: the export\'s include-chat-history, include-agent-templates and memory-only boxes, the export zip file picker, the import\'s memory-only box, the import\'s replace-only box that also replaces the settings files, the import preview\'s per-template install box (one control rendered once per bundled template) and the merge/replace mode for that one import — per-export and per-import arguments, not persistent settings',
+  },
+  'MemoryTab.tsx': {
+    counts: { Toggle: 1, SimpleSelect: 1, Input: 1, Textarea: 1, input: 2 },
+    reason:
+      'the Memory page: the Pinned memory Toggle (manual: memory.pinned-memory); the Lessons ' +
+      'card\'s new-rule box and category picker and its per-row edit box, which edit lesson ' +
+      'records, not settings; and the consolidation idle-hours and history-retention number ' +
+      'fields, saved by the card\'s own Save button through PUT /api/memory/settings and not ' +
+      'indexed for search yet',
+  },
+  'KiroCrewCfgTab.tsx': {
+    counts: { Input: 1, SimpleSelect: 1, input: 3 },
+    reason:
+      'Settings > Agent\'s Subagent Settings and Pre-started Sessions cards: the ' +
+      'max-concurrent field and the CfgNumber and CfgSelect rows (manual: ' +
+      'agent.max-concurrent-subagents, agent.kept-ready, agent.uses-bot, agent.retire-after; the same ' +
+      'two row components also draw Developer > Config\'s rows, which are not indexed for search yet); the ' +
+      'auto-size ceiling field, drawn only while concurrency is 0 (auto) and not indexed for search ' +
+      'yet; and the workspace row\'s directory edit box, which edits one workspace record, not a setting',
   },
   'RemoteCrewPanelSetupCards.tsx': {
     counts: { input: 8 },
@@ -338,18 +375,32 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'settings search because the People tab is hidden unless the Shared Crew preview is on',
   },
   'SecretsPanel.tsx': {
-    counts: { Input: 6, textarea: 1 },
+    counts: { Input: 7, textarea: 1 },
     reason:
-      'add/edit form for one vault item (name, value, login fields, a website to add, note text) ' +
+      'add/edit form for one vault item (name, value, login fields, a website to add, note text, rotate-by date) ' +
       '— transient CRUD, not persistent knobs',
   },
+  'SecurityPanelApprovals.tsx': {
+    counts: { input: 1 },
+    reason: "the YOLO confirmation's Don't show again checkbox -- a one-off acknowledgement of the confirmation, not a persistent setting; the card's duration radiogroup carries the data-setting-label anchor",
+  },
   'SecurityPanelDeniedCommands.tsx': {
-    counts: { Toggle: 4, Checkbox: 1, Input: 5 },
+    counts: { Toggle: 3, Checkbox: 1, Input: 5 },
     reason:
-      'disable-all + per-rule + custom-rule Toggles are data-driven table rows ' +
+      'per-rule + custom-rule Toggles are data-driven table rows ' +
       '(manual: security.denied-commands); the Checkbox is a confirm-modal ack; ' +
       'Inputs are the rule search filter, the add-custom-deny form, and the ' +
       'edit-custom-deny dialog\'s pattern + note fields (manual: security.your-custom-denies)',
+  },
+  'SecurityPanelDenyScope.tsx': {
+    counts: { Checkbox: 1 },
+    reason: "a confirm-modal ack (setting a deny rule's stop to Off); the stop itself is a per-rule table row (manual: security.denied-commands)",
+  },
+  'SecurityPanelSoftConfirm.tsx': {
+    counts: { Toggle: 1, Input: 1 },
+    reason:
+      'one switch per catalog row, a data-driven list (the section title is the indexed anchor), ' +
+      'and the Input is the row filter',
   },
   'SecurityPanelTailnet.tsx': {
     counts: { Toggle: 1 },
@@ -364,12 +415,6 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason:
       'the Review dialog\'s per-server "Always trust changes to this server" box: part of one ' +
       'approval press, stored with that server\'s launch approval, not a config path',
-  },
-  'McpManagementLaunchReview.tsx': {
-    counts: { input: 1 },
-    reason:
-      'a shared row\'s "Always trust changes to this server" box, shown only to take the ' +
-      'choice off: it lives in the launch approval store, not a config path',
   },
   'SettingsSearch.tsx': {
     counts: { input: 1 },
@@ -393,10 +438,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason: "TagListEditor's internal draft input — part of a composite the extractor indexes whole",
   },
   'SlackSharedAccess.tsx': {
-    counts: { Input: 1 },
+    counts: { Input: 2 },
     reason:
       'the member-ID draft input of the People with access list: an input to the Add ' +
-      'action, whose list (slack.shared_access.user_ids) is indexed through the section',
+      'action, whose list (slack.shared_access.user_ids) is indexed through the section; ' +
+      'and the name field rendered once per listed person, a field of that person\'s ' +
+      'record saved by its own route, not a config path',
   },
   'SsmInvite.tsx': {
     counts: { Input: 1 },
@@ -411,6 +458,22 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'the invite form (emails, reusable, alias, picture) and the Tailscale API key ' +
       'field are inputs to one-shot actions, not persistent settings: nothing here ' +
       'writes a config path, so there is no row for settings search to find',
+  },
+  'WebhooksPanel.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-connection on/off switch rendered once per saved connection, a field of that ' +
+      'connection\'s record, not a global setting',
+  },
+  'WatchesSection.tsx': {
+    counts: { Toggle: 1 },
+    reason:
+      'the per-watch on/off switch rendered once per saved watch, a field of that ' +
+      'watch\'s record, not a global setting',
+  },
+  'NewWatchDialog.tsx': {
+    counts: { Checkbox: 1, Input: 2, SearchableSelect: 5, SegmentedControl: 1, Textarea: 2 },
+    reason: 'the New watch form: it creates one watch record, so its fields are not persistent settings',
   },
   'WhatsAppPanel.tsx': {
     counts: { SimpleSelect: 1 },
@@ -503,8 +566,8 @@ const EXPECTED_DYNAMIC_SKIPS: Record<string, { count: number; reason: string }> 
       'per provider (and one for Google), and that highlight opens the card first',
   },
   'SessionEnvironmentsCard.tsx': {
-    count: 8,
-    reason: 'Coder, Sprites, boxd and Kiro Cloud per-profile CRUD fields, the Coder per-profile template field (picker or free text) and the per-profile stop switch depend on configured rows and cannot be global deep links; the Session Environments page owns them behind its provider choice',
+    count: 6,
+    reason: 'Coder, Sprites and boxd per-profile CRUD fields, the Coder per-profile template field (picker or free text) and the per-profile stop switch depend on configured rows and cannot be global deep links; the Session Environments page owns them behind its provider choice',
   },
   'BotChannelPanel.tsx': {
     count: 17,
@@ -513,12 +576,13 @@ const EXPECTED_DYNAMIC_SKIPS: Record<string, { count: number; reason: string }> 
       'mounting wrapper); the static-label primitives in the same file fan out per channel',
   },
   'DecisionsPointPanel.tsx': {
-    count: 2,
+    count: 3,
     reason:
-      "the per-point scope switch and model.route's tier pickers take their label " +
-      'from a Record keyed by the SERVER id (the scope name, the tier), which is what ' +
-      'lets a gateway ship another point or scope with no edit here — the same ' +
-      'arrangement AgentBackendTab uses for capability labels. Both are one level ' +
+      "the per-point scope switch, the sub-agent task switch on model.route's panel and " +
+      "model.route's tier pickers take their label from the card's Record keyed by the " +
+      'SERVER id (the scope name, the tier), which is what lets a gateway ship another ' +
+      'point or scope with no edit here — the same arrangement AgentBackendTab uses for ' +
+      'capability labels. All are one level ' +
       'inside the card the developer.decisions entry deep-links to, and a manual ' +
       'entry would advertise a row the capabilities.decisions ceiling can withdraw',
   },

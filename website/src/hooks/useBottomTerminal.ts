@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { safeGetItem, safeGetSessionItem, safeRemoveItem, safeSetItem, safeSetSessionItem } from '../utils/safeStorage'
 import { secureRandomId } from '../utils/secureId'
 import { createTerminalHydrateRuling } from '../utils/terminalHydrateRuling'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /* ── App-wide bottom terminal panel ───────────────────────────────────────
  * A single docked terminal panel shared by the ENTIRE app (every route), as
@@ -665,6 +666,7 @@ export function __resetBottomTerminal(): void {
     cleanOrphanNames()
   }
 }
+registerModuleStateReset(__resetBottomTerminal)
 
 /* ── Close-failure notice ──
  * A rejected PTY DELETE for a tab that is already gone locally. A boolean flag,
@@ -690,15 +692,13 @@ export function setTerminalCloseFailed(failed: boolean): void {
   if (failed === closeFailed) return
   closeFailed = failed
   emitCloseError()
-  if (typeof localStorage === 'undefined') return
-  try {
-    // A UNIQUE value per failure, not a constant: `storage` only fires when the
-    // stored value changes, so a constant retained from a session that was never
-    // dismissed (the key is deliberately not read at launch) would swallow the
-    // next failure's event. Readers test presence, never the value.
-    if (failed) safeSetItem(CLOSE_ERROR_KEY, String(Date.now()))
-    else localStorage.removeItem(CLOSE_ERROR_KEY)
-  } catch { /* quota / locked storage — the in-window notice still rendered */ }
+  // A UNIQUE value per failure, not a constant: `storage` only fires when the
+  // stored value changes, so a constant retained from a session that was never
+  // dismissed (the key is deliberately not read at launch) would swallow the
+  // next failure's event. Readers test presence, never the value. A refused
+  // write (quota, locked storage) leaves the in-window notice rendered.
+  if (failed) safeSetItem(CLOSE_ERROR_KEY, String(Date.now()))
+  else safeRemoveItem(CLOSE_ERROR_KEY)
 }
 export function useTerminalCloseFailed(): boolean {
   return useSyncExternalStore(subscribeCloseError, getCloseFailed, getCloseFailed)

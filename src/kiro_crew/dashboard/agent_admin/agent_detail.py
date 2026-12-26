@@ -84,6 +84,32 @@ def _agent_detail_candidates(name: str) -> list[tuple[Path, dict[str, Any]]]:
     return matches
 
 
+def _pinned_claimant_only(
+    name: str, candidates: list[tuple[Path, dict[str, Any]]]
+) -> list[tuple[Path, dict[str, Any]]]:
+    """Of *candidates*, only the claimant ``agent.spec_pins`` picks, when it picks one.
+
+    That claimant is the file every session of *name* runs
+    (:func:`~kiro_crew.agent_discovery.declared_spec_claim`, in the folder the
+    session resolves *name* in), so a render that fails on it never shows another.
+    *candidates* unchanged when no pin chooses among them (no pin, a broken pin, a
+    lone claimant). Thread-side: the pin read may load the config.
+    """
+    from kiro_crew import agent_spec_pins
+    from kiro_crew.config.paths import spec_dir_for
+
+    spec_dir = spec_dir_for(name, kiro_agents_dir_path())
+    declaring = [
+        entry
+        for entry in candidates
+        if entry[0].parent == spec_dir and entry[1].get("name") == name
+    ]
+    decision, pin = agent_spec_pins.pin_decision(name, [f.name for f, _spec in declaring])
+    if decision != "use":
+        return candidates
+    return [entry for entry in declaring if entry[0].name == pin][:1]
+
+
 def _merge_resources_delta(
     fresh: dict[str, Any],
     before: dict[str, Any],
@@ -166,13 +192,44 @@ def _reorder_named(entries: list[Any], ordered: Sequence[str]) -> list[Any]:
     return reordered
 
 
+def _redact_mcp_server_secrets(spec: dict[str, Any]) -> dict[str, Any]:
+    """A copy of *spec* whose ``mcpServers[].env`` and ``headers`` keep names, not values.
+
+    Those values are usually credentials. This read never needs them: the
+    PATCH refuses ``mcpServers`` (``TEMPLATE_READ_ONLY_KEYS``), so nothing here
+    writes a redaction marker back, and the pane shows only how a server runs.
+    """
+    from kiro_crew.mcp_discovery import redact_mcp_headers
+
+    servers = spec.get("mcpServers")
+    if not isinstance(servers, dict):
+        return spec
+    redacted: dict[str, Any] = {}
+    for server, entry in servers.items():
+        if isinstance(entry, dict):
+            entry = {
+                **entry,
+                **{
+                    key: redact_mcp_headers(entry[key])
+                    for key in ("env", "headers")
+                    if key in entry
+                },
+            }
+        redacted[server] = entry
+    return {**spec, "mcpServers": redacted}
+
+
 async def api_agent_detail(request: web.Request) -> web.Response:
     """GET/PATCH /api/agents/detail/{name} — view or update agent config."""
     name = request.match_info["name"]
     if request.method != "GET":
         denied = await _require_owner(request, f"agent_detail.{request.method.lower()}")
-        if denied is not None:
-            return denied
+    else:
+        from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+        denied = await require_owner_for_dashboard_caller(request, "agent_detail.get")
+    if denied is not None:
+        return denied
     # Parse body early so a malformed body returns 400, not 404 from the file loop.
     patch_body = None
     if request.method == "PATCH":
@@ -204,11 +261,21 @@ async def api_agent_detail(request: web.Request) -> web.Response:
             )
 
     state: DashboardState = request.app["state"]
+    # The browser's placeholder key for a page with no chat to name, which a change
+    # card's step sends, is a transport identity even while a chat is named ``ui``.
+    # The skill catalog reads it as no key, as the template catalog does, so the
+    # step saves what the card's no-key snapshot read.
+    session_key = _read_session_key(request)
+    if session_key == "dashboard:ui":
+        session_key = ""
     # The directory walk and the per-file parse run in a thread: a large agents
     # directory must not stall every other request on the loop. Only the specs
     # that claim *name* come back, in scan order, so the body below keeps its
     # skip-to-next-file shape over exactly the files it would have acted on.
     candidates = await asyncio.to_thread(_agent_detail_candidates, name)
+    if request.method == "GET" and len(candidates) > 1:
+        # The claimant a pin picks is the file every session runs, so it is shown.
+        candidates = await asyncio.to_thread(_pinned_claimant_only, name, candidates)
     if request.method == "PATCH" and patch_body is not None and len(candidates) > 1:
         # A PATCH rewrites ONE file -- model, skills, prompt, tools alike. Two
         # files claiming the name (``atlas.json`` beside ``SomePkg-atlas.json``,
@@ -321,7 +388,6 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                 # staleness stamp; the reply is resolved off the written spec against
                 # it, so a skills PATCH walks the skill roots once unless they moved.
                 snapshot: SkillCatalogSnapshot | None = None
-                session_key = _read_session_key(request)
                 loop = asyncio.get_running_loop()
                 async with _get_config_lock():
                     # Re-read under the lock: the copy above was read before
@@ -545,7 +611,7 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                         catalog = snapshot.entries
                         if snapshot.changed():
                             catalog = enumerate_skill_catalog(state, session_key)
-                        return agent_skill_keys(fresh, f, state, catalog=catalog)
+                        return agent_skill_keys(fresh, f, state, session_key, catalog=catalog)
 
                     try:
                         mapped = await asyncio.to_thread(_locked_overwrite)
@@ -596,7 +662,9 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                 # signature; two writes inside the same mtime granularity
                 # would otherwise serve a stale skill list.
                 clear_list_agents_cache()
-                state.push_refresh("agents")
+                from kiro_crew.dashboard import agent_folders
+
+                await agent_folders.announce_written(state)
                 return web.json_response(
                     {"ok": True, "model": data.get("model", ""), "skills": mapped}
                 )
@@ -610,11 +678,12 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                 data,
                 f,
                 state,
-                _read_session_key(request),
+                session_key,
             )
-            # The spec is otherwise passed through verbatim, so mask the one
-            # value in it that is a credential (a pre-registered Connections
-            # client's projected secret); this read is not owner-gated.
+            # The spec is otherwise passed through verbatim, so mask the values
+            # in it that are credentials: a pre-registered Connections client's
+            # projected secret, and every MCP server's ``env`` and ``headers``
+            # values (``_redact_mcp_server_secrets``).
             from kiro_crew.acp_backends import ACP_BACKEND_KAS
             from kiro_crew.config import KiroCrewConfig
             from kiro_crew.dashboard.agent_no_tools_notice import (
@@ -629,7 +698,7 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                 session_lists_tools = await asyncio.to_thread(session_spec_lists_tools, name, data)
             return web.json_response(
                 {
-                    **redact_oauth_client_secrets(data),
+                    **_redact_mcp_server_secrets(redact_oauth_client_secrets(data)),
                     # The rest of the spec is passed through verbatim, but
                     # these two are CONSUMED as display text by the detail
                     # panel. A foreign spec's structured value rendered as a

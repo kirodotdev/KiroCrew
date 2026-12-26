@@ -313,6 +313,32 @@ class TestInstall:
         # No staging residue beside the published version.
         assert [p.name for p in root.iterdir() if p.name.startswith(".staging-")] == []
 
+    def test_installs_a_pinned_engine_source_as_one_byte_text(
+        self, source_dir, tmp_path, monkeypatch
+    ):
+        # A character above U+00FF makes V8 hold the whole source two bytes per char.
+        shipped, escaped = "var r=/^[-*•]\\s+/;\n".encode(), b"var r=/^[-*\\u2022]\\s+/;\n"
+        monkeypatch.setattr(
+            kas_bundle,
+            "_ONE_BYTE_SOURCES",
+            {hashlib.sha256(shipped).hexdigest(): hashlib.sha256(escaped).hexdigest()},
+        )
+        pkg = "node_modules/@kiro/agent"
+        engine = _tar_bytes(
+            {
+                f"{pkg}/package.json": json.dumps({"name": "@kiro/agent"}).encode(),
+                f"{pkg}/dist/server/acp-server.js": shipped,
+            }
+        )
+        (source_dir / "kas-linux-x64.tar.xz").write_bytes(engine)
+        manifest = json.loads((source_dir / "manifest.json").read_text(encoding="utf-8"))
+        manifest["platforms"]["linux-x64"] = _ref("kas-linux-x64.tar.xz", engine)
+        (source_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        installed = _install(source_dir, tmp_path / "root")
+
+        assert installed.acp_server.read_bytes() == escaped
+
     def test_resolves_what_it_installed(self, source_dir, tmp_path):
         root = tmp_path / "root"
         installed = _install(source_dir, root)
@@ -391,6 +417,72 @@ class TestInstall:
         assert kas_bundle.installed_bundle(root=root, version="0.66.33") is not None
         assert [p.name for p in root.iterdir() if p.name.startswith(".staging-")] == []
 
+    @pytest.mark.parametrize("won_at", ["the-lookup", "the-manifest-fetch", "the-publish"])
+    def test_a_pinned_install_that_lost_the_race_uses_the_winners_engine(
+        self, source_dir, tmp_path, monkeypatch, won_at
+    ):
+        """The gateway and a CLI chat both install a missing pin on a first run; the one
+        that publishes second runs the winner's engine instead of failing its chat."""
+        root = tmp_path / "root"
+        manifest = _manifest(source_dir)
+        monkeypatch.setattr(kas_bundle, "host_pin_version", lambda: "0.66.33")
+        monkeypatch.setattr(kas_bundle, "KAS_PIN_MANIFESTS", {"0.66.33": "unused"})
+        monkeypatch.setattr(kas_bundle, "_require_loadable_glibc", lambda *_a: None)
+        monkeypatch.setattr(kas_bundle, "host_platform_key", lambda *_a: "linux-x64")
+        monkeypatch.setattr(kas_bundle, "host_node_key", lambda *_a: "linux-x64")
+        raced = False
+
+        def win(moment):
+            nonlocal raced
+            if moment == won_at and not raced:
+                raced = True
+                _install(source_dir, root)
+                (root / "0.66.33" / "winner").write_text("won")
+
+        real_lookup, real_probe = kas_bundle.installed_bundle, kas_bundle._probe_node
+
+        def lookup(**kwargs):
+            found = real_lookup(**kwargs)
+            win("the-lookup")
+            return found
+
+        def fetch(*_args, **_kwargs):
+            win("the-manifest-fetch")
+            return manifest, str(source_dir)
+
+        def probe(node_bin, version):
+            real_probe(node_bin, version)
+            win("the-publish")
+
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lookup)
+        monkeypatch.setattr(kas_bundle, "fetch_manifest", fetch)
+        monkeypatch.setattr(kas_bundle, "_probe_node", probe)
+        refusal = None
+        try:
+            kas_bundle.install_pinned("https://unused.example", root=root)
+        except kas_bundle.KasBundleError as exc:
+            refusal = exc
+        assert raced
+        assert refusal is None
+        installed = kas_bundle.installed_bundle(root=root, version="0.66.33")
+        assert installed is not None
+        assert (installed.root / "winner").read_text() == "won"
+
+    def test_a_pinned_install_replaces_a_damaged_one(self, source_dir, tmp_path, monkeypatch):
+        """A directory at the pin's name that does not resolve is not another's install."""
+        root = tmp_path / "root"
+        (root / "0.66.33").mkdir(parents=True)
+        manifest = _manifest(source_dir)
+        monkeypatch.setattr(kas_bundle, "host_pin_version", lambda: "0.66.33")
+        monkeypatch.setattr(kas_bundle, "KAS_PIN_MANIFESTS", {"0.66.33": "unused"})
+        monkeypatch.setattr(
+            kas_bundle, "fetch_manifest", lambda *_a, **_k: (manifest, str(source_dir))
+        )
+        monkeypatch.setattr(kas_bundle, "_require_loadable_glibc", lambda *_a: None)
+        monkeypatch.setattr(kas_bundle, "host_platform_key", lambda *_a: "linux-x64")
+        monkeypatch.setattr(kas_bundle, "host_node_key", lambda *_a: "linux-x64")
+        assert kas_bundle.install_pinned("https://unused.example", root=root).version == "0.66.33"
+
     def test_a_forced_install_over_an_engine_in_use_is_a_named_refusal(
         self, source_dir, tmp_path, monkeypatch
     ):
@@ -453,7 +545,11 @@ class TestInstall:
         ]
         assert (outside / "downloads" / "engine.tgz").is_file()
         # The link is skipped, not walked through and refused by rmtree.
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == kas_bundle.logger.name and r.levelno >= logging.WARNING
+        ]
 
     def test_a_zstd_engine_archive_installs_like_the_published_one(
         self, source_dir, tmp_path, monkeypatch
@@ -663,10 +759,9 @@ class TestSpawnRoute:
         root = tmp_path / "root"
         installed = _install(source_dir, root)
         with (
-            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=True),
             patch.object(kas_bundle, "installed_bundle", return_value=installed),
             patch(
-                "kiro_crew.acp.harness.kas.vault_holds_identity_off_loop",
+                "kiro_crew.acp.kas_host_auth.vault_holds_identity_off_loop",
                 side_effect=AssertionError("the vault is not consulted on the bundle route"),
             ),
         ):
@@ -694,7 +789,6 @@ class TestSpawnRoute:
             return installed
 
         with (
-            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=True),
             patch.object(kas_bundle, "installed_bundle", return_value=None),
             patch.object(kas_bundle, "install_pinned", side_effect=fake_install_pinned),
         ):
@@ -713,7 +807,6 @@ class TestSpawnRoute:
             raise kas_bundle.KasBundleError("could not fetch https://h.test/kas: no route to host")
 
         with (
-            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=True),
             patch.object(kas_bundle, "installed_bundle", return_value=None),
             patch.object(kas_bundle, "install_pinned", side_effect=offline),
         ):
@@ -725,45 +818,34 @@ class TestSpawnRoute:
         assert "`kirocrew kas install`" in text
 
     @pytest.mark.asyncio
-    async def test_bundle_off_keeps_the_relay(self, tmp_path):
-        """The default route is byte-for-byte what it was: kiro-cli's relay, with the
-        auth owner decided from the vault."""
+    async def test_a_saved_bundle_off_still_spawns_the_engine_and_never_kiro_cli(
+        self, source_dir, tmp_path, monkeypatch
+    ):
+        """``agent.kas_bundle`` is read and ignored: a saved ``false`` changes
+        nothing, and no KAS spawn resolves kiro-cli."""
         import kiro_crew.acp.client as client_mod
-
-        async def _bin(*, environ=None, home=None):
-            return "/opt/kiro/kiro-cli"
-
-        with (
-            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=False),
-            patch.object(
-                kas_bundle,
-                "installed_bundle",
-                side_effect=AssertionError("the bundle is not consulted on the relay route"),
-            ),
-            patch.object(client_mod, "_resolve_kiro_bin_for_spawn", _bin),
-            patch("kiro_crew.acp.harness.kas.vault_holds_identity_off_loop", return_value=False),
-        ):
-            plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
-        assert plan.argv == [
-            "/opt/kiro/kiro-cli",
-            "acp",
-            "--agent-engine",
-            "v3",
-            "--auth-method",
-            "cli",
-        ]
-        assert plan.host_auth is False
-
-    def test_the_route_reads_the_config_field(self, tmp_path, monkeypatch):
-        from kiro_crew.acp.harness.kas import _bundle_route_selected
         from kiro_crew.config.loader import KiroCrewConfig
 
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.json").write_text(json.dumps({"agent": {"kas_bundle": False}}))
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
         KiroCrewConfig.reset_cache() if hasattr(KiroCrewConfig, "reset_cache") else None
-        assert _bundle_route_selected() is False
-        (tmp_path / "config.json").write_text(json.dumps({"agent": {"kas_bundle": True}}))
-        KiroCrewConfig.reset_cache() if hasattr(KiroCrewConfig, "reset_cache") else None
-        assert _bundle_route_selected() is True
+        installed = _install(source_dir, tmp_path / "root")
+
+        async def _no_kiro_cli(*_a, **_k):
+            raise AssertionError("a KAS spawn resolved kiro-cli")
+
+        with (
+            patch.object(kas_bundle, "installed_bundle", return_value=installed),
+            patch.object(client_mod, "_resolve_kiro_bin_for_spawn", _no_kiro_cli),
+        ):
+            plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
+        assert plan.argv == build_kas_bundle_argv(
+            str(installed.node_bin), str(installed.acp_server), environ={}
+        )
+        assert plan.engine_bundle is True
+        assert plan.host_auth is True
 
 
 # ── the leaf is sealed ─────────────────────────────────────────────────────────
@@ -963,7 +1045,7 @@ class TestThePin:
 
 
 class TestExistingRoutesAreUntouched:
-    """Default config: kiro-cli users and KAS-over-relay users see no change."""
+    """Default config: kiro-cli users see no change."""
 
     def test_kas_bundle_defaults_off(self):
         from kiro_crew.config.sections import AgentConfig
@@ -983,7 +1065,7 @@ class TestExistingRoutesAreUntouched:
                 kas_bundle, "installed_bundle", side_effect=AssertionError("bundle consulted")
             ),
             patch(
-                "kiro_crew.acp.harness.kas._bundle_route_selected",
+                "kiro_crew.acp.harness.kas.KasHarness._bundle_spawn_plan",
                 side_effect=AssertionError("kas route read on the kiro harness"),
             ),
             patch.object(client_mod, "_resolve_kiro_bin_for_spawn", _bin),

@@ -101,3 +101,13 @@ def test_invalid_agent_id_rejected(fake_config_dir):
 
     with pytest.raises(ValueError):
         write_result("s1", "../../etc/passwd", "evil")
+
+
+def test_dot_id_is_rejected_so_cleanup_cannot_remove_every_workspace(fake_config_dir):
+    from kiro_crew.session_workspace import cleanup, is_valid_id, workspace_dir
+
+    workspace_dir("s1")
+    assert not is_valid_id(".")
+    with pytest.raises(ValueError):
+        cleanup(".")
+    assert (fake_config_dir / "sessions" / "s1").exists()

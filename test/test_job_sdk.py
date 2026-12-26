@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -932,7 +931,6 @@ class TestRemoveAll:
         # Let the worker's finally-block write complete.
         assert finally_done.wait(5.0)
         _wait_until(lambda: not any(t.name.startswith("job:") for t in threading.enumerate()))
-        time.sleep(0.05)
         # A record written back would make this second call report 1.
         assert sdk.get(run_id) is None
         assert asyncio.run(sdk.remove_all_async()) == CleanupResult(0, 0, 0)

@@ -66,6 +66,9 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-crews-view',
   'mc-crew-switcher-pinned',
   'mc-crew-switcher-stable-order',
+  // Each remote crew's icon (components/crewIcons.tsx). It is assigned on first
+  // sight, so a cold profile without the backup would draw every crew a new one.
+  'mc-crew-switcher-icons',
   'mc-filter-folders-shelved',
   'mc-flat-hidden-folders',
   'mc-input-height',
@@ -85,6 +88,7 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-session-colors-intensity',
   'mc-session-colors-mode',
   'mc-session-default-color',
+  'mc-session-header-band',
   // Diff and file viewer toggles.
   'mc-diff-plain',
   'mc-diff-split',
@@ -121,9 +125,6 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'kirocrew:comment-hint-dismissed',
   // The tip that names the image gesture, closed (components/useCommentHint.ts).
   'kirocrew:comment-hint-image-dismissed',
-  // The composer's list-indent keyboard hint, dismissed (components/ChatInput.tsx).
-  // Written only by the Dismiss click, through savePrefExplicitly.
-  'kirocrew:list-indent-hint-dismissed',
   // The "hooks have no effect in this session" notice, dismissed
   // (pages/chat/SpecHooksNotice.tsx). Written only by its Dismiss click,
   // through savePrefExplicitly. It hides a notice and gates nothing.
@@ -133,6 +134,11 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   // Written only by its Dismiss click, through savePrefExplicitly. It hides a
   // notice and gates nothing.
   'kirocrew:project-hook-files-notice-dismissed',
+  // The page guides the user closed, one key a page and one for all
+  // (hooks/usePageIntro.ts). Written only by the guide's two closing buttons,
+  // through savePrefExplicitly. They hide a card and gate nothing.
+  'kirocrew:page-intro-dismissed:schedule',
+  'kirocrew:page-intro-dismissed:all',
   // "Don't show this notice again" on the confirm before conductor mode turns on
   // mid-chat (pages/chat/page/crewModeMidChatConfirm.tsx). Written only on that
   // dialog's Confirm, through savePrefExplicitly. Unlike 'mc-yolo-ack' it gates no
@@ -170,6 +176,7 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-cloud-size',
   // Per-app preferences.
   'kc-cron-folders-collapsed',
+  'kc-automations-tab',
   'kc:file-explorer:state:v2',
   'kc:issue-radar:ui-state',
   'telemetry:tab',

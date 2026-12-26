@@ -122,7 +122,7 @@ async def test_a_dm_nudge_releases_as_automation_and_a_drained_message_as_a_pers
             turn_ceiling.gate("discord:a:direct:u")()
 
     turns = SimpleNamespace(channel="discord", _outcome=MagicMock(), _run=_run)
-    asker = SimpleNamespace(session_key="discord:a:direct:u")
+    asker = SimpleNamespace(session_key="discord:a:direct:u", owner="")
 
     async def _nudge_then_drain():
         with turn_ceiling.generated_turn():

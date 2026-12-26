@@ -22,8 +22,9 @@ export function MemoryActionSheet({ title, groups, onClose }: { title: string; g
       initial={reduceMotion ? { opacity: 0 } : { y: '100%' }} animate={reduceMotion ? { opacity: 1 } : { y: 0 }} transition={{ duration: 0.22, ease: 'easeOut' }}
       className="relative w-full rounded-t-2xl border-t border-border bg-bg-elevated pb-6 outline-hidden p-safe" onKeyDown={event => event.stopPropagation()}>
       <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-border-strong" aria-hidden="true" />
-      <div className="flex h-[52px] items-center gap-1 pl-5 pr-2">
-        <h3 className="m-0 min-w-0 flex-1 truncate text-[16px] font-semibold text-text">{title}</h3>
+      {/* The title wraps, breaking a long unspaced name, rather than cutting the store's name. */}
+      <div className="flex min-h-[52px] items-center gap-1 py-1 pl-5 pr-2">
+        <h3 className="m-0 min-w-0 flex-1 text-[16px] font-semibold text-text [overflow-wrap:anywhere]">{title}</h3>
         <IconButton aria-label={i18nT('components.modal.close')} className="flex h-11 w-11 items-center justify-center" onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
       </div>
       <div className="px-5">{groups.filter(group => group.length).map((group, index) => <div key={index} className={index ? 'mt-1 border-t border-border pt-1' : ''}>

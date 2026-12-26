@@ -84,6 +84,8 @@ class _Transport:
         # publisher itself: permissive recipient check (the refusal path is
         # ``test_channel_transport_outbound_authz``'s), recorded sends.
         self.send_message = AsyncMock(return_value="mid-1")
+        # The base transport's ``send_markdown`` is the plain send.
+        self.send_markdown = self.send_message
 
     def may_send_to(self, conversation_id: str, thread_id=None, principal: str = "") -> bool:
         return True
@@ -136,6 +138,7 @@ def _with_real_mirror_store(state, tmp_path, monkeypatch) -> SessionMap:
         "find_mirror_sessions",
         "mirror_accepts_inbound",
         "batched_save",
+        "slack_owner_dm_mark",
     ):
         setattr(sessions, name, getattr(store, name))
 

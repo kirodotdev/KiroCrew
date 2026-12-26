@@ -5,9 +5,9 @@ description: "The living-ui toolkit's helper code, one copy-ready block per help
 
 # Living UI blocks
 
-Moved verbatim from the `living-ui` skill, whose rules say when and how to use each helper. Read that skill first.
+The `living-ui` skill's rules say when and how to use each helper. Read that skill first.
 
-Each block adapts techniques from anatomy (see Credits) and keeps a one-line
+Each block adapts techniques from anatomy (see Credits in the `living-ui` skill) and keeps a one-line
 notice that says so.
 
 <!-- living-ui:blocks begin: copied from toolkit/living-ui.js by a script; edit that file -->

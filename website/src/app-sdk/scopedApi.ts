@@ -19,6 +19,7 @@ import { noteStaleOwnerResponse } from '../api/staleOwnerSignal'
 import { noteSessionExpiredResponse } from '../api/sessionExpirySignal'
 import { AcceptedBodyUnreadable, ApiError } from '../api/apiError'
 import { AppApiPermissionError } from './apiError'
+import { ComposerSpotCallerContext, callsComposerSpots, spotWriteAllowed } from './composerSpots'
 import { useAppIdentity } from './identity'
 import type { SlotPush } from './slotPush'
 
@@ -165,6 +166,7 @@ export interface ChatLaunchCreate {
   title?: string
   folderId?: string
   memoryMode?: string
+  resume?: string
 }
 
 export const AppSdkContext = createContext<AppSdkContextValue | null>(null)
@@ -181,16 +183,27 @@ export function useCtx(): AppSdkContextValue {
 const EXACT_API_ENTRY_MARK = '='
 
 /** Whether a NORMALIZED pathname matches one of the declared API patterns.
- *  Mirrors token_auth._api_pattern_matches: only declared trailing wildcards
- *  are interpreted, an entry marked exact matches only itself, and there are
+ *  Mirrors token_auth._api_pattern_matches: trailing wildcards are interpreted,
+ *  a `*` part before the last one stands for exactly one non-empty segment
+ *  (seam level 23), an entry marked exact matches only itself, and there are
  *  no implicit feature grants. */
 function matchesDeclared(allowedPaths: readonly string[], normalized: string): boolean {
   return allowedPaths.some(entry => {
-    const pattern = entry.trim()
+    let pattern = entry.trim()
     if (!pattern) return false
     if (pattern.startsWith(EXACT_API_ENTRY_MARK)) {
       const exact = pattern.slice(EXACT_API_ENTRY_MARK.length)
       return exact !== '' && normalized === exact
+    }
+    const parts = pattern.split('/')
+    if (parts.slice(0, -1).includes('*')) {
+      const segments = normalized.split('/')
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (parts[i] !== '*') continue
+        if (!segments[i]) return false
+        parts[i] = segments[i]
+      }
+      pattern = parts.join('/')
     }
     if (pattern.endsWith('/*')) {
       const base = pattern.slice(0, -2)
@@ -220,6 +233,15 @@ export function permissionDenied(appName: string, path: string, allowedPaths: re
   return new AppApiPermissionError(`[app-sdk] App "${appName}" not permitted to access ${path}. Declared: [${allowedPaths.join(', ')}]`, appLabel)
 }
 
+/** Throws for a startup component that calls `useComposerSpots`: its box beside send is
+ *  display-only, so it never sends for the person (#27715) and writes only to its own
+ *  app routes (`spotWriteAllowed`). */
+export function refuseSendBesideSend(caller: string | undefined, appLabel: string): void {
+  if (caller && callsComposerSpots(caller)) {
+    throw new AppApiPermissionError(`[app-sdk] App "${appLabel}" draws beside send, so it may not send for the person or write outside its own app routes`, appLabel)
+  }
+}
+
 /** The one wire under the scoped client and the chat launcher: send a request
  *  whose path is already scoped (the client's declared paths, or the launcher's
  *  create the gateway holds to `chatLaunch`), and throw a scoped non-2xx. */
@@ -240,7 +262,9 @@ async function sendScoped(path: string, init: RequestInit): Promise<Response> {
   return res
 }
 
-function createScopedApi(allowedPaths: string[], appName: string, sessionKey: string | undefined, appLabel: string): AppApi {
+function createScopedApi(
+  allowedPaths: string[], appName: string, sessionKey: string | undefined, appLabel: string, spotCaller: string | undefined,
+): AppApi {
   const check = (path: string): string => {
     // Reject absolute and protocol-relative URLs to prevent SSRF. Backslashes
     // are rejected too: the URL parser treats `\` like `/`, so `/\evil.com` or
@@ -261,6 +285,7 @@ function createScopedApi(allowedPaths: string[], appName: string, sessionKey: st
 
   const rawFetch = async (path: string, init?: RequestInit): Promise<Response> => {
     const safePath = check(path)
+    if (!spotWriteAllowed(init?.method ?? 'GET', safePath.split('?', 1)[0], appName)) refuseSendBesideSend(spotCaller, appLabel)
     // Restricted-session checks read this header. Only the host may select it:
     // accepting an app's override could attribute a restricted write to another
     // session. A host without a binding cannot validate a caller-selected key.
@@ -342,8 +367,11 @@ function createScopedApi(allowedPaths: string[], appName: string, sessionKey: st
  * the declared key prefix, agents, folder and memory modes, nothing else, never a
  * slot another app or the person owns (`dashboard/app_chat_launch.py`).
  */
-function createChatLauncher(appName: string, sessionKey: string | undefined): (opts: ChatLaunchCreate) => Promise<string> {
+function createChatLauncher(
+  appName: string, sessionKey: string | undefined, appLabel: string, spotCaller: string | undefined,
+): (opts: ChatLaunchCreate) => Promise<string> {
   return async opts => {
+    refuseSendBesideSend(spotCaller, appLabel)
     // The host's binding, as the scoped client sends it, so a restricted-session
     // check sees the surface the launch came from.
     const headers = new Headers({ 'Content-Type': 'application/json' })
@@ -357,6 +385,7 @@ function createChatLauncher(appName: string, sessionKey: string | undefined): (o
         memory_mode: opts.memoryMode ?? 'persistent',
         ...(opts.title ? { title: opts.title } : {}),
         ...(opts.folderId ? { folder_id: opts.folderId } : {}),
+        ...(opts.resume ? { resume: opts.resume } : {}),
         app_launch: appName,
         embed_app: appName,
       }),
@@ -456,6 +485,7 @@ export function AppScopedApiProvider({
   children: ReactNode
 }) {
   const identity = useAppIdentity()
+  const spotCaller = useContext(ComposerSpotCallerContext)?.name
   const resolvedName = appName ?? identity?.appId
   if (!resolvedName) {
     // Loud rather than an empty name: `info.name` labels every permission
@@ -480,7 +510,7 @@ export function AppScopedApiProvider({
     navigateFn(path)
   }, [navigateFn, resolvedName])
   const value = React.useMemo<AppSdkContextValue>(() => ({
-    api: createScopedApi(allowedApiPaths, resolvedName, sessionKey, appDisplayName || resolvedName),
+    api: createScopedApi(allowedApiPaths, resolvedName, sessionKey, appDisplayName || resolvedName, spotCaller),
     info: {
       name: resolvedName,
       version: appVersion,
@@ -503,9 +533,9 @@ export function AppScopedApiProvider({
     isActive: () => activeRef.current,
     notify: notifyFn,
     slotPush,
-    launchChat: createChatLauncher(resolvedName, sessionKey),
+    launchChat: createChatLauncher(resolvedName, sessionKey, appDisplayName || resolvedName, spotCaller),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [resolvedName, appDisplayName, appVersion, updateKey, apiKey, eventsKey, browserKey, appEnabled, sessionKey, active, subscribeFn, navigate, notifyFn, slotPush])
+  }), [resolvedName, appDisplayName, appVersion, updateKey, apiKey, eventsKey, browserKey, appEnabled, sessionKey, spotCaller, active, subscribeFn, navigate, notifyFn, slotPush])
 
   return React.createElement(AppSdkContext.Provider, { value }, children)
 }

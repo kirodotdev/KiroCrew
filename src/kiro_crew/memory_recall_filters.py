@@ -44,8 +44,14 @@ if TYPE_CHECKING:
 
 KINDS = ("fact", "episode", "lesson")
 _NAMES = ("kind", "since", "until", "as_of")
-_AS_OF: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
-    "recall_as_of", default=None
+#: The time filters of the running recall; ``None`` outside a timed one.
+_TIMED: contextvars.ContextVar[RecallFilters | None] = contextvars.ContextVar(
+    "recall_time_filters", default=None
+)
+#: The share one recall attempt has open: its store and the ineligible-id sets that store
+#: has read so far. ``None`` outside a share.
+_ELIGIBILITY_SHARE: contextvars.ContextVar[tuple[Any, dict] | None] = contextvars.ContextVar(
+    "recall_eligibility_share", default=None
 )
 
 
@@ -61,7 +67,10 @@ def parse_instant(value: Any, name: str) -> datetime:
 
 
 def _stored_instant(value: Any) -> datetime | None:
-    """A stored timestamp as an aware UTC datetime, or None when absent or unreadable."""
+    """A stored timestamp as an aware UTC datetime, or None when absent or unreadable;
+    an instant already read passes through."""
+    if isinstance(value, datetime):
+        return value
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -140,24 +149,63 @@ def parse_filters(raw: Mapping[str, Any]) -> tuple[RecallFilters | None, str]:
 
 def as_of_now() -> datetime | None:
     """The instant the running recall is evaluating validity at, if any."""
-    return _AS_OF.get()
+    filters = _TIMED.get()
+    return filters.as_of if filters is not None else None
+
+
+def timed_filters() -> RecallFilters | None:
+    """The time filters of the running recall, if it has any."""
+    return _TIMED.get()
 
 
 @contextlib.contextmanager
 def as_of_scope(filters: RecallFilters | None) -> Iterator[None]:
-    """Make this thread's eligibility checks answer for ``filters.as_of`` instead of now."""
-    token = _AS_OF.set(filters.as_of if filters is not None else None)
+    """Make this thread's eligibility checks apply the time filters of *filters*: validity
+    is judged at ``filters.as_of`` instead of now, and a record :func:`written_outside`
+    them is ineligible to every search that dates the rows it holds (:func:`held_stamps`),
+    so that search drops it before its limit, not after."""
+    token = _TIMED.set(filters if filters is not None and filters.timed else None)
     try:
         yield
     finally:
-        _AS_OF.reset(token)
+        _TIMED.reset(token)
+
+
+@contextlib.contextmanager
+def eligibility_share(store: VectorMemoryStore) -> Iterator[None]:
+    """Let one recall attempt on *store* read each set of ineligible ids once.
+
+    Inside the share, ``store._eligible_rows`` called twice with the same identities (the
+    lesson block and the lesson total of one recall) asks the database once and hands the
+    second call the first call's answer. Every call opens a fresh share, also inside an
+    open one, and the outer share returns when the inner one ends, so a recall started from
+    inside another reads for itself. Eligibility depends on the clock and on a recall's
+    time filters, so a share ends with its attempt.
+    """
+    token = _ELIGIBILITY_SHARE.set((store, {}))
+    try:
+        yield
+    finally:
+        _ELIGIBILITY_SHARE.reset(token)
+
+
+def shared_eligibility(store: VectorMemoryStore) -> dict | None:
+    """The answers the open share holds for *store*, keyed by the recall's time filters
+    and the identities asked about. ``None`` outside a share and for any other store, where
+    every read goes to the database."""
+    share = _ELIGIBILITY_SHARE.get()
+    return share[1] if share is not None and share[0] is store else None
+
+
+def _written_column(kind: str) -> str:
+    return "updated_at" if kind == "fact" else "created_at"
 
 
 def _written_at(store: VectorMemoryStore, kind: str, row: dict) -> datetime | None:
     """When the content of a ranked row was written: a fact's ``updated_at``, an episode's
     ``created_at``. An upsert moves a fact's ``updated_at`` and keeps its ``created_at``,
     and nothing rewrites an episode, so this dates the content being returned."""
-    column = "updated_at" if kind == "fact" else "created_at"
+    column = _written_column(kind)
     written = _stored_instant(row.get(column))
     if written is not None:
         return written
@@ -173,30 +221,89 @@ def _written_at(store: VectorMemoryStore, kind: str, row: dict) -> datetime | No
     return _stored_instant(found[0]) if found else None
 
 
+def _outside(filters: RecallFilters, written: datetime | None, dated: bool) -> bool:
+    """Whether *filters* leave out a record whose content was written at *written*: on a
+    date that cannot be read, before ``since``, at or after ``until``, or after ``as_of``
+    for a record with no ``valid_from`` (*dated* says it has one)."""
+    return (
+        written is None
+        or (filters.since is not None and written < filters.since)
+        or (filters.until is not None and written >= filters.until)
+        or (filters.as_of is not None and not dated and written > filters.as_of)
+    )
+
+
+def held_stamps(kind: str, held: list[tuple[Any, str]]) -> dict[str, Any] | None:
+    """The stamps that date the rows a search holds, as (row, record id) pairs, keyed by
+    record id for :func:`written_outside`; ``None`` outside a timed recall."""
+    if _TIMED.get() is None:
+        return None
+    column = _written_column(kind)
+    return {record_id: row[column] for row, record_id in held if column in row.keys()}
+
+
+def written_outside(written: dict[str, Any], dated: set[str]) -> set[str]:
+    """The record ids in *written* (each with the stamp its row holds, or an instant
+    already read) that the running recall's time filters leave out by when their content
+    was written, by the rule :func:`narrow` applies (:func:`_outside`; *dated* holds the
+    ids with a ``valid_from``). Empty outside a timed recall."""
+    filters = _TIMED.get()
+    if filters is None:
+        return set()
+    return {
+        record_id
+        for record_id, stamp in written.items()
+        if _outside(filters, _stored_instant(stamp), record_id in dated)
+    }
+
+
+_ID_CHUNK = 500
+
+
+def _validity_rows(store: VectorMemoryStore, kind: str, rows: list[dict]) -> dict[str, dict]:
+    """The status and validity window of each row's record, read in one query per chunk.
+
+    A record with no metadata row is absent from the result and counts as eligible."""
+    ids = list(
+        dict.fromkeys(
+            record_meta.record_id_for(kind, row["id"] if kind == "episode" else row["key"])
+            for row in rows
+        )
+    )
+    found: dict[str, dict] = {}
+    with store._db_lock:
+        for start in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[start : start + _ID_CHUNK]
+            marks = ", ".join("?" for _ in chunk)
+            for record_id, status, valid_from, valid_until in store.db.execute(
+                "SELECT record_id, status, valid_from, valid_until FROM memory_record_meta "
+                f"WHERE record_id IN ({marks})",
+                chunk,
+            ):
+                found[record_id] = {
+                    "status": status,
+                    "valid_from": valid_from,
+                    "valid_until": valid_until,
+                }
+    return found
+
+
 def narrow(
     store: VectorMemoryStore, rows: list[dict], kind: str, filters: RecallFilters
 ) -> list[dict]:
     """The *rows* of a ranked candidate list that satisfy the time filters, in rank order."""
     if not filters.timed:
         return rows
+    stamp = filters.as_of.isoformat() if filters.as_of is not None else None
+    windows = _validity_rows(store, kind, rows) if stamp is not None else {}
     kept = []
     for row in rows:
-        written = _written_at(store, kind, row)
-        if written is None:
-            continue
-        if filters.since is not None and written < filters.since:
-            continue
-        if filters.until is not None and written >= filters.until:
-            continue
-        if filters.as_of is not None:
+        metadata: dict = {}
+        if stamp is not None:
             identity = row["id"] if kind == "episode" else row["key"]
-            with store._db_lock:
-                metadata = record_meta.get_record_metadata(
-                    store.db, record_meta.record_id_for(kind, identity)
-                )
-            if not record_meta.eligible(metadata, now=filters.as_of.isoformat()):
+            metadata = windows.get(record_meta.record_id_for(kind, identity), {})
+            if not record_meta.eligible(metadata, now=stamp):
                 continue
-            if not metadata.get("valid_from") and written > filters.as_of:
-                continue
-        kept.append(row)
+        if not _outside(filters, _written_at(store, kind, row), bool(metadata.get("valid_from"))):
+            kept.append(row)
     return kept

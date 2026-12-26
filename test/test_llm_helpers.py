@@ -592,6 +592,61 @@ class TestStreamAndCollectTransient:
         provider.cancel.assert_not_awaited()
         provider.shutdown.assert_not_awaited()
 
+    @staticmethod
+    async def _retry_curves(monkeypatch, error_frame: dict) -> list[tuple[str, int]]:
+        """Which backoff curve each same-model re-send of a prompt failing on
+        *error_frame* waited on, and at which attempt."""
+        from kiro_crew.acp.client import _raise_acp_error
+
+        curves: list[tuple[str, int]] = []
+        for name in ("throttle_retry_delay", "transient_retry_delay"):
+            monkeypatch.setattr(
+                f"kiro_crew.llm_helpers.{name}",
+                lambda attempt, _n=name: curves.append((_n, attempt)) or 0.0,
+            )
+
+        async def _stream(msg):
+            _raise_acp_error(error_frame)
+            yield  # pragma: no cover
+
+        provider = AsyncMock()
+        provider.stream = _stream
+        with pytest.raises(AcpError):
+            await stream_and_collect(provider, "test")
+        return curves
+
+    @pytest.mark.asyncio
+    async def test_a_throttle_waits_the_throttle_backoff_before_each_resend(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew.llm_helpers import _TRANSIENT_RETRIES
+
+        curves = await self._retry_curves(
+            monkeypatch,
+            {
+                "code": -32603,
+                "message": "You're sending requests faster than your rate limit allows.",
+                "data": {
+                    "errorType": "ClientThrottleError",
+                    "throttleReason": "USER_REQUEST_RATE_EXCEEDED",
+                    "retryErrorType": "THROTTLING",
+                },
+            },
+        )
+
+        assert curves == [("throttle_retry_delay", n) for n in range(1, _TRANSIENT_RETRIES + 1)]
+
+    @pytest.mark.asyncio
+    async def test_a_5xx_keeps_the_transient_backoff_before_each_resend(self, monkeypatch) -> None:
+        from kiro_crew.llm_helpers import _TRANSIENT_RETRIES
+
+        curves = await self._retry_curves(
+            monkeypatch,
+            {"code": -32603, "message": "Internal error: API Error: Internal server error"},
+        )
+
+        assert curves == [("transient_retry_delay", n) for n in range(1, _TRANSIENT_RETRIES + 1)]
+
     @pytest.mark.asyncio
     async def test_tool_activity_before_busy_retry_stays_sticky(self) -> None:
         """An earlier attempt's tool call blocks a later transient replay."""

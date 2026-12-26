@@ -23,7 +23,13 @@ import pytest
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.hooks as hooks_mod
 from kiro_crew.agent_sdk import spec_hooks
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
+)
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.channel import _stream_task
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHookResult, ScriptHookStore
@@ -78,13 +84,13 @@ def _write_spec(command: str, *, raw: str | None = None, matcher: str = "execute
 
 
 class _Client:
-    def __init__(self, tmp_path, backend: str) -> None:
+    def __init__(self, tmp_path, backend: str, started: str = _AGENT) -> None:
         self.capabilities = capabilities_for(backend)
         self.cwd = str(tmp_path)
-        # Only a KAS session records the agent it runs; every runtime keeps the
-        # one it started a session with when that session named none.
+        # Only a KAS session records the agent it runs; ``_agent`` is the one the
+        # session was started with.
         self.kas_projected_agent = _AGENT if backend == ACP_BACKEND_KAS else ""
-        self._agent = _AGENT
+        self._agent = started
         self.approve_tool = AsyncMock()
         self.reject_tool = AsyncMock()
 
@@ -102,9 +108,11 @@ class _Client:
         yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
 
 
-async def _run(tmp_path, backend: str = ACP_BACKEND_KAS, agent_name: str = _AGENT) -> _Client:
+async def _run(
+    tmp_path, backend: str = ACP_BACKEND_KAS, agent_name: str = _AGENT, started: str = _AGENT
+) -> _Client:
     """One member turn on a trusted channel, which auto-approves what reaches its tier."""
-    client = _Client(tmp_path, backend)
+    client = _Client(tmp_path, backend, started)
     agent = SimpleNamespace(
         id="a1",
         role="dev",
@@ -176,6 +184,28 @@ async def test_an_unnamed_member_on_goose_is_gated_by_its_sessions_agent(
     assert runs == [(command, True)]
     assert client.approve_tool.await_count == int(approved)
     assert client.reject_tool.await_count == int(not approved)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend,started",
+    [
+        (ACP_BACKEND_GOOSE, _AGENT),
+        (ACP_BACKEND_OPENCODE, _AGENT),
+        (ACP_BACKEND_STRANDS, _AGENT),
+        # A KAS mode switch the session recorded still wins over the started agent.
+        (ACP_BACKEND_KAS, "started-before-switch"),
+    ],
+)
+async def test_a_crew_bot_member_is_gated_by_the_template_its_session_runs(
+    tmp_path, runs, sel_rows, backend, started
+):
+    """A Crew Bot member names the Bot, which has no spec; its session runs the template."""
+    _write_spec("guard", matcher="")
+    client = await _run(tmp_path, backend, agent_name="crew-bot", started=started)
+    assert runs == [("guard", True)]
+    client.reject_tool.assert_awaited_once_with("r1")
+    client.approve_tool.assert_not_awaited()
 
 
 @pytest.mark.asyncio

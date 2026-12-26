@@ -11,15 +11,16 @@
  * The task board is the side panel's Board tab (`workers`, the conductor mode crew
  * view). It is opened the way
  * every other caller outside the panel opens a view (open the panel, then
- * `openView`), and only for a ROOT session (`isRootSession`): any other session
- * has no Overview of its own, and the gateway would refuse the read.
+ * `openView`), for a root session or a server-stamped conductor mode root. A
+ * released conductor keeps its `created_by` birth stamp but owns a Board; the
+ * separate dashboard package gate (`isRootSession`) still excludes that stamp.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChatSlot } from '../../../types'
 import { dropPanelViews, panelStripOf, type ViewKind } from '../../../hooks/usePanelTabs'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { closeActivityPanel, hasSavedActivityOpen, openActivityPanel } from '../../../store/chatSlice'
-import { BOARD_VIEWS, conductorDefaultPicker, crewModeAgent, gatewayRunsCrewMode, isDefaultAgentName, memoryModeAllowsCrewMode, runsConductor, showsAsCrewMode } from '../../../lib/crewMode'
+import { BOARD_VIEWS, conductorDefaultPicker, crewModeAgent, crewModeRoot, gatewayRunsCrewMode, isDefaultAgentName, memoryModeAllowsCrewMode, runsConductor, showsAsCrewMode } from '../../../lib/crewMode'
 import { isRootSession } from '../command-center/model'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { confirmCrewModeMidChat } from './crewModeMidChatConfirm'
@@ -42,8 +43,10 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   hasUserMessage: boolean
   /** Resolves `false` when the switch was refused (it shows its own notice). */
   switchAgent: (agentName: string, kind?: 'member' | 'template') => Promise<boolean>
-  /** The side panel's view opener (`usePanelTabs().openView`). */
-  openView: (kind: ViewKind) => void
+  /** The side panel's view opener (`usePanelTabs().openView`). Absent in a
+   *  Split View pane: the side panel shows the main chat's session, so the
+   *  pane's switch opens no Board and offers no Board button. */
+  openView?: (kind: ViewKind) => void
   /** Auto-Open Board in Side Panel (`dashboard.auto_open_conductor_board`), or
    *  `undefined` while the dashboard config read is in flight. */
   autoOpenBoard: boolean | undefined
@@ -72,12 +75,13 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   const crewModeOn = plainChat && showsAsCrewMode(currentSlot)
   const crewModeEligible = plainChat && !runsConductor(defaultAgent, 'template')
     && (crewModeOn || (currentSlot?.agent_kind !== 'member' && isDefaultAgentName(currentSlot?.agent ?? '', defaultAgent)))
-  const taskBoardOffered = (crewModeEligible || crewModeOn) && isRootSession(currentSlot)
+  const boardRoot = crewModeRoot(currentSlot) || isRootSession(currentSlot)
+  const taskBoardOffered = !!openView && (crewModeEligible || crewModeOn) && boardRoot
   // The welcome page's Board button: the panel on the Board tab (`workers`), in
   // front. On a phone too, as the panel sheet: the person pressed it.
   const openTaskBoard = useCallback(() => {
     dispatch(openActivityPanel())
-    openView('workers')
+    openView?.('workers')
   }, [dispatch, openView])
   // The chats whose switch to the conductor is in flight, by slot key: a press in
   // another chat while one is in flight must not drop the first chat's hold. The
@@ -107,7 +111,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
   // phone always lands on the chat.
   const isMobile = useIsMobile()
   const enteredKey = useRef<string | null>(null)
-  const rootKey = crewModeOn && isRootSession(currentSlot) ? currentSlot!.key : null
+  const rootKey = openView && crewModeOn && boardRoot ? currentSlot!.key : null
   useEffect(() => {
     if (!rootKey || enteredKey.current === rootKey) { if (!rootKey) enteredKey.current = null; return }
     if (autoOpenBoard === undefined) return
@@ -118,7 +122,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
     // it off before the first message closes the panel again.
     if (!activityOpen) panelWasClosed.current.add(rootKey)
     dispatch(openActivityPanel())
-    openView('workers')
+    openView?.('workers')
   }, [rootKey, dispatch, openView, isMobile, activityOpen, autoOpenBoard])
   // The chats whose switch back to the default agent is in flight: their chips
   // come back the moment the mark is pressed, the same way they leave on turning on.
@@ -152,9 +156,7 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
       if (activityOpen) panelWasClosed.current.delete(key)
       else panelWasClosed.current.add(key)
       dispatch(openActivityPanel())
-      // The Dashboard tab still opens as before; Crew (pinned first) is in front.
-      openView('command-center')
-      openView('workers')
+      openView?.('workers')
     }
   }, [crewModeOn, currentSlot, switchAgent, taskBoardOffered, dispatch, openView, activityOpen, isMobile])
   // Once the chat has a user message the gateway locks it on the conductor
@@ -195,9 +197,9 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
     if (!currentSlot) return Promise.resolve(false)
     const key = currentSlot.key
     setTurningOff(set => withKey(set, key))
-    // The Crew and Dashboard tabs go only once the switch has landed: a refused
+    // The Board tab goes only once the switch has landed: a refused
     // switch (shown as its own notice) leaves the chat in conductor mode, and it
-    // keeps its tabs. The panel closes only if this chat is still the one on
+    // keeps its tab. The panel closes only if this chat is still the one on
     // screen, since the panel is shared by every chat.
     return switchAgent(agentName, 'template').then(ok => {
       if (!ok) return ok

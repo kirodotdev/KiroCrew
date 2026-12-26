@@ -83,6 +83,7 @@ _MOVED_READERS_THE_PATCH_SKIPS: dict[tuple[str, str, str, str], dict[str, str]] 
         for reader in (
             "home.py::_agent_spec_seam_modules",
             "home.py::_isolate_kiro_sessions_dir",
+            "home.py::_isolate_shared_kiro_paths",
             "seams.py::_isolate_launchd_paths",
             "seams.py::_isolate_sandbox_mount_source_roots",
             "seams.py::_pin_agent_state_sidecar",
@@ -127,13 +128,26 @@ _MOVED_READERS_THE_PATCH_SKIPS: dict[tuple[str, str, str, str], dict[str, str]] 
         "conftest.py",
         "_REPO_ROOT",
     ): {
-        f"test/conftest_floor_reporting.py::{reader}": (
+        "test/conftest_floor_reporting.py::_list_entries": (
             "the test points the residue guard's root at a temporary repository on a "
             "private by-path copy to drive _not_ignored, which stays in conftest.py; "
             "this reader's _REPO_ROOT is the part's own same-named binding, which "
-            "locates the repository's symlink list and is never read by the guard"
+            "locates the repository's node-id lists and is never read by the guard"
         )
-        for reader in ("_apply_tracked_gap_list", "pytest_collection_modifyitems")
+    },
+    (
+        "test/test_host_service_guard.py",
+        "TestRepositoryRootResidueGuard._started_on",
+        "conftest.py",
+        "_REPO_ROOT",
+    ): {
+        "test/conftest_floor_reporting.py::_list_entries": (
+            "the helper points the checkout guard's root at a temporary repository on a "
+            "private by-path copy to drive pytest_sessionstart and pytest_sessionfinish, "
+            "which stay in conftest.py and hand that root to the checkout helpers; this "
+            "reader's _REPO_ROOT is the part's own same-named binding, which locates the "
+            "repository's node-id lists and is never read by the guard"
+        )
     },
 }
 

@@ -137,6 +137,15 @@ describe('RemoteCrewPanel — the not-active-yet banner', () => {
     expect(restart).toBeDisabled()
   })
 
+  it('gives the banner Restart a resting fill and a strong edge on its tint', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue({ active: false, warm_set_cap: 5, instances: [MANUAL_INSTANCE] })
+    renderWithProviders(<RemoteCrewPanel />)
+    const restart = await screen.findByTestId('remote-crew-restart-gateway')
+    expect(restart).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(restart).not.toHaveClass('bg-transparent')
+    expect(restart).not.toHaveClass('border-border')
+  })
+
   it('shows a refused restart and leaves the button ready for another press', async () => {
     vi.mocked(api.listInstances).mockResolvedValue({ active: false, warm_set_cap: 5, instances: [MANUAL_INSTANCE] })
     vi.mocked(api.restartGateway).mockRejectedValue(new ApiError(409, 'The restart launcher cannot run here.'))

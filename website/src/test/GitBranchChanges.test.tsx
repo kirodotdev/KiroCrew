@@ -105,4 +105,19 @@ describe('GitBranchChanges', () => {
     expect(notice).toHaveTextContent(i18next.t('components.gitPanel.filter_refused'))
     expect(notice).not.toHaveTextContent("Couldn't read this branch's changes.")
   })
+
+  it('names git refusing another user\'s repository and its safe.directory setting', async () => {
+    const message = "git refuses this repository because another user owns it (see git's safe.directory setting)"
+    H.api.projectGitBranchDiff.mockRejectedValue(Object.assign(new Error(message), {
+      body: JSON.stringify({ error: message, code: 'git_dubious_ownership' }),
+    }))
+    mount()
+    await open()
+
+    const notice = await screen.findByTestId('git-branch-changes-error')
+    expect(notice).toHaveTextContent(i18next.t('components.gitPanel.dubious_ownership'))
+    expect(notice).toHaveTextContent('safe.directory')
+    expect(notice).not.toHaveTextContent(i18next.t('components.gitPanel.branch_changes_failed'))
+    expect(notice).not.toHaveTextContent(i18next.t('components.gitPanel.filter_refused'))
+  })
 })

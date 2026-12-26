@@ -17,10 +17,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_caller import CallerContext, new_tenant_nonce
 from kiro_crew.mcp_gateway import socketsec
 from kiro_crew.mcp_gateway.claim import MAX_SESSION_BINDINGS
+from kiro_crew.mcp_gateway.claim_pool import warm_claim_pool
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.audit import (
     _audit_caller_rekey,
@@ -30,6 +30,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (
 )
 from kiro_crew.mcp_gateway.mount_query import MOUNT_NAME_CAP, MOUNT_SERVERS_CAP
 from kiro_crew.mcp_gateway.pool import PoolKey
+from kiro_crew.metrics.events import MCP_GATEWAY_UNMATCHED_CLAIMS, emit_counter
 from kiro_crew.peer_resolve import resolve_peer_identity
 
 if TYPE_CHECKING:
@@ -59,8 +60,10 @@ class _StubConn:
     start token (``platform_compat.get_process_start_id``), the PID-recycle
     guard: a later ``claim`` naming a PID whose token does not match is
     targeting a DIFFERENT process that recycled the number, and must not
-    retarget this connection. ``None`` means "identity unknown" (Windows,
-    unreadable /proc) and never counts as a mismatch.
+    retarget this connection. ``None`` means the token could not be read (the
+    process was gone or its record unreadable, or the platform has no reader).
+    It is a mismatch against a claim or binding that carries a token, since it
+    cannot rule out a recycled PID, and a match against one that carries none.
 
     ``stub_session_token`` names WHICH of the ACP sessions the runtime hosts
     this connection serves (``claim.mint_stub_session_token``). Every PID-keyed
@@ -88,6 +91,7 @@ class _StubConn:
         "resource_holder",
         "bound_agents",
         "attested_pids",
+        "control_plane_target",
     )
 
     def __init__(
@@ -150,6 +154,10 @@ class _StubConn:
         #: factor :func:`_token_agents` is asked with again when a binding
         #: arrives after this connection registered (:func:`_refresh_bound_agents`).
         self.attested_pids: tuple[int, ...] = ()
+        #: Whether the target the daemon resolves for this connection passed the
+        #: control-plane check before any spawn (``connection._attest_control_plane``):
+        #: the one target a confined caller may start.
+        self.control_plane_target = False
 
 
 #: Live stub connections indexed by every ancestor PID of the kiro-cli
@@ -178,6 +186,14 @@ def _register_pids(register: dict[str, Any]) -> list[int]:
 def _conn_index_add(conn: _StubConn) -> None:
     for pid in conn.ancestor_pids:
         _CONN_INDEX.setdefault(pid, set()).add(conn)
+    # A stub of a claimed session has arrived under its runtime: the next claim
+    # for that session matches it, so that claim has its stubs. Same test as
+    # ``control._apply_claim`` uses to note one (:func:`_claim_has_stub`).
+    for token, (key, pid, _since) in list(_UNMATCHED_CLAIMS.items()):
+        if pid in conn.ancestor_pids and _claim_has_stub(
+            (conn,), token, bool(_pid_live_tenants(pid, token) - {key})
+        ):
+            del _UNMATCHED_CLAIMS[token]
 
 
 #: Cap on remembered token bindings. Each entry is one live-ish ACP session, so
@@ -273,11 +289,13 @@ def _token_caller(
     the walk from it is gatewayd's own, so the chain cannot be authored by the
     registrant.
 
-    *pid_start_ids* is this connection's register-time snapshot, and supplying it
-    adds the generation term: membership alone lets a binding whose process died
-    be satisfied by whatever inherits its pid NUMBER, which is what the pid factor
-    exists to bound. Only a DEFINITE mismatch denies — an unknown on either side
-    is a match, as on Windows — mirroring the guard in :func:`_apply_claim`.
+    *pid_start_ids* is this connection's register-time snapshot, and it adds the
+    generation term: membership alone lets a binding whose process died be
+    satisfied by whatever inherits its pid NUMBER, which is what the pid factor
+    exists to bound. When the binding carries a start token, only an equal
+    snapshot matches: a snapshot that could not be read cannot rule out a
+    recycled pid, so it denies. A binding with no start token checks membership
+    alone, mirroring the guard in :func:`_apply_claim`.
 
     An empty chain therefore answers ``None`` for a bound token rather than
     trusting it: a connection whose ancestry the kernel did not attest is not
@@ -295,8 +313,7 @@ def _token_caller(
     caller, bound_pid, bound_start_id = entry
     if bound_pid not in set(attested_pids):
         return None
-    registered = (pid_start_ids or {}).get(bound_pid)
-    if bound_start_id is not None and registered is not None and registered != bound_start_id:
+    if bound_start_id is not None and (pid_start_ids or {}).get(bound_pid) != bound_start_id:
         return None
     return caller
 
@@ -304,6 +321,210 @@ def _token_caller(
 def _token_is_unbound(token: str) -> bool:
     """True when *token* is present and no claim has named it at all."""
     return bool(token) and token not in _TOKEN_BINDINGS
+
+
+#: How long a session's claim may match no stub connection before the daemon
+#: names it: the gateway's session start budget. A healthy start's stubs
+#: register seconds after the claim, so only stubs that never came get here.
+_UNMATCHED_CLAIM_WARN_SECS = 300.0
+
+#: ``stub_session_token`` -> (session key, runtime pid the claim named, monotonic
+#: time of the first claim that matched no stub of its session, or ``None`` once
+#: named).
+#: Written by a claim that matched no stub of its session (``control._apply_claim``:
+#: no connection at all, or none carrying its token and no tokenless one on a runtime
+#: no other session holds); an entry leaves when a
+#: stub of that session is indexed under that pid (:func:`_conn_index_add`), when
+#: the session claims another pid, when the sweep drops it
+#: (:func:`_warn_unmatched_claims`), or past the cap, oldest first.
+#: The token is a key here only: no line or counter names it.
+_UNMATCHED_CLAIMS: "OrderedDict[str, tuple[str, int, Optional[float]]]" = OrderedDict()
+
+#: Longest token and session key :data:`_UNMATCHED_CLAIMS` keeps. A minted token
+#: is 64 hex characters. A longer field is refused, never cut: a cut key could
+#: name another session.
+_MAX_UNMATCHED_TOKEN_LEN = 256
+_MAX_UNMATCHED_SESSION_KEY_LEN = 1024
+
+#: Entries not yet named that were dropped past the cap, oldest first; the first
+#: such drop is logged once.
+_UNMATCHED_CLAIMS_EVICTED = [0]
+
+
+def _claim_has_stub(conns: Collection[_StubConn], token: str, shared_pid: bool) -> bool:
+    """True when one of *conns* (all under the claimed pid) is a stub of *token*'s session.
+
+    A connection carrying *token* is. A tokenless one is too, unless another
+    session holds its own connection under that pid (*shared_pid*): then the
+    pid alone cannot say whose stub it is, as in ``control._apply_claim``.
+    """
+    return any(
+        conn.stub_session_token == token or (not conn.stub_session_token and not shared_pid)
+        for conn in conns
+    )
+
+
+def _answers_as(pid: int, session_key: str) -> bool:
+    """True when a stub connection under *pid* answers as *session_key* now.
+
+    A session can claim with a new token while its stubs carry an older one: a
+    live MCP re-inject whose server set did not change sends gatewayd the agent
+    binding and the claim for a new token, then sends no ``session/load``, so the
+    session keeps its stubs. They answer as the session, so its stubs did register.
+    """
+    return any(
+        conn.caller is not None and conn.caller.session_key == session_key
+        for conn in _CONN_INDEX.get(pid, ())
+    )
+
+
+def _note_unmatched_claim(token: str, session_key: str, pid: int) -> None:
+    """Remember a session claim that matched no stub of its session, from its first one.
+
+    A session re-claims at every turn, so a later claim for the same pid keeps
+    the first time (or the mark that it was already named).
+    """
+    if not token:
+        return
+    if len(token) > _MAX_UNMATCHED_TOKEN_LEN or len(session_key) > _MAX_UNMATCHED_SESSION_KEY_LEN:
+        return
+    entry = _UNMATCHED_CLAIMS.get(token)
+    if entry is not None and entry[1] == pid:
+        return
+    _UNMATCHED_CLAIMS.pop(token, None)
+    _UNMATCHED_CLAIMS[token] = (session_key, pid, time.monotonic())
+    while len(_UNMATCHED_CLAIMS) > _MAX_TOKEN_BINDINGS:
+        _, (_key, _pid, since) = _UNMATCHED_CLAIMS.popitem(last=False)
+        if since is None:
+            continue  # already named: nothing is lost
+        _UNMATCHED_CLAIMS_EVICTED[0] += 1
+        if _UNMATCHED_CLAIMS_EVICTED[0] == 1:
+            logger.warning(
+                "unmatched claims: over %d sessions; the oldest is forgotten and "
+                "will not be named if its stubs never register",
+                _MAX_TOKEN_BINDINGS,
+            )
+
+
+def _warn_unmatched_claims(now: float) -> None:
+    """Name once, at WARNING, each claim whose session's stubs never registered.
+
+    Only a session the gateway built stub entries for that register: its owner's
+    ``agent-binding`` for the same token and pid names at least one agent, and
+    the gateway binds an agent only for a stub entry that reaches gatewayd
+    (``claim.stub_entry_agents``). A session started with no such stub sends a
+    claim too, and must stay quiet; its entry is dropped here, as is one whose
+    binding the daemon refused or never got. So is a confined session's (every
+    stub but the control plane's runs its server per chat and never registers,
+    ``session_confinement``), one whose runtime has exited, and one a stub under
+    that runtime already answers as (:func:`_answers_as`).
+    """
+    bound = facade._UNMATCHED_CLAIM_WARN_SECS
+    for token, (session_key, pid, since) in list(_UNMATCHED_CLAIMS.items()):
+        if since is None or now - since < bound:
+            continue
+        binding = _AGENT_BINDINGS.get(token)
+        if (
+            binding is None
+            or not binding[0]
+            or binding[1] != pid
+            or token in _CONFINED_TOKENS
+            or pid in _CONFINED_RUNTIMES
+            or not platform_compat.pid_exists(pid)
+            or _answers_as(pid, session_key)
+        ):
+            del _UNMATCHED_CLAIMS[token]
+            continue
+        _UNMATCHED_CLAIMS[token] = (session_key, pid, None)
+        logger.warning(
+            "claim still matched no stub connection after %ds: pid=%d session_key=%s; "
+            "the stubs the gateway built for this session never registered under that "
+            "runtime (a stub that exited before its handshake, or a pid-index mismatch)",
+            int(now - since),
+            pid,
+            session_key,
+        )
+        emit_counter(MCP_GATEWAY_UNMATCHED_CLAIMS, {})
+
+
+#: Runtimes the owning gateway said are fenced tighter than a gateway backend
+#: (``runtime_confinement.runtime_confined``): runtime pid -> that pid's process
+#: start token, and the session tokens those frames named -> runtime pid. Written
+#: ONLY from a ``claim`` or ``agent-binding`` frame carrying ``"confined": true``
+#: that ``control._owner_sender_refusal`` finds the owner sent
+#: (``control._apply_claim``, ``control._apply_agent_binding``). Nothing removes
+#: an entry except the cap below, which drops only entries whose runtime is gone:
+#: a later claim that omits the flag, whoever sends it, leaves the confinement in
+#: place.
+_CONFINED_RUNTIMES: "OrderedDict[int, Optional[str]]" = OrderedDict()
+_CONFINED_TOKENS: "OrderedDict[str, tuple[int, Optional[str]]]" = OrderedDict()
+
+
+def _confine(token: str, pid: int, pid_start_id: Optional[str]) -> None:
+    """Record that runtime *pid* (and the session *token* names) is confined."""
+    _CONFINED_RUNTIMES.pop(pid, None)
+    _CONFINED_RUNTIMES[pid] = pid_start_id
+    if token:
+        _CONFINED_TOKENS.pop(token, None)
+        _CONFINED_TOKENS[token] = (pid, pid_start_id)
+    # Over the cap, only entries whose runtime is gone are dropped; a live one
+    # stays, since dropping it would let that runtime's callers attach again.
+    for old_pid in list(_CONFINED_RUNTIMES):
+        if len(_CONFINED_RUNTIMES) <= _MAX_TOKEN_BINDINGS:
+            break
+        if old_pid != pid and not platform_compat.pid_exists(old_pid):
+            _CONFINED_RUNTIMES.pop(old_pid, None)
+    for old_token, (old_pid, _old_start) in list(_CONFINED_TOKENS.items()):
+        if len(_CONFINED_TOKENS) <= _MAX_TOKEN_BINDINGS:
+            break
+        if old_pid != pid and not platform_compat.pid_exists(old_pid):
+            _CONFINED_TOKENS.pop(old_token, None)
+
+
+def _release_token(token: str, pid: int, pid_start_id: Optional[str] = None) -> None:
+    """An owner frame says *token* now runs, unconfined, in runtime *pid*.
+
+    A confinement recorded for that token under ANOTHER process (another pid, or
+    the same pid number with a definitely different start token) belonged to a
+    process the session has since replaced (a respawn keeps the token), so the
+    token record is dropped. The old runtime's own pid record stays, and the
+    same process is never released: confinement only ever grows for a process.
+    """
+    recorded = _CONFINED_TOKENS.get(token) if token else None
+    if recorded is None:
+        return
+    old_pid, old_start = recorded
+    if old_pid != pid or (
+        old_start is not None and pid_start_id is not None and old_start != pid_start_id
+    ):
+        _CONFINED_TOKENS.pop(token, None)
+
+
+def _caller_confined(
+    token: str,
+    attested_pids: Collection[int] = (),
+    pid_start_ids: Optional[dict[int, Optional[str]]] = None,
+) -> bool:
+    """Whether a connection is served from inside a confined runtime.
+
+    True when its session *token* was named by a confined claim, or when its
+    kernel-attested host chain (*attested_pids*, never the Register's own
+    ``ancestor_pids``) passes through a confined runtime whose start token does
+    not definitely differ from the one snapshotted at register (a recycled pid
+    is not the runtime the claim named). Either factor is enough: a process
+    inside the runtime can present no token, another session's token, or its
+    own, and none of those moves it out of the runtime's process tree.
+    """
+    if token and token in _CONFINED_TOKENS:
+        return True
+    for pid in attested_pids:
+        if pid not in _CONFINED_RUNTIMES:
+            continue
+        bound_start_id = _CONFINED_RUNTIMES[pid]
+        registered = (pid_start_ids or {}).get(pid)
+        if bound_start_id is None or registered is None or registered == bound_start_id:
+            return True
+    return False
 
 
 #: ``stub_session_token`` -> (the agents whose stubs that session runs, runtime
@@ -377,8 +598,9 @@ def _token_agents(
 
     The same two factors as :func:`_token_caller`, for the same reason: the
     token rides an ``env`` pair another process at this uid may read, so the
-    binding also has to name a runtime the peer's host chain is under, and a
-    definite pid start-token mismatch denies.
+    binding also has to name a runtime the peer's host chain is under, and when
+    the binding carries a start token, a snapshot that is missing or differs
+    denies.
     """
     if not token:
         return frozenset()
@@ -388,8 +610,7 @@ def _token_agents(
     agents, bound_pid, bound_start_id = entry
     if bound_pid not in set(attested_pids):
         return frozenset()
-    registered = (pid_start_ids or {}).get(bound_pid)
-    if bound_start_id is not None and registered is not None and registered != bound_start_id:
+    if bound_start_id is not None and (pid_start_ids or {}).get(bound_pid) != bound_start_id:
         return frozenset()
     return agents
 
@@ -701,13 +922,14 @@ async def _resolve_register_identity(
                 )
         else:
             try:
-                # subprocess_executor: a /proc read can block indefinitely on
-                # a D-state target; isolate it from the default pools.
+                # A /proc read can block indefinitely on a D-state target, so it
+                # runs on the claim pool: the teardown pool's workers can all be
+                # held by backend kills, and a Register must not wait for them.
                 (
                     resolved_session_key,
                     peer_host_pids,
                 ) = await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(), facade._resolve_peer_identity, peer_pid
+                    await warm_claim_pool(), facade._resolve_peer_identity, peer_pid
                 )
             except Exception:  # graceful degradation: identity stays empty
                 logger.exception("peer identity resolution failed for peer_pid=%d", peer_pid)
@@ -727,18 +949,17 @@ async def _resolve_register_identity(
 
     # PID-recycle guard: snapshot each indexed PID's start token NOW, while
     # the register-time process tree is still alive. A later claim carries
-    # the claimed runtime's own token; a definite mismatch means the OS
-    # recycled the PID to a different process and the claim must not land
-    # here. Computed server-side so old stubs are covered with no wire
-    # change. subprocess_executor: a /proc read can wedge on a D-state
-    # target, so keep it off the event loop, matching the
-    # _resolve_peer_identity walk above.
+    # the claimed runtime's own token; a different or unreadable token here
+    # means the PID may have been recycled to a different process, and the
+    # claim must not land here. Computed server-side so old stubs are covered with no wire
+    # change. A /proc read can wedge on a D-state target, so keep it off the
+    # event loop, on the claim pool like the _resolve_peer_identity walk above.
     try:
         pid_start_ids: dict[int, Optional[str]] = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            await warm_claim_pool(),
             lambda: {p: facade._get_process_start_id(p) for p in indexed_pids},
         )
-    except Exception:  # graceful degradation: unknown tokens never deny claims
+    except Exception:  # degrade to no snapshot: only tokenless claims then land
         logger.exception("pid start-id snapshot failed for stub %s", stub_uuid)
         pid_start_ids = {}
 
@@ -748,16 +969,19 @@ async def _resolve_register_identity(
     #
     # ``peer_host_pids``, NOT ``indexed_pids``: the second factor has to be a
     # fact the registrant cannot author, and ``indexed_pids`` folds in the
-    # stub's self-reported ``ancestor_pids``. Those are fine for the claim INDEX
-    # (a claim only ever narrows to connections carrying its own token or none)
-    # and wrong for authentication.
+    # stub's self-reported ``ancestor_pids``. Those are wrong for authentication.
+    # The claim INDEX still holds them, so a claim re-targets a connection under a
+    # pid that connection only listed (a residual: docs/architecture/mcp.md, "The
+    # token narrows within a runtime").
     #
     # The ONE token ask sits after the last await before ``_conn_index_add``, so
     # a claim cannot bind between the answer and the index that lets it land.
     token_caller = facade._token_caller(stub_session_token, peer_host_pids, pid_start_ids)
     if token_caller is not None:
         caller = token_caller
-        logger.info(
+        # The routine path for every stub the gateway launches: DEBUG, because
+        # the mcp-gateway.connect row records the session this connection serves.
+        logger.debug(
             "stub %s resolved to the session its entry names (session_key=%s)",
             stub_uuid,
             token_caller.session_key,
@@ -852,7 +1076,7 @@ async def _attested_session_key(writer: asyncio.StreamWriter, stub_uuid: str) ->
         return ""
     try:
         key, _chain = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(), facade._resolve_peer_identity, peer_pid
+            await warm_claim_pool(), facade._resolve_peer_identity, peer_pid
         )
     except Exception:  # graceful degradation: nothing attested
         logger.exception("peer identity resolution failed for stub %s", stub_uuid)

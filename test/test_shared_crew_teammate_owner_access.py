@@ -1,4 +1,4 @@
-"""A Shared Crew teammate passes every owner gate except the Terminal's.
+"""A Shared Crew teammate passes every owner gate but the owner-only rules'.
 
 The rule lives in one place (``shared_crew.teammate_access``, read by
 ``source_providers.is_owner_dashboard_request``), so these tests pin the predicate
@@ -25,7 +25,7 @@ from chat_test_helpers import _make_state
 from shared_crew_host_isolation import host_isolation  # noqa: F401
 from token_auth_helpers import clear_nonces  # noqa: F401 -- the autouse fixture registers by import
 
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import chat_handlers, chat_yolo
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
 from kiro_crew.dashboard.handlers.source_providers import (
     is_host_owner_dashboard_request,
@@ -231,6 +231,7 @@ def test_the_owner_still_passes_and_other_sessions_still_do_not() -> None:
     [
         ("POST", "/api/webhooks/tokens"),
         ("DELETE", "/api/webhooks/tokens/t1"),
+        ("POST", "/api/webhooks/tokens/t1/rotate"),
         ("POST", "/api/apps/register"),
         ("POST", "/api/apps/notes/token"),
         ("GET", "/api/secrets"),
@@ -266,16 +267,14 @@ def test_a_teammate_reads_and_uses_a_channel(method: str, path: str) -> None:
     assert is_owner_dashboard_request(_request("relay", path, method))
 
 
-@pytest.mark.parametrize(
-    ("method", "path"), [("POST", "/api/channels"), ("DELETE", "/api/channels/c1")]
-)
 @pytest.mark.parametrize("who", TEAMMATES)
-def test_a_teammate_creates_and_closes_a_multi_agent_channel(
-    who: str, method: str, path: str
-) -> None:
-    """A multi-agent channel holds no token, so it is not a channel connection's write."""
-    assert is_owner_dashboard_request(_request(who, path, method))
-    assert not is_owner_dashboard_request(_request("other", path, method))
+def test_a_teammate_creates_a_multi_agent_channel_and_never_deletes_one(who: str) -> None:
+    """A multi-agent channel holds no token, so making one is no channel connection's
+    write. Deleting one deletes its transcript, which nothing restores."""
+    assert is_owner_dashboard_request(_request(who, "/api/channels", "POST"))
+    assert not is_owner_dashboard_request(_request("other", "/api/channels", "POST"))
+    assert not is_owner_dashboard_request(_request(who, "/api/channels/c1", "DELETE"))
+    assert is_owner_dashboard_request(_request("owner", "/api/channels/c1", "DELETE"))
 
 
 @pytest.mark.parametrize("method", ["PUT", "POST", "DELETE"])
@@ -353,10 +352,11 @@ def test_every_allow_list_in_the_config_schema_is_an_admission_key() -> None:
         ),
         ("dashboard.entry_port", 5476, "only the Crew owner can change who may reach this Crew"),
         ("instances.enabled", True, "only the Crew owner can manage remote crews"),
+        ("agent.sandbox", "off", "only the Crew owner can change this security setting"),
     ],
 )
 @pytest.mark.parametrize("who", TEAMMATES)
-async def test_a_teammate_cannot_patch_an_admission_key(
+async def test_a_teammate_cannot_patch_an_owner_only_key(
     state, who: str, key: str, value, message: str
 ) -> None:
     from kiro_crew.dashboard.handlers import core
@@ -519,7 +519,9 @@ async def test_an_ssm_guest_sets_a_sessions_approval_mode(state, sel_log, mode) 
 
 
 @pytest.mark.asyncio
-async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log) -> None:
+async def test_an_ssm_guest_turns_yolo_on_and_off(state, sel_log, monkeypatch) -> None:
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     from kiro_crew.safety_override import safety_override
 
     async with TestClient(TestServer(_app(state, "ssm"))) as client:

@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 # Nothing in this version writes the directory; this is the collector it never
 # had.
 _LEGACY_PID_BINDING_DIR = ("member-memory-bindings", "pids")
-_LEGACY_PID_BINDING_NAME_RE = re.compile(r"^(\d+)\.(?:json|namespace\.json)$")
+_LEGACY_PID_BINDING_NAME_RE = re.compile(r"^(\d+)\.(?:json|namespace\.json)\Z")
 # A record is only ever removed when it is BOTH older than this AND names no
 # live process. Age alone would race a just-written record; a dead pid alone
 # would delete a record whose pid number has been recycled away from the process
@@ -72,7 +72,7 @@ def prune_legacy_member_pid_bindings(
         for entry in scan:
             if removed >= max(0, int(budget)):
                 break
-            match = _LEGACY_PID_BINDING_NAME_RE.match(entry.name)
+            match = _LEGACY_PID_BINDING_NAME_RE.fullmatch(entry.name)
             if match is None:
                 # An unrecognised name is left alone: this sweep owns exactly the
                 # record shape it can attribute to a pid, and a directory the
@@ -260,7 +260,10 @@ def local_owner_bootstrap_provenance(request: Any) -> LocalOwnerProvenance | Non
     """
     try:
         pid = _request_peer_pid(request)
-        if not (isinstance(pid, int) and platform_compat.get_process_start_id(pid)):
+        if not isinstance(pid, int):
+            return None
+        start_id = platform_compat.get_process_start_id(pid)
+        if not start_id:
             return None
         try:
             app = _gateway_spawned_app_backend(pid)
@@ -269,10 +272,18 @@ def local_owner_bootstrap_provenance(request: Any) -> LocalOwnerProvenance | Non
             # decides admission exactly as it does for a caller no backend owns.
             app = None
         if app:
-            return LocalOwnerProvenance(app=str(app), basis="spawned-app")
-        if _verified_host_process(pid):
-            return LocalOwnerProvenance(basis=_host_process_basis())
-        return None
+            found = LocalOwnerProvenance(app=str(app), basis="spawned-app")
+        elif _verified_host_process(pid):
+            found = LocalOwnerProvenance(basis=_host_process_basis())
+        else:
+            return None
+        # Asked again last, so the answer is about the caller and not a later owner of its pid.
+        if (
+            _request_peer_pid(request) != pid
+            or platform_compat.get_process_start_id(pid) != start_id
+        ):
+            return None
+        return found
     except Exception:
         return None
 
@@ -291,10 +302,30 @@ def local_owner_bootstrap_allowed(request: Any) -> bool:
     return local_owner_bootstrap_provenance(request) is not None
 
 
+def called_by_the_owners_own_process(request: Any) -> bool:
+    """Whether the caller is one the local owner-token mint admits and no App's backend,
+    one this gateway adopted or finds in its pidfile included. What cannot be told is no."""
+    process = local_owner_bootstrap_provenance(request)
+    if process is None or process.app:
+        return False
+    try:
+        from kiro_crew.apps.backend import known_backend_owner
+
+        pid = _request_peer_pid(request)
+        return pid is not None and known_backend_owner(pid) is None
+    except Exception:
+        return False
+
+
 def _verified_host_process(pid: int) -> bool:
     """Require an ordinary host process for the local owner-token bootstrap."""
     if sys.platform == "linux":
-        return platform_compat.process_namespaces_match(pid, os.getpid()) is True
+        match = platform_compat.process_namespaces_match(pid, os.getpid())
+        if match is None:
+            match = platform_compat.process_mount_namespaces_match_without_user_namespaces(
+                pid, os.getpid()
+            )
+        return match is True
     if sys.platform == "darwin":
         return platform_compat.process_is_sandboxed(pid) is False
     return sys.platform == "win32"
@@ -321,6 +352,76 @@ _TCP_PEER_BY_TRANSPORT: weakref.WeakKeyDictionary[Any, tuple[int, str]] = (
 )
 
 
+def _loopback_tcp_endpoints(request: Any) -> tuple[tuple[str, int], tuple[str, int]] | None:
+    """The accepted connection's (server, client) endpoints when both are loopback."""
+    from kiro_crew.dashboard.origin import is_loopback
+
+    transport = getattr(request, "transport", None)
+    if transport is None:
+        return None
+    server = transport.get_extra_info("sockname")
+    client = transport.get_extra_info("peername")
+    if not (
+        isinstance(server, tuple)
+        and isinstance(client, tuple)
+        and len(server) >= 2
+        and len(client) >= 2
+        and is_loopback(server[0])
+        and is_loopback(client[0])
+    ):
+        return None
+    return server[:2], client[:2]
+
+
+def _request_peer_pids(request: Any, among: frozenset[int] | None = None) -> frozenset[int]:
+    """Every process on the caller's end of this connection, read afresh.
+
+    With *among*, a cheaper read that only has to answer for those pids.
+
+    A TCP connection's owners can change between two requests, so the owner
+    :func:`_request_peer_pid` remembers is not used, and an owner that has exited since
+    the read is still named: the caller decides what that means. Empty when no owner can
+    be read. A unix socket has one kernel-recorded peer, named only while it runs.
+    """
+    from kiro_crew.dashboard.token_auth import _unix_request_socket
+
+    if _unix_request_socket(request) is not None:
+        pid = _request_peer_pid(request)
+        return frozenset() if pid is None else frozenset({pid})
+    endpoints = _loopback_tcp_endpoints(request)
+    if endpoints is None:
+        return frozenset()
+    return platform_compat.get_tcp_peer_pids(*endpoints, among)
+
+
+def _unix_peer_unchanged(request: Any, sock: Any, pid: int) -> bool:
+    """Whether *pid*, the peer *sock* names, is still the process that connected.
+
+    The kernel records the pid at connect and still names it once that process has
+    exited. It binds ``SO_PEERPIDFD`` to that process and not to its number, so a pidfd
+    opened now that shows it running proves the number was its own all along. Where
+    there is none, the peer's start id must be the one noted when the gateway accepted
+    the connection (``slowloris.SlowlorisRequestHandler.unix_peer``).
+
+    shortcut: without a pidfd (Linux before 6.5, macOS), a peer that exits before the
+    gateway accepts its connection, and whose pid is taken by then, is read as the
+    process that took it; upgrade when those systems can name the process itself.
+    """
+    pidfd = platform_compat.unix_socket_peer_pidfd(sock) if platform_compat.IS_LINUX else -1
+    if pidfd is None:
+        return False
+    if pidfd >= 0:
+        try:
+            return platform_compat.pidfd_is_running(pidfd, pid)
+        finally:
+            os.close(pidfd)
+    accepted = getattr(getattr(request, "protocol", None), "unix_peer", None)
+    return (
+        accepted == (pid, platform_compat.get_process_start_id(pid))
+        and platform_compat.pid_is_zombie(pid) is not True
+    )
+
+
 def _request_peer_pid(request: Any) -> int | None:
     from kiro_crew.dashboard.token_auth import _unix_request_socket
     from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self, get_peer_pid
@@ -330,32 +431,26 @@ def _request_peer_pid(request: Any) -> int | None:
         if check_peer_is_self(sock) is not PeerCredResult.MATCH:
             return None
         pid = get_peer_pid(sock)
+        if pid is not None and not _unix_peer_unchanged(request, sock, pid):
+            return None
     else:
-        from kiro_crew.dashboard.origin import is_loopback
-
-        transport = getattr(request, "transport", None)
-        if transport is None:
+        endpoints = _loopback_tcp_endpoints(request)
+        if endpoints is None:
             return None
-        server = transport.get_extra_info("sockname")
-        client = transport.get_extra_info("peername")
-        if not (
-            isinstance(server, tuple)
-            and isinstance(client, tuple)
-            and len(server) >= 2
-            and len(client) >= 2
-            and is_loopback(server[0])
-            and is_loopback(client[0])
-        ):
-            return None
+        server, client = endpoints
+        transport = request.transport
         resolve_tcp = getattr(platform_compat, "get_tcp_peer_pid", None)
         if resolve_tcp is None:
             return None
         cached = _TCP_PEER_BY_TRANSPORT.get(transport)
         if cached is not None and platform_compat.get_process_start_id(cached[0]) == cached[1]:
             return cached[0]
-        pid = resolve_tcp(server[:2], client[:2])
+        pid = resolve_tcp(server, client)
         if isinstance(pid, int) and not isinstance(pid, bool):
             start_id = platform_compat.get_process_start_id(pid)
             if start_id:
+                # Still the owner after its start id is read, so that id is its own.
+                if pid not in platform_compat.get_tcp_peer_pids(server, client, frozenset({pid})):
+                    return None
                 _TCP_PEER_BY_TRANSPORT[transport] = (pid, start_id)
     return pid if isinstance(pid, int) and not isinstance(pid, bool) else None

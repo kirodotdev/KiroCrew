@@ -18,8 +18,10 @@ import ChatPanel from '../app-sdk/ChatPanel'
 vi.mock('../pages/ChatPage', async () => {
   const { useContext } = await import('react')
   const { ExpandStepsContext } = await import('../hooks/useToolCallsStartExpanded')
+  const { ChatPanelHideContext } = await import('../app-sdk/chatPanelHideContext')
   function ChatPageStub(props: { embedded?: boolean; embedMode?: 'chat' | 'sessions'; noUrlSync?: boolean }) {
     const expandSteps = useContext(ExpandStepsContext)
+    const hidden = useContext(ChatPanelHideContext)
     return (
       <div
         data-testid="chat-page"
@@ -27,6 +29,7 @@ vi.mock('../pages/ChatPage', async () => {
         data-embed-mode={props.embedMode ?? 'unset'}
         data-no-url-sync={props.noUrlSync === undefined ? 'unset' : String(props.noUrlSync)}
         data-expand-steps={String(expandSteps)}
+        data-hide={hidden.join(',')}
       >
         ChatPage
       </div>
@@ -132,6 +135,14 @@ describe('ChatPanel', () => {
     renderWithProviders(<ChatPanel slotKey="zzq-slot-1" expandSteps />, { store: storeWith('zzq-slot-1') })
     expect((await screen.findByTestId('chat-page')).getAttribute('data-expand-steps')).toBe('true')
     expect(localStorage.getItem('mc-chat-config')).toBeNull()
+  })
+
+  it('hands its hide keys to its own chat only, and none when it gets none', async () => {
+    const { unmount } = renderWithProviders(<ChatPanel slotKey="zzq-slot-1" />, { store: storeWith('zzq-slot-1') })
+    expect((await screen.findByTestId('chat-page')).getAttribute('data-hide')).toBe('')
+    unmount()
+    renderWithProviders(<ChatPanel slotKey="zzq-slot-1" hide={['followUps']} />, { store: storeWith('zzq-slot-1') })
+    expect((await screen.findByTestId('chat-page')).getAttribute('data-hide')).toBe('followUps')
   })
 
   it('switches once per slot key, and again when the key changes', async () => {

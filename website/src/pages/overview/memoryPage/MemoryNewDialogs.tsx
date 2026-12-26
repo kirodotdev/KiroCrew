@@ -13,6 +13,7 @@ import Modal from '../../../components/Modal'
 import SegmentedControl from '../../../components/SegmentedControl'
 import { semanticWriteErrorMessage } from '../embeddingStatusText'
 import { errorText } from '../memoryRecordParts'
+import { lessonDedupedText } from '../lessonDedupedText'
 import { facetLabel } from './memoryListView'
 
 // Keys a fact can take (`vector_memory._BUILTIN_PREFIXES` is pref.*, project.*, user.*),
@@ -34,14 +35,17 @@ type LessonAnswer = { tone: 'info' | 'warning' | 'error'; text: string }
 type NewKind = 'fact' | 'directive'
 const KINDS: NewKind[] = ['fact', 'directive']
 
-export function NewMemoryDialog({ onClose, onSaved, onLessonSaved, onDirtyChange }: { onClose: () => void; onSaved: (key: string) => void; onLessonSaved: () => void; onDirtyChange?: (dirty: boolean) => void }) {
+export function NewMemoryDialog({ initialRule = '', onClose, onSaved, onLessonSaved, onDirtyChange }: {
+  /** Open on a lesson with this rule typed in (an experience saved so it stops fading). */
+  initialRule?: string
+  onClose: () => void; onSaved: (key: string) => void; onLessonSaved: () => void; onDirtyChange?: (dirty: boolean) => void }) {
   const { t } = useTranslation()
-  const [kind, setKind] = useState<NewKind>('fact')
+  const [kind, setKind] = useState<NewKind>(initialRule ? 'directive' : 'fact')
   const [key, setKey] = useState('')
   // A selector-safe id: `list` is resolved by id, and the generated one carries colons.
   const hintsId = `memory-key-hints${useId().replace(/:/g, '')}`
   const [value, setValue] = useState('')
-  const [rule, setRule] = useState('')
+  const [rule, setRule] = useState(initialRule)
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>('knowledge')
   const [answer, setAnswer] = useState<LessonAnswer | null>(null)
   const saveFact = useMutation({ mutationFn: () => api.vectorSemanticWrite(key.trim(), value), onSuccess: () => onSaved(key.trim()) })
@@ -50,14 +54,16 @@ export function NewMemoryDialog({ onClose, onSaved, onLessonSaved, onDirtyChange
     onSuccess: result => {
       if (result.outcome === 'inserted' || result.outcome === 'enriched') { onLessonSaved(); return }
       if (result.outcome === 'unchanged') setAnswer({ tone: 'info', text: t('pages.overview.memoryTab.lesson_already_stored') })
-      else if (result.outcome === 'deduped') setAnswer({ tone: 'warning', text: t('pages.overview.memoryTab.lesson_already_covered', { reason: result.reason }) })
+      else if (result.outcome === 'deduped') setAnswer({ tone: 'warning', text: lessonDedupedText(result) })
       else setAnswer({ tone: 'error', text: t('pages.overview.memoryTab.lesson_not_saved', { reason: result.reason }) })
     },
   })
   const pending = saveFact.isPending || saveLesson.isPending
   const ready = !pending && (kind === 'fact' ? !!key.trim() && !!value.trim() : !!rule.trim())
   // Both drafts stay while the kind switches, so either one keeps the dialog guarded.
-  const dirty = !!key || !!value || !!rule
+  // A rule brought in from an experience is still stored there, so only a change
+  // to it, or a picked category, is a draft.
+  const dirty = !!key || !!value || (!!rule && rule !== initialRule) || category !== 'knowledge'
   useDraftDirty(dirty, onDirtyChange)
   const submit = () => { if (!ready) return; if (kind === 'fact') saveFact.mutate(); else { setAnswer(null); saveLesson.mutate() } }
   return <Modal open title={t('memoryPage.new_memory')} maxWidth={480} guardAccidentalDismiss={dirty} dismissDisabled={pending} onClose={onClose} footer={<div className="flex justify-end gap-2">
@@ -81,7 +87,7 @@ export function NewMemoryDialog({ onClose, onSaved, onLessonSaved, onDirtyChange
           <textarea rows={3} aria-label={t('pages.overview.memoryTab.rule')} className="w-full rounded-lg border border-border bg-bg-elevated p-3 text-[14px] leading-5 text-text focus-ring" value={rule} placeholder={t('pages.overview.memoryTab.rule_e_g_always_use_tabs_not_spaces')} disabled={pending} onChange={event => { setRule(event.target.value); setAnswer(null) }} /></label>
         <div className="space-y-1.5"><span className="block text-[12px] font-medium text-muted">{t('pages.overview.memoryTab.category')}</span>
           <SegmentedControl collapse={false} layoutId="memory-new-lesson-category" value={category} onChange={setCategory} segments={CATEGORIES.map(k => ({ key: k, label: facetLabel('category', k) }))} /></div>
-        {answer && answer.tone !== 'error' && <p role="status" className={`rounded-lg px-3 py-2 text-[13px] leading-5 ${answer.tone === 'warning' ? 'bg-warn-subtle text-warn-text' : 'bg-bg-hover text-text'}`}>{answer.text}</p>}
+        {answer && answer.tone !== 'error' && <p role="status" className={`rounded-lg px-3 py-2 text-[13px] leading-5 [overflow-wrap:anywhere] ${answer.tone === 'warning' ? 'bg-warn-subtle text-warn-text' : 'bg-bg-hover text-text'}`}>{answer.text}</p>}
         {/* No hand-off: the rule being typed is an unsaved draft. */}
         <ErrorNotice message={answer?.tone === 'error' ? answer.text : null} />
         {/* No hand-off: the rule being typed is an unsaved draft. */}

@@ -196,15 +196,18 @@ export type NativeFolderPick =
   | { status: 'failed' }
 
 /**
- * Open the OS-native folder chooser. Resolves the chosen absolute folder, a cancel, or a
- * failure -- no bridge, a refusal from the shell, a dialog that could not open, or a malformed
- * answer -- and never throws. The path is one the USER chose on this machine, not one the
- * gateway vouched for: callers validate it the way they validate a typed path before using it.
+ * Open the OS-native folder chooser, starting in `startFolder` when it is given (the shell starts
+ * in the home folder when it is empty, missing or not a local directory). Resolves the chosen
+ * absolute folder, a cancel, or a failure -- no bridge, a refusal from the shell, a dialog that
+ * could not open, or a malformed answer -- and never throws. The path is one the USER chose on
+ * this machine, not one the gateway vouched for: callers validate it the way they validate a
+ * typed path before using it.
  */
-export async function pickFolderNatively(): Promise<NativeFolderPick> {
+export async function pickFolderNatively(startFolder?: string): Promise<NativeFolderPick> {
   if (!hasNativeFolderPicker()) return { status: 'failed' }
   try {
-    const picked = await window.folderPickAPI!.pick()
+    const start = startFolder?.trim()
+    const picked = await (start ? window.folderPickAPI!.pick(start) : window.folderPickAPI!.pick())
     if (picked === null) return { status: 'cancelled' }
     return typeof picked === 'string' && picked ? { status: 'picked', path: picked } : { status: 'failed' }
   } catch {
@@ -237,6 +240,18 @@ export async function openWakaTimeInBrowser(): Promise<WakaTimeBrowserHandoff> {
  * Windows 10/11. The header must not place interactive controls in this zone.
  */
 export const WIN_CAPTION_OVERLAY_WIDTH = 138
+
+/**
+ * CSS px a Windows drag strip must stop short of the right edge. The caption
+ * buttons are fixed in DIP, so the main process pushes their width for the
+ * current zoom as `--mc-win-drag-reserve` on <html>; a fixed 138 would reach
+ * over Minimize below 100% zoom. Falls back to 138 until that value arrives.
+ */
+export function winDragReservePx(
+  raw: string = document.documentElement.style.getPropertyValue('--mc-win-drag-reserve'),
+): number {
+  return parseFloat(raw) || WIN_CAPTION_OVERLAY_WIDTH
+}
 
 /**
  * Height of the caption band at the top of a frameless window: the 42px header

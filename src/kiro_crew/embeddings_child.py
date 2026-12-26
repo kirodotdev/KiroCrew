@@ -14,8 +14,9 @@ pipes are not inherited by other children (Python creates them close-on-exec).
 The child never outlives the parent: it exits on EOF from its stdin, which the
 kernel delivers when the parent dies, and a watchdog thread also exits it when
 its parent is gone (the pipe can outlive the parent if a grandchild somehow
-holds it): a changed parent pid on POSIX, a parent pid that is not alive on
-Windows.
+holds it): a changed parent pid on POSIX; on Windows, a gateway pid that is not
+alive or names a process other than the one the gateway's command-line identity
+(:func:`parent_identity_argv`) describes.
 
 When the child dies or stops answering, waiting callers fail (``embed_batch``
 returns ``None``, the keyword-search path) and the child is respawned in the
@@ -39,9 +40,16 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Sequence
 from typing import IO, Any
 
-from kiro_crew.embeddings_rest import drop_weight_pages, map_weight_pages_soon
+from kiro_crew.embeddings_rest import (
+    drop_weight_pages,
+    map_weight_pages_soon,
+    populate_weight_pages,
+    read_only_mappings,
+)
+from kiro_crew.embeddings_rest_buffers import drop_context_buffers, locate_kv
 from kiro_crew.embeddings_settings import (
     _CHILD_CALL_BASE_SECS,
     _CHILD_CALL_SECS_PER_TEXT,
@@ -67,6 +75,8 @@ _PARENT_POLL_SECS = 1.0
 _MAX_RESPONSE_BYTES = 16 << 20
 # How long close() waits for the child to exit after asking it to.
 _CHILD_STOP_WAIT_SECS = 5.0
+# A stop that finished but took longer than this is logged at INFO.
+_CHILD_SLOW_STOP_SECS = 1.0
 
 
 class ChildEmbeddingError(RuntimeError):
@@ -186,6 +196,8 @@ class _ChildState:
         self.respawn_thread: threading.Thread | None = None
         self.threads: tuple[int, int] | None = None
         self.n_embd: int | None = None
+        # The child's model maps file pages a rest can give back (its ready line says).
+        self.maps_pages = False
         self.spawns = 0
 
     @property
@@ -202,7 +214,9 @@ class _ChildState:
         # -P: never put the working directory on the child's sys.path, so a
         # kiro_crew/ directory in the gateway's cwd cannot shadow the package;
         # isolated_python_argv adds the bundle's user-site policy on top.
-        argv = platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
+        argv = platform_compat.isolated_python_argv(
+            "-P", "-m", _CHILD_MODULE, *parent_identity_argv()
+        )
         proc = subprocess.Popen(  # noqa: S603 - fixed argv, this interpreter
             argv,
             stdin=subprocess.PIPE,
@@ -253,6 +267,7 @@ class _ChildState:
                 published = True
                 self.conn = conn
                 self.n_embd = n_embd
+                self.maps_pages = msg.get("maps_pages") is True
                 self.spawns += 1
                 if self.threads != sent_threads and self.threads is not None:
                     # set_threads ran while this child was loading; under the
@@ -377,10 +392,26 @@ class _ChildState:
             return
         conn.send({"op": "exit"})
         conn.outbox.put(None)
+        started = time.monotonic()
         try:
             conn.proc.wait(_CHILD_STOP_WAIT_SECS)
+        except subprocess.TimeoutExpired:
+            logger.warning(
+                "embedding child did not exit within %.1fs of the stop request; "
+                "killing it (elapsed_s=%.1f)",
+                _CHILD_STOP_WAIT_SECS,
+                time.monotonic() - started,
+            )
         except Exception:  # noqa: BLE001 - fall through to kill
             pass
+        else:
+            elapsed = time.monotonic() - started
+            if elapsed > _CHILD_SLOW_STOP_SECS:
+                logger.info(
+                    "embedding child took %.1fs to exit after the stop request (budget %.1fs)",
+                    elapsed,
+                    _CHILD_STOP_WAIT_SECS,
+                )
         _kill(conn.proc)
 
     # ── requests ──
@@ -541,6 +572,11 @@ class ChildLlama:
         self._state.send_op("wake")
 
     @property
+    def maps_pages(self) -> bool:
+        """Whether the child's model maps file pages that :meth:`rest` can give back."""
+        return self._state.maps_pages
+
+    @property
     def pid(self) -> int | None:
         proc = self._state.proc
         return proc.pid if proc is not None else None
@@ -557,24 +593,58 @@ def _write_msg(out: IO[bytes], msg: dict[str, Any]) -> None:
     out.flush()
 
 
-def _parent_gone(parent: int) -> bool:
-    """Whether the process that started this child has exited.
+def parent_identity_argv() -> list[str]:
+    """This process's identity for a child's parent watch: its pid and creation token.
+
+    Passed on the child's command line, so the child watches the gateway itself
+    and not its own parent, which on Windows can be a venv redirector that outlives
+    the gateway. The token is :func:`~kiro_crew.platform_compat.process_start_time`
+    on Windows and empty elsewhere or when unreadable.
+    """
+    pid = os.getpid()
+    started = None
+    if _IS_WINDOWS:
+        from kiro_crew import platform_compat
+
+        started = platform_compat.process_start_time(pid)
+    return [str(pid), started or ""]
+
+
+def _parent_gone(parent: int, started: str | None) -> bool:
+    """Whether the gateway that started this child has exited.
 
     POSIX reparents an orphan, so its parent pid changes. Windows keeps the
-    original parent pid after that parent exits, so liveness is asked instead.
+    original parent pid after that parent exits and can hand that pid to a later
+    process, so liveness is asked, and a creation token at that pid unequal to
+    *started* (the gateway's own, from :func:`parent_identity_argv`) means the pid
+    names another process. A token unreadable at either end proves nothing, and
+    liveness alone answers. Equality, not order: a clock stepped backwards moves
+    creation times but never makes one process's token another's.
     """
     if _IS_WINDOWS:
         from kiro_crew import platform_compat
 
-        return not platform_compat.pid_exists(parent)
+        if not platform_compat.pid_exists(parent):
+            return True
+        if started is None:
+            return False
+        now = platform_compat.process_start_time(parent)
+        return now is not None and now != started
     return os.getppid() != parent
 
 
-def _watch_parent(parent: int) -> None:
-    while True:
+def _watched_parent(argv: Sequence[str]) -> tuple[int, str | None]:
+    """The gateway pid and creation token a child's *argv* carries, else its parent pid."""
+    fields = argv[1:]
+    if len(fields) == 2 and fields[0].isdigit():
+        return int(fields[0]), fields[1] or None
+    return os.getppid(), None
+
+
+def _watch_parent(parent: int, started: str | None) -> None:
+    while not _parent_gone(parent, started):
         time.sleep(_PARENT_POLL_SECS)
-        if _parent_gone(parent):
-            os._exit(0)
+    os._exit(0)
 
 
 def _resolve_factory(spec: str) -> Any:
@@ -596,6 +666,7 @@ def _load(request: dict[str, Any]) -> tuple[Any, int | None]:
         _model_file_stamp,
         _model_file_stamp_unaliased,
     )
+    from kiro_crew.embeddings_prefix import install_query_prefix_cache
 
     nice = request.get("nice")
     if isinstance(nice, int) and nice > 0 and hasattr(os, "nice"):
@@ -618,6 +689,7 @@ def _load(request: dict[str, Any]) -> tuple[Any, int | None]:
     llm = llama_cls(**kwargs)
     _install_metadata_kv_clear(llm)
     _install_bounded_decode(llm)
+    install_query_prefix_cache(llm)
     if expected is not None:
         try:
             unchanged = list(_model_file_stamp(path) or ()) == list(expected)
@@ -628,6 +700,7 @@ def _load(request: dict[str, Any]) -> tuple[Any, int | None]:
     threads = request.get("threads")
     if isinstance(threads, list) and len(threads) == 2:
         _set_threads(llm, int(threads[0]), int(threads[1]))
+    populate_weight_pages(path)
     return llm, LlamaCppEmbedder._probe_dim(llm)
 
 
@@ -662,7 +735,10 @@ def main() -> int:
         level=logging.WARNING, stream=sys.stderr, format="kirocrew embedding child: %(message)s"
     )
     threading.Thread(
-        target=_watch_parent, args=(os.getppid(),), name="kc-embed-parent-watch", daemon=True
+        target=_watch_parent,
+        args=_watched_parent(sys.argv),
+        name="kc-embed-parent-watch",
+        daemon=True,
     ).start()
     return _serve(sys.stdin.buffer, out)
 
@@ -678,7 +754,9 @@ def _serve(stdin: IO[bytes], out: IO[bytes]) -> int:
     except Exception as exc:  # noqa: BLE001 - reported to the parent
         _write_msg(out, {"op": "error", "error": f"{type(exc).__name__}: {exc}"})
         return 1
-    _write_msg(out, {"op": "ready", "n_embd": n_embd, "pid": os.getpid()})
+    path = (request.get("kwargs") or {}).get("model_path")
+    maps_pages = bool(path) and bool(read_only_mappings(str(path)))
+    _write_msg(out, {"op": "ready", "n_embd": n_embd, "pid": os.getpid(), "maps_pages": maps_pages})
     for raw in stdin:
         try:
             msg = json.loads(raw)
@@ -691,10 +769,11 @@ def _serve(stdin: IO[bytes], out: IO[bytes]) -> int:
             _set_threads(llm, int(msg.get("n", 1)), int(msg.get("nb", 1)))
             continue
         if op in ("rest", "wake"):
-            path = (request.get("kwargs") or {}).get("model_path")
             if path:
                 if op == "rest":
-                    drop_weight_pages(str(path))
+                    if drop_weight_pages(str(path)):
+                        locate_kv(llm)
+                        drop_context_buffers(llm)
                 else:
                     map_weight_pages_soon(str(path))
             continue

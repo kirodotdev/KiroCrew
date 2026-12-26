@@ -4,6 +4,7 @@ import { ExternalLink, RefreshCw } from 'lucide-react'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { i18nT } from '../../i18n/t'
 import { api } from '../../api/client'
+import { baseRelease } from '../../utils/releaseVersion'
 import { archiveNotes, changeEntries, notesSince, type ArchiveRelease } from './updateChanges'
 
 /** How many changes the list names before it folds the rest into a count. */
@@ -20,8 +21,8 @@ const RELEASES_URL = `${REPO_URL}/releases`
  * when it carries none, this install's release list supplies the update's
  * sections if it has them (`archiveNotes`). Notes with no bullet or bold lead to
  * count are still shown, under a title with no count. A feed-installed gateway's check carries none, so an empty `notes`
- * says the notes are not shown here and links the release on GitHub, rather than
- * claiming the update changes nothing. A git checkout's check carries them, but
+ * is a small "Release notes" link to the release on GitHub, rather than a claim
+ * that the update changes nothing. A git checkout's check carries them, but
  * the update can be known from the background check alone: `onLoad` is that
  * case, and offers to run the check that brings them; `checked` says that check
  * ran and found no changelog lines.
@@ -67,15 +68,17 @@ export function AboutPanelUpdateChanges({ notes: carried, version, runningVersio
   const entries = useMemo(() => changeEntries(notes), [notes])
   const titleId = useId()
   const hasNotes = notes.trim() !== ''
-  // Only a bare release has a tag of that exact name; a nightly stamp has none.
+  // Only a bare release has a tag; a nightly stamp has none. A fourth number is
+  // a repackaged build of that release (`0.14.1.1` ships 0.14.1), and the tag
+  // names the release alone.
   // An LTS version is tagged `lts-v<version>` with no GitHub release, and the
   // `v<version>` of the same number is an open-source release, not this update.
-  const bare = /^[0-9]+(\.[0-9]+)*$/.test(version)
+  const release = /^[0-9]+(\.[0-9]+)*$/.test(version) ? baseRelease(version) : null
   // A gateway update is on the gateway's line, which its release list names.
   const ltsLine = runningVersion === undefined ? archive?.edition === 'lts' : desktopLts
   const releaseUrl = ltsLine
-    ? bare ? `${REPO_URL}/commits/lts-v${version}` : `${REPO_URL}/tags`
-    : bare ? `${RELEASES_URL}/tag/v${version}` : RELEASES_URL
+    ? release ? `${REPO_URL}/commits/lts-v${release}` : `${REPO_URL}/tags`
+    : release ? `${RELEASES_URL}/tag/v${release}` : RELEASES_URL
   if (!hasNotes && onLoad) {
     return (
       <button
@@ -99,18 +102,16 @@ export function AboutPanelUpdateChanges({ notes: carried, version, runningVersio
   }
   if (!hasNotes) {
     return (
-      <p className="text-[12px] text-muted" data-testid="update-changes-empty">
-        {i18nT('pages.settings.aboutPanel.what_you_d_get_no_entries')}{' '}
-        <a
-          href={releaseUrl}
-          target="_blank"
-          rel="noreferrer noopener"
-          className="text-accent hover:underline inline-flex items-center gap-1"
-        >
-          {i18nT('pages.settings.aboutPanel.what_you_d_get_view_on_github')}
-          <ExternalLink size={11} className="lucide-inline" aria-hidden />
-        </a>
-      </p>
+      <a
+        href={releaseUrl}
+        target="_blank"
+        rel="noreferrer noopener"
+        data-testid="update-changes-empty"
+        className="self-start text-[12px] text-accent hover:underline inline-flex items-center gap-1"
+      >
+        {i18nT('pages.settings.aboutPanel.update_check_image_release_notes')}
+        <ExternalLink size={11} className="lucide-inline" aria-hidden />
+      </a>
     )
   }
   const hidden = entries.length - UPDATE_CHANGES_SHOWN

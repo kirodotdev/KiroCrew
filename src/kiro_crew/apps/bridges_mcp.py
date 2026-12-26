@@ -41,7 +41,7 @@ from kiro_crew.apps.interpreter import (
     resolve_app_python,
     venv_provided_command,
 )
-from kiro_crew.apps.manager import app_dir
+from kiro_crew.apps.manager import app_data_dir, app_dir
 from kiro_crew.apps.manifest import AppManifest, has_stdio_mcp_server, is_module_style_entry_point
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.dashboard.urls import is_loopback
@@ -106,6 +106,49 @@ def _pin_host_cli_command(app_name: str, cfg: dict[str, Any]) -> dict[str, Any]:
     cfg["args"] = argv[1:]
     cfg["env"] = env
     return cfg
+
+
+def with_app_mcp_env(
+    app_name: str, declared: dict[str, Any], entry: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """*entry* (a copy of *declared* by default) with the app's own two variables set.
+
+    Every stdio MCP server an app's manifest declares gets ``KIROCREW_APP_NAME``, the
+    app's installed name, and ``KIROCREW_APP_DATA_DIR``, the data folder ``ctx.data_dir``
+    names in its backend (created owner-only, as a backend start creates it), so a
+    server the harness starts finds its app's files. Both replace a value the manifest
+    gave them, so a server never names another app. When the folder cannot be made, the
+    entry gets neither and still registers.
+
+    *declared* is the manifest's own entry, read before any rewrite. Three kinds are
+    returned unchanged: a ``url`` entry, a ``command: "kirocrew"`` entry (the host CLI
+    pin alone sets its environment) and a python entry that runs a ``kiro_crew`` module.
+    The last two run the gateway's own code, where ``KIROCREW_APP_NAME`` would decide
+    which governance profile core's tools run under.
+    """
+    out = dict(declared if entry is None else entry)
+    command = declared.get("command")
+    if (
+        declared.get("url")
+        or not isinstance(command, str)
+        or command == _HOST_CLI_COMMAND
+        or _targets_gateway_module(declared)
+    ):
+        return out
+    # Function-local, like the gateway's other runtime imports from the backend SDK.
+    from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, DATA_DIR_ENV
+
+    try:
+        data_dir = app_data_dir(app_name)
+    except (OSError, ValueError) as exc:
+        # The server still registers; without its folder it gets neither variable.
+        logger.warning("app %s: no data folder for its MCP servers: %s", app_name, exc)
+        return out
+    env = dict(out.get("env") or {})
+    env[APP_NAME_ENV] = app_name
+    env[DATA_DIR_ENV] = str(data_dir)
+    out["env"] = env
+    return out
 
 
 def kiro_crew_file() -> str:
@@ -1097,6 +1140,8 @@ def _register_mcp_servers(
                     if isinstance(env, dict):
                         _warn_unresolved_secret_refs(app_name, server_name, env)
                         cfg = {**cfg, "env": emit_env(env)}
+                    # Last, so the host's two values replace any the manifest gave.
+                    cfg = with_app_mcp_env(app_name, server_config, cfg)
             if isinstance(cfg, dict):
                 # The rebuild stamps the entries it mounts the same way; the stamp
                 # is how the app's ownership of the mounted alias is read back.
@@ -1123,7 +1168,16 @@ def _register_mcp_servers(
             )
         )
         _sync_app_tool_refs(mcp_data, app_name)
-        _write_mcp_json_unlocked(mcp_data)
+        written = _write_mcp_json_unlocked(mcp_data)
+    if not written:
+        # A settled foreign-owner refusal left the shared spec unchanged, so this
+        # instance registered no app MCP entries.
+        logger.info(
+            "App %s: MCP server registration skipped; nothing was written to the "
+            "shared agent spec",
+            app_name,
+        )
+        return []
     logger.info(
         "Registered %d MCP server(s) for app %s (live_port=%s); skipped %d HTTP server(s) "
         "with no live backend: %s",
@@ -1136,7 +1190,7 @@ def _register_mcp_servers(
     return registered
 
 
-def registered_app_mcp_servers() -> dict[str, Any]:
+def registered_app_mcp_servers(*, strict: bool = False) -> dict[str, Any]:
     """Return the app MCP servers as CURRENTLY registered on disk.
 
     This is the live map :func:`_register_mcp_servers` writes: an auto-port app's
@@ -1146,12 +1200,15 @@ def registered_app_mcp_servers() -> dict[str, Any]:
     auto-port survives the rebuild — copying the manifest's illustrative port back
     over a live one is exactly the regression this exists to prevent. Best-effort:
     a missing or unreadable file yields an empty map, and the caller falls back to
-    the manifest for stdio servers (and skips live-portless HTTP ones).
+    the manifest for stdio servers (and skips live-portless HTTP ones). ``strict``
+    raises instead when the lock fails or a present file is unreadable.
     """
     try:
         with _mcp_lock():
-            data = _read_mcp_json_unlocked()
+            data = _read_mcp_json_unlocked(strict=strict)
     except Exception:  # noqa: BLE001 — never let a rebuild fail on this read
+        if strict:
+            raise
         return {}
     servers = data.get("mcpServers", {})
     return dict(servers) if isinstance(servers, dict) else {}
@@ -1312,8 +1369,11 @@ def _deregister_mcp_servers(app_name: str) -> int:
             del servers[k]
         before = mcp_data.get("tools")
         _sync_app_tool_refs(mcp_data, app_name)
-        if to_remove or mcp_data.get("tools") != before:
-            _write_mcp_json_unlocked(mcp_data)
+        # A refused write (this data home does not own the shared spec) removed
+        # nothing: the owner's entries stay on disk, so report none removed.
+        tools_changed = mcp_data.get("tools") != before
+        if (to_remove or tools_changed) and not _write_mcp_json_unlocked(mcp_data, removal=True):
+            to_remove = []
     # NOT scrubbed here: the legacy shared ~/.kiro/settings/mcp.json is held by
     # OTHER processes (Kiro IDE, other kiro-cli agents), so its cross-process
     # flock can block indefinitely. deregister_app() runs synchronously on the

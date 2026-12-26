@@ -15,11 +15,13 @@ import logging
 import os
 import posixpath
 import re
+import shlex
 from collections.abc import Iterable
 from typing import Any, NamedTuple, cast
 
 from kiro_crew import session_directive
 from kiro_crew.acp._dispatch_parts.surfaced_text import (
+    UNSERIALISABLE_SIBLING_VALUE,
     _dumps_degraded,
     _loggable_request_id,
     _redact,
@@ -99,7 +101,7 @@ def _workspace_call_arguments(
     if not isinstance(params, dict) or "tool_id" not in params:
         return params, True
     inner = session_directive.deferred_call_arguments(params)
-    if inner is not None and params["tool_id"] == f"{server}::{tool}":
+    if inner is not None and params["tool_id"] in session_directive.deferred_tool_ids(server, tool):
         return inner, True
     return params, False
 
@@ -506,7 +508,7 @@ def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
 
     The second is the ``_meta`` identity the frame carried, cached and inherited the same
     way (``mcp_identity_trusted``). It exists because rawInput is NOT a universal
-    channel: goose sends ``rawInput`` as ``{"": "{}"}`` and states the identity in
+    channel: goose's ``rawInput`` is the tool's own arguments and it states the identity in
     ``_meta.goose.toolCall`` instead, so a reader that only knew rawInput found no
     identity on a harness that had published one. Same trust class either way -- both are
     harness-resolved and unreachable by the model -- which is why the fallback is a
@@ -654,12 +656,15 @@ def kas_consent_tool(params: object) -> tuple[str, str]:
     names the target, and no ``command`` rides along (KAS sets that field only for
     a shell call). Anything else -- an unknown toolId, a missing or different
     capability, a ``shell`` capability, no target, a command -- returns
-    ``("", "")`` and leaves the request unclassified, which keeps the refusal.
+    ``("", "")`` and leaves the request unclassified: ``kirocrew chat`` refuses it,
+    and a sub-agent ``toolId`` still meets ``capabilities.spawn`` at the gate
+    (``hooks.names_subagent_tool``), where an ``agents`` scope that refuses some
+    agent refuses it too, since the gate reads no target from it.
 
     The name returned is Crew's (``use_subagent``), not KAS's, because it is the
     name a deny rule or a ``tools`` ceiling is written against. The target is what
     ``capabilities.spawn``'s ``agents`` scope is judged on, so a spawn with no
-    stated target is not classified at all rather than vetted as "no agent".
+    stated target is not classified here; the gate judges it as naming no agent.
     """
     if not isinstance(params, dict):
         return "", ""
@@ -800,7 +805,12 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     Equal arguments are one call, and so are two dicts that agree on every key they
     share: a harness streams its arguments in pieces, and some (copilot, mimocode)
     seed the cache with a rewritten form of them (``path`` for ``fileName``), so a
-    key the other side lacks is no evidence of another call.
+    key the other side lacks is no evidence of another call. Nor is a ``command``
+    that is the cached one as a single shell-quoted word: codex-acp strips the
+    ``bash -lc`` off the approval's command but leaves a script that needed mixed
+    quoting quoted, and that word is the very script ``bash -lc`` runs. On Windows
+    it leaves the PowerShell that runs the script on the approval's command, and a
+    frame it read as several actions caches the ``zsh -c`` line (:func:`_is_cached_command`).
     shortcut: a reused id whose arguments share no key with the cached ones is not
     caught here, nor is a non-string value (a seeded path list); closing those needs
     a gateway-minted call id.
@@ -810,9 +820,72 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     if not (isinstance(own, dict) and isinstance(cached, dict)):
         return True
     return any(
-        isinstance(v, str) and isinstance(cached.get(k), str) and cached[k] != v
+        isinstance(v, str)
+        and isinstance(cached.get(k), str)
+        and cached[k] != v
+        and not (k == "command" and _is_cached_command(v, cached[k]))
         for k, v in own.items()
     )
+
+
+#: The flags codex puts between the PowerShell it starts and ``-Command``.
+_POWERSHELL_WRAPPER_FLAGS = frozenset({"-nologo", "-noprofile"})
+#: The shells and flags codex runs a POSIX script as (``shell.rs`` ``derive_exec_args``).
+_POSIX_SHELLS = frozenset({"sh", "bash", "zsh"})
+_POSIX_SCRIPT_FLAGS = frozenset({"-c", "-lc"})
+
+
+def _posix_wrapped_script(command: str) -> str | None:
+    """The script of a whole ``zsh -c "<script>"`` line (shell, flag, script), else ``None``."""
+    words = _shell_words(command)
+    if not words or len(words) != 3 or words[1] not in _POSIX_SCRIPT_FLAGS:
+        return None
+    shell, name = words[0], words[0].rsplit("/", 1)[-1]
+    return words[2] if name in _POSIX_SHELLS and (shell == name or shell[0] == "/") else None
+
+
+def _is_cached_command(own: str, cached: str) -> bool:
+    """Whether an approval's ``command`` is the *cached* script in the shell that runs it.
+
+    Three spellings, all the harness's own: the script as one shell-quoted word; on
+    Windows the PowerShell codex starts for it, ``"<...>\\powershell.exe"
+    -Command "<script>"`` (measured on codex-acp 2.12.1, which strips ``bash -lc``
+    but not this); and, cached, the ``zsh -c "<script>"`` line codex ran, kept by a
+    tool_call frame codex-acp read as several actions while the approval's copy is
+    stripped of the shell (``CommandReporter.ts``, ``CommandUtils.ts``). Both sides are
+    split by :func:`_shell_words`, which reads every line shlex 1.3.0 writes exactly, the
+    adjacent-chunk form included. The last word, or that script, must be the cached
+    script itself, so a reused id that names another script is still refused.
+    """
+    script = _posix_wrapped_script(cached)
+    if script is not None and (own == script or _shell_words(own) == [script]):
+        return True
+    return _approved_script(own) == cached
+
+
+def _approved_script(own: str) -> str | None:
+    """The script in an approval's ``command`` that is it as one shell-quoted word, or the
+    PowerShell that runs it (the first two spellings of :func:`_is_cached_command`)."""
+    words = _shell_words(own)
+    if not words:
+        return None
+    if len(words) == 1:
+        return words[0]
+    shell = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    runs = (
+        shell.removesuffix(".exe") in ("powershell", "pwsh")
+        and words[-2].lower() == "-command"
+        and all(flag.lower() in _POWERSHELL_WRAPPER_FLAGS for flag in words[1:-2])
+    )
+    return words[-1] if runs else None
+
+
+def _shell_words(line: str) -> list[str] | None:
+    """*line* split into shell words, or ``None`` when its quoting does not close."""
+    try:
+        return shlex.split(line)
+    except ValueError:
+        return None
 
 
 def build_permission_event(
@@ -942,6 +1015,7 @@ def build_permission_event(
     # values "allow_once"/"allow_always". Accept both shapes and remember the
     # actual optionIds keyed by kind so approve/reject can echo the exact id.
     options: list[dict[str, str]] = []
+    engine_options: list[dict[str, str | None]] = []
     kind_to_id: dict[str, str] = {}
     raw_options = params.get("options", [])
     for o in raw_options if isinstance(raw_options, list) else []:
@@ -959,6 +1033,12 @@ def build_permission_event(
         if not isinstance(opt_kind, str):
             opt_kind = ""
         options.append({"id": opt_id, "label": opt_label})
+        offered: dict[str, str | None] = {
+            "id": opt_id,
+            "kind": opt_kind or None,
+            "label": opt_label or None,
+        }
+        engine_options.append(offered)
         if not opt_kind:
             opt_kind = _LEGACY_OPTION_KIND.get(opt_id.lower(), "")
         if not opt_kind:
@@ -971,6 +1051,8 @@ def build_permission_event(
                 opt_kind = "reject_once"
         if opt_kind:
             kind_to_id.setdefault(opt_kind, opt_id)
+            if offered["kind"] is None:
+                offered["read_as"] = opt_kind
     if not options:
         options = [
             {"id": OPTION_ALLOW_ONCE, "label": "Allow once"},
@@ -1141,6 +1223,8 @@ def build_permission_event(
     # toolCallId; fallback: an inline dict on the permission frame itself.
     _resolved_raw_params: dict | None = None
     _raw_params_trusted = False
+    _stated_commands: tuple[str, ...] = ()
+    _stated_input = ""
     if tool_call_id and raw_params_cache is not None:
         # .get() (not .pop()), matching the sibling shell/MCP/tool-name caches:
         # a second permission frame for the same toolCallId (re-ask after
@@ -1151,7 +1235,39 @@ def build_permission_event(
         _resolved_raw_params = raw_params_cache.get(_ck)
         _raw_params_trusted = _resolved_raw_params is not None
     if _resolved_raw_params is None:
+        # Imported at the one call, so the dispatch facade re-binds no name for them.
+        from kiro_crew.acp.codex_child_reads import titled_as_started_read
+        from kiro_crew.acp_backends import ACP_BACKEND_CODEX
+        from kiro_crew.security.paths import MAX_SCANNABLE_COMMAND_CHARS
+
         _inline = tool_call.get("input") or tool_call.get("params")
+        if not _inline and harness_backend == ACP_BACKEND_CODEX and not is_shell:
+            # codex-acp names a command it parsed as one read, search or listing by that
+            # ("Read file 'a'") and gives no arguments with the call; only its approval
+            # states the command. It is kept beside the call and never becomes its
+            # arguments, so nothing but a rule that refuses reads it.
+            _stated = tool_call.get("rawInput")
+            _line = _stated.get("command") if isinstance(_stated, dict) else None
+            if isinstance(_line, str) and len(_line) > MAX_SCANNABLE_COMMAND_CHARS:
+                # The gate refuses it for its length; reading it here would hold the loop.
+                _stated_commands = (_line,)
+            elif isinstance(_line, str) and _line:
+                # As the frame of any other command has it: the script, without its quoting.
+                # The line around it, a PowerShell by name, is a text the rules read too.
+                _script = _approved_script(_line) or _line
+                _stated_commands = tuple(dict.fromkeys((_script, _line)))
+                # A yes runs the PowerShell too, by a path the agent chose: the card shows it.
+                _shown = _script if _shell_words(_line) == [_script] else _line
+                _text = _dumps_degraded({**_stated, "command": _shown}, indent=2)
+                # No card for a call whose first frame was not seen, or that no card can show,
+                # or for a request that asks for more than the read (a host, a permission).
+                if (
+                    cached_shell is False
+                    and titled_as_started_read(tool_call)
+                    and _text != UNSERIALISABLE_SIBLING_VALUE
+                    and redact_text(_text) == _text
+                ):
+                    _stated_input = _text
         if isinstance(_inline, dict):
             _resolved_raw_params = _inline
             # Trusted when they came out of the gate envelope, and only then: the
@@ -1455,7 +1571,7 @@ def build_permission_event(
         _harness_builtin_tool = CLAUDE_READ_ONLY_BUILTINS.get(
             harness_tool_name_cache.get(_ck, ""), ""
         )
-        # claude states ``search`` for Grep and Glob (captured live, 0.94.0),
+        # claude states ``search`` for Grep and Glob (captured live, 0.115.0),
         # a kind the READ_ONLY gate does not take. The stamped name proves the
         # call is that search, so the kind is read as ``read`` for those two
         # alone; every other kind is kept as stated.
@@ -1592,6 +1708,30 @@ def build_permission_event(
     if _purpose:
         _purpose = _redact(_purpose)
 
+    # codex-acp's read/search command frames carry no params; its approval request
+    # states the command. Picked out here as an untrusted candidate only; the
+    # session handle rebuilds a child's request from it as that child's unknown
+    # command (``codex_child_reads.rebuild_as_unknown_command``).
+    # Imported at the one call, so the dispatch facade re-binds no name for it.
+    from kiro_crew.acp.codex_child_reads import codex_read_command_candidate
+
+    _codex_read_command = codex_read_command_candidate(
+        harness_backend=harness_backend,
+        tool_call=tool_call,
+        cached_shell=cached_shell,
+        cached_params=_resolved_raw_params,
+        harness_tool_name=(
+            harness_tool_name_cache.get(_ck, "")
+            if harness_tool_name_cache is not None and tool_call_id
+            else ""
+        ),
+        mcp_server_name=_mcp_server_name,
+        envelope_present=envelope is not None,
+        tool_call_id_reused=_tool_call_id_reused,
+    )
+
+    if _mcp_server_name or _tool_call_id_reused:
+        _stated_commands, _stated_input = (), ""
     event = AcpEvent(
         kind=EVENT_PERMISSION_REQUEST,
         request_id=request_id,
@@ -1599,12 +1739,16 @@ def build_permission_event(
         tool_kind=tool_kind,
         raw_params_trusted=_raw_params_trusted,
         tool_call_id_reused=_tool_call_id_reused,
+        codex_read_command=_codex_read_command,
+        stated_commands=_stated_commands,
+        stated_input=_stated_input,
         connection_mcp_identity=_pi_connection_identity(
             harness_backend, envelope, harness_mcp_servers
         )
         or _connection_identity,
         shell_classified=cached_shell is not None,
         options=options,
+        engine_options=engine_options or None,
         offered_allow={
             slot: kind_to_id[kind]
             for slot, kind in (("once", "allow_once"), ("always", "allow_always"))

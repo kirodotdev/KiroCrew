@@ -9,6 +9,8 @@ has to do the same: run the agent on KAS's default prompt and say so in a notice
 from __future__ import annotations
 
 import json
+import ntpath
+import os
 from pathlib import Path
 
 import pytest
@@ -23,7 +25,7 @@ from kiro_crew.acp.kas_agents import (
     build_kas_custom_agents,
     resolve_prompt,
 )
-from kiro_crew.acp.kas_prompt import expand_prompt_ref
+from kiro_crew.acp.kas_prompt import expand_prompt_ref, expand_ref_vars
 from kiro_crew.agent_sdk.spec_hooks import kas_spec_load_error
 
 
@@ -67,6 +69,29 @@ def test_only_a_missing_home_on_windows_is_filled(monkeypatch, tmp_path):
     assert expand_prompt_ref("$HOME/p.md") == Path("$HOME/p.md")
 
 
+@pytest.mark.usefixtures("windows_without_home")
+def test_an_escaped_dollar_on_windows_reads_the_same_with_and_without_home(monkeypatch, tmp_path):
+    """``$$`` stays a literal ``$`` on Windows whether or not ``HOME`` is set."""
+    monkeypatch.setattr(os.path, "expandvars", ntpath.expandvars)
+    monkeypatch.setenv("N9_REFVAR", str(tmp_path / "target"))
+    refs = [
+        "$$N9_REFVAR/x",
+        "$${N9_REFVAR}/x",
+        "${N9_REFVAR}/x",
+        "$$HOME/x",
+        "$$USERPROFILE/x",
+        "$$$HOME/x",
+        "$HOME/x",
+    ]
+
+    without_home = [expand_ref_vars(ref) for ref in refs]
+    monkeypatch.setenv("HOME", os.environ["USERPROFILE"])
+    with_home = [expand_ref_vars(ref) for ref in refs]
+
+    assert without_home == with_home
+    assert without_home[:2] == ["$N9_REFVAR/x", "${N9_REFVAR}/x"]
+
+
 def test_system_prompt_is_read_when_prompt_is_absent(tmp_path):
     assert resolve_prompt({"systemPrompt": "sp"}, agent_id="a", agents_dir=tmp_path) == "sp"
     both = {"prompt": "p", "systemPrompt": "sp"}
@@ -104,6 +129,28 @@ def test_a_disallowed_prompt_path_still_refuses(tmp_path):
     with pytest.raises(KasAgentTranslationError) as raised:
         build_kas_custom_agents(tmp_path, "a", spec, prompt_unread_out=[])
     assert not isinstance(raised.value, kas_agents.KasPromptFileUnreadable)
+
+
+@pytest.mark.parametrize(
+    ("var", "rel"),
+    [
+        ("APPDATA", "GitHub CLI/hosts.yml"),
+        ("GH_CONFIG_DIR", "hosts.yml"),
+        ("XDG_CONFIG_HOME", "gh/hosts.yml"),
+    ],
+)
+def test_gh_s_token_in_a_config_folder_its_env_names_is_refused(monkeypatch, tmp_path, var, rel):
+    token = tmp_path / "env" / rel
+    token.parent.mkdir(parents=True)
+    token.write_text("marker", encoding="utf-8")
+    (tmp_path / "notes.md").write_text("notes", encoding="utf-8")
+    monkeypatch.setenv(var, str(tmp_path / "env"))
+
+    for ref in (f"file://{token}", f"file://${var}/{rel}"):
+        with pytest.raises(KasAgentTranslationError, match="not an allowed location"):
+            resolve_prompt({"prompt": ref}, agent_id="a", agents_dir=tmp_path)
+    notes = resolve_prompt({"prompt": "file://./notes.md"}, agent_id="a", agents_dir=tmp_path)
+    assert notes == "notes"
 
 
 def test_the_kas_load_probe_accepts_a_missing_prompt_file(tmp_path):

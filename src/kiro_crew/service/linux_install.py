@@ -1,9 +1,12 @@
 """``kirocrew service install`` on Linux, and the AppArmor profiles it attaches.
 
 Writes the unit and the operator-editable overrides file as root, refuses a host
-that systemd did not boot and one where SELinux proves the system unit cannot
-start (:func:`selinux_refusal`, whose remedy embeds a rendered user unit), enables
-and starts the service (:func:`install`), turns linger on for the unit's account
+that systemd did not boot, one where SELinux proves the system unit cannot start
+(:func:`selinux_refusal`, whose remedy embeds a rendered user unit) and one whose
+account already has our unit enabled or running in its own manager
+(:func:`user_unit_refusal`, which prints the cleanup and disables nothing) and one
+whose data home a gateway started by hand already serves
+(:mod:`kiro_crew.service.running_gateway`), enables and starts the service (:func:`install`), turns linger on for the unit's account
 (:func:`enable_service_account_linger`), and installs or removes the userns
 AppArmor profiles for the service and for a directly launched app. Imports
 :mod:`kiro_crew.service.linux_unit` and :mod:`kiro_crew.service.linux_systemctl`.
@@ -19,20 +22,24 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shlex
 import subprocess
-import tempfile
 from pathlib import Path
 
 from kiro_crew.platform_compat import trusted_system_bin
-from kiro_crew.service import apparmor, selinux
+from kiro_crew.service import apparmor, running_gateway, selinux
 from kiro_crew.service.common import SERVICE_NAME, kirocrew_bin, service_attach_path
 from kiro_crew.service.linux_systemctl import (
     ServiceInstallError,
+    _loaded_property,
     _privilege_prefix,
     _require_privilege,
     _sudo_run,
     _systemctl,
+    _unit_state,
+    _UnitState,
+    user_unit_cleanup,
 )
 from kiro_crew.service.linux_unit import (
     _ENV_FILE_TEMPLATE,
@@ -45,6 +52,7 @@ from kiro_crew.service.linux_unit import (
     _current_user,
     _home_for_user,
     _linger_enabled,
+    _unit_program,
     render_unit,
 )
 
@@ -52,63 +60,60 @@ from kiro_crew.service.linux_unit import (
 log = logging.getLogger("kiro_crew.service.linux")
 
 
-def _write_unit_via_sudo(contents: str) -> subprocess.CompletedProcess[str]:
-    """Write the unit file at ``UNIT_PATH`` atomically via ``sudo install``.
+def _sudo_install_stdin(contents: str, dest: Path, mode: str) -> subprocess.CompletedProcess[str]:
+    """Run ``install -m <mode> -o root -g root /dev/stdin <dest>`` as root, with
+    *contents* as UTF-8 on a pipe.
 
-    Writes contents to a user-owned temp file first, then uses
-    ``sudo install -m 0644 -o root -g root`` to atomically place it at
-    ``UNIT_PATH`` with the correct ownership and mode in a single step.
-    The atomic rename inside ``install`` means a SIGINT or crash mid-write
-    leaves either the old unit file (if any) or no file at all — never a
-    partially-written file that systemd would fail to parse on
-    ``daemon-reload``.
+    Root reads the bytes from the pipe, never from a path on its command line.
+    A user-owned temp file named there could be renamed over by any process of
+    the same account between the write and the copy, so root would install
+    bytes this module never rendered.
     """
-    fd, tmp_path = tempfile.mkstemp(prefix="kirocrew-unit-", suffix=".service")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(contents)
-        return subprocess.run(
-            [
-                *_privilege_prefix(),
-                "install",
-                "-m",
-                "0644",
-                "-o",
-                "root",
-                "-g",
-                "root",
-                tmp_path,
-                str(UNIT_PATH),
-            ],
-            capture_output=True,
-            text=True,  # subprocess-encoding: locale -- sudo install writes in the locale
-            check=False,
-        )
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except FileNotFoundError:
-            pass
+    # Strict first: a path byte that is not UTF-8 raises here, before anything
+    # runs. Past this check ``errors="replace"`` only touches the diagnostics.
+    contents.encode("utf-8")
+    return subprocess.run(
+        [
+            *_privilege_prefix(),
+            "install",
+            "-m",
+            mode,
+            "-o",
+            "root",
+            "-g",
+            "root",
+            "/dev/stdin",
+            str(dest),
+        ],
+        input=contents,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+def _write_unit_via_sudo(contents: str) -> subprocess.CompletedProcess[str]:
+    """Write the unit file at ``UNIT_PATH`` via ``sudo install``.
+
+    ``sudo install -m 0644 -o root -g root`` places it with the correct
+    ownership and mode in a single step, reading the text from a pipe
+    (:func:`_sudo_install_stdin`), so a SIGINT or crash mid-write never leaves
+    a partly written staging file behind.
+    """
+    return _sudo_install_stdin(contents, UNIT_PATH, "0644")
 
 
 def _install_file_via_sudo(contents: str, dest: Path, mode: str = "0644") -> None:
-    """Atomically place ``contents`` at ``dest`` as root, like the unit write.
+    """Place ``contents`` at ``dest`` as root, like the unit write.
 
     Same escalation path as the unit file — no second mechanism, and no kirocrew
-    or LLM-influenced code runs under sudo; only ``install`` is invoked.
+    or LLM-influenced code runs under sudo; only ``install`` is invoked, and it
+    reads the bytes from a pipe rather than a path the user can write.
     """
-    fd, tmp_path = tempfile.mkstemp(prefix="kirocrew-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(contents)
-        res = _sudo_run("install", "-m", mode, "-o", "root", "-g", "root", tmp_path, str(dest))
-        if res.returncode != 0:
-            raise ServiceInstallError((res.stderr or res.stdout).strip())
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+    res = _sudo_install_stdin(contents, dest, mode)
+    if res.returncode != 0:
+        raise ServiceInstallError((res.stderr or res.stdout).strip())
 
 
 def _sudo_capture(*argv: str) -> tuple[int, str]:
@@ -276,6 +281,73 @@ def selinux_refusal(reason: str, *, headless: bool = False) -> str:
     )
 
 
+def user_unit_refusal(state: _UnitState) -> str:
+    """Operator-facing refusal when the account's own manager has our unit enabled
+    or running (:attr:`_UnitState.starts_gateway`), with the cleanup that takes it
+    out (:func:`user_unit_cleanup`).
+
+    A refusal rather than a warning for the same reason :func:`selinux_refusal`
+    is one: writing the system unit would leave two units of ours enabled for one
+    data home, and `service install` reporting success while the user unit still
+    runs is what hides the contention until the next boot. Nothing is disabled
+    here: the user unit may be the gateway the operator chose on a host where the
+    system unit cannot start. The text never offers `kirocrew service uninstall`
+    as the way to keep the user unit: that verb removes our unit in both scopes.
+    """
+    state_words = f"{state.active} ({state.sub})" if state.sub else state.active
+    enabled = "enabled" if state.enabled else "not enabled"
+    where = f" from {state.fragment}" if state.fragment else ""
+    cleanup = "".join(f"     {line}\n" for line in user_unit_cleanup(state).splitlines())
+    return (
+        f"Refusing to install the system service while this account's own systemd\n"
+        f"   manager holds {SERVICE_NAME}.service{where}: {state_words}, {enabled}.\n"
+        f"\n"
+        f"   Both units would start a gateway for the same data home, and only one\n"
+        f"   can hold the gateway lock: the unit that starts second exits with the\n"
+        f"   live-holder refusal, and a user unit written by an older build or by\n"
+        f"   hand restarts into it every RestartSec for as long as the other gateway\n"
+        f"   runs. Nothing was written, and the user unit was not touched.\n"
+        f"\n"
+        f"   To run the gateway as the system service instead, take the user unit\n"
+        f"   out first, as this account (not under sudo), then re-run\n"
+        f"   `kirocrew service install`:\n"
+        f"\n"
+        f"{cleanup}"
+        f"\n"
+        f"   To keep the user unit instead, leave the system unit alone: `kirocrew\n"
+        f"   service status|restart` already reach the user unit as the user scope.\n"
+        f"   (`kirocrew service uninstall` removes our unit in BOTH scopes, so it is\n"
+        f"   not the way to keep one of them.)"
+    )
+
+
+def _running_gateway_refusal(user: str) -> str | None:
+    """Refusal text when a gateway outside the system unit holds the lock of the
+    data home the unit would use (:func:`running_gateway.refusal`), else ``None``.
+
+    Nothing is refused when the overrides file or a drop-in changes a home variable, the
+    account, the command or the mounts the unit sees, or cannot be read: its home is unknown.
+    """
+    # On disk too: systemd loads no drop-in for a unit that is not installed yet.
+    sources = [str(ENV_FILE_PATH), *map(str, Path(f"{UNIT_PATH}.d").glob("*.conf"))]
+    sources += (_loaded_property("DropInPaths", user=False) or "").split()
+    moves_home = r"^(?!\s*[#;]).*\b(KIROCREW_)?HOME\b"
+    moves_home += r"|^\s*(Environment\s*=\s*$|ProtectHome\s*=\s*tmpfs|(EnvironmentFile|User"
+    moves_home += r"|ExecStart|Root\w+|Bind\w*Paths|MountImages|TemporaryFileSystem)\s*=)"
+    for source in sources:
+        try:
+            text = Path(source).read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if re.search(moves_home, text, re.MULTILINE):
+            return None
+    return running_gateway.refusal(
+        _home_for_user(user), running_gateway.in_system_unit, account=user
+    )
+
+
 def selinux_start_failure_hint() -> str:
     """SELinux context to append when the unit was written but would not start.
 
@@ -340,7 +412,8 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             "   so a system unit could never start here. This is typical of a container\n"
             "   whose PID 1 is something else, or of WSL without systemd. Nothing was\n"
             "   written. Run `kirocrew gateway` under this host's own supervisor or boot\n"
-            "   script instead."
+            "   script instead, with KIROCREW_SUPERVISED=1 in its environment for the\n"
+            "   automatic loop-stall budget of a managed service."
         )
 
     # Fail early and cleanly if we cannot escalate: without this the first
@@ -369,6 +442,25 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             "service install`), or set $USER to a non-root account."
         )
 
+    # An AppImage runs from a per-launch mount under /tmp that is removed when
+    # the app exits, so a unit naming it fails 203/EXEC from then on, and another
+    # account could recreate the folder for systemd to run as this user.
+    # Deferred: the facade serves every module-level name of this family.
+    from kiro_crew.service.common import _in_mount, service_exec_path
+
+    # Looked up once: the unit below is rendered from this same answer, and the
+    # check reads the program render_unit writes to ExecStart.
+    bin_path = kirocrew_bin()
+    program = _unit_program(service_exec_path(bin_path), _current_uid(user))
+    if _in_mount(program):
+        raise ServiceInstallError(
+            f"Refusing to install a service that runs {program}: it is inside the\n"
+            "   AppImage's temporary mount, which goes away when the app exits.\n"
+            "   Nothing was written. Install the kirocrew CLI to a lasting place\n"
+            "   (see the install guide) and run its `service install`, or set\n"
+            "   KIROCREW_SERVICE_BIN to a kirocrew launcher outside that mount."
+        )
+
     # Last gate before anything is written: on an SELinux-enforcing host whose
     # kirocrew lives under $HOME, PID 1's domain is denied execute on the binary
     # this unit would name, so the unit can never start. Everything below
@@ -376,12 +468,50 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     # enabled unit crash-looping at 203/EXEC on every boot. Fires only on a
     # proven policy denial and fails open on every indeterminate answer, so a
     # host without SELinux, or in permissive mode, is unaffected.
-    blocked, selinux_reason = selinux.blocks_system_unit(kirocrew_bin())
+    blocked, selinux_reason = selinux.blocks_system_unit(bin_path)
     if blocked:
         raise ServiceInstallError(selinux_refusal(selinux_reason, headless=headless))
 
+    # The account's own manager may already run our unit (the SELinux remedy
+    # above, an older build, a hand install). Enabled or running, it would start
+    # a second gateway for the same data home beside the system unit written
+    # below, and the two would contend for the gateway lock whenever both run: the
+    # loser exits with the live-holder refusal, and a user unit without this
+    # build's `RestartPreventExitStatus=` relaunches into it every `RestartSec`.
+    # Asked with an unprivileged `show` (no sudo, nothing written), reported and
+    # never disabled from here: it may be the gateway the operator means to run.
+    # An unreachable user scope (a root shell, no session bus) or a user unit
+    # that is disabled and stopped changes nothing.
+    user_state = _unit_state(user=True)
+    if user_state.starts_gateway:
+        raise ServiceInstallError(user_unit_refusal(user_state))
+
+    refusal = _running_gateway_refusal(user)
+    if refusal is not None:
+        raise ServiceInstallError(refusal)
+
     needs_profile, profile_reason = apparmor.should_install()
-    write_res = _write_unit_via_sudo(render_unit(headless=headless))
+
+    def _unit_snapshot() -> object:
+        try:
+            st = UNIT_PATH.lstat()  # never followed: a link's target may be a stalled mount
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return object()  # cannot look: never "unchanged"
+        if UNIT_PATH.is_symlink():
+            return object()  # `sudo install` may write past a link: never "unchanged"
+        return (st.st_dev, st.st_ino, st.st_mode, st.st_uid, st.st_gid, st.st_ctime_ns)
+
+    # A Ctrl+C here (the first sudo prompt) is a cancel, not a crash, when the unit is no link
+    # and its inode, mode, owner and ctime are as before; otherwise it is raised unchanged.
+    unit_before = _unit_snapshot()
+    try:
+        write_res = _write_unit_via_sudo(render_unit(headless=headless, bin_path=bin_path))
+    except KeyboardInterrupt:
+        if _unit_snapshot() == unit_before:
+            raise ServiceInstallError("Cancelled: nothing was installed or changed.") from None
+        raise
     if write_res.returncode != 0:
         raise ServiceInstallError(
             "Failed to write the unit file. The sudo step is required because "

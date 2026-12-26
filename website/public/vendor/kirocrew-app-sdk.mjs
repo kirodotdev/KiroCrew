@@ -12,7 +12,7 @@ export const {
   appWebOrigin, appWebOriginStatus,
   // Marker protocol. Naming an export the host does not provide is a load-time failure for the
   // whole app, so this list is checked against the protocol barrel by chatProtocolBoundary.test.ts.
-  parseOptions, deriveFollowUpOptions, extractSteeringAcks, stripPartialOptionMarker,
+  parseOptions, deriveFollowUpOptions, extractSteeringAcks, isStatusRow, stripPartialOptionMarker,
   // Chat surfaces and the transcript row registry.
   useChatSession, ChatPanel, ChatEmbed, ChatMessageList,
   // The dashboard's pull-request panel, behind the app's declared source paths (level 2).
@@ -32,8 +32,18 @@ export const {
   useBrowserSites,
   // Keep the routed page running, hidden, while the app is busy (level 16).
   useKeepAlive,
+  // Mark a declared control a guide may point at (level 80).
+  useGuideTarget,
+  // Show a hover card's chat link on the routed page instead of moving to /chat (level 86).
+  useClaimChatLinks,
+  // Hold an app send that waits for drafts while the page keeps one (level 95).
+  useDraftReport,
+  // A startup app's own box beside the docked composer's send button (level 99).
+  useComposerSpots,
   // The live view of the app's own slot, take over and hand back, coordinates (level 11).
   BrowserView, useBrowserView, useBrowserCoords,
+  // The dashboard's project file tree, behind the app's declared tree read (level 19).
+  FileTree,
   defaultMessageRenderers, mergeRenderers, resolveRenderer, ToolCallPill, GROUPED_ROLES,
   // WS event scope prediction, so a subscription that will never be delivered warns at
   // development time instead of silently receiving nothing.

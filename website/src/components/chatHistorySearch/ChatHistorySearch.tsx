@@ -6,14 +6,16 @@
  *  nothing typed it offers quick entries (a day and each message type); with a
  *  query or an entry it lists hits under one tab per type (`TABS`). A
  *  hit opens a read-only preview with the messages around it in the same panel
- *  (`ChatHistoryPreview`). The chat itself never loads or scrolls to a hit,
- *  which can sit tens of thousands of rows back. */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { AppWindow, CalendarDays, File, FileCode, FileText, Image as ImageIcon, Link2, Pin, Search, Video, X } from 'lucide-react'
+ *  (`ChatHistoryPreview`). The search itself never loads the chat's rows: a
+ *  host with a transcript beside the panel marks the query in it
+ *  (`onQueryChange`) and takes "Show in chat" to page it to a hit
+ *  (`onShowInChat`). */
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AppWindow, CalendarDays, File, FileCode, FileText, Image as ImageIcon, Link2, LocateFixed, Pin, Search, Video, X } from 'lucide-react'
 
 import { api } from '../../api/client'
-import type { ChatHistoryHit, ChatHistoryKind, ChatHistorySearchParams } from '../../api/client'
+import type { ChatHistoryHit, ChatHistoryKind, ChatHistorySearchParams, ChatHistorySearchResponse } from '../../api/client'
 import { SEARCH_MIN_CHARS } from '../../api/client/sessions'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -22,7 +24,8 @@ import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { fmtDate, fmtDateNumeric, fmtNumber, fmtTime, fmtWeekday } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { pinnedImageUrl } from '../../utils/pinnedPrompt'
-import { matchRanges } from '../globalChatSearch/highlight'
+import { platformShortcut } from '../../utils/platform'
+import { usableRanges } from '../globalChatSearch/highlight'
 import CrewAvatar from '../CrewAvatar'
 import ErrorNotice from '../ErrorNotice'
 import { Btn } from '../ui'
@@ -61,11 +64,12 @@ export function hitTimeLabel(ts: string | undefined, now: Date = new Date()): st
   return fmtDateNumeric(d)
 }
 
-/** *text* with *query*'s words drawn in the accent colour. */
-function marked(text: string, query: string): ReactNode[] {
+/** *text* with the parts the search matched drawn in the accent colour: the gateway's
+ *  *marks* when it sent them, else *query*'s words (an older gateway). */
+function marked(text: string, query: string, marks?: ChatHistoryHit['marks']): ReactNode[] {
   const out: ReactNode[] = []
   let pos = 0
-  for (const [start, end] of matchRanges(text, query)) {
+  for (const [start, end] of usableRanges(text, query, marks)) {
     if (start > pos) out.push(text.slice(pos, start))
     out.push(<span key={start} className="text-accent font-medium">{text.slice(start, end)}</span>)
     pos = end
@@ -73,6 +77,11 @@ function marked(text: string, query: string): ReactNode[] {
   if (pos < text.length) out.push(text.slice(pos))
   return out
 }
+
+/** Where the next page resumes, and the row layout the page before it read. */
+type PageParam = { before: number; layout: string | undefined } | undefined
+/** A page read from another row layout than the one it continues: never listed. */
+type SearchPage = ChatHistorySearchResponse & { moved?: true }
 
 /** Each tab's `kind`, label key and icon (the quick entries and the result
  *  rows draw the same icon for that type). */
@@ -102,12 +111,29 @@ export interface ChatHistorySearchProps extends PreviewActions {
   /** Mark the panel as the Escape owner. Off when the host element carries the
    *  mark instead, only while it is on screen (`historySearchHostMarks`). */
   escapeOwner?: boolean
+  /** The text the search marks, as it settles: the host marks it in its own
+   *  transcript too. '' while nothing is typed, at once when the field is
+   *  cleared, and when the search unmounts (Cancel, Escape, a closed panel). */
+  onQueryChange?: (term: string) => void
+  /** Scroll the host's transcript to a hit and flash it, paging older rows in
+   *  when it is not loaded. Absent where no transcript sits beside the search. */
+  onShowInChat?: (hit: ChatHistoryHit) => void
 }
 
-export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, escapeOwner = true, onQuoteMessage, onForkMessage }: ChatHistorySearchProps) {
+/** What a host with its own transcript hands the search: the preview's row
+ *  actions, the marks for its transcript and "Show in chat". */
+export type ChatHistoryHostActions = PreviewActions & Pick<ChatHistorySearchProps, 'onQueryChange' | 'onShowInChat'>
+
+/** A hit "Show in chat" can find in the transcript: it needs the row's id or time. */
+export function canShowInChat(hit: ChatHistoryHit): boolean {
+  return !!(hit.mid || hit.ts)
+}
+
+export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, escapeOwner = true, onQuoteMessage, onForkMessage, onQueryChange, onShowInChat }: ChatHistorySearchProps) {
   const ime = useImeGuard()
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const showInChatDescriptionId = useId()
   const [q, setQ] = useState('')
   const [day, setDay] = useState('')
   const [kind, setKind] = useState<ChatHistoryKind>('')
@@ -122,8 +148,18 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
     el.select()
   }, [focusNonce])
 
-  const query = useDebouncedValue(q.trim(), DEBOUNCE_MS)
+  const inputQuery = q.trim()
+  const query = useDebouncedValue(inputQuery, DEBOUNCE_MS)
+  const queryPending = inputQuery !== query
   const textOn = query.length >= SEARCH_MIN_CHARS
+  // What the host marks in its transcript: the settled query, and nothing the
+  // moment the field is emptied (the debounce would leave the old marks for
+  // its delay).
+  const markTerm = inputQuery && textOn ? query : ''
+  const onQueryChangeRef = useRef(onQueryChange)
+  onQueryChangeRef.current = onQueryChange
+  useEffect(() => { onQueryChangeRef.current?.(markTerm) }, [markTerm])
+  useEffect(() => () => onQueryChangeRef.current?.(''), [])
   const params: ChatHistorySearchParams = {
     q: textOn ? query : undefined,
     kind: kind || undefined,
@@ -131,15 +167,32 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
     until: day ? dayEpoch(day, 1) : undefined,
   }
   const enabled = textOn || !!kind || !!day
+  const queryKey = ['chat-history-search', slotKey, params]
   const search = useInfiniteQuery({
-    queryKey: ['chat-history-search', slotKey, params],
-    queryFn: ({ pageParam, signal }) => api.chatHistorySearch(slotKey, { ...params, before: pageParam }, signal),
-    initialPageParam: undefined as number | undefined,
-    getNextPageParam: last => last.next_before ?? undefined,
+    queryKey,
+    queryFn: async ({ pageParam, signal }): Promise<SearchPage> => {
+      const page = await api.chatHistorySearch(slotKey, { ...params, before: pageParam?.before }, signal)
+      // A rotation, rewind or regenerate moved the rows `before` counted in.
+      return pageParam && page.row_layout !== pageParam.layout ? { ...page, hits: [], moved: true } : page
+    },
+    initialPageParam: undefined as PageParam,
+    getNextPageParam: (last): PageParam => (last.moved || last.next_before == null ? undefined : { before: last.next_before, layout: last.row_layout }),
     enabled,
     staleTime: 15_000,
   })
   const hits = useMemo(() => (enabled ? (search.data?.pages ?? []).flatMap(p => p.hits) : []), [enabled, search.data])
+  // A moved page restarts the list from the newest hit, once per query: in a
+  // busy chat at the byte budget every page could move, so a second one only
+  // ends the paging and the hits already listed stay.
+  const queryClient = useQueryClient()
+  const restarted = useRef(new Set<string>())
+  const moved = search.data?.pages.some(p => p.moved) ?? false
+  const keyId = JSON.stringify(queryKey)
+  useEffect(() => {
+    if (!moved || restarted.current.has(keyId)) return
+    restarted.current.add(keyId)
+    void queryClient.resetQueries({ queryKey: JSON.parse(keyId), exact: true })
+  }, [moved, keyId, queryClient])
   // Every tab's count comes from one whole-chat read keyed by the query and
   // day alone, never the tab: a tab switch reuses it, so no count moves. A
   // reply for an older query lands under its own key and is never shown.
@@ -203,6 +256,15 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
       if (isMobile) onClose()
     }
     : undefined), [onQuoteMessage, isMobile, onClose])
+  // On a phone the search covers the transcript, so showing a hit in the chat
+  // ends the search there too, as a quote does.
+  const showInChat = useMemo(() => (onShowInChat
+    ? (hit: ChatHistoryHit) => {
+      if (!canShowInChat(hit)) return
+      onShowInChat(hit)
+      if (isMobile) onClose()
+    }
+    : undefined), [onShowInChat, isMobile, onClose])
 
   const reset = () => { setQ(''); setDay(''); setKind(''); setPicking(false); setSelected(null) }
   const openKind = (k: ChatHistoryKind) => { setKind(k); setPicking(false); setSelected(null) }
@@ -213,14 +275,33 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') { e.preventDefault(); onClose(); return }
-    if (e.key === 'Enter') { if (ime.claimEnter(e) && hits[active]) setSelected(hits[active]); return }
+    if (e.key === 'Escape') { if (!ime.claimKey(e)) return; e.preventDefault(); onClose(); return }
+    if (e.key === 'Enter') {
+      if (!ime.claimEnter(e) || queryPending || !hits[active]) return
+      // Shift+Enter shows the hit in the chat, as the row's own control does.
+      if (e.shiftKey && showInChat) { e.preventDefault(); showInChat(hits[active]); return }
+      setSelected(hits[active])
+      return
+    }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
     if (hits.length === 0) return
     if (!ime.claimKey(e)) return
     e.preventDefault()
     const down = e.key === 'ArrowDown'
     setActive(i => (down ? Math.min(i + 1, hits.length - 1) : Math.max(i - 1, 0)))
+  }
+
+  // An unclaimed Escape pressed on the panel's other controls (Cancel, a tab,
+  // a hit) closes it too. The panel owns Escape ([data-escape-owner]), so a
+  // layer above it (a redaction card, the session control popover) yields
+  // the press here and the find's own stack layer is never asked (#25202).
+  // A press from a portal (a menu drawn outside the panel) is not the panel's.
+  const onPanelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || ime.isComposing(e)) return
+    if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return
+    if (e.currentTarget.closest('[data-history-search-off-screen]')) return
+    e.preventDefault()
+    onClose()
   }
 
   const speaker = (hit: ChatHistoryHit) => (hit.role === 'user'
@@ -249,14 +330,15 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
   let status: string | null = null
   if (enabled && !search.isError) {
     if (search.isFetching && hits.length === 0) status = i18nT('components.chatHistorySearch.searching')
-    else if (search.data && hits.length === 0 && !search.hasNextPage) status = i18nT(kind === 'pinned' ? 'components.chatHistorySearch.no_pinned' : 'components.chatHistorySearch.no_results')
+    else if (search.data && hits.length === 0 && !search.hasNextPage && !moved) status = i18nT(kind === 'pinned' ? 'components.chatHistorySearch.no_pinned' : 'components.chatHistorySearch.no_results')
     else if (search.data && hits.length === 0) status = i18nT('components.chatHistorySearch.no_recent_results')
   }
 
   return (
     // The panel answers Escape itself, so the composer's Escape-to-stop yields
     // to it (chat-input/escapeOwners.ts).
-    <div {...(escapeOwner ? { 'data-escape-owner': '' } : {})} className="flex flex-col h-full min-h-0 bg-bg" data-testid="chat-history-search">
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- Escape from any control inside closes the panel; the controls themselves are the focus targets.
+    <div {...(escapeOwner ? { 'data-escape-owner': '' } : {})} onKeyDown={onPanelKeyDown} className="flex flex-col h-full min-h-0 bg-bg" data-testid="chat-history-search">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border">
         <div className="flex flex-1 min-w-0 items-center gap-2 rounded-lg bg-bg-hover px-2.5 py-1.5 focus-within:ring-1 focus-within:ring-accent">
           <Search size={15} className="shrink-0 text-muted" aria-hidden />
@@ -264,7 +346,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
             ref={inputRef}
             data-history-search-field=""
             value={q}
-            onChange={e => { setQ(e.target.value); setSelected(null) }}
+            onChange={e => { setQ(e.target.value); setSelected(null); setPicking(false) }}
             onKeyDown={onKeyDown}
             {...ime.bindComposition()}
             placeholder={i18nT('components.chatHistorySearch.placeholder')}
@@ -291,6 +373,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
           hit={selected}
           query={textOn ? query : ''}
           onBack={() => setSelected(null)}
+          onShowInChat={showInChat && canShowInChat(selected) ? () => showInChat(selected) : undefined}
           onHandoff={onClose}
           onQuoteMessage={quote}
           onForkMessage={onForkMessage}
@@ -366,11 +449,27 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
                   type="button"
                   key={`${hit.index}:${hit.mid ?? ''}`}
                   role="option"
+                  disabled={queryPending}
                   aria-selected={i === active}
                   data-active={i === active}
                   onMouseEnter={() => setActive(i)}
-                  onClick={() => { setActive(i); setSelected(hit) }}
-                  className={`w-full flex items-start text-left px-3 py-2.5 border-b border-border/60 cursor-pointer ${i === active ? 'bg-bg-hover' : 'hover:bg-bg-hover'}`}
+                  onClick={e => {
+                    setActive(i)
+                    if (showInChat && canShowInChat(hit) && e.target instanceof Element && e.target.closest('[data-show-in-chat]')) {
+                      showInChat(hit)
+                      return
+                    }
+                    setSelected(hit)
+                  }}
+                  onKeyDown={e => {
+                    if (e.key !== 'Enter' || !e.shiftKey || !showInChat || !canShowInChat(hit)) return
+                    e.preventDefault()
+                    setActive(i)
+                    showInChat(hit)
+                  }}
+                  aria-keyshortcuts={showInChat && canShowInChat(hit) ? 'Shift+Enter' : undefined}
+                  aria-describedby={showInChat && canShowInChat(hit) ? `${showInChatDescriptionId}-${i}` : undefined}
+                  className={`group w-full flex items-start text-left px-3 py-2.5 border-b border-border/60 cursor-pointer ${i === active ? 'bg-bg-hover' : 'hover:bg-bg-hover'}`}
                 >
                   <span className="flex flex-1 min-w-0 flex-col gap-0.5">
                     <span className="flex items-center gap-2">
@@ -382,9 +481,10 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
                           ? <MessageSenderName meta={hit.meta} slotKey={slotKey} fallback={speaker(hit)} />
                           : speaker(hit)}</span>
                       </span>
+                      {showInChat && canShowInChat(hit) && <ShowInChatChip descriptionId={`${showInChatDescriptionId}-${i}`} />}
                       {hit.ts && <time dateTime={hit.ts} className="shrink-0 text-[12px] text-muted tabular-nums">{hitTimeLabel(hit.ts)}</time>}
                     </span>
-                    {hit.snippet && hit.role !== 'file' && <span className="min-w-0 break-words line-clamp-2 text-[13px] text-text">{textOn ? marked(hit.snippet, query) : hit.snippet}</span>}
+                    {hit.snippet && hit.role !== 'file' && <span className="min-w-0 break-words line-clamp-2 text-[13px] text-text">{textOn ? marked(hit.snippet, query, hit.marks) : hit.snippet}</span>}
                     <HitBadges hit={hit} />
                   </span>
                 </button>
@@ -403,6 +503,30 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
         )}
       </div>
     </div>
+  )
+}
+
+/** A result row's "Show in chat", drawn inside the row's option button. The
+ *  option owns the pointer and keyboard action, and describes its shortcut to
+ *  assistive technology, so this child stays presentational and never nests a
+ *  second interactive element. It shows on the row under the pointer or the
+ *  keyboard, and always where there is no hover (a touch screen). */
+function ShowInChatChip({ descriptionId }: { descriptionId: string }) {
+  const hint = i18nT('components.chatHistorySearch.show_in_chat_hint', { shortcut: platformShortcut('Shift+Enter') })
+  return (
+    <>
+      <span id={descriptionId} className="sr-only">{hint}</span>
+      <span
+        aria-hidden
+        title={hint}
+        data-show-in-chat
+        data-testid="chat-history-show-in-chat"
+        className="shrink-0 inline-flex items-center gap-1 rounded-full border border-border px-1.5 py-px text-[11px] text-accent hover:bg-bg cursor-pointer opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 group-data-[active=true]:opacity-100 [@media(hover:none)]:opacity-100"
+      >
+        <LocateFixed size={11} aria-hidden />
+        {i18nT('components.chatHistorySearch.show_in_chat')}
+      </span>
+    </>
   )
 }
 

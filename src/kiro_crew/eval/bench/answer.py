@@ -50,6 +50,10 @@ RUBRIC_PROMPT = (
     "Meets the rubric (yes or no):"
 )
 ABSTAIN = "i don't know"
+#: Typographic apostrophes, which models and smart-quote layers write, read as the
+#: straight one, so "I don\u2019t know." is the abstention :data:`ABSTAIN` names.
+#: The same table as ``memory_dream_retire._APOSTROPHES``.
+_APOSTROPHES = str.maketrans(dict.fromkeys("\u2018\u2019\u02bc", "'"))
 
 
 def prompt_hashes() -> dict[str, str]:
@@ -73,8 +77,30 @@ def render_context(hits: Sequence[Hit], budget_chars: int) -> str:
     )
 
 
+#: Markup a chat agent puts around a one-word reply: bold, italics, quotes, code.
+_VERDICT_MARKUP = "*_\"'`\u201c\u201d\u2018\u2019 \t\r\n"
+#: The label JUDGE_PROMPT or RUBRIC_PROMPT ends on, when the judge echoes it back.
+_MARKS = f"[{re.escape(_VERDICT_MARKUP)}]*"
+_VERDICT_LABEL = re.compile(rf"(?:correct|meets the rubric){_MARKS}(?:\(yes or no\){_MARKS})?:")
+#: ``yes`` as a whole word; ``_`` closes it too, as in ``_yes_``.
+_VERDICT_YES = re.compile(r"yes(?![^\W_])")
+
+
 def _yes(text: str) -> bool:
-    return text.strip().lower().startswith("yes")
+    """Whether a judge verdict says yes.
+
+    A plain reply is yes when its first word is ``yes``. Past markup and at most one echoed
+    prompt label, a yes counts only when nothing but marks, full stops and exclamation marks
+    follow it, so a quoted, negated or mentioned yes ("**Yes** is not deserved") stays no.
+    """
+    reply = text.strip().lower()
+    if _VERDICT_YES.match(reply):
+        return True
+    verdict = reply.lstrip(_VERDICT_MARKUP)
+    label = _VERDICT_LABEL.match(verdict)
+    if label:
+        verdict = verdict[label.end() :].lstrip(_VERDICT_MARKUP)
+    return bool(_VERDICT_YES.match(verdict)) and not verdict[3:].strip(_VERDICT_MARKUP + ".!")
 
 
 @dataclass
@@ -143,7 +169,7 @@ async def answer_query(
         correct_index = int(query.extra_value("correct", "-1"))
         return Answered(query.query_id, text, mc_choice(text) == correct_index, False, calls)
     text = await _ask(reader, READER_PROMPT.format(context=context, question=query.text), budget)
-    abstained = text.strip().lower().rstrip(".") == ABSTAIN
+    abstained = text.translate(_APOSTROPHES).strip().lower().rstrip(".") == ABSTAIN
     if query.unanswerable:
         return Answered(query.query_id, text, abstained, abstained, calls)
     if scorer == "substring":

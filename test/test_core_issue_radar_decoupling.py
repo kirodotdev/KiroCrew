@@ -1,12 +1,12 @@
 """GATE: Kiro Crew core does not depend on the Issue Radar (``issue-radar``) app's code.
 
-Issue Radar is to leave this repository whole. That is only possible while nothing
-outside ``src/kiro_crew/apps/builtins/`` imports it, and while every core string that
-still names it is one somebody decided to keep. What the app needs from the core it
-imports from the core. The app's pins of core parity (the shared ``gh`` runner's URL
-parser and error class, its config lock's mode, its crew-log-off refusal) run in the
-app's own ``tests/``. Its three agent tools are declared in its ``app.json``
-(``agentTools``) and served by its own route, so no core table names them.
+Issue Radar ships no wheel copy: its backend and dashboard page run from its own
+repository at the commit its adoption pin names, so nothing in core Python may import
+it, and every core string that still names it is one somebody decided to keep. The app
+reaches core only through public surfaces it declares (its chat slots, one-shot turns,
+``github_cli`` commands and worker grants, its agent tools on the ``agentTools`` seam,
+the usage read), none of which names it. The scans are the shared ones in
+``test/core_app_independence.py``.
 
 Two properties are pinned:
 
@@ -23,9 +23,6 @@ Two properties are pinned:
    with the reason each stays; a new one fails here, and so does a listed one that
    is gone.
 
-The scans are the shared ones in ``test/core_app_independence.py``. The dashboard
-half is ``website/src/apps/issue-radar/issueRadarBoundary.test.ts``.
-
 If this goes red because core reached for the app, add a generic, app-keyed seam
 the app fills instead. Do not add an exemption.
 """
@@ -38,38 +35,21 @@ from pathlib import Path
 import core_app_independence as independence
 import pytest
 
-from kiro_crew import security_posture_sinks_gateway
-from kiro_crew.crew_log import entry_types_ledgers
-
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_core_issue_radar_decoupling")
 
 APP_PACKAGE = "kiro_crew.apps.builtins.issue_radar"
 #: The package directory name and the app id: every spelling that addresses the app.
 APP_NAMES = ("issue_radar", "issue-radar")
 
-#: The ``radar/recorded`` entry's note, which names the tool that writes the entry.
-_RADAR_ENTRY_NOTE = next(
-    t.note for t in entry_types_ledgers.TYPES if t.type == entry_types_ledgers.RADAR_ENTRY_TYPE
-)
-#: The reason text of the provider-CLI-stderr sink row, which names the app's routes.
-_CLI_STDERR_REASON = next(
-    reason
-    for _title, path, reason in security_posture_sinks_gateway._GATEWAY_SINKS
-    if path == "apps/builtins/issue_radar/backend/errors.py"
-)
-
 #: (path relative to ``src/kiro_crew``, the literal): the core strings that still
 #: name the app, each with why it is not a seam. Each row is deleted together with
-#: the tool, the route, the file or the doc it names.
+#: the cleanup it names.
 KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
     {
-        # The ``radar/recorded`` crew-log entry type is the crew ledger's storage, and
-        # its note names the app's agent tool that writes it. It goes with the
-        # ``radar`` fold, which has no app-keyed fold seam yet.
-        ("crew_log/entry_types_ledgers.py", _RADAR_ENTRY_NOTE),
         # The work-dir sweep's own table of the one-run session-key shapes whose
         # derived directories it may delete. An app may not declare what the core
-        # deletes, so the app's four tool-less model-call keys stay listed here.
+        # deletes, so the four tool-less model-call keys the built-in minted stay
+        # listed here for the directories a host that ran it still holds.
         ("session_work_dir.py", "issue-radar-ai"),
         ("session_work_dir.py", "issue-radar-pr-ai"),
         ("session_work_dir.py", "issue-radar-reco"),
@@ -77,26 +57,6 @@ KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
         # The tips state loader drops cached generated tips citing the app's doc,
         # which left the tip allowlist. The row goes when that cleanup is removed.
         ("tips.py", "issue-radar-pipeline.md"),
-        # The security-posture tables classify named files of the package, built-in
-        # apps included: the core's audit of the app's code, not a reach into it.
-        ("security_posture.py", "apps/builtins/issue_radar/backend/crew_runtime_session.py"),
-        ("security_posture.py", "apps/builtins/issue_radar/backend/agent_tools.py"),
-        ("security_posture.py", "apps/builtins/issue_radar/backend/http_routes/ai.py"),
-        (
-            "security_posture.py",
-            "apps/builtins/issue_radar/backend/http_routes/recommendations.py",
-        ),
-        ("security_posture.py", "apps/builtins/issue_radar/backend/http_routes/tagging.py"),
-        (
-            "security_posture_sinks_delivery.py",
-            "apps/builtins/issue_radar/backend/pipeline_fold.py",
-        ),
-        (
-            "security_posture_sinks_gateway.py",
-            "apps/builtins/issue_radar/backend/azure_client_writes.py",
-        ),
-        ("security_posture_sinks_gateway.py", "apps/builtins/issue_radar/backend/errors.py"),
-        ("security_posture_sinks_gateway.py", _CLI_STDERR_REASON),
     }
 )
 
@@ -125,10 +85,12 @@ def test_the_strings_naming_the_app_are_the_pinned_list(core_trees):
     )
 
 
-def test_the_computed_rows_still_name_the_app():
-    """The two rows read from their tables are real hits, not empty lookups."""
-    assert "issue_radar_crew_record" in _RADAR_ENTRY_NOTE
-    assert "issue-radar routes" in _CLI_STDERR_REASON
+def test_the_wheel_ships_no_copy_of_the_app():
+    """The package directory is gone, so a builtin lookup cannot resolve it."""
+    import kiro_crew.apps.builtins as builtins_pkg
+
+    assert not (Path(builtins_pkg.__file__).parent / "issue_radar" / "app.json").exists()
+    assert "issue_radar" not in builtins_pkg.BUILTIN_NAMES
 
 
 @pytest.mark.parametrize(

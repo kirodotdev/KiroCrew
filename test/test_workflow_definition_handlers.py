@@ -446,6 +446,51 @@ async def test_app_token_cannot_spoof_saved_run_session_identity(monkeypatch) ->
     assert audit_calls[0]["operation"] == "workflow_definition_run"
 
 
+async def test_an_app_owned_cron_is_refused_a_run_with_the_reason(monkeypatch) -> None:
+    """A script cron an app registered carries its app's identity, so the run is refused
+    and the 403 says why instead of only naming the dashboard user."""
+    from kiro_crew.dashboard.handlers.workflows import api_workflow_run
+    from kiro_crew.dashboard.token_auth_callers import derive_caller_app
+
+    jobs = [SimpleNamespace(id="j1", created_by="app:visual-workflows")]
+    cron_app = derive_caller_app(None, "cron:j1", jobs)
+    assert cron_app == "visual-workflows"
+
+    async def verified_cron_scope(request, operation, *, claimed_session=None):
+        return None, None
+
+    monkeypatch.setattr(workflow_handlers, "internal_memory_scope", verified_cron_scope)
+
+    @web.middleware
+    async def internal_cron_caller(request, handler):
+        request["internal_auth"] = True
+        request["app"] = cron_app
+        request["is_dashboard_user"] = False
+        return await handler(request)
+
+    service = FakeService()
+    app = web.Application(middlewares=[internal_cron_caller])
+    app["state"] = SimpleNamespace(workflow_service=service, owner_id="test-user")
+    app.router.add_post("/api/workflows/run", api_workflow_run)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post(
+            "/api/workflows/run",
+            json={"source": "async def main(ctx):\n    return 1\n"},
+            headers={"X-Session-Key": "cron:j1"},
+        )
+        body = await response.json()
+
+    assert response.status == 403
+    assert body == {
+        "error": (
+            "dashboard user required: an app, and any cron job or subagent an app owns, "
+            "cannot use the workflow routes"
+        ),
+        "code": "dashboard_user_required",
+    }
+    assert service.started is None
+
+
 async def test_definition_update_returns_not_found_separately_from_conflict() -> None:
     service = FakeService()
     service.update_definition = lambda workflow_id, **kwargs: {

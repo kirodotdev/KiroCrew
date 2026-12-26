@@ -35,6 +35,9 @@ const sdk = vi.hoisted(() => ({
 // The registry the loader imports before an app bundle (appBundleImport.ts).
 // These tests are about the host's own UI; the real one costs seconds to load.
 vi.mock('../app-sdk/shared-modules', () => ({}))
+// The startup-approval probe runs after the import fails; these tests unmount
+// before it settles, so a real fetch would dial after msw has closed.
+vi.mock('../components/appStartupRefusal', () => ({ appStartupRefusal: async () => null }))
 vi.mock('../app-sdk', () => ({
   AppApiProvider: (props: Record<string, unknown>) => {
     sdk.props = props

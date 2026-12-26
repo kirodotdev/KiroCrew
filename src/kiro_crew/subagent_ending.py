@@ -48,6 +48,16 @@ _COARSE: dict[SubagentEnding, str] = {
 }
 
 
+#: What an ``INTERRUPTED_BY_PARENT`` ending is told as, after the subject that names
+#: who stopped it ("Stopped by the user", "Stopped"). The parent's completion event
+#: and the sub-agent read tools say it in these same words.
+STOPPED_BEFORE_COMPLETING = (
+    "before completing. Do NOT treat this as a finished result or retry it unprompted."
+)
+#: The same, for a stop that landed as the run finished its whole answer.
+STOPPED_AS_IT_FINISHED = "as it finished its answer. Do NOT retry it unprompted."
+
+
 def classify_ending(
     *, user_stopped: bool, error: str, deadline_ending: bool, partial: bool
 ) -> SubagentEnding:

@@ -24,6 +24,7 @@ vi.mock('../api/client', () => ({
 import { PierreWorkspaceTree, TreeSkeleton } from '../pierre/tree'
 import { api } from '../api/client'
 import { treeMock } from './__mocks__/pierreTreesReact'
+import { TREES_CHUNK_LOAD } from './pierreTreesChunk'
 
 const ROOT = '/repo/project'
 
@@ -64,20 +65,10 @@ describe('TreeSkeleton', () => {
   })
 })
 
+// The skeleton shown while the chunk loads is pinned in
+// PierreWorkspaceTree.coldChunk.test.tsx: the chunk loads once per file, so only
+// a file's first mount can show it.
 describe('PierreWorkspaceTree', () => {
-  it('shows the skeleton while the trees chunk loads, then the tree', async () => {
-    render(wrap(<PierreWorkspaceTree projectDir={ROOT} />))
-
-    expect(screen.getByRole('status', { name: 'Loading workspace…' })).toBeInTheDocument()
-    expect(treeMock.models).toHaveLength(0)
-
-    // `PierreWorkspaceTree` is a `React.lazy` boundary over the `@pierre/trees`
-    // chunk (src/pierre/tree.tsx); the default waitFor timeout (1000ms) races
-    // that dynamic import under a loaded, concurrent run.
-    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), { timeout: 5000 })
-    expect(screen.queryByRole('status', { name: 'Loading workspace…' })).not.toBeInTheDocument()
-  })
-
   it('forwards every prop through the boundary', async () => {
     const onFileOpen = vi.fn()
     render(wrap(
@@ -88,7 +79,7 @@ describe('PierreWorkspaceTree', () => {
         selectedPath={`${ROOT}/README.md`}
       />,
     ))
-    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), { timeout: 5000 })
+    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), TREES_CHUNK_LOAD)
 
     expect(api.projectTree).toHaveBeenCalledWith(ROOT)
     const model = treeMock.last()
@@ -102,7 +93,7 @@ describe('PierreWorkspaceTree', () => {
 
   it('remounts the impl when the mode changes', async () => {
     const { rerender } = render(wrap(<PierreWorkspaceTree projectDir={ROOT} mode="all" />))
-    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), TREES_CHUNK_LOAD)
     expect(treeMock.models).toHaveLength(1)
 
     rerender(wrap(<PierreWorkspaceTree projectDir={ROOT} mode="changed" />))
@@ -118,7 +109,7 @@ describe('PierreWorkspaceTree', () => {
     // expansion into another's view (and into its remembered set), so a
     // persisting host gets a fresh instance per projectDir.
     const { rerender } = render(wrap(<PierreWorkspaceTree projectDir={ROOT} persistExpansion />))
-    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), { timeout: 5000 })
+    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), TREES_CHUNK_LOAD)
     expect(treeMock.models).toHaveLength(1)
 
     rerender(wrap(<PierreWorkspaceTree projectDir="/repo/other" persistExpansion />))
@@ -129,7 +120,7 @@ describe('PierreWorkspaceTree', () => {
     // Hosts that do not opt into persistence keep the mode-only key — and
     // with it their exact current single-instance behavior.
     const { rerender } = render(wrap(<PierreWorkspaceTree projectDir={ROOT} />))
-    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), { timeout: 5000 })
+    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), TREES_CHUNK_LOAD)
     expect(treeMock.models).toHaveLength(1)
 
     rerender(wrap(<PierreWorkspaceTree projectDir="/repo/other" />))
@@ -138,7 +129,7 @@ describe('PierreWorkspaceTree', () => {
 
   it('defaults to the full-workspace mode', async () => {
     render(wrap(<PierreWorkspaceTree projectDir={ROOT} />))
-    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('file-tree')).toBeInTheDocument(), TREES_CHUNK_LOAD)
 
     expect(treeMock.last().options).toMatchObject({ initialExpansion: 'closed' })
   })

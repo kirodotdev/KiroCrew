@@ -18,13 +18,13 @@ import itertools
 import json
 import re
 import shutil
-import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild
 from skill_script_helpers import load_skill_script
 
 from kiro_crew import crew_log as lg
@@ -45,6 +45,19 @@ GALLERY = (
 #: The toolkit's own block extractor, the code that copies each block into its SKILL.md.
 BLOCK_COPIER = Path(__file__).resolve().parents[1] / "scripts" / "copy_living_ui_blocks.py"
 GATEWAY = "gateway"
+
+# One ``node`` serves every case in this module, so the module stays on one worker.
+pytestmark = pytest.mark.xdist_group(name="node_child_dashboard_gallery_approvals")
+_NODE = NodeVmChild()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _node_child():
+    """Always reap the module's one ``node``."""
+    try:
+        yield
+    finally:
+        _NODE.close()
 
 
 @pytest.fixture(autouse=True)
@@ -235,6 +248,7 @@ def _drive(page: dict[str, Any], fields: dict[str, Any], scenario: str, **data: 
     constants = {"REDUCED": False, **data}
     program = "\n".join(
         (
+            '"use strict";',
             f"const ISLAND = {json.dumps(json.dumps(island))};",
             f"const ELEMENTS = {json.dumps(_elements(html.split('<style>')[0]))};",
             f"const DATA_TYPE = {json.dumps(dashboard_frame.DATA_MESSAGE_TYPE)};",
@@ -247,18 +261,7 @@ def _drive(page: dict[str, Any], fields: dict[str, Any], scenario: str, **data: 
             "console.log(JSON.stringify(out));",
         )
     )
-    # On stdin, not `-e`: the program carries the whole bootstrap and page, and
-    # Windows caps a command line at 32767 characters.
-    done = subprocess.run(
-        [node, "--input-type=module"],
-        input=program,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=60,
-    )
-    assert done.returncode == 0, done.stderr
-    return list(json.loads(done.stdout.strip().splitlines()[-1]))
+    return list(_NODE.run(program))
 
 
 def _whole(seen: list[str]) -> list[int]:
@@ -266,9 +269,7 @@ def _whole(seen: list[str]) -> list[int]:
     return [int(shown) for shown in seen]
 
 
-# --------------------------------------------------------------------------- #
 # The package and its bindings
-# --------------------------------------------------------------------------- #
 
 
 def test_the_gallery_page_is_a_package_the_write_gate_accepts(page: dict[str, Any]) -> None:
@@ -316,9 +317,7 @@ def test_the_copied_toolkit_blocks_are_the_toolkits_own(page: dict[str, Any]) ->
         assert absent not in html, f"the page carries {absent}"
 
 
-# --------------------------------------------------------------------------- #
 # Still first: what the page shows before, or without, its script
-# --------------------------------------------------------------------------- #
 
 
 def test_every_count_is_a_cell_the_host_fills_without_the_script(page: dict[str, Any]) -> None:
@@ -337,9 +336,7 @@ def test_what_only_the_script_draws_ships_hidden(page: dict[str, Any]) -> None:
     assert "scripts off" in notice and "Ask whoever administers" in notice
 
 
-# --------------------------------------------------------------------------- #
 # Motion on change only
-# --------------------------------------------------------------------------- #
 
 
 def test_a_count_follows_to_its_new_value_and_the_page_is_still_again(
@@ -457,9 +454,7 @@ def test_reduced_motion_jumps_every_count_and_lights_nothing(page: dict[str, Any
     assert listed == 3 and settled, "the page stopped updating under reduced motion"
 
 
-# --------------------------------------------------------------------------- #
 # The inputs beside the ordinary ones
-# --------------------------------------------------------------------------- #
 
 
 def test_an_empty_list_says_nothing_right_now(page: dict[str, Any]) -> None:
@@ -507,9 +502,7 @@ def test_a_null_or_missing_field_leaves_the_hosts_text(page: dict[str, Any]) -> 
     assert peak["tool-a3"] > 0.5, "the one new approval after the null did not light"
 
 
-# --------------------------------------------------------------------------- #
 # The check dashboard_save runs
-# --------------------------------------------------------------------------- #
 
 
 def test_the_offline_check_dashboard_save_runs_finds_no_script_error(

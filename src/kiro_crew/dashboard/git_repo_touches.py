@@ -37,7 +37,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.platform.tool_paths import edit_target_candidates, edit_target_strings, is_edit_call
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
@@ -115,15 +115,34 @@ _SHELL_CWD_KEYS = ("working_dir", "cwd", "workdir", "working_directory")
 # A directory token: double-quoted, single-quoted, or a bare run of non-space,
 # non-separator characters. Only absolute or ``~`` paths are kept afterwards.
 _DIR_TOKEN = r"(\"[^\"]+\"|'[^']+'|[^\s;&|()]+)"
-# ``cd <dir>`` at the start of a line or after a separator. The gap before
-# ``cd`` is spaces and tabs only, and line starts come from ``re.MULTILINE``:
-# a gap that could match newlines would let every newline in a long run start
-# a match that rescans the rest of the run, quadratic on the event loop.
+# ``cd <dir>`` at the start of a line, after a separator, or opening a
+# subshell, command substitution or group (``(cd <dir> && make)``,
+# ``$(cd <dir> && pwd)``, ``{ cd <dir>; }``). The ``(`` or ``{`` must itself
+# start a word, so one right after a quote or ``=`` (``echo "(cd /x)"``,
+# ``a=(cd /x)``) is not read as a cd; quoting is not parsed, so after a blank
+# inside quotes it still is, as every separator here is. A group's ``{`` is a
+# word, so a blank follows it. The gap before ``cd`` is spaces and tabs only,
+# and line starts come from ``re.MULTILINE``: a gap that could match newlines
+# would let every newline in a long run start a match that rescans the rest of
+# the run, quadratic on the event loop.
 _CD_RE = re.compile(
-    r"(?:^|&&|\|\||;)[ \t]*(?:builtin[ \t]+)?(?:cd|pushd)[ \t]+" + _DIR_TOKEN, re.MULTILINE
+    r"(?:^|&&|\|\||;|(?:^|(?<=[\s;&|$<(]))\(|(?:^|(?<=[\s;&|(]))\{[ \t])"
+    r"[ \t]*(?:builtin[ \t]+)?(?:cd|pushd)[ \t]+" + _DIR_TOKEN,
+    re.MULTILINE,
 )
-# ``git -C <dir>`` anywhere in the command.
-_GIT_C_RE = re.compile(r"(?:^|[\s;&|(])git\s+-C\s+" + _DIR_TOKEN)
+# ``git -C <dir>`` anywhere in the command, also after git's own global
+# options (``git --no-pager -C <dir>``, ``git -c k=v -C <dir>``). Each option
+# opens with ``-`` and is one blank-free token (``-c`` and its ``k=v`` two),
+# so no option token can be a ``git`` that starts another match: a run of them
+# is matched once, left to right, and a subcommand such as
+# ``git log -C <dir>`` ends the run before its ``-C``. A ``-c`` value must hold
+# its ``=``; a bare one (``-c git -c git ...``) would let every ``git`` in the
+# run start a rescan of the rest, quadratic on the command bound.
+_GIT_C_RE = re.compile(
+    r"(?:^|[\s;&|(])git"
+    r"(?:\s+(?:-c\s+[^\s;&|()=]+=[^\s;&|()]*|--[a-z][a-z-]*(?:=[^\s;&|()]*)?|-[pP]))*"
+    r"\s+-C\s+" + _DIR_TOKEN
+)
 
 
 def _path_fits(path: str) -> bool:
@@ -368,7 +387,7 @@ def resolve_repo_roots(candidates: Iterable[str], anchor: str = "") -> TouchCand
             roots.remove(root)
             roots.append(root)
             continue
-        if is_sensitive_path(root):
+        if is_sensitive_canonical_path(root):
             continue
         if not _path_fits(root):
             roots.truncated = True

@@ -14,7 +14,8 @@ Instance fields written: ``_abandoned_steering``, ``_goose_active_run_id``,
 ``_steers_proven``, ``_turn_steering_denied``.
 
 Instance fields read: ``_awaiting_permission``, ``_batch_window``, ``_cancelled``,
-``_prompt_starts``, ``_prompt_written``, ``_runtime``, ``_session_id``, ``_turn_done``.
+``_prompt_starts``, ``_prompt_written``, ``_queue``, ``_runtime``, ``_session_id``,
+``_turn_done``.
 """
 
 from __future__ import annotations
@@ -24,11 +25,12 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import batch_guard
+from kiro_crew.acp import batch_guard, workflow_steer
 from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
 from kiro_crew.acp.types import (
     ACP_BACKENDS_STEER_RETRACT,
     ACP_BACKENDS_STEERING_REQUEST,
+    EVENT_COMPLETE,
     EVENT_STEER_CONSUMED,
     MAX_STEERING_ANSWERS,
     MAX_STEERING_TEXT_CHARS,
@@ -38,12 +40,14 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_STEERING,
     OWN_STEERING_REQUEST_METHODS,
     STEER_CLEAR_ANSWER_WAIT_SECS,
+    STEERING_ANSWER_READ,
     STEERING_ANSWER_WAIT_SECS,
     STEERING_INJECTED,
     STEERING_STARTED_NEW_TURN,
     STOP_REASON_END_TURN,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_advertised,
@@ -104,17 +108,23 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
             return False
         # A session whose own harness state carries the per-chat client's steering
         # floor (claude's ``ClaudeSharedSession``) is steered as that client steers.
-        claude = callable(getattr(_harness_state(self), "_steering_adapter_floor_met", None))
-        if claude and not _claude_steer_ready(self):
-            # As the per-chat client: below the adapter release that takes the
-            # request, or while a tool call of the turn is open (claude moves a
-            # running tool to the background on a steer and ends the turn early),
-            # nothing is sent and the caller queues the text as the next turn.
-            # shortcut: the per-chat client holds such a steer until the tool
-            # call ends; hold it here too if queueing proves too late.
+        claude = _is_claude(self)
+        if claude and not _claude_takes_steers(self):
+            # Below the adapter release that takes the request, as the per-chat client.
             return False
-        sent = await self._steer_via_steering_request(text, idle_prompt_required=claude)
+        # Claude moves its own running tool to the background on a steer and ends the turn
+        # early, so nothing is sent while one is open: the caller queues the text.
+        # shortcut: the per-chat client holds such a steer until the tool call ends; hold
+        # it here too if queueing proves too late.
+        sent = False
+        try:
+            if not (claude and workflow_steer.handle_root_call_open(self)):
+                sent = await self._steer_via_steering_request(text, idle_prompt_required=claude)
+        finally:
+            if not sent:
+                workflow_steer.note_refused(self, origin, text)
         if sent:
+            workflow_steer.note_taken(self, text)
             trace_steps.steered(trace_steps.STEER_INTERRUPT, source=self)
         return sent
     wrapped = wrap_user_message(text)
@@ -132,6 +142,12 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
     # (tracing/steps.py): its mode, never its text.
     trace_steps.steered(trace_steps.STEER_INTERRUPT, source=self)
     return True
+
+
+def forget_refused_steer(self: AcpSessionHandle, *texts: str) -> None:
+    """The caller dropped the message it queued for the refused :meth:`steer` of one of
+    *texts*; with none given, the last one it had queued."""
+    workflow_steer.forget_refused(self, texts)
 
 
 async def clear_pending_steers(self: AcpSessionHandle) -> bool | None:
@@ -180,21 +196,21 @@ async def clear_pending_steers(self: AcpSessionHandle) -> bool | None:
 
 def _harness_state(handle: AcpSessionHandle) -> Any:
     """This session's own harness state on the shared runtime, or None."""
-    states = getattr(handle._runtime, "_session_harness_states", None) or {}
-    return states.get(handle._session_id)
+    states = getattr(handle._runtime, "_session_harness_states", None)
+    return states.get(handle._session_id) if isinstance(states, dict) else None
 
 
-def _claude_steer_ready(handle: AcpSessionHandle) -> bool:
-    """Whether a claude session of the shared runtime takes a steer now.
+def _is_claude(handle: AcpSessionHandle) -> bool:
+    """Whether this session's own harness state is claude's (``ClaudeSharedSession``)."""
+    return callable(getattr(_harness_state(handle), "_steering_adapter_floor_met", None))
 
-    Its adapter release takes ``_session/steering`` (the per-chat client's own
-    floor, read on the session's harness state), and no tool call of the turn
-    is open.
-    """
+
+def _claude_takes_steers(handle: AcpSessionHandle) -> bool:
+    """Whether the adapter release of a claude session on the shared runtime takes
+    ``_session/steering``: the per-chat client's own floor, read on the session's
+    harness state."""
     floor = getattr(_harness_state(handle), "_steering_adapter_floor_met", None)
-    if not callable(floor) or floor() is not True:
-        return False
-    return handle._tool_tracker.current is None and not handle._tool_dispatched
+    return callable(floor) and floor() is True
 
 
 async def _steer_via_steering_request(
@@ -222,8 +238,10 @@ async def _steer_via_steering_request(
       has already returned True (see :meth:`_release_proven_steers`). A turn that ends on a denied approval,
       a cancel, a refusal or an error reports nothing, and the caller's
       teardown queues the pending text, so a steer codex dropped with its
-      turn runs again instead of being lost. An ``injected`` answered after
-      its turn ended returns False.
+      turn runs again instead of being lost. A claude steer is reported while
+      the turn runs, as soon as a model cycle runs on it (:func:`read_steers`),
+      and is then not queued whatever ends the turn. An ``injected`` answered
+      after its turn ended returns False.
     * ``startedNewTurn`` -- no turn was running by the time the adapter looked,
       so it began one that no ``session/prompt`` of ours owns. That turn is
       cancelled and False is returned, which sends the caller down its queue
@@ -272,10 +290,28 @@ async def _steer_via_steering_request(
     # loop must already hold it when the turn's next frame arrives.
     entry: list[tuple[asyncio.Future[dict[str, Any]], int, str]] = []
 
+    marked: list[int] = []
+
     def _register(fut: "asyncio.Future[dict[str, Any]]") -> None:
         entry.append((fut, aimed_at, wrap_user_message(text)))
         self._steering_answers.append(entry[0])
         self._steering_settled[fut] = asyncio.get_running_loop().create_future()
+        if idle_prompt_required:
+            marked.append(claude_steer_runs(self).expect(fut, entry[0][2]))
+
+    def _answered() -> None:
+        # Run by the runtime's reader as it resolves the answer, before it reads
+        # the next line: the marker sits in this session's queue at the answer's
+        # place among its frames, so the turn reads it in stdout order
+        # (``ClaudeSteerRuns.answer_read``). Not once its turn is over: the next
+        # turn would only read it as a stale frame.
+        if marked and not turn_done.is_set() and self._prompt_starts == aimed_at:
+            self._queue.put_nowait(
+                JsonRpcMessage(
+                    method=STEERING_ANSWER_READ,
+                    params={"sessionId": session_id, "token": marked[0]},
+                )
+            )
 
     def _unregister() -> None:
         # Every exit that does not return True revokes the steer, wherever the
@@ -285,6 +321,8 @@ async def _steer_via_steering_request(
         # by identity, so an identical text sent twice keeps the other one.
         if not entry:
             return
+        for token in marked:
+            claude_steer_runs(self).forget(token)
         if entry[0] in self._steering_answers:
             self._steering_answers.remove(entry[0])
         else:
@@ -307,11 +345,16 @@ async def _steer_via_steering_request(
     if idle_prompt_required:
         params["_meta"] = {"steering": {"idleBehavior": "promptRequired"}}
     try:
-        answer = await self._runtime.send_request_for_answer(
-            METHOD_SESSION_STEERING,
-            params,
-            on_registered=_register,
-        )
+        if idle_prompt_required:
+            answer = await self._runtime.send_request_for_answer(
+                METHOD_SESSION_STEERING, params, on_registered=_register, on_answered=_answered
+            )
+        else:
+            answer = await self._runtime.send_request_for_answer(
+                METHOD_SESSION_STEERING,
+                params,
+                on_registered=_register,
+            )
     except BaseException as exc:
         # The request may already be registered (``_register`` runs before the
         # write, and the write's ``drain()`` can suspend). Drop that registration
@@ -460,10 +503,11 @@ async def _steer_via_steering_request(
         _unregister()
         return False
     # ``injected``: accepted. The entry stays registered for this turn's
-    # dispatch loop, which reports it consumed only when the turn ends
-    # cleanly (see ``_release_proven_steers``); on a denial, a cancel or any
-    # other ending it reports nothing, and the caller's pending entry for the
-    # text is queued by the turn's teardown instead of being lost.
+    # dispatch loop, which reports it consumed when a claude cycle runs on it
+    # (``read_steers``) or when the turn ends cleanly (``_release_proven_steers``);
+    # on a denial, a cancel or any other ending an unread one is not reported,
+    # and the caller's pending entry for the text is queued by the turn's
+    # teardown instead of being lost.
     self._steering_settled.pop(answer, None)
     self._steers_accepted.append(entry[0][2])
     self._last_steer_monotonic = time.monotonic()
@@ -556,7 +600,8 @@ def _take_injected_steers(self: AcpSessionHandle, can_settle: bool = True) -> li
 
 
 def _release_proven_steers(self: AcpSessionHandle, reason: str, refusal: Any) -> list[str]:
-    """Echo text for this turn's proven codex steers, at a clean terminal only.
+    """Echo text for this turn's proven steers, at a clean terminal, or the ones a
+    stopped claude turn ran.
 
     codex's reject and ``session/cancel`` both end the turn and drop what was
     injected into it, so a steer is reported consumed only once the turn it
@@ -576,24 +621,80 @@ def _release_proven_steers(self: AcpSessionHandle, reason: str, refusal: Any) ->
     pending: the caller resumes after the turn is done and returns False,
     and the teardown queues the text. That is the requeue path's visible
     duplicate, not a loss, and nothing on the terminal path waits on it.
+
+    A claude steer a model cycle has started on is in Claude Code's conversation and
+    stays there through a ``session/cancel`` (the adapter drops only the steers
+    Claude Code still holds queued), so queueing it again would run it twice. The
+    running turn reported it (:func:`read_steers`); one accepted too late for that is
+    reported here whatever ended the turn, as on the per-chat client. Only a claude
+    session notes them (:class:`ClaudeSteerRuns`), so a codex turn still reports
+    nothing on a Stop. They are matched against every steer this turn accepted, not
+    only the proven ones: the tracker's own frame order is the evidence, and a turn
+    can end before the dispatch loop proves anything.
     """
     proven, self._steers_proven = self._steers_proven, []
     accepted, self._steers_accepted = self._steers_accepted, []
-    if self._cancelled or self._turn_steering_denied or refusal or reason != STOP_REASON_END_TURN:
-        return []
-    return [p for p in proven if any(p is a for a in accepted)]
+    total = len(accepted)
+    runs = claude_steer_runs(self)
+    ran = runs.take(accepted)
+    runs.reset()
+    if self._turn_steering_denied or refusal or self._cancelled or reason != STOP_REASON_END_TURN:
+        released = ran
+    else:
+        released = ran + [p for p in proven if any(p is a for a in accepted)]
+    if len(released) < total:
+        workflow_steer.note_unrun(self)
+    return released
+
+
+async def read_steers(handle: AcpSessionHandle) -> list[str]:
+    """Echo text for the claude steers the frame just handled proves read
+    (``ClaudeSteerRuns.read``), reported while the turn still runs.
+
+    A reported steer leaves the turn's own lists too, so its end does not report it
+    again and it frees its place under ``MAX_STEERING_ANSWERS``.
+    """
+    ran = await claude_steer_runs(handle).read(handle._steers_accepted)
+    if ran:
+        # By identity: an identical text sent twice keeps the other one.
+        done = {id(wrapped) for wrapped in ran}
+        handle._steers_proven = [p for p in handle._steers_proven if id(p) not in done]
+        handle._steering_answers = [e for e in handle._steering_answers if id(e[2]) not in done]
+    return ran
+
+
+def _close_after_own_cancel(self: AcpSessionHandle, event: AcpEvent) -> list[AcpEvent]:
+    """*event*, a closing event of a turn the dispatch loop or its watchdog cancelled
+    (a stalled tool, a stale probe), preceded on its ``EVENT_COMPLETE`` by the
+    steers :meth:`_release_proven_steers` reports for that stop.
+
+    That cancel is ours, not the user's, but claude keeps the steers a model cycle
+    already ran through it as through a Stop: unreported, the turn's teardown queues
+    them and the model runs them a second time. They are released only while the turn
+    holds that cancel (``_cancelled``, which ``cancel()`` sets before it writes
+    ``session/cancel``).
+    """
+    if event.kind != EVENT_COMPLETE:
+        return [event]
+    ran = self._release_proven_steers(event.stop_reason, None)
+    return [*(AcpEvent(kind=EVENT_STEER_CONSUMED, text=text) for text in ran), event]
 
 
 def _note_steering_denial(self: AcpSessionHandle) -> None:
-    """Record that an approval in this codex turn was denied.
+    """Record that an approval in this turn was denied, where a reject can drop
+    what was steered into it.
 
     codex offers no per-tool reject: its reject cancels the turn and drops
     what was injected into it. Nothing in the turn is then reported consumed
     (see ``_release_proven_steers``), so every steer injected into it is
-    queued by the caller. A no-op on every other backend, whose reject does
-    not discard injected text.
+    queued by the caller. goose and pi keep the flag too: goose's steers
+    settle by their echo instead, and pi does not run on the shared runtime.
+    claude takes the steering request as well, but its reject is a per-tool
+    ``deny`` that keeps the turn and what was steered into it, so its
+    answered steers are still reported consumed. A no-op for claude and for
+    every backend outside ``ACP_BACKENDS_STEERING_REQUEST``.
     """
-    if self._runtime.acp_backend not in ACP_BACKENDS_STEERING_REQUEST:
+    if self._runtime.acp_backend not in ACP_BACKENDS_STEERING_REQUEST or _is_claude(self):
         return
     self._turn_steering_denied = True
 

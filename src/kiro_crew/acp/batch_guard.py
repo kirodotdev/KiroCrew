@@ -70,6 +70,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew import verdict_log
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import (
     MAX_ACTIVE_TOOL_CALLS,
     TOOL_CALL_CACHE_MAX_PATH_CHARS,
@@ -193,6 +194,7 @@ _READ_MCP_TOOLS: frozenset[tuple[str, str]] = frozenset(
         ("kirocrew-work", "accept_eval"),
         ("kirocrew-dashboard", "session_status"),
         ("kirocrew-dashboard", "session_read_message"),
+        ("kirocrew-dashboard", "worker_capabilities"),
         ("kirocrew-dashboard", "chat_folder_tree"),
         ("kirocrew-core", "memory_recall"),
         ("kirocrew-core", "search_chat_history"),
@@ -828,6 +830,26 @@ class BatchWindow:
         this window does not collect them."""
         return self._scanned(text) if self._feeds() else frozenset()
 
+    def _arg_tokens(self, text: Any, edit: bool, *, starts: bool = False) -> frozenset[str]:
+        """The tokens of a call's argument *text* (:meth:`_tokens`). In a file
+        write (*edit*) a ``#`` and digits is no PR or issue number (a colour,
+        ``#333``): it is never cited, and is seen when its batch ends, as the
+        model's text is (:meth:`note_text`; *starts*: the call opens a batch)."""
+        tokens = self._tokens(text)
+        if not edit or not tokens:
+            return tokens
+        kept = frozenset(tokens_of(text, hash_numbers=False) | times_of(text))
+        self._join(self._next if starts else self._pending, tokens - kept)
+        return kept
+
+    def _join(self, bucket: set[str], tokens: Any) -> None:
+        """Add *tokens* to the text bucket *bucket*, bounded (:meth:`_bounded`)."""
+        bucket |= tokens
+        if len(bucket) > MAX_BATCH_TOKENS:
+            bounded = set(self._bounded(bucket))
+            bucket.clear()
+            bucket |= bounded
+
     def _scanned(self, text: Any) -> frozenset[str]:
         """The tokens of seen text (a prompt, model text, arguments or a result); text past
         :data:`MAX_SCANNED_TEXT_CHARS` is not read, so it marks :attr:`seen`
@@ -898,10 +920,15 @@ class BatchWindow:
         key = liveness_key(call_id)
         if not key:
             return
+        if key not in self._members:
+            # Before *starts* is read: a batch whose open members all expired ends here.
+            self._expire_open()
         member = _Member(
             klass,
             command[:MAX_CLASSIFIED_COMMAND_CHARS],
-            self._tokens(text or command),
+            self._arg_tokens(
+                text or command, edit, starts=not self._open and key not in self._members
+            ),
             creator,
             edit=edit,
             paths=paths,
@@ -964,10 +991,22 @@ class BatchWindow:
             new = _Member(
                 klass or self._members[key].klass,
                 command[:MAX_CLASSIFIED_COMMAND_CHARS],
-                self._tokens(text or command),
+                self._arg_tokens(text or command, self._members[key].edit),
                 creator,
             )
             self._members[key] = self._merged(self._members[key], new)
+
+    def forget(self, call_id: str) -> None:
+        """*call_id* is a native sub-agent's call, named so only by a frame after
+        its ``tool_call``: it leaves the batch, open or settled. Its arguments and
+        result are the sub-agent's; what it found reaches the lead in the Agent
+        call's own result. What it held until now is still seen when the batch
+        ends, as it was while it was a member."""
+        key = liveness_key(call_id)
+        member = self._members.pop(key, None)
+        self._open.pop(key, None)
+        if member is not None:
+            self._join(self._pending, member.tokens | member.output)
 
     def mark_unrecorded(self, call_id: str) -> None:
         """*call_id*'s ``tool_call`` could not be recorded; its write is refused."""
@@ -1281,16 +1320,24 @@ def update_text(update: Any) -> str:
 
 
 #: Refusal reasons a transport keeps for the caller of ``approve_tool`` to read.
-#: An entry is taken once; a caller that never asks leaves at most this many.
+#: An entry is taken once; a caller that never asks leaves at most this many per store.
 MAX_KEPT_REFUSALS = 64
 
+#: (transport attribute, transport read method) per refuser. Separate stores keep a
+#: floor refusal from being read as a guard refusal by consumers that settle by cause.
+BATCH_REFUSALS = ("_batch_refusals", "take_batch_refusal")
+FLOOR_REFUSALS = ("_floor_refusals", "take_floor_refusal")
 
-def _keep_refusal(transport: Any, request_id: Any, reason: str) -> None:
-    kept = getattr(transport, "_batch_refusals", None)
+
+def keep_refusal(
+    transport: Any, request_id: Any, reason: str, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> None:
+    attr = store[0]
+    kept = getattr(transport, attr, None)
     if not isinstance(kept, dict):
         kept = {}
         try:
-            transport._batch_refusals = kept
+            setattr(transport, attr, kept)
         except Exception:
             return
     key = _refusal_key(request_id)
@@ -1298,6 +1345,9 @@ def _keep_refusal(transport: Any, request_id: Any, reason: str) -> None:
         return
     while len(kept) >= MAX_KEPT_REFUSALS:
         kept.pop(next(iter(kept)))
+        logger.debug(
+            "dropped the oldest kept refusal reason in %s (cap %d)", attr, MAX_KEPT_REFUSALS
+        )
     kept[key] = reason
 
 
@@ -1308,22 +1358,26 @@ def _refusal_key(request_id: Any) -> str:
     return liveness_key(str(request_id))
 
 
-def take_refusal(transport: Any, request_id: Any) -> str | None:
-    """The guard's reason for refusing *request_id* on *transport*, taken once.
+def take_refusal(
+    transport: Any, request_id: Any, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> str | None:
+    """The reason kept in *store* for refusing *request_id* on *transport*, taken once.
 
     ``approve_tool`` answers a guard refusal with ``False``, as it answers a
     security-floor refusal; a caller that settles requests by cause
-    (``tool_permission``) reads the reason here to tell the two apart."""
-    kept = getattr(transport, "_batch_refusals", None)
+    (``tool_permission``) reads the guard's store here to tell the two apart."""
+    kept = getattr(transport, store[0], None)
     if not isinstance(kept, dict):
         return None
     reason = kept.pop(_refusal_key(request_id), None)
     return reason if isinstance(reason, str) else None
 
 
-def take_client_refusal(client: Any, request_id: Any) -> str | None:
-    """This guard's reason for the approval of *request_id* ``client`` just refused,
-    taken once, or ``None``.
+def take_client_refusal(
+    client: Any, request_id: Any, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> str | None:
+    """The reason kept in *store* for the approval of *request_id* ``client`` just
+    refused, taken once, or ``None``.
 
     The single owner of asking a client for its kept reason: a provider that wraps
     the transport forwards ``take_batch_refusal`` to the transport holding the
@@ -1331,7 +1385,7 @@ def take_client_refusal(client: Any, request_id: Any) -> str | None:
     is read as nothing. Both the audit consumers (through :func:`refusal_outcome`)
     and ``tool_permission`` call this rather than repeat the steps.
     """
-    take = getattr(client, "take_batch_refusal", None)
+    take = getattr(client, store[1], None)
     if take is None:
         return None
     reason = take(request_id)
@@ -1389,6 +1443,12 @@ def note_settled(window: BatchWindow | None, call_id: str, output: Any = "") -> 
             window.settled(call_id, output if isinstance(output, str) else "")
         except Exception:
             logger.debug("batch guard: could not settle a member", exc_info=True)
+
+
+def note_child_call(window: BatchWindow | None, call_id: Any) -> None:
+    """Take a native sub-agent's call out of *window* (:meth:`BatchWindow.forget`)."""
+    if window is not None and isinstance(call_id, str) and call_id:
+        window.forget(call_id)
 
 
 def note_printed(window: BatchWindow | None, call_id: str, output: Any = "") -> None:
@@ -1518,7 +1578,7 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
         )
     if reason is None:
         return None
-    from kiro_crew.deny_notice import steer_refusal_notice
+    from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 
     try:
         await steer_refusal_notice(
@@ -1526,6 +1586,8 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
             str(getattr(event, "title", "") or ""),
             reason,
             cause=cause_for(reason),
+            # The reject that follows is reject() below, which sends this reason.
+            reason_sent=bool(host_reject_kwargs(event, reason, cause=cause_for(reason))),
         )
     except asyncio.CancelledError:
         # A cancel here skips the caller's reject, and an unanswered permission
@@ -1548,25 +1610,27 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
         raise
     except Exception:
         logger.debug("batch guard: notice steer failed; the reject still runs", exc_info=True)
-    _keep_refusal(transport, getattr(event, "request_id", ""), reason)
+    keep_refusal(transport, getattr(event, "request_id", ""), reason)
     # A refused call never runs, and its own terminal update may never arrive:
     # settle it here, so the write the model resends alone starts a new batch.
     window.settled(call_id)
     return reason
 
 
-def audit_refusal(event: Any, reason: str, *, request_id: str | int = "") -> None:
+def audit_refusal(
+    event: Any, reason: str, *, request_id: str | int = "", session_key: str = ""
+) -> None:
     """Record a batch-guard refusal under its own source, outcome and mechanism.
 
     Best-effort, like ``permission_floor.audit_refusal``, whose redaction it reuses;
     the row is never the floor's, so an operator can tell a timing refusal from a
-    security one.
+    security one. It names the session, so ``debug_refusals`` lists it there.
     """
     from kiro_crew import permission_floor
 
     try:
         permission_floor.sel_mod.sel().log_tool_invocation(
-            session_key="",
+            session_key=session_key,
             source=AUDIT_SOURCE,
             tool_name=permission_floor._redacted_label(getattr(event, "title", "")),
             tool_kind=permission_floor._redacted_label(getattr(event, "tool_kind", "")),
@@ -1589,6 +1653,7 @@ async def reject(
     grant minted for the call, log and audit it as the guard's, and reject it.
     Returns ``False``, what ``approve_tool`` returns for a refusal."""
     from kiro_crew import mediated_request_capability, permission_floor
+    from kiro_crew.deny_notice import host_reject_kwargs
 
     mediated_request_capability.invalidate_for_gate_event(session_key, event)
     logger.warning(
@@ -1596,8 +1661,12 @@ async def reject(
         permission_floor._redacted_label(str(request_id)),
         permission_floor.loggable_reason(reason),
     )
-    await asyncio.to_thread(audit_refusal, event, reason, request_id=request_id)
-    await transport.reject_tool(request_id)
+    await asyncio.to_thread(
+        audit_refusal, event, reason, request_id=request_id, session_key=session_key
+    )
+    await transport.reject_tool(
+        request_id, **host_reject_kwargs(event, reason, cause=cause_for(reason))
+    )
     return False
 
 
@@ -1777,11 +1846,12 @@ def withhold_write_auto_approval(
     file whose ``allowedTools`` kiro-cli approves itself, so its writes stay unseen;
     withhold them in the skill view when a kiro-cli host turns the guard on.
     """
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("batch guard", agent_id)
     enabled, _extra = guard_settings()
-    if not enabled:
-        return policy, []
     rules = policy.get("rules") if isinstance(policy, dict) else None
-    if not isinstance(rules, list):
+    if not enabled or not isinstance(rules, list):
+        verdict_log.end(logger, verdict)
         return policy, []
     resources = sorted(
         f"{server}/{tool}"
@@ -1789,9 +1859,12 @@ def withhold_write_auto_approval(
         if _auto_approved(rules, f"{server}/{tool}")
     )
     if not resources:
+        verdict_log.end(logger, verdict)
         return policy, []
     refs = [f"@{r}" for r in resources]
-    logger.info(
+    verdict_log.say(
+        logger,
+        verdict,
         "agent %r: not auto-approving %s on this backend -- the batch write guard "
         "is on and judges each such call on its permission request",
         agent_id,

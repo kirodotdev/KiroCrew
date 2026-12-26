@@ -10,14 +10,15 @@ When an app's executable surfaces are **admitted** and enabled, its in-process b
 
 - Arbitrary `import`, filesystem, and network access
 - Access to anything in the gateway process's memory (including resolved credentials)
-- Manifest `setup` lifecycle scripts run via `/bin/bash -c` (OS-sandbox-wrapped, but
+- Manifest `setup` lifecycle scripts run via the system `bash -c` (OS-sandbox-wrapped, but
   the script body comes from the app's `app.json`)
 
 The `AppContext` capability permissions (`permissions.cron`,
 `permissions.events`, `permissions.spawn`, `permissions.storage`,
 `permissions.jobs`, `permissions.proposeCrewmate`, `permissions.agentTurns`,
 `permissions.chatSlots`, `permissions.workerAutoApprove`,
-`permissions.webhookSource` and `permissions.browser`) gate only which SDK
+`permissions.webhookSource`, `permissions.webhookConnections`,
+`permissions.mcpInventory` and `permissions.browser`) gate only which SDK
 objects `context.py` populates.
 A non-empty `permissions.mcpTools` scopes the app's OWN agents: when they are
 materialized, every host-managed (`kirocrew-*`) tool the app did not declare is
@@ -138,6 +139,11 @@ inside the window. The proxy strips caller-sent copies of all these headers, so 
 page cannot choose the nonce. Wire format and verifiers:
 [api-reference](../app-kit/api-reference.md#replay-proof-v2-signature).
 
+PUT and DELETE `/api/mcp/servers/{name}` apply this app-token scope check to an
+internal-secret caller whose calling session belongs to an installed app (its cron
+job, chat slot, sub-agent or workflow step), so that session registers or removes an
+MCP server only through a declared entry the owner approved.
+
 User-session routes add a second, semantic check. An enabled app must declare
 `permissions.sessionApproval: true` before its app token can send a message to
 an existing local user-owned session, choose a generated response option,
@@ -176,7 +182,9 @@ answer the `ask_question` card on a slot it owns, and only there
 gets the same `404 slot_not_found` a missing slot gets, and a refusal for a slot
 that exists is recorded in the security-event log. The decision is keyed by the
 slot in the path. The `/api/approvals` and `/api/sessions` families and
-`POST /v1/chat/completions` are outside it. A request to `POST /api/chat`,
+`POST /v1/chat/completions` are outside it for apps; a dashboard session that is
+neither the owner nor an admitted teammate is refused `403 owner_only` on
+`POST /v1/chat/completions`, as on `POST /api/chat`. A request to `POST /api/chat`,
 `POST /api/chat/slots` or the resume route that names a slot to create is
 decided the same way before anything is created. A persisted transcript that
 records a different app, or none, counts as not owned, and so do member, cron and
@@ -388,6 +396,14 @@ pages isolated from the dashboard document (for example, a sandboxed frame with 
 access to the owner's session); that is separate future work. App Python loaded into
 the gateway process is not held off either: it runs with the gateway's privileges, as
 the first section says.
+
+A response from the app's API route (`/apps/<name>/api/`) is served on the
+dashboard's origin like the app page, so the route is for the page's own `fetch()`
+calls. An app must not return bytes it did not author (a workspace file, a proxied
+site, an upload) there as `text/html`, SVG or XML: it sends them as
+`application/octet-stream` or with `Content-Disposition: attachment`, adds its own
+`Content-Security-Policy: sandbox`, or serves such pages on `backend.webOrigin`,
+which by design cannot script the dashboard.
 
 ## Future work
 

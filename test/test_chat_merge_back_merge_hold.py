@@ -183,7 +183,7 @@ class TestMerge:
         assert chats.parent._pending_context == []
         assert chats.parent._inflight_merge_contexts == []
         assert state._consumed_merge_cards[note_id] == (key, False)
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         hold = state.conversation_log._read_metadata(key).get("deferred_notes") or []
         assert [entry.get("id") for entry in hold] == [note_id]
         assert [entry.get("consumed") for entry in hold] == [None]
@@ -251,7 +251,7 @@ class TestMerge:
         state = chats.state
         key = slot_history_key(chats.parent)
         note_id = await self._merged_card(chats, "unfinished landing summary")
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         scheduled: list[Any] = []
 
         async def always_failing(*_args):
@@ -293,7 +293,7 @@ class TestMerge:
         await _place_merge_card(state, chats.parent, chats.fork, "retried landing summary")
         [context] = chats.parent._pending_context
         note_id = context["noteId"]
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         attempts = self._stamp_failing_once(chat_runner, monkeypatch)
 
         completed = await chat_runner._record_consumed_merge_contexts(state, [context])
@@ -332,7 +332,7 @@ class TestMerge:
         await _place_merge_card(state, chats.parent, chats.fork, "never lands summary")
         [context] = chats.parent._pending_context
         note_id = context["noteId"]
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         attempts: list[Any] = []
 
         async def always_failing(*args):
@@ -365,7 +365,7 @@ class TestMerge:
         await _place_merge_card(state, chats.parent, chats.fork, "finally retry summary")
         [context] = chats.parent._pending_context
         note_id = context["noteId"]
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         attempts = self._stamp_failing_once(chat_runner, monkeypatch)
         identities = chat_runner._register_consumed_merge_contexts(state, [context])
 
@@ -428,7 +428,7 @@ class TestMerge:
         await _place_merge_card(state, chats.parent, chats.fork, "unproven summary")
         [context] = chats.parent._pending_context
         note_id = context["noteId"]
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         order: list[str] = []
         real_reconcile = chat_runner._reconcile_stamped_merge_contexts
 
@@ -462,7 +462,7 @@ class TestMerge:
         await _place_merge_card(state, chats.parent, chats.fork, "pending stamp summary")
         [context] = chats.parent._pending_context
         note_id = context["noteId"]
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         stamp_started = asyncio.Event()
         release_stamp = asyncio.Event()
 
@@ -550,7 +550,7 @@ class TestMerge:
         await _place_merge_card(state, chats.parent, chats.fork, "pre-stamp snapshot summary")
         [context] = chats.parent._pending_context
         note_id = context["noteId"]
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         # The read the real hydration does off the loop, taken while the hold
         # still says nothing about consumption.
         snapshot = await asyncio.to_thread(
@@ -625,7 +625,7 @@ class TestMerge:
 
         assert restored is not None
         assert [entry.get("consumed") for entry in restored._deferred_notes] == [True]
-        assert restored.flush_deferred_notes() == 1
+        assert restored.flush_deferred_notes(markers_only=False) == 1
         assert len(_cards(restored)) == 1
         assert restored._pending_context == []
 
@@ -639,7 +639,7 @@ class TestMerge:
         await _place_merge_card(state, original, chats.fork, "handover summary")
         [context] = original._pending_context
         note_id = context["noteId"]
-        state.flush_slot_now(original)
+        await asyncio.to_thread(state.flush_slot_now, original)
         original._pending_context.clear()
         await chat_runner._record_consumed_merge_contexts(state, [context])
         original.append("assistant", "turn finished during close")
@@ -677,7 +677,7 @@ class TestMerge:
         key = slot_history_key(parent)
         note_id = await self._merged_card(chats, "error summary")
         [context] = parent._pending_context
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         if not row_in_window:
             monkeypatch.setattr(dashboard_state, "_MAX_SLOT_MESSAGES", 3)
             for index in range(3):
@@ -762,7 +762,7 @@ class TestMerge:
         [failed] = await await_until(asyncio.gather(turn), what="the finally-path turn cleanup")
         assert failed[0].count("error summary") == 1
 
-        assert _save_slot_to_history(state, parent, force=True)
+        assert await asyncio.to_thread(_save_slot_to_history, state, parent, force=True)
         held = [
             entry.get("id")
             for entry in state.conversation_log._read_metadata(key).get("deferred_notes") or []
@@ -786,7 +786,7 @@ class TestMerge:
         parent = chats.parent
         key = slot_history_key(parent)
         note_id = await self._merged_card(chats, "death summary")
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         failure = (
             AcpProcessDied("kiro-cli exited (code 137)")
             if death == "typed"
@@ -829,7 +829,7 @@ class TestMerge:
         summary = "retained-image merge " + "0123456789" * 220
         assert len(summary) > 2000
         note_id = await self._merged_card(chats, summary)
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         failure = AcpError("The model could not process an image", transient=False)
         failure.structural_terminal = True
         failure.image_format_unsupported = True
@@ -873,7 +873,7 @@ class TestMerge:
         parent = chats.parent
         key = slot_history_key(parent)
         note_id = await self._merged_card(chats, "compaction-failed summary")
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
 
         async def events():
             yield self._text("partial")
@@ -909,7 +909,7 @@ class TestMerge:
         parent = chats.parent
         key = slot_history_key(parent)
         note_id = await self._merged_card(chats, "unacked summary")
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
 
         async def events():
             yield self._text("partial")
@@ -945,7 +945,7 @@ class TestMerge:
             _, draft = await _draft(client)
             status, body = await _merge(client, "restart retry summary", draft)
         assert (status, body["deferred"]) == (200, False)
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         del state._slots["parent"]
         restored = _rehydrate_slot_from_history(state, "parent")
         assert restored is not None
@@ -1156,7 +1156,7 @@ class TestMerge:
             _, draft = await _draft(client)
             status, body = await _merge(client, "rotated summary", draft)
         assert status == 200, body
-        state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(state.flush_slot_now, chats.parent)
         [held] = state.conversation_log.get_metadata(key)["deferred_notes"]
         assert held["delivered"] is True
         _move_parent_rows_to_rotated_archive(chats)
@@ -1167,7 +1167,7 @@ class TestMerge:
         assert _cards(restored) == []
         assert restored._deferred_notes == []
         assert [entry["content"] for entry in restored._pending_context] == ["rotated summary"]
-        restored.flush_deferred_notes()
+        restored.flush_deferred_notes(markers_only=False)
         state.flush_slot_now(restored)
         rows = state.conversation_log.read_messages_chained_full(key)
         assert (
@@ -1182,11 +1182,13 @@ class TestMerge:
     @pytest.mark.asyncio
     async def test_a_channel_linked_parents_card_retires_after_a_restart(self, chats, model):
         state = chats.state
-        parent, fork = _channel_parent_and_fork(state, _CHANNEL_STEM, linked=True)
+        parent, fork = await asyncio.to_thread(
+            _channel_parent_and_fork, state, _CHANNEL_STEM, linked=True
+        )
         key = slot_history_key(parent)
         delivery = await _place_merge_card(state, parent, fork, "channel summary")
         assert delivery.deferred is False
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         assert len(state.conversation_log.get_metadata(key)["deferred_notes"]) == 1
 
         del state._slots[_CHANNEL_STEM]
@@ -1210,11 +1212,13 @@ class TestMerge:
         self, chats, model
     ):
         state = chats.state
-        parent, fork = _channel_parent_and_fork(state, _CHANNEL_STEM, linked=True)
+        parent, fork = await asyncio.to_thread(
+            _channel_parent_and_fork, state, _CHANNEL_STEM, linked=True
+        )
         key = slot_history_key(parent)
         delivery = await _place_merge_card(state, parent, fork, "recent channel summary")
         assert delivery.deferred is False
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         log = state.conversation_log
         meta = log.get_metadata(key)
         assert len(meta["deferred_notes"]) == 1
@@ -1249,13 +1253,15 @@ class TestMerge:
         from kiro_crew.dashboard.channel_slots import _rebind_unbound_channel_slot
 
         state = chats.state
-        parent, fork = _channel_parent_and_fork(state, _CHANNEL_STEM, linked=False)
+        parent, fork = await asyncio.to_thread(
+            _channel_parent_and_fork, state, _CHANNEL_STEM, linked=False
+        )
         assert slot_history_key(parent) == _CHANNEL_STEM
         delivery = await _place_merge_card(state, parent, fork, "unbound summary")
         assert delivery.deferred is False
         [context] = parent._pending_context
         assert context["noteTranscript"] == _CHANNEL_STEM
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         assert len(state.conversation_log.get_metadata(_CHANNEL_STEM)["deferred_notes"]) == 1
 
         parent._channel_runtime_origin = True
@@ -1264,7 +1270,7 @@ class TestMerge:
 
         await _run_turn(state, parent, "continue")
         assert parent._pending_context == []
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         assert not state.conversation_log.get_metadata(_CHANNEL_KEY).get("deferred_notes")
         del state._slots[_CHANNEL_STEM]
         again = _rehydrate_slot_from_history(state, _CHANNEL_STEM)
@@ -1274,14 +1280,16 @@ class TestMerge:
     @pytest.mark.asyncio
     async def test_a_card_dropped_as_foreign_authorized_at_the_drain_retires(self, chats, model):
         state = chats.state
-        parent, fork = _channel_parent_and_fork(state, _CHANNEL_STEM, linked=False)
+        parent, fork = await asyncio.to_thread(
+            _channel_parent_and_fork, state, _CHANNEL_STEM, linked=False
+        )
         delivery = await _place_merge_card(state, parent, fork, "foreign summary")
         assert delivery.deferred is False
         [context] = parent._pending_context
         assert (
             context["noteSession"] == effective_session_key(parent) == f"dashboard:{_CHANNEL_STEM}"
         )
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         assert len(state.conversation_log.get_metadata(_CHANNEL_STEM)["deferred_notes"]) == 1
 
         parent.linked_session_key = _CHANNEL_KEY
@@ -1291,7 +1299,7 @@ class TestMerge:
         # read it; the drop is this turn's consumption of the card all the same.
         assert "foreign summary" not in prompts[0]
         assert parent._pending_context == []
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
         assert not state.conversation_log.get_metadata(_CHANNEL_KEY).get("deferred_notes")
 
     def test_a_returned_card_is_not_queued_twice_under_another_spelling_of_its_file(self, chats):
@@ -1401,7 +1409,7 @@ class TestMerge:
                 entered.is_set, describe=lambda: "the failed card write never entered its hold"
             )
             chats.parent.task = None
-            chats.parent.flush_deferred_notes()
+            chats.parent.flush_deferred_notes(markers_only=False)
             release.set()
             status, body = await await_until(merging, what="the failed card-write merge completion")
             shown, held = _cards(chats.parent), list(chats.parent._deferred_notes)
@@ -1437,7 +1445,7 @@ class TestMerge:
                 entered.is_set, describe=lambda: "the successful card write never entered its hold"
             )
             chats.parent.task = None
-            chats.parent.flush_deferred_notes()
+            chats.parent.flush_deferred_notes(markers_only=False)
             kept_back = _cards(chats.parent)
             release.set()
             status, body = await await_until(
@@ -1493,7 +1501,7 @@ class TestMerge:
             stranger = state.get_or_create_slot("parent")
             stranger.created_at = "2026-10-01T12:00:01+00:00"
             _seed(stranger, ("user", "an unrelated chat"), ("assistant", "hello"))
-            state.flush_slot_now(stranger)
+            await asyncio.to_thread(state.flush_slot_now, stranger)
             resume.set()
             status, body = await await_until(
                 merging, what="the parent-replacement merge completion"
@@ -1585,7 +1593,7 @@ class TestMerge:
         async with _client(chats.state) as client:
             _, draft = await _draft(client)
             await _merge(client, "first", draft)
-        chats.state.flush_slot_now(chats.parent)
+        await asyncio.to_thread(chats.state.flush_slot_now, chats.parent)
         # A restart rebuilds the parent's window from disk: drop the in-memory rows.
         chats.parent.messages.clear()
 
@@ -1608,7 +1616,7 @@ class TestMerge:
 
         assert (status, again["code"]) == (409, "already_merged")
         chats.parent.task = None
-        chats.parent.flush_deferred_notes()
+        chats.parent.flush_deferred_notes(markers_only=False)
         (card,) = _cards(chats.parent)
         assert card["meta"][MERGED_FROM_META_KEY]["through"] == draft["through"]
 
@@ -1637,7 +1645,7 @@ class TestMerge:
             chats.parent.messages.append(
                 {**card, "meta": {**card["meta"], "mid": f"{card['meta']['mid']}-replay"}}
             )
-            chats.state.flush_slot_now(chats.parent)
+            await asyncio.to_thread(chats.state.flush_slot_now, chats.parent)
             assert len(_cards(chats.parent)) == 2
 
             status, again = await _merge(client, "Redis works, again.", first)

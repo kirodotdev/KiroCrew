@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +16,7 @@ from agent_panel_routes_helpers import (  # noqa: F401 -- fixtures are used by n
     _client,
     _crew_log_on,
     _mounted,
+    install_registry_stand_in,
     vetted_fixture,
 )
 from aiohttp.test_utils import TestClient, TestServer
@@ -75,8 +75,7 @@ WRITE_PATH = "/api/agent-panel/dashboard/write"
 def _adopt_dashboard(monkeypatch, *, state: str = "live", version: int = 4) -> None:
     """Present an adopted dashboard to the one function that reads the registry.
 
-    Uses the registry seam so cases do not depend on shipped templates. Both spellings
-    are patched: once imported, ``from ... import instance`` reads the package attribute.
+    Uses the registry seam so cases do not depend on shipped templates.
     """
     record = SimpleNamespace(
         slug=SLUG,
@@ -85,10 +84,7 @@ def _adopt_dashboard(monkeypatch, *, state: str = "live", version: int = 4) -> N
         manifest=dict(DASHBOARD_MANIFEST),
     )
     store = SimpleNamespace(read=lambda _slug: record, STATE_LIVE="live")
-    monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-    import kiro_crew.dashboard_templates as templates_pkg
-
-    monkeypatch.setattr(templates_pkg, "instance", store, raising=False)
+    install_registry_stand_in(monkeypatch, store)
 
 
 def _default_dashboard(monkeypatch, *, ships_default: bool = True) -> None:
@@ -115,10 +111,7 @@ def _default_dashboard(monkeypatch, *, ships_default: bool = True) -> None:
         STATE_STALE="stale",
         STATE_EMPTY="empty",
     )
-    monkeypatch.setitem(sys.modules, "kiro_crew.dashboard_templates.instance", store)
-    import kiro_crew.dashboard_templates as templates_pkg
-
-    monkeypatch.setattr(templates_pkg, "instance", store, raising=False)
+    install_registry_stand_in(monkeypatch, store)
 
 
 async def test_the_dashboard_field_list_needs_the_internal_secret(vetted):
@@ -870,7 +863,7 @@ def _shaped_dashboard(monkeypatch, read: Any = None) -> None:
     page = dashboard_package.PackageRead(inst, dashboard_package.STATE_LIVE, "stubbed")
     monkeypatch.setattr(dashboard_package, "read_package_model", lambda *_a: page)
     if read is not None:
-        monkeypatch.setattr(member_dashboard, "read_fields", lambda *_a: read)
+        monkeypatch.setattr(member_dashboard, "read_fields", lambda *_a, **_k: read)
 
 
 async def test_a_needs_you_card_without_text_is_refused_naming_text(vetted, monkeypatch):

@@ -9,14 +9,18 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_mcp_launches``, ``_mcp_network_servers``, ``_mcp_network_urls``,
-``_mcp_reattempt_counts``, ``_mcp_reattempt_dropped``, ``_mcp_reattempt_waiting``,
-``_mcp_sign_in_completed``,
-``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``, ``_mcp_sign_in_dropped``, ``_mcp_sign_in_needed``,
+``_mcp_pre_registered``, ``_mcp_reattempt_counts``, ``_mcp_reattempt_dropped``,
+``_mcp_reattempt_phase``, ``_mcp_reattempt_waiting``, ``_mcp_seen_starting``,
+``_mcp_sign_in_completed``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``, ``_mcp_sign_in_dropped``,
+``_mcp_sign_in_kept_apart``, ``_mcp_sign_in_needed``,
 ``_mcp_sign_in_probed``, ``_mcp_sign_in_probes``, ``_mcp_sign_in_spent``,
 ``_mcp_sign_in_wanted``, ``_oauth_emitted_servers``, ``_pending_oauth_requests``.
 
 Instance fields read: ``_mcp_report``, ``_queue``, ``_runtime``, ``_session_id``,
 ``_session_key``, ``_watchdog``.
+
+The lists cover the ``self``-first functions only; ``_take_asked_sign_ins`` takes the
+handle as ``handle`` and writes fields through it too.
 """
 
 from __future__ import annotations
@@ -25,11 +29,15 @@ import asyncio
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
+from kiro_crew.acp import mcp_spawn_gate_read as gate_read
 from kiro_crew.acp._dispatch import classify_notification, classify_tool_call
 from kiro_crew.acp.client import _is_safe_oauth_url
 from kiro_crew.acp.kas_mcp_lazy_sign_in import REPLACES_LINK
@@ -40,8 +48,11 @@ from kiro_crew.acp.mcp_reattempt import (
     is_recoverable_auth_failure,
     is_refused_sign_in,
     is_sse_fallback_failure,
+    is_sse_passing_failure,
     is_start_timeout_failure,
+    mcp_pre_registered,
 )
+from kiro_crew.acp.mcp_report_bound import blocked_on
 from kiro_crew.acp.mcp_session_report import (
     BUCKET_CAP,
     NAME_CAP,
@@ -57,12 +68,15 @@ from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRuntimeError,
 )
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
+from kiro_crew.acp.transport_errors import is_auth_failure_output
 from kiro_crew.acp.types import (
     EVENT_MCP_SERVER_INIT_FAILURE,
     METHOD_KAS_MCP_GOVERNANCE_DISABLED,
     METHOD_KAS_MCP_STATUS,
     JsonRpcMessage,
 )
+from kiro_crew.config.paths import kiro_home
+from kiro_crew.kas_watch_census import WatchedTree, describe, heavy_trees
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -247,6 +261,13 @@ GOVERNED_DROP_REASON = (
     "not started by the host: registry mode is on and a governed MCP profile drops "
     "Crew's servers. This session runs without it."
 )
+#: The same record where the host said, before the drop, that its governance read
+#: failed and it turned MCP off (``GOVERNANCE_API_FAILURE_REASON``): a miss that a
+#: new session may not repeat, so the session's notice says that and not "registry".
+GOVERNANCE_UNREAD_DROP_REASON = (
+    "not started by the host: it could not read the organization's MCP settings and "
+    "turned MCP off. This session runs without it."
+)
 #: The pending state a managed server re-attempted after a start timeout reads as
 #: in the readiness barrier until the host shows it acting on the reset.
 STATE_REATTEMPTING = "re-attempting"
@@ -304,6 +325,7 @@ def record_mcp_launches(self: AcpSessionHandle, spec: Any, wire_servers: Any) ->
     self._mcp_launches = roster
     self._mcp_network_urls = mcp_network_urls(spec, wire_servers)
     self._mcp_network_servers = frozenset(self._mcp_network_urls)
+    self._mcp_pre_registered = mcp_pre_registered(spec, wire_servers, self._mcp_network_urls)
     if refused:
         logger.warning(
             "session %s: %d MCP server launch(es) past the roster bounds are not "
@@ -423,14 +445,23 @@ async def wait_mcp_ready(
     re-attempted once on the same deadline (:func:`_reattempt_timed_out_start`)
     before its failure ends the start.
 
+    The deadline moves while a queue ahead of the pending servers moves: the
+    host's connect queue, or, for servers launched as broker stubs, the MCP
+    gateway daemon's spawn gate (:class:`_QueueWait`).
+
     A ``_kiro/mcp/governance_disabled`` for this session with reason
     :data:`GOVERNANCE_API_FAILURE_REASON` says the host turned MCP off after
     its governance read failed. Undeclared, it arms a checkpoint
     :data:`GOVERNED_SETTLE_SECS` later: if by then the host has named none of
-    the required servers for this session, the start fails naming the transient
-    read. Any status entry or tag for a required server before then (the host re-read
+    the required servers for this session, the start fails, in words a person
+    can act on. Any status entry or tag for a required server before then (the host re-read
     and mounted them) keeps the ordinary wait, so a start that would have
     succeeded still does. Governed, the registry checkpoint decides as before.
+
+    Every deadline here is on :func:`platform_compat.awake_now`, so a host that
+    slept mid-start does not read the sleep as time the servers had: the loop's
+    own timer counts a sleep on Windows and wakes it early, and the wait then
+    goes on for the awake time still left.
     """
     readiness = KasMcpReadiness(
         self._session_id, required, tool_policy, injected, policy_hidden=policy_hidden
@@ -439,8 +470,8 @@ async def wait_mcp_ready(
     # Servers re-attempted after a start timeout, each mapped to whether a status
     # snapshot since the reset has shown it in a state other than failed.
     reattempted: dict[str, bool] = {}
-    start = time.monotonic()
-    wait = _QueueWait.begin(self, start, timeout)
+    start = platform_compat.awake_now()
+    wait = _QueueWait.begin(self, start, timeout, required)
     # The governed checkpoint: the first moment the never-named check may start
     # the session. Past it (or without a reason) only the deadline remains.
     checkpoint = (
@@ -450,44 +481,51 @@ async def wait_mcp_ready(
     # Whether the host said it turned this session's MCP off on a failed
     # governance read. Undeclared only; it arms ``checkpoint`` once.
     governance_off = False
+    # The same word from the host on a governed start, which goes on.
+    unread = False
     # Set once the checkpoint passes with ``governance_off``: the start fails as
     # soon as the queue holds no unread frame and no required server was named.
     governance_due = False
     while readiness.pending:
-        now = time.monotonic()
+        now = platform_compat.awake_now()
         if checkpoint is not None and now >= checkpoint:
             checkpoint = None
-            if _record_dropped(self._mcp_report, readiness, governed):
+            if _record_dropped(self._mcp_report, readiness, governed, unread):
                 return
             governance_due = governance_off
         if governance_due and self._queue.empty():
             # Frames already queued are read first: one may name a server, or
             # be the runtime-death marker.
             if not readiness.seen:
+                logger.info("Session %s: MCP off on a failed governance read", self._session_id)
                 raise KasGovernanceOffError(_governance_off_message())
             governance_due = False
         remaining = (checkpoint if checkpoint is not None else wait.deadline) - now
         if checkpoint is None and remaining <= 0:
-            if _record_dropped(self._mcp_report, readiness, governed):
+            if _record_dropped(self._mcp_report, readiness, governed, unread):
                 return
-            if wait.extend(readiness, now, self._session_id):
+            if await wait.extend(readiness, now, self._session_id):
                 continue
-            raise _readiness_timeout(readiness, wait.waited, extended=wait.extended)
+            raise _readiness_timeout(readiness, wait)
         try:
             msg = await asyncio.wait_for(self._queue.get(), max(0.0, remaining))
         except asyncio.TimeoutError as exc:
+            now = platform_compat.awake_now()
+            if now < (checkpoint if checkpoint is not None else wait.deadline):
+                # The loop's timer counted a sleep: wait out the awake time left.
+                continue
             # The wait itself ends the stage it was bounded by, so the loop never
             # re-waits on a clock that has not moved.
             stage_was_checkpoint = checkpoint is not None
             checkpoint = None
-            if _record_dropped(self._mcp_report, readiness, governed):
+            if _record_dropped(self._mcp_report, readiness, governed, unread):
                 return
             if stage_was_checkpoint:
                 governance_due = governance_off
                 continue
-            if wait.extend(readiness, time.monotonic(), self._session_id):
+            if await wait.extend(readiness, now, self._session_id):
                 continue
-            raise _readiness_timeout(readiness, wait.waited, extended=wait.extended) from exc
+            raise _readiness_timeout(readiness, wait) from exc
         if msg is None:
             self._queue.put_nowait(None)
             raise AcpRuntimeDead("Runtime exited while waiting for managed MCP readiness")
@@ -501,10 +539,17 @@ async def wait_mcp_ready(
         # Before the stale-frame skip: governance_disabled is session-scoped,
         # not roster-scoped, so a pre-switch count must not swallow it either.
         # Governed, the registry checkpoint keeps deciding, as for a registry
-        # drop: a declared install starts without Crew's servers.
-        if not governed and not governance_off and _governance_api_failure(self._session_id, msg):
-            governance_off = True
-            checkpoint = min(time.monotonic() + GOVERNED_SETTLE_SECS, wait.deadline)
+        # drop: a declared install starts without Crew's servers, and the drop
+        # it records then says the read failed.
+        if not governance_off and _governance_api_failure(self._session_id, msg):
+            if governed:
+                # shortcut: a word that arrives after the drop was recorded is not
+                # read, so that start's notice names the registry; read it later if
+                # a host is seen to send it that late.
+                unread = True
+            else:
+                governance_off = True
+                checkpoint = min(platform_compat.awake_now() + GOVERNED_SETTLE_SECS, wait.deadline)
         if stale:
             stale -= 1
             continue
@@ -514,15 +559,26 @@ async def wait_mcp_ready(
         _hold_reattempted(readiness, reattempted)
         while readiness.failure:
             if not _reattempt_timed_out_start(self, readiness, reattempted):
+                failure = readiness.failure
+                heavy: list[WatchedTree] = []
+                if sys.platform == "darwin" and _is_spawn_ebadf(failure):
+                    # macOS kqueue keeps one descriptor per watched entry. Keep the
+                    # bounded filesystem walk off the event loop and off other hosts.
+                    heavy = await asyncio.to_thread(_heavy_watched_trees, self)
                 raise AcpRuntimeError(
-                    f"KAS managed MCP initialization failed: {readiness.failure}"
-                    + _missing_cwd_hint(self, readiness.failure)
+                    f"KAS managed MCP initialization failed: {failure}"
+                    + _missing_cwd_hint(self, failure)
+                    + _spawn_ebadf_hint(failure, heavy)
                 )
         if readiness.registry_filtered:
             # The host said its registry dropped these: no wait makes them start.
             if governed:
                 if readiness.all_pending_filtered:
-                    _record_drops(self._mcp_report, readiness.pending_names)
+                    _record_drops(
+                        self._mcp_report,
+                        readiness.pending_names,
+                        GOVERNANCE_UNREAD_DROP_REASON if unread else GOVERNED_DROP_REASON,
+                    )
                     return
             else:
                 raise AcpRuntimeError(_registry_filtered_message(readiness))
@@ -559,10 +615,10 @@ class KasGovernanceOffError(AcpRuntimeError):
 
 def _governance_off_message() -> str:
     return (
-        "KAS managed MCP initialization failed: the host turned MCP off for this "
-        f"session after its governance read failed ({GOVERNANCE_API_FAILURE_REASON}) "
-        f"and reported none of the managed servers within {GOVERNED_SETTLE_SECS:g}s. "
-        "The read is transient: send the message again to start a new session."
+        "This chat could not start: Kiro could not read your organization's MCP "
+        "settings, so the tools this chat needs were turned off. Check that this "
+        "machine is online and that your Kiro sign-in or API key still works, then send "
+        "again. If it still fails, ask your organization's admin to check its MCP settings."
     )
 
 
@@ -651,17 +707,74 @@ def _missing_cwd_hint(handle: AcpSessionHandle, failure: str) -> str:
     )
 
 
-def _record_dropped(report: McpSessionReport, readiness: KasMcpReadiness, governed: bool) -> bool:
-    """On a governed start, record the never-named servers dropped; False otherwise."""
+def _is_spawn_ebadf(failure: str) -> bool:
+    return "spawn EBADF" in failure
+
+
+def _heavy_watched_trees(handle: AcpSessionHandle) -> list[WatchedTree]:
+    """macOS KAS-watched trees, home and cwd, large enough to exhaust descriptors."""
+    if sys.platform != "darwin":
+        return []
+    from kiro_crew.config.paths import kiro_agents_dir
+
+    kiro_dirs = [kiro_home()]
+    cwd = getattr(handle, "_bound_cwd", "") or ""
+    if cwd:
+        kiro_dirs.append(Path(cwd) / ".kiro")
+    try:
+        return heavy_trees(kiro_dirs, janitor_agents_dir=kiro_agents_dir())
+    except (OSError, ValueError):
+        return []
+
+
+def _spawn_ebadf_hint(failure: str, heavy: list[WatchedTree]) -> str:
+    """Give the way forward for a ``spawn EBADF`` readiness failure, or nothing.
+
+    On macOS, kqueue holds one descriptor per watched entry. When a watched
+    directory holds the person's own files (*heavy*, largest first), only moving
+    unrelated contents or a named nested directory out helps: a restart starts
+    the same watch again. A watched root itself remains in place because it can
+    contain active Kiro settings. Numbered copies of Crew-owned specs are
+    excluded only in the directory the boot janitor reclaims. On other platforms,
+    and when no person's directory is known to be heavy, retain the general
+    restart advice without asserting the macOS descriptor diagnosis.
+    """
+    if not _is_spawn_ebadf(failure):
+        return ""
+    if sys.platform == "darwin" and heavy:
+        tree = heavy[0]
+        if tree.heaviest == tree.path:
+            remedy = (
+                f" inspect {tree.path} and move only unrelated files inside it out of .kiro;"
+                " never move the watched directory itself, then start a new chat"
+            )
+        else:
+            remedy = f" move {tree.heaviest} out of .kiro, then start a new chat"
+        return (
+            f". {describe(tree)}, and it keeps one descriptor per watched file;"
+            f"{remedy} (a restart does not help)"
+        )
+    return ". Restart Kiro Crew, then try again."
+
+
+def _record_dropped(
+    report: McpSessionReport, readiness: KasMcpReadiness, governed: bool, unread: bool = False
+) -> bool:
+    """On a governed start, record the never-named servers dropped; False otherwise.
+
+    *unread*: the host said its governance read failed, which the record then names.
+    """
     absent = readiness.never_reported if governed else ()
     if not absent:
         return False
-    _record_drops(report, absent)
+    _record_drops(report, absent, GOVERNANCE_UNREAD_DROP_REASON if unread else GOVERNED_DROP_REASON)
     return True
 
 
-def _record_drops(report: McpSessionReport, absent: tuple[str, ...]) -> None:
-    """Record *absent* failed with :data:`GOVERNED_DROP_REASON`, unless it has reported.
+def _record_drops(
+    report: McpSessionReport, absent: tuple[str, ...], reason: str = GOVERNED_DROP_REASON
+) -> None:
+    """Record *absent* failed with *reason*, unless it has reported.
 
     The only thing the barrier writes to the report. A server's own frames are
     folded as they arrive, ahead of this reader, so the servers that satisfied
@@ -671,9 +784,7 @@ def _record_drops(report: McpSessionReport, absent: tuple[str, ...]) -> None:
     for name in absent:
         if not report.has_reported(name):
             # Kiro Crew's own finding, not a word from the host.
-            report.record_event(
-                EVENT_MCP_SERVER_INIT_FAILURE, name, GOVERNED_DROP_REASON, from_host=False
-            )
+            report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, name, reason, from_host=False)
 
 
 def _registry_filtered_message(readiness: KasMcpReadiness) -> str:
@@ -686,16 +797,15 @@ def _registry_filtered_message(readiness: KasMcpReadiness) -> str:
     return (
         "KAS managed MCP initialization failed: "
         f"{readiness.filtered_detail}: filtered by this account's MCP registry. "
-        "The KAS backend cannot carry the registry marker for Crew's servers, so "
-        "the host drops them (see the enterprise MCP governance guide). To start "
-        "KAS sessions without Crew's servers, declare registry mode: "
-        "`kirocrew config set agent.mcp_registry_mode true`."
+        "Crew's servers run under a registry only once registry mode is declared "
+        "and the registry's catalog lists them (see the enterprise MCP governance "
+        "guide). Declare it with `kirocrew config set agent.mcp_registry_mode true` "
+        "and restart: KAS sessions then start, without Crew's servers until the "
+        "catalog has them."
     )
 
 
-def _readiness_timeout(
-    readiness: KasMcpReadiness, timeout: float, *, extended: bool = False
-) -> AcpRequestTimeout:
+def _readiness_timeout(readiness: KasMcpReadiness, wait: _QueueWait) -> AcpRequestTimeout:
     """The deadline error, pointing at the doctor when the host never named a server.
 
     A server the host never named at all is what a governed MCP profile produces
@@ -706,17 +816,33 @@ def _readiness_timeout(
     the setting, rather than advising a setting that withholds every agent-spec
     server.
 
-    *extended* means the wait already ran past the budget while the host's MCP
-    connect queue kept moving (:class:`_QueueWait`); when every server it still
+    A *wait* that was extended already ran past the budget while a start queue
+    ahead of it kept moving (:class:`_QueueWait`); when every server it still
     waits for is ``connecting``, the message names the setting that gives a large
-    agent more time.
+    agent more time. Its ``gate_waiting`` is how many starts the MCP gateway's
+    spawn gate still had queued at the barrier's last read of it; when it is above
+    zero the message says that queue was still busy, rather than the host's.
+
+    A pending server that same read found in the gate's queue is named with its
+    place there, how many starts it was among and how long it had waited
+    (:func:`~kiro_crew.acp.mcp_spawn_gate_read.waiting_detail`): near the front, a
+    larger budget would have let it start; far back behind a gate that granted
+    nothing, the budget is not what held it.
     """
-    message = f"KAS managed MCP readiness timed out after {timeout:g}s: {readiness.pending}"
+    pending = gate_read.waiting_detail(readiness, wait.gate_places, wait.gate_waiting)
+    message = f"KAS managed MCP readiness timed out after {wait.waited:g}s: {pending}"
+    extended, gate_waiting = wait.extended, wait.gate_waiting
     if readiness.never_reported:
         message += (
             ". The host never reported these servers; run `kirocrew doctor` and read its "
             "MCP Governance section to see whether an admin MCP registry applies to this "
             "account."
+        )
+    elif extended and readiness.all_pending_connecting and gate_waiting > 0:
+        message += (
+            f". The MCP gateway was still starting servers a few at a time, with "
+            f"{gate_waiting} start(s) waiting; an agent with many servers may need a larger "
+            "`agent.session_start_timeout_secs`."
         )
     elif extended and readiness.all_pending_connecting:
         message += (
@@ -731,7 +857,7 @@ def _readiness_timeout(
 
 @dataclass
 class _QueueWait:
-    """The barrier's deadline, which moves while the host's connect queue moves.
+    """The barrier's deadline, which moves while a start queue ahead of it moves.
 
     KAS connects a process's MCP servers a few at a time and reports a queued
     server as ``connecting`` (see :mod:`kiro_crew.acp.mcp_connect_progress`), so
@@ -741,6 +867,17 @@ class _QueueWait:
     runtime's :attr:`McpConnectProgress.epoch` moved since the last grant, never
     past ``start + timeout + QUEUE_EXTENSION_SECS``. Without a runtime that
     tracks progress, nothing is ever extended.
+
+    A required server that launches as a broker stub can also wait in the MCP
+    gateway daemon's spawn gate, behind starts of other host processes that this
+    runtime never sees settle. For such a session the gate's counts are read at
+    :meth:`begin`, off the barrier's path and tried twice
+    (:mod:`kiro_crew.acp.mcp_spawn_gate_read`), and once at each deadline where the
+    epoch did not move: a ``granted`` count that rose since the last read, with
+    starts still queued, extends the wait the same way under the same ceiling.
+    A read that fails or answers nothing is no movement. Each read that answers
+    also keeps where this session's pending servers stood in the gate's queue, for
+    the timeout message.
     """
 
     progress: McpConnectProgress | None
@@ -750,13 +887,36 @@ class _QueueWait:
     ceiling: float
     epoch: int
     extended: bool = False
+    #: The baseline gate read started at :meth:`begin`; None when no required
+    #: server goes through the daemon.
+    gate_baseline: asyncio.Task[gate_read.GateRead | None] | None = None
+    #: ``granted`` at the last successful gate read.
+    gate_granted: int | None = None
+    #: ``queued`` at the last successful gate read, for the timeout message.
+    gate_waiting: int = 0
+    #: The session key and required servers the gate's ``waiting`` list is
+    #: searched for.
+    session_key: str = ""
+    required: tuple[str, ...] = ()
+    #: Where the last gate read placed each of this session's required servers,
+    #: for the timeout message; cleared with ``gate_waiting``.
+    gate_places: dict[str, gate_read.GateWaiter] = field(default_factory=dict)
 
     @classmethod
-    def begin(cls, handle: AcpSessionHandle, start: float, timeout: float) -> _QueueWait:
+    def begin(
+        cls,
+        handle: AcpSessionHandle,
+        start: float,
+        timeout: float,
+        required: tuple[str, ...] = (),
+    ) -> _QueueWait:
         runtime = getattr(handle, "_runtime", None)
         progress = getattr(runtime, "mcp_connect_progress", None)
         if not isinstance(progress, McpConnectProgress):
             progress = None
+        baseline = None
+        if progress is not None and gate_read.through_gateway(handle, required):
+            baseline = gate_read.start_baseline()
         return cls(
             progress=progress,
             start=start,
@@ -764,6 +924,9 @@ class _QueueWait:
             deadline=start + timeout,
             ceiling=start + timeout + QUEUE_EXTENSION_SECS,
             epoch=progress.epoch if progress is not None else 0,
+            gate_baseline=baseline,
+            session_key=getattr(handle, "_session_key", "") or "",
+            required=required,
         )
 
     @property
@@ -771,23 +934,50 @@ class _QueueWait:
         """Seconds the barrier allowed, for the timeout message."""
         return self.timeout if not self.extended else float(round(self.deadline - self.start))
 
-    def extend(self, readiness: KasMcpReadiness, now: float, session_id: str | None) -> bool:
-        """Move the deadline if the queue moved; False when the start should fail."""
-        if (
-            self.progress is None
-            or self.progress.epoch == self.epoch
-            or not readiness.all_pending_connecting
-            or now >= self.ceiling
-        ):
+    async def _gate_moved(self) -> bool:
+        """Whether the spawn gate granted a start since the last read and still has waiters."""
+        if self.gate_baseline is None:
             return False
-        self.epoch = self.progress.epoch
+        if self.gate_granted is None:
+            first = await self.gate_baseline
+            if first is None:
+                return False
+            self._saw(first)
+        previous = self.gate_granted
+        read = await gate_read.read_spawn_gate()
+        if read is None:
+            # The timeout message names the gate's queue only from a read that saw it.
+            self.gate_waiting = 0
+            self.gate_places = {}
+            return False
+        self._saw(read)
+        # A daemon restart starts its count over; only a rise is a grant.
+        return previous is not None and read.granted > previous and read.queued > 0
+
+    def _saw(self, read: gate_read.GateRead) -> None:
+        """Keep what *read* says, for the next comparison and the timeout message."""
+        self.gate_granted, self.gate_waiting = read.granted, read.queued
+        self.gate_places = read.places(self.session_key, self.required)
+
+    async def extend(self, readiness: KasMcpReadiness, now: float, session_id: str | None) -> bool:
+        """Move the deadline if a queue moved; False when the start should fail."""
+        if self.progress is None or not readiness.all_pending_connecting or now >= self.ceiling:
+            return False
+        if self.progress.epoch != self.epoch:
+            self.epoch = self.progress.epoch
+            queue = "the host's MCP connect queue"
+        elif await self._gate_moved():
+            queue = "the MCP gateway's spawn gate"
+        else:
+            return False
         self.deadline = min(now + self.timeout, self.ceiling)
         self.extended = True
         logger.info(
-            "KAS managed MCP readiness on %s: %s still queued while the host's MCP "
-            "connect queue moves; waiting until +%.0fs",
+            "KAS managed MCP readiness on %s: %s still queued while %s moves; "
+            "waiting until +%.0fs",
             session_id,
             ", ".join(readiness.pending_names),
+            queue,
             self.deadline - self.start,
         )
         return True
@@ -1004,7 +1194,8 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
     the dispatch loop, so a completion that would take it past
     ``BUCKET_CAP`` is dropped rather than held. Every dropped entry is
     counted and the count is logged when it changes, so a server that is
-    never offered a sign-in, or whose completion is never yielded, is named
+    never offered a sign-in, whose completion is never yielded, or that is
+    never re-attempted because the names seen starting are full, is named
     as such.
     """
     if not msg.is_method(METHOD_KAS_MCP_STATUS) or not self._owns_mcp_frame(msg):
@@ -1022,6 +1213,12 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             dropped += 1
             continue
         present.add(name)
+        # A first entry that is already ``failed`` is one this session never saw
+        # start: the engine handed it a binding that failed in another session.
+        room = len(self._mcp_seen_starting) < BUCKET_CAP
+        inherited = server.get("status") == "failed" and name not in self._mcp_seen_starting
+        if server.get("status") in ("connecting", "connected") and room:
+            self._mcp_seen_starting.add(name)
         if server.get("failedAuthorization") is True or (
             server.get("status") == "failed"
             and (is_refused_sign_in(server.get("errorMessage")) or name in self._mcp_sign_in_probed)
@@ -1050,6 +1247,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
                     dropped += 1
             self._mcp_sign_in_needed.discard(name)
             self._mcp_reattempt_waiting.discard(name)
+            self._mcp_reattempt_phase.pop(name, None)
             # A tokenless probe answers the same with or without a grant, so its
             # answer is spent once the server is up or switched off.
             if name in self._mcp_sign_in_spent or len(self._mcp_sign_in_spent) < BUCKET_CAP:
@@ -1057,6 +1255,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             probe = self._mcp_sign_in_probes.get(name)
             if probe is not None:
                 probe.cancel()
+            self._mcp_sign_in_kept_apart.discard(name)
             if name in self._mcp_sign_in_probed:
                 self._mcp_sign_in_probed.discard(name)
                 self._mcp_report.set_unauthorized(self._mcp_sign_in_probed)
@@ -1068,11 +1267,48 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             error = server.get("errorMessage")
             if is_recoverable_auth_failure(error) or is_start_timeout_failure(error):
                 self._mcp_reattempt_waiting.add(name)
+                if is_start_timeout_failure(error):
+                    # A saved sign-in whose refresh hangs fails this way.
+                    self._probe_mcp_sign_in(name)
             elif is_sse_fallback_failure(error):
+                self._probe_mcp_sign_in(name, passing=is_sse_passing_failure(error))
+            elif inherited and room:
+                self._mcp_reattempt_waiting.add(name)
+            elif inherited:
+                dropped += 1
+        elif server.get("status") == "failed" and name not in self._mcp_sign_in_needed:
+            # A waiting server failed again. A listed connect that failed ends its
+            # phase, as ``"failed"`` if it was our re-attempt's and timed out;
+            # under ``"sent"`` or ``"failed"`` this entry is the old failure.
+            error = server.get("errorMessage")
+            timed_out = is_start_timeout_failure(error)
+            phase = self._mcp_reattempt_phase.get(name)
+            if phase == "saved-acting" and not timed_out:
+                # The one try of a sign-in saved elsewhere failed (``_try_saved_sign_in``).
+                # Only a refusal asks for another; after any other end it reads failed.
+                self._mcp_reattempt_waiting.discard(name)
+                refused = is_sse_fallback_failure(error) and not is_sse_passing_failure(error)
+                if (refused or is_auth_failure_output(str(error))) and not blocked_on(server):
+                    _await_sign_in(self, name)
+            elif phase in ("acting", "saved-acting") and timed_out:
+                self._mcp_reattempt_phase[name] = "failed"
+            elif phase in ("acting", "connecting"):
+                del self._mcp_reattempt_phase[name]
+            if timed_out:
                 self._probe_mcp_sign_in(name)
+        elif server.get("status") != "failed" and name in self._mcp_reattempt_waiting:
+            # A connect is listed: our re-attempt's if one was sent.
+            phase = self._mcp_reattempt_phase.get(name)
+            if phase in ("saved", "saved-acting"):
+                self._mcp_reattempt_phase[name] = "saved-acting"
+            else:
+                sent = phase in ("sent", "acting")
+                self._mcp_reattempt_phase[name] = "acting" if sent else "connecting"
     self._mcp_sign_in_needed &= present
     self._mcp_sign_in_wanted &= self._mcp_sign_in_needed
     self._mcp_reattempt_waiting &= present
+    for gone in self._mcp_reattempt_phase.keys() - self._mcp_reattempt_waiting:
+        del self._mcp_reattempt_phase[gone]
     self._mcp_reattempt_dropped &= self._mcp_reattempt_waiting
     self._sync_mcp_reattempting()
     if dropped != self._mcp_sign_in_dropped:
@@ -1080,14 +1316,16 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
         if dropped:
             logger.warning(
                 "MCP sign-in tracking skipped %d status entr%s on session %s "
-                "(over %d servers, a name over %d characters, or %d "
-                "completions still to yield); those servers are not offered "
-                "a sign-in or their completion is not yielded",
+                "(over %d servers, a name over %d characters, %d completions "
+                "still to yield, or a failed server not among the first %d seen "
+                "starting); those servers are not offered a sign-in or a "
+                "re-attempt, or their completion is not yielded",
                 dropped,
                 "y" if dropped == 1 else "ies",
                 self._session_id,
-                BUCKET_CAP,
+                STATUS_CAP,
                 NAME_CAP,
+                BUCKET_CAP,
                 BUCKET_CAP,
             )
     if offer:
@@ -1096,7 +1334,7 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
         self._offer_mcp_sign_in()
 
 
-def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
+def _probe_mcp_sign_in(self: AcpSessionHandle, name: str, *, passing: bool = False) -> None:
     """Ask once, in the background, whether failed server *name* wants a sign-in.
 
     KAS can report a remote OAuth server it holds no grant for with the error of
@@ -1108,10 +1346,23 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
     answer is matched against the turn's held ask when it lands, and offered at
     once if a turn is reading, because it usually lands after the turn-start
     match. Only on a host that runs sign-ins, once per server, and never for one
-    that connected or was disabled this session: the answer is spent, before or
-    after it lands. Only for a name this session declared with a url, and only
-    at that url. No-ops without a running loop, like
+    that connected or was disabled this session. A connect or disable cancels a
+    probe still running and ends any listing of the server as awaiting
+    authorization; an answer that landed before it is kept for
+    ``_take_asked_sign_ins``, which takes a server only once a re-attempt sent
+    since that connect timed out. Only for a name this session declared with a
+    url, and only at that url. No-ops without a running loop, like
     ``mcp_mount_check.schedule_mount_check``.
+
+    A server waiting for a re-attempt is probed for a start timeout, which a saved
+    sign-in whose refresh hangs reports, without consulting the grant vault, which
+    still holds that sign-in. Its ``needs_auth`` answer counts only once a message
+    names the server after a re-attempt sent since its last connect also timed out
+    (``_take_asked_sign_ins``).
+
+    The failure can be older than a sign-in the person saved elsewhere (Settings,
+    another chat), before this chat inherited it or while the probe ran. Such a
+    sign-in is tried once before the server is tracked (``_try_saved_sign_in``).
     """
     # Only a name this session declared with a url is probed; a url entry with a
     # placeholder ``command`` is still in ``_mcp_network_urls``, an over-long url
@@ -1132,19 +1383,42 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
     # sign-in cannot serve.
     if crew_oauth_proxy.is_connection_server(self._session_key, name):
         return
+    # A waiting server's answer waits for a message naming it.
+    on_ask = name in self._mcp_reattempt_waiting
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    probe = loop.create_task(_remote_wants_sign_in(name, self._mcp_network_urls[name]))
+    url = self._mcp_network_urls[name]
+    saved_elsewhere = False
+
+    async def _ask() -> bool:
+        nonlocal saved_elsewhere
+        wants = await _remote_wants_sign_in(name, url, passing=passing)
+        if wants is not False and not on_ask and await _saved_sign_in_unread(self, name, url):
+            # Not refused yet, so only a finished sign-in may replace it.
+            self._mcp_sign_in_kept_apart.add(name)
+            counts = self._mcp_reattempt_counts
+            saved_elsewhere = name not in counts and len(counts) < BUCKET_CAP
+        return saved_elsewhere or wants is True
+
+    probe = loop.create_task(_ask())
     self._mcp_sign_in_probes[name] = probe
 
     def _landed(done: asyncio.Future[bool]) -> None:
-        if done.cancelled() or name in self._mcp_sign_in_spent or not done.result():
+        if (
+            done.cancelled()
+            or (name in self._mcp_sign_in_spent and not on_ask)
+            or not done.result()
+        ):
             return
-        self._mcp_sign_in_probed.add(name)
-        self._mcp_sign_in_needed.add(name)
-        self._mcp_report.set_unauthorized(self._mcp_sign_in_probed)
+        if saved_elsewhere and name not in self._mcp_sign_in_needed:
+            self._mcp_reattempt_waiting.add(name)
+            self._mcp_reattempt_phase[name] = "saved"
+            _try_saved_sign_in(self, name)
+            self._sync_mcp_reattempting()
+        elif not on_ask:
+            _await_sign_in(self, name)
         self._match_mcp_sign_in_ask()
         if self.is_turn_active:
             self._offer_mcp_sign_in()
@@ -1152,7 +1426,55 @@ def _probe_mcp_sign_in(self: AcpSessionHandle, name: str) -> None:
     probe.add_done_callback(_landed)
 
 
-async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
+def _await_sign_in(handle: AcpSessionHandle, name: str) -> None:
+    """Track probed server *name* as awaiting a sign-in, in the session report too."""
+    handle._mcp_reattempt_waiting.discard(name)
+    handle._mcp_sign_in_probed.add(name)
+    handle._mcp_sign_in_needed.add(name)
+    handle._mcp_report.set_unauthorized(handle._mcp_sign_in_probed)
+
+
+async def _saved_sign_in_unread(handle: AcpSessionHandle, name: str, url: str) -> bool:
+    """Whether a sign-in for *url* was saved that this session's engine has not read."""
+    secrets = getattr(handle._runtime, "_mcp_secret_server", None)
+    if secrets is None:
+        return False
+    try:
+        return await secrets.holds_unread_sign_in(url) is True
+    except Exception as exc:  # noqa: BLE001 -- unknown asks for a sign-in, as with none
+        logger.debug(
+            "saved MCP sign-in check of %s raised %s",
+            sanitize_sink_text(name, NAME_CAP),
+            type(exc).__name__,
+        )
+        return False
+
+
+def _try_saved_sign_in(handle: AcpSessionHandle, name: str) -> None:
+    """Send the one re-attempt that lets the engine use a sign-in saved elsewhere.
+
+    For a server in phase ``"saved"``. One the runtime refuses stays owed to the next
+    turn start; one answered but never listed leaves the server failed. A refusal is
+    listed before the reset is answered, so the answer offers the turn's held ask again.
+    """
+    if (handle._session_id, name) in getattr(handle._runtime, "_mcp_reattempts", ()):
+        return
+    counts = handle._mcp_reattempt_counts
+    if name in counts or len(counts) >= BUCKET_CAP:
+        handle._mcp_reattempt_waiting.discard(name)
+        return
+
+    def _answered() -> None:
+        handle._match_mcp_sign_in_ask()
+        if handle.is_turn_active:
+            handle._offer_mcp_sign_in()
+
+    begin = getattr(handle._runtime, "begin_mcp_reattempt", None)
+    if begin is not None and begin(handle._session_id, name, _answered):
+        counts[name] = 1
+
+
+async def _remote_wants_sign_in(name: str, declared_url: str, *, passing: bool) -> bool | None:
     """Whether configured remote server *name* answers the tokenless probe with ``needs_auth``.
 
     The probe the MCP Servers page runs (``mcp_discovery.probe_server`` on the
@@ -1162,8 +1484,12 @@ async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
     raised.
     Also False for a row with headers: KAS withholds them, so it reaches that
     server through Crew's local bridge or without them, never as the probe asks.
-    And False when the KAS grant vault holds a grant for the url: that server
-    failed for another reason.
+    A grant the KAS vault holds for the url does not change the answer: KAS
+    reports a stored grant the server refuses at connect with the same SSE
+    fallback error (KAS 0.66.179, a ``401`` with ``error="invalid_token"``).
+    Except for a fallback answered with a status that passes (*passing*, see
+    ``mcp_reattempt.is_sse_passing_failure``): that server refused nothing, so a
+    grant the vault holds for the url makes it None: only one not yet read is tried.
     """
     from kiro_crew import mcp_discovery, mcp_grant_kas  # deferred: discovery is heavy
 
@@ -1177,7 +1503,9 @@ async def _remote_wants_sign_in(name: str, declared_url: str) -> bool:
         row = await mcp_discovery.probe_server(row)
         if row.status != "needs_auth":
             return False
-        return await mcp_grant_kas.kas_grant_observed(row.url) is not True
+        if passing and await mcp_grant_kas.kas_grant_observed(row.url) is True:
+            return None
+        return True
     except Exception as exc:  # noqa: BLE001 -- no answer leaves the failure as it reads
         logger.debug(
             "MCP sign-in probe of %s raised %s",
@@ -1304,7 +1632,10 @@ def _match_mcp_sign_in_ask(self: AcpSessionHandle) -> None:
     ends during the turn is not restarted by a later status snapshot.
     """
     text = self._mcp_sign_in_ask
-    if not text or not self._session_id or not self._mcp_sign_in_needed:
+    if not text or not self._session_id:
+        return
+    _take_asked_sign_ins(self, text)
+    if not self._mcp_sign_in_needed:
         return
     holds = getattr(self._runtime, "mcp_sign_in_holds", None)
     for name in sorted(self._mcp_sign_in_needed):
@@ -1332,6 +1663,41 @@ def _match_mcp_sign_in_ask(self: AcpSessionHandle) -> None:
         self._mcp_sign_in_asked.add(name)
 
 
+def _take_asked_sign_ins(handle: AcpSessionHandle, text: str) -> None:
+    """Track for a sign-in each waiting server *text* names whose probe asked for one.
+
+    Taken only when a re-attempt sent since the server last connected also timed
+    out (``_mcp_reattempt_phase`` ``"failed"``), its probe (``_probe_mcp_sign_in``)
+    answered ``needs_auth``, and *text* names it: a server those tokens may still
+    reconnect is left to its re-attempts. A taken server leaves them and is
+    tracked like a ``failedAuthorization`` entry from here on, except that its
+    sign-in keeps the saved tokens apart from the vault (``_offer_mcp_sign_in``):
+    a mention that is no ask, or a sign-in left unfinished, does not remove them.
+    A pre-registered client (``_mcp_pre_registered``) is never taken: its tokens
+    may be keyed by a client secret, out of reach of that hold.
+    """
+    taken = False
+    waiting = handle._mcp_reattempt_waiting - handle._mcp_sign_in_needed
+    for name in sorted(waiting - handle._mcp_pre_registered):
+        if handle._mcp_reattempt_phase.get(name) != "failed":
+            continue
+        probe = handle._mcp_sign_in_probes.get(name)
+        if probe is None or not probe.done() or probe.cancelled():
+            continue
+        if probe.exception() is not None or probe.result() is not True:
+            continue
+        if not text_names_mcp_server(text, name):
+            continue
+        handle._mcp_reattempt_waiting.discard(name)
+        handle._mcp_sign_in_probed.add(name)
+        handle._mcp_sign_in_needed.add(name)
+        handle._mcp_sign_in_kept_apart.add(name)
+        taken = True
+    if taken:
+        handle._mcp_report.set_unauthorized(handle._mcp_sign_in_probed)
+        handle._sync_mcp_reattempting()
+
+
 def _offer_mcp_sign_in(self: AcpSessionHandle) -> None:
     """Ask the runtime to start one wanted sign-in, if it can take one.
 
@@ -1351,12 +1717,32 @@ def _offer_mcp_sign_in(self: AcpSessionHandle) -> None:
     The server's banner dedupe is cleared first: its earlier link is dead
     once a new sign-in starts, and the new link must not be dropped as a
     duplicate.
+
+    A server ``_take_asked_sign_ins`` took may still have a working saved
+    sign-in that every KAS chat reads, so its sign-in keeps that sign-in's
+    vault entries apart (``SecretStorageServer.keep_apart``): the reset deletes
+    none of them, and only the completed sign-in replaces them. So does any
+    sign-in for a server whose names an earlier attempt on this engine still
+    holds apart: it takes that hold over, so the earlier attempt's release
+    never drops what this one stores.
     """
     begin = getattr(self._runtime, "begin_mcp_sign_in", None)
     if begin is None or not self._session_id:
         return
     for name in sorted(self._mcp_sign_in_wanted & self._mcp_sign_in_needed):
         if begin(self._session_id, name):
+            secrets = getattr(self._runtime, "_mcp_secret_server", None)
+            url = self._mcp_network_urls.get(name)
+            if secrets is not None and url:
+                from kiro_crew import mcp_grant_kas
+
+                names = mcp_grant_kas.kas_saved_sign_in_names(url)
+                if name in self._mcp_sign_in_kept_apart or secrets.holds_apart(names):
+                    # The reset is sent by a task begin() created, which runs only
+                    # once this call returns, so the names are apart before it, and
+                    # that task takes the hold to end it (``_run_mcp_sign_in``).
+                    runtime: Any = self._runtime
+                    runtime._mcp_sign_in_apart = secrets.keep_apart(names)
             self._mcp_sign_in_wanted.discard(name)
             if len(self._mcp_sign_in_asked) < BUCKET_CAP:
                 self._mcp_sign_in_asked.add(name)
@@ -1431,7 +1817,8 @@ def _reattempt_failed_mcp_servers(self: AcpSessionHandle) -> None:
     session has no waiting server and does no work here. Nothing is sent
     while an OAuth sign-in holds the runtime's slot or on a host without
     the reset request; the runtime refuses those, no attempt is spent, and
-    the server waits for the next turn.
+    the server waits for the next turn. A re-attempt sent moves the server's
+    ``_mcp_reattempt_phase`` on.
     """
     if not self._mcp_reattempt_waiting or not self._session_id:
         return
@@ -1439,6 +1826,12 @@ def _reattempt_failed_mcp_servers(self: AcpSessionHandle) -> None:
     if begin is None or not self._runtime_reattempts_mcp():
         return
     for name in sorted(self._mcp_reattempt_waiting):
+        phase = self._mcp_reattempt_phase.get(name)
+        if phase in ("saved", "saved-acting"):
+            if phase == "saved":
+                _try_saved_sign_in(self, name)
+                self._sync_mcp_reattempting()
+            continue
         attempts = self._mcp_reattempt_counts.get(name, 0)
         if attempts >= REATTEMPT_MAX:
             continue
@@ -1446,6 +1839,10 @@ def _reattempt_failed_mcp_servers(self: AcpSessionHandle) -> None:
             continue
         if not begin(self._session_id, name):
             continue
+        # It joins a connect the host listed; after a ``failed`` entry, a
+        # ``failed`` entry sent before the host acts is that old failure.
+        joins = self._mcp_reattempt_phase.get(name) in ("connecting", "acting")
+        self._mcp_reattempt_phase[name] = "acting" if joins else "sent"
         self._mcp_reattempt_counts[name] = attempts + 1
         if attempts + 1 >= REATTEMPT_MAX:
             self._sync_mcp_reattempting()
@@ -1464,6 +1861,8 @@ def _apply_init_notification(self: AcpSessionHandle, msg: JsonRpcMessage, action
     self._note_mcp_sign_in_status(msg, offer=False)
     params = msg.params if isinstance(msg.params, dict) else {}
     if action == "update":
+        # KAS advertises its commands here, after the session/new answer.
+        self._note_kas_advertised_commands(msg)
         update = params.get("update") or {}
         if isinstance(update, dict) and update.get("sessionUpdate") == "config_option_update":
             cfg = update.get("configOptions")

@@ -27,8 +27,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
-from kiro_crew.atomic_write import retry_read_sharing_window
+from kiro_crew.atomic_write import atomic_write, fsync_dir, retry_read_sharing_window
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.revocation_gen import (
     bump_revocation_gen,
@@ -64,8 +63,10 @@ class RevokedNonceStore:
     gateway restart — unlike the in-memory link-nonce set in
     :class:`TokenStateManager`, which is restart-cleared and intentionally NOT
     consulted for cookies. Each entry stores the token's own ``session_exp`` as
-    an eviction floor: once that passes, the expiry check rejects the token
-    anyway, so the record is dropped and the file cannot grow without bound.
+    an eviction floor: the record is dropped ``REVOCATION_RECORD_MARGIN_SECS``
+    past it (see ``refresh_tokens.revocation_record_lapsed``), so a forward step
+    of the wall clock cannot drop it while the cookie is still inside its real
+    lifetime, and the file cannot grow without bound.
 
     Two locks, so a slow disk never reaches the event loop. ``_lock`` guards the
     in-memory dict only and is never held across I/O: :meth:`is_revoked` runs on
@@ -87,16 +88,18 @@ class RevokedNonceStore:
         self._unreadable = not self._load()
 
     def revoke(self, nonce: str, session_exp: float) -> bool:
-        """Record *nonce* as revoked until *session_exp*, evicting expired entries.
+        """Record *nonce* as revoked until *session_exp*, evicting lapsed entries.
 
         Returns False when the file could not be read or written, so the record is kept in
         memory only (the next write that lands stores it). Callers run it off the loop.
         """
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
             self._revoked[nonce] = session_exp
             # Opportunistic eviction so a stream of logouts cannot grow the file.
-            expired = [n for n, exp in self._revoked.items() if exp < now]
+            expired = [n for n, exp in self._revoked.items() if revocation_record_lapsed(exp, now)]
             for n in expired:
                 self._revoked.pop(n, None)
         if not self.readable():
@@ -105,15 +108,20 @@ class RevokedNonceStore:
 
     def is_revoked(self, nonce: str) -> bool:
         """Return True if *nonce* is on the denylist and not yet past its floor."""
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
             exp = self._revoked.get(nonce)
             if exp is None:
                 return False
             if exp < now:
-                # Stale entry — the token is already rejected by the expiry
-                # check, so drop it lazily (no persist on this hot read path).
-                self._revoked.pop(nonce, None)
+                # Past its floor — the token is already rejected by the expiry
+                # check. The record is kept until it lapses, so a wall clock set
+                # ahead and then back finds it again; a lapsed one is dropped
+                # lazily (no persist on this hot read path).
+                if revocation_record_lapsed(exp, now):
+                    self._revoked.pop(nonce, None)
                 return False
             return True
 
@@ -132,7 +140,7 @@ class RevokedNonceStore:
             text = retry_read_sharing_window(lambda: path.read_text(encoding="utf-8"), path)
         except FileNotFoundError:
             return True
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             # The revocations are still on disk; reading them as none would let a logged-out
             # cookie back in, and the next logout would write the empty set over the file.
             logger.warning("could not read revoked-nonce store; failing closed", exc_info=True)
@@ -142,15 +150,21 @@ class RevokedNonceStore:
         except json.JSONDecodeError:
             logger.warning("could not read revoked-nonce store; starting empty", exc_info=True)
             return True
+        entries = data.get("revoked_nonces", []) if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            logger.warning("could not read revoked-nonce store; failing closed")
+            return False
+        from kiro_crew.dashboard.refresh_tokens import revocation_record_lapsed
+
         now = time.time()
         with self._lock:
-            for entry in data.get("revoked_nonces", []):
+            for entry in entries:
                 if isinstance(entry, dict) and "nonce" in entry and "exp" in entry:
                     try:
                         exp = float(entry["exp"])
                     except (TypeError, ValueError):
                         continue
-                    if exp >= now:  # skip already-expired records on load
+                    if not revocation_record_lapsed(exp, now):  # skip lapsed records on load
                         self._revoked[str(entry["nonce"])] = exp
         return True
 
@@ -202,34 +216,19 @@ class RevokedNonceStore:
                 }
             try:
                 self._state_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
-                # Create the temp file EMPTY, lock it down, and only then write
-                # the nonces. Writing first would leave the denylist under the
-                # parent-inherited DACL for the length of the lockdown call —
-                # brief now that it is in-process, but still a window on a file
-                # whose contents are security state. O_TRUNC also
-                # empties a stale temp file an earlier crash left behind, so the
-                # lockdown never applies on top of someone else's contents.
-                os.close(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
-                try:
-                    # restrict_to_owner (fail-loud), NOT a raw chmod: on Windows
-                    # os.chmod only toggles the read-only attribute and leaves the
-                    # inherited DACL intact, so the nonces stay readable by other
-                    # local accounts — and because that chmod SUCCEEDS, the
-                    # warning below never fires. Matches token_secret.py and the
-                    # app-token secret written further down this module.
-                    platform_compat.restrict_to_owner(tmp)
-                except OSError:
-                    # Security-sensitive state (revoked session nonces). A
-                    # lockdown failure must be observable, matching token_secret.py.
-                    logger.warning(
-                        "SECURITY: could not restrict revoked-nonce store %s to its owner; "
-                        "file may be readable by other users",
-                        tmp,
-                        exc_info=True,
-                    )
-                tmp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-                os.replace(tmp, self._state_path)
+                # atomic_write stages under a random O_EXCL|O_NOFOLLOW name, so a link
+                # planted at a fixed temp name cannot redirect the write. The temp is
+                # locked to its owner before the nonces reach it; a lockdown failure
+                # warns and still writes (losing a revocation is worse). The data, then
+                # the rename, are synced: a crash must not revive a logged-out session.
+                atomic_write(
+                    self._state_path,
+                    json.dumps(data, separators=(",", ":")),
+                    fsync=True,
+                    restrict_to_owner=True,
+                    restrict_on_error="warn",
+                )
+                fsync_dir(self._state_path.parent)
             except OSError:
                 logger.warning("could not persist revoked-nonce store", exc_info=True)
                 return False
@@ -519,6 +518,7 @@ def generate_token(
     extra: dict[str, str] | None = None,
     register_nonce: bool = True,
     session: bool = False,
+    iat_floor: float = 0.0,
 ) -> str:
     """Return ``base64url(payload).base64url(signature)``.
 
@@ -543,10 +543,10 @@ def generate_token(
     prompt/peer_key/kind) cannot be overridden. ``peer_key`` is a dedicated
     parameter because it is an authorization boundary, not generic metadata.
 
-    *session* marks the token ``kind=session``, the only non-app token the
-    session (cookie) path accepts. Pass it only where a session is minted: the
-    middleware's link exchange and the refresh rotation. Every other token is a
-    one-time link.
+    *session* marks the token ``kind=session``, the only non-app token the session
+    (cookie) path accepts. Pass it only where a session is minted: the middleware's link
+    exchange and the refresh rotation. Every other token is a one-time link. *iat_floor*
+    is the least ``iat`` the token carries; both expiries still count from now.
 
     Up to ``_MAX_CONCURRENT_NONCES`` tokens can be valid concurrently.
     When the limit is exceeded, the oldest nonce is evicted (O(1) via OrderedDict).
@@ -587,7 +587,7 @@ def generate_token(
         # that authorized it by up to the full window.
         "exp": now + min(LINK_WINDOW_SECS, session_ttl),
         "session_exp": now + session_ttl,
-        "iat": now,
+        "iat": max(now, iat_floor),
         "nonce": nonce,
         # Revocation generation: validate_token rejects a token whose gen is
         # below the current persisted value, so revoke_all_sessions() kills
@@ -648,6 +648,9 @@ def generate_token(
 CONNECTOR_AUDIENCE = "kirocrew-connected-computer"
 #: :func:`validate_token`'s refusal reason for a connector credential.
 CONNECTOR_CREDENTIAL_REASON = "connector credential"
+#: :func:`validate_token`'s refusal reason for a token whose signature does not
+#: verify with this gateway's key.
+INVALID_SIGNATURE_REASON = "invalid signature"
 
 
 def validate_token(token: str, *, use_session_exp: bool = False) -> tuple[bool, str, str]:
@@ -666,7 +669,7 @@ def validate_token(token: str, *, use_session_exp: bool = False) -> tuple[bool, 
         return False, "", "invalid encoding"
     expected = _sign(payload_bytes)
     if not _ct_eq(sig, expected):
-        return False, "", "invalid signature"
+        return False, "", INVALID_SIGNATURE_REASON
     try:
         data = json.loads(payload_bytes)
     except Exception:
@@ -808,7 +811,7 @@ def validate_token_with_app(
     if app_name and not _app_token_live(app_name, _app_issued_at(data)):
         # Refused exactly like a forged token: the caller learns nothing about
         # the app's state, and its SDK re-exchanges the secret as it does today.
-        return False, "", "invalid signature", ""
+        return False, "", INVALID_SIGNATURE_REASON, ""
     return valid, user_id, reason, app_name
 
 
@@ -852,6 +855,18 @@ def _app_issued_at(data: dict) -> object:
         return None
 
 
+def issued_after_cutoff(iat: object, cutoff: float) -> bool:
+    """Whether a credential issued at *iat* postdates *cutoff*, the rule every app
+    credential is judged by: an issue time that is not a number passes only while no
+    cutoff was ever set.
+    """
+    if isinstance(iat, bool) or not isinstance(iat, (int, float)):
+        return cutoff <= 0
+    # Strictly after: a token minted in the same clock tick as the disable is from
+    # before it, and a coarse clock (Windows) can make the two equal.
+    return iat > cutoff
+
+
 def _app_token_live(app_name: str, iat: object) -> bool:
     """Whether *app_name* is installed and enabled, and the token postdates its cutoff.
 
@@ -871,11 +886,7 @@ def _app_token_live(app_name: str, iat: object) -> bool:
     cutoff = app_token_cutoff(name)
     if cutoff is None:
         return False
-    if isinstance(iat, bool) or not isinstance(iat, (int, float)):
-        return cutoff <= 0
-    # Strictly after: a token minted in the same clock tick as the disable is from
-    # before it, and a coarse clock (Windows) can make the two equal.
-    return iat > cutoff
+    return issued_after_cutoff(iat, cutoff)
 
 
 def _signed_app_claim(token: str) -> str:
@@ -1087,6 +1098,21 @@ def generate_app_secret() -> str:
     return os.urandom(32).hex()
 
 
+def app_token_mintable(app_name: str) -> bool:
+    """Whether a token minted for *app_name* now would be honoured: the owner-enable
+    marker stands and the app's install record says it is installed and on
+    (``apps.manager.app_token_cutoff``, the check every app-token request makes).
+
+    A removed folder, a disabled record or a record that cannot be read refuses. Only
+    reads, so a read error refuses this one mint and changes nothing on disk.
+    """
+    # circular import: apps.manager imports write_app_secret from token_auth
+    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.apps.manager import app_token_cutoff
+
+    return host_exec_granted(app_name) and app_token_cutoff(app_name) is not None
+
+
 def validate_app_secret(app_name: str, provided_secret: str) -> bool:
     """Validate an app secret for an app the owner enabled through the gateway.
 
@@ -1095,14 +1121,25 @@ def validate_app_secret(app_name: str, provided_secret: str) -> bool:
     gateway writes, on an owner-authenticated enable or owner registration
     (dashboard-token-auth, "Who can mint one"), and every disable and uninstall
     revokes. Files under the agent-writable
-    ``apps/{app_name}/`` (``installed.json``, ``app.json``) are never enough. With the
-    marker present, the secret is compared in constant time against the gateway's
-    own record (:func:`read_app_secret`), which no sandbox can read.
+    ``apps/{app_name}/`` (``installed.json``, ``app.json``) are never enough. The marker
+    is not enough either: :func:`app_token_mintable` also asks the install record
+    whether the app is installed and on, as every request with the token will. With
+    both, the secret is compared in constant time against the gateway's own record
+    (:func:`read_app_secret`), which no sandbox can read.
+
+    An app named after a local owner subject (``local-app`` / ``local-startup``) is
+    refused whatever its marker: its token's subject would be the owner's. Those
+    names are reserved (``apps.manifest_names``), so only an app that reached disk
+    before the reservation can carry one.
     """
     # circular import: apps.manager imports write_app_secret from token_auth
-    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
 
-    if not provided_secret or not host_exec_granted(app_name):
+    if (
+        not provided_secret
+        or app_name in LOCAL_BOOTSTRAP_SUBJECTS
+        or not app_token_mintable(app_name)
+    ):
         return False
     stored = read_app_secret(app_name)
     if not stored:
@@ -1195,14 +1232,16 @@ def issue_in_process_app_token(app_name: str) -> str:
     ``AppContext.app_token`` calls this for an app's hooks, which hold no secret to
     exchange: the gateway built that context for this app alone, so the context is the
     proof of identity. The gate is the one :func:`validate_app_secret` applies first,
-    the owner-enable marker, so a hook task that outlives a disable gets nothing. The
-    token is the one the exchange route issues. Reads a sealed record, so never call it
-    on the event loop.
+    :func:`app_token_mintable`, so a hook task that outlives a disable or a removed
+    folder gets nothing. The token is the one the exchange route issues. Reads a sealed
+    record, so never call it on the event loop. A local owner subject is refused as
+    :func:`validate_app_secret` refuses it.
     """
     # circular import: apps.manager imports write_app_secret from token_auth
-    from kiro_crew.apps.host_exec_grants import host_exec_granted
+    from kiro_crew.apps.manager import app_token_iat_floor
+    from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
 
-    if not app_name or not host_exec_granted(app_name):
+    if not app_name or app_name in LOCAL_BOOTSTRAP_SUBJECTS or not app_token_mintable(app_name):
         _sel_fn().log_api_access(
             caller=app_name or "unknown",
             operation="app_token_exchange",
@@ -1211,7 +1250,7 @@ def issue_in_process_app_token(app_name: str) -> str:
             error="app not enabled by the owner",
         )
         return ""
-    token = generate_token(app_name, app=app_name)
+    token = generate_token(app_name, app=app_name, iat_floor=app_token_iat_floor(app_name))
     _sel_fn().log_api_access(
         caller=app_name,
         operation="app_token_exchange",

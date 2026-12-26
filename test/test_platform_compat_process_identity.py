@@ -4,8 +4,9 @@
 behind reclaiming a recorded child (``process_argv_matches_exact``), the start
 time every PID-reuse guard compares, this process's own cached start identity,
 the three-way ``pid_liveness`` probe, the thread-group-leader reads that
-narrow liveness on Linux, and the ``supervision_shape_failure`` rule over
-stood-in readings of this process. A topic of the ``test_platform_compat``
+narrow liveness on Linux, the ``supervision_shape_failure`` rule over
+stood-in readings of this process, and the uid at the other end of a unix
+socket (``unix_socket_peer_uid``). A topic of the ``test_platform_compat``
 family; see ``test_platform_compat.py``.
 """
 
@@ -16,6 +17,7 @@ import errno
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -467,6 +469,34 @@ class TestProcessArgvMatchesExact:
     def test_own_process_with_wrong_argv_is_false(self):
         result = pc.process_argv_matches_exact(os.getpid(), ("zzz-not-this-interpreter", "--nope"))
         assert result is False
+
+
+class TestWindowsCommandLineProbeEnvironment:
+    def test_the_probe_starts_windows_powershell_without_the_gateway_s_module_path(
+        self, monkeypatch
+    ):
+        """A gateway started from a PowerShell 7 window holds 7's ``PSModulePath``.
+        The probe's Windows PowerShell 5.1 gets the rest of the gateway environment
+        without it, so 5.1 builds its own module path."""
+        monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+        monkeypatch.setenv("KC_PROBE_KEPT", "kept")
+        seen: dict[str, object] = {}
+
+        def _check_output(argv, **kwargs):
+            seen.update(kwargs)
+            return " ".join(str(ord(c)) for c in "python.exe -m kiro_crew")
+
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc.sys, "platform", "win32")
+        monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
+        monkeypatch.setattr(pc.subprocess, "check_output", _check_output)
+
+        assert pc.process_command_line(UNALLOCATABLE_PID) == "python.exe -m kiro_crew"
+        assert "env" in seen, "the probe inherited the gateway environment"
+        env = seen["env"]
+        assert isinstance(env, dict)
+        assert [key for key in env if key.upper() == "PSMODULEPATH"] == []
+        assert env["KC_PROBE_KEPT"] == "kept"
 
 
 class TestProcessStartTime:
@@ -929,6 +959,12 @@ class TestPidLivenessPosix:
     def test_a_pid_wider_than_a_windows_dword_is_unknown(self, monkeypatch, pid):
         """OpenProcess takes a DWORD: a wider stamp must not be truncated into another pid."""
         monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(
+            pc.ctypes,
+            "WinDLL",
+            lambda *_args, **_kwargs: pytest.fail("a pid wider than a DWORD reached kernel32"),
+            raising=False,
+        )
         assert pc.pid_liveness(pid) == pc.PID_UNSIGNALABLE
         assert pc.pid_exists(pid) is True
 
@@ -1155,3 +1191,40 @@ class TestSupervisionShapeReadings:
         self._readings(monkeypatch, pid=1, group=5, parent=0, parent_group=5)
 
         assert pc.supervision_shape_failure() == pc.SUPERVISION_OWN_GROUP
+
+
+needs_peercred = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="SO_PEERCRED is read on Linux only"
+)
+
+
+class _PeerCredAnswer:
+    """A socket whose ``SO_PEERCRED`` read raises or returns the given bytes."""
+
+    def __init__(self, answer: bytes | OSError) -> None:
+        self._answer = answer
+
+    def getsockopt(self, *_args: int) -> bytes:
+        if isinstance(self._answer, OSError):
+            raise self._answer
+        return self._answer
+
+
+class TestUnixSocketPeerUid:
+    @needs_peercred
+    def test_the_peer_of_a_socketpair_is_this_process(self):
+        left, right = socket.socketpair()
+        with left, right:
+            assert pc.unix_socket_peer_uid(left) == os.geteuid()
+
+    def test_off_linux_the_os_does_not_say(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_LINUX", False)
+        left, right = socket.socketpair()
+        with left, right:
+            assert pc.unix_socket_peer_uid(left) is None
+
+    @needs_peercred
+    def test_a_failed_or_short_read_is_unverifiable(self):
+        failed = _PeerCredAnswer(OSError(errno.ENOTCONN, "not connected"))
+        assert pc.unix_socket_peer_uid(failed) is None
+        assert pc.unix_socket_peer_uid(_PeerCredAnswer(bytes(8))) is None

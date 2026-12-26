@@ -17,6 +17,7 @@ import { mergePaneDraft } from '../../utils/chatPaneDrafts'
 import { cn } from '../../lib/utils'
 import type { ChatMessage } from '../../types'
 import { projectLabel } from './activityDays'
+import { botMessagingView } from './botMessaging/useBotMessaging'
 import {
   WEEK_MAX_ITEMS,
   WEEK_SECONDS,
@@ -282,6 +283,10 @@ export default function TeamView({
   }, [members, activityQueries, weekStart])
   const weekLoading = activityQueries.some((q) => q.data === undefined && !q.isError)
   const weekFailed = activityQueries.some((q) => q.isError)
+  // With no roster, nothing was read for this team: the header's counts and the
+  // two "empty" lines below would answer a question that was never asked. The
+  // roster's own notice says why.
+  const rosterGone = rosterFailed && members.length === 0
 
   const waitingNames = useMemo(() => {
     const names = new Set<string>()
@@ -294,13 +299,18 @@ export default function TeamView({
     // The chip PRE-FILLS the crewmate's composer and opens its chat; the user
     // presses send there. Answering from outside the chat would post into a
     // conversation the user is not looking at.
-    if (slotKey && text) mergePaneDraft(slotKey, text, [])
+    if (slotKey && text) {
+      mergePaneDraft(slotKey, text, [])
+      // With the Bot's home channel on, its page opens on the Bot's own chat,
+      // where the draft is (it never goes to the shared channel).
+      botMessagingView.showOwnChat(row.slug, true)
+    }
     onOpenMember(row)
   }
 
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="team-view" data-team={team.id}>
-      <header className="flex items-center gap-2.5 px-4 py-2 shrink-0" data-testid="team-header">
+      <header className="flex items-center gap-2.5 pl-rail-offset-4 pr-rail-offset-4 py-2 shrink-0" data-testid="team-header">
         <button
           type="button"
           onClick={onBack}
@@ -315,11 +325,13 @@ export default function TeamView({
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="m-0 text-[15px] font-semibold text-text-strong leading-tight truncate">{team.name}</h2>
-          <div className="text-[11.5px] text-muted leading-tight" data-testid="team-subtitle">
-            {t('pages.membersPage.team_crewmate_count', { count: members.length })}
-            {' \u00b7 '}
-            {t('pages.membersPage.team_need_you_count', { count: waitingNames.size })}
-          </div>
+          {!rosterGone && (
+            <div className="text-[11.5px] text-muted leading-tight" data-testid="team-subtitle">
+              {t('pages.membersPage.team_crewmate_count', { count: members.length })}
+              {' \u00b7 '}
+              {t('pages.membersPage.team_need_you_count', { count: waitingNames.size })}
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -369,7 +381,7 @@ export default function TeamView({
                 />
               )}
               {inboxLoading && inbox.length === 0 && !inboxFailed && <ContentSkeleton rows={2} />}
-              {!inboxLoading && !inboxFailed && inbox.length === 0 && (
+              {!inboxLoading && !inboxFailed && !rosterGone && inbox.length === 0 && (
                 <p className="m-0 py-4 text-[13px] text-muted" data-testid="team-inbox-empty">
                   {t('pages.membersPage.team_nothing_waiting')}
                 </p>
@@ -400,7 +412,9 @@ export default function TeamView({
                             )}
                             <button
                               type="button"
-                              onClick={() => onOpenMember(item.member.row)}
+                              // The question waits in the Bot's own chat: with the home
+                              // channel on, its page opens there, not on the shared stream.
+                              onClick={() => { botMessagingView.showOwnChat(item.member.row.slug, true); onOpenMember(item.member.row) }}
                               className="ml-auto text-[12px] text-accent hover:underline bg-transparent border-none cursor-pointer p-0 whitespace-nowrap"
                               data-testid="team-inbox-open"
                             >
@@ -493,7 +507,7 @@ export default function TeamView({
                 />
               )}
               {weekLoading && week.length === 0 && !weekFailed && <ContentSkeleton rows={3} />}
-              {!weekLoading && !weekFailed && week.length === 0 && (
+              {!weekLoading && !weekFailed && !rosterGone && week.length === 0 && (
                 <p className="m-0 py-4 text-[13px] text-muted" data-testid="team-week-empty">
                   {t('pages.membersPage.team_week_empty')}
                 </p>

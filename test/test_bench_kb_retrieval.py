@@ -17,6 +17,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from stray_line_helpers import too_deep_to_decode
 
 from kiro_crew.cli_bench import bench_cmd
 from kiro_crew.eval.bench.kb_retrieval import (
@@ -1118,7 +1119,7 @@ class TestRound7Fixes:
     ) -> None:
         """A golden file of deeply nested JSON exits 1 with a refusal message.
 
-        Regression: ``json.loads`` raises ``RecursionError`` on ~10k nested
+        Regression: ``json.loads`` raises ``RecursionError`` on deeply nested
         arrays; it escaped ``from_json``'s JSONDecodeError conversion and the
         CLI's ``(KBGoldenSetError, UnicodeError)`` refusal handlers, printing
         an uncaught traceback. ``from_json`` now converts it at the source so
@@ -1126,7 +1127,7 @@ class TestRound7Fixes:
         provokes.
         """
         deep = tmp_path / "deep-golden.json"
-        deep.write_text("[" * 10000 + "]" * 10000)
+        deep.write_text(too_deep_to_decode())
         with pytest.raises(KBGoldenSetError, match="not valid JSON|too deeply nested"):
             KBGoldenSet.from_json(deep)
         rc = bench_cmd(

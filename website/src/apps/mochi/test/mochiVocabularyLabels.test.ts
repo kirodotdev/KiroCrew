@@ -1,71 +1,19 @@
 /**
- * Every id-shaped value the UI shows must have a label.
+ * Every id-shaped value the windows show must have a label.
  *
  * The failure this guards is not a crash — it is a lowercase English id appearing
- * in a Bengali sentence. It bit this app in the most visible way possible: the
- * mood shown in the Mood card went through `moodLabel()` while the "Top moods"
- * chips two cards away rendered `{m.mood}` raw, so the same value appeared
- * translated and untranslated on one screen. Activity kinds and watch kinds had
- * the same shape.
- *
- * The activity-kind test reads the BACKEND for its expectation rather than
- * restating a list, because `activity_log.log_activity` takes `kind` as a free
- * string: the vocabulary is whatever the call sites pass, so a new kind is added
- * without any type error and would render raw.
+ * in a Bengali sentence: the same value shown translated in one place and raw in
+ * another. The activity kinds are labelled only by the Mochi page, which ships
+ * from the app's own repository with its check against the backend that writes
+ * them; the vocabulary below is the windows'.
  */
-import { readFileSync, readdirSync } from 'node:fs'
-import path from 'node:path'
-
 import { describe, expect, it } from 'vitest'
 
 import {
-  ACTIVITY_TYPE_KEY,
   MOOD_LABEL_KEY,
   WATCH_KIND_KEY,
-  activityTypeLabel,
   watchKindLabel,
 } from '../i18nKeys'
-
-const BACKEND = path.resolve(
-  __dirname,
-  '../../../../../src/kiro_crew/apps/builtins/mochi',
-)
-
-/** Kinds the backend passes to `log_activity` / `_log_activity`. */
-function backendActivityKinds(): Set<string> {
-  const kinds = new Set<string>()
-  for (const file of readdirSync(BACKEND)) {
-    if (!file.endsWith('.py')) continue
-    const src = readFileSync(path.join(BACKEND, file), 'utf8')
-    for (const m of src.matchAll(/_?log_activity\(\s*(?:[^,()]+,\s*)?"([a-z_]+)"/g)) {
-      kinds.add(m[1])
-    }
-  }
-  return kinds
-}
-
-describe('activity kinds', () => {
-  it('every kind the backend writes has a label', () => {
-    const backend = backendActivityKinds()
-    expect(backend.size).toBeGreaterThan(0) // the scan itself must still work
-    const missing = [...backend].filter((k) => !(k in ACTIVITY_TYPE_KEY))
-    expect(missing).toEqual([])
-  })
-
-  it('the map carries no kind the backend never writes', () => {
-    // `plan` is synthesized in `formatActivity`, not logged by the backend.
-    const frontendOnly = new Set(['plan'])
-    const backend = backendActivityKinds()
-    const stale = Object.keys(ACTIVITY_TYPE_KEY).filter(
-      (k) => !backend.has(k) && !frontendOnly.has(k),
-    )
-    expect(stale).toEqual([])
-  })
-
-  it('an unknown kind falls back to the raw value rather than blanking', () => {
-    expect(activityTypeLabel('a-kind-from-the-future')).toBe('a-kind-from-the-future')
-  })
-})
 
 describe('watch kinds', () => {
   it('covers the seed kinds and both time-triggered kinds', () => {

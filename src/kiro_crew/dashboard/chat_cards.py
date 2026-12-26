@@ -42,6 +42,11 @@ SURFACE_GUIDE = "guide"
 SURFACE_SELF = "self"
 #: A lesson the agent just saved (``learn_add``), with a link to review it.
 SURFACE_LESSON = "lesson"
+#: A change to a chat's pinned memory: a memory pinned or unpinned, or one the chat
+#: is told about (deleted, replaced, expired). Nothing to press.
+SURFACE_PINNED = "pinned"
+#: Memories a ``memory.send`` card copied into this bot's memory.
+SURFACE_RECEIVED = "received"
 
 #: The status a proposal is born with, per surface.
 _PROPOSED = {SURFACE_CHANGE: "pending", SURFACE_GUIDE: "offered"}
@@ -517,3 +522,60 @@ def record_lesson_saved(
         _append_row(slot, f"Lesson {'updated' if status == 'enriched' else 'saved'}: {text}", meta)
     except Exception:
         logger.warning("could not record a saved lesson in its conversation", exc_info=True)
+
+
+#: The changes a ``pinned`` row draws: the two a person or agent makes, then the
+#: ones a send tells the chat about (``pinned_memory.SAID_*``).
+PINNED_STATUSES = frozenset({"pinned", "unpinned", "deleted", "replaced", "expired"})
+
+
+def pinned_memory_card(slot_key: str, status: str, text: str = "") -> dict[str, Any]:
+    """The ``card`` part of a pinned-memory row: which change, and the memory it names.
+
+    Display only, like a ``lesson`` row: one row per change, *text* (the memory's
+    first characters, for ``pinned`` and ``unpinned``) redacted, single-line and
+    bounded. The pins themselves live in the transcript's metadata line.
+    """
+    return _row_meta(
+        SURFACE_PINNED,
+        uuid.uuid4().hex[:16],
+        slot_key,
+        status=status if status in PINNED_STATUSES else None,
+        text=_clean(text, _LESSON_RULE_MAX),
+    )["card"]
+
+
+# ── memories received ──
+
+_SENDER_MAX = 128
+
+
+def memory_received_row(slot_key: str, sender: str, arrived: int) -> tuple[str, dict[str, Any]]:
+    """The content and meta of the ``card`` row that tells a bot memories arrived.
+
+    One row per copy a ``memory.send`` card started, written by
+    :mod:`kiro_crew.dashboard.memory_send_notice` into the receiving bot's own
+    chat. Display-only like the lesson and pinned rows: the sender's shown name and
+    how many memories arrived, never the memory text, and nothing to read back.
+    """
+    name = _clean(sender, _SENDER_MAX)
+    noun = "memory" if arrived == 1 else "memories"
+    content = f"{arrived} {noun} arrived here from {name or 'Global memory'}."
+    meta = _row_meta(SURFACE_RECEIVED, uuid.uuid4().hex[:16], slot_key, sender=name, count=arrived)
+    # ``_row_meta`` drops a falsy field; a count of 0 is still a count.
+    meta["card"]["count"] = arrived
+    return content, meta
+
+
+def hide_received_row(state: Any, slot: Any, item_id: str) -> None:
+    """Mark a received row ``undone``: an Undo left none of its copies, and the
+    dashboard draws no line for it. Never raises."""
+    try:
+        row = find_row(slot, SURFACE_RECEIVED, item_id)
+        if (
+            row is not None
+            and ((row.get("meta") or {}).get("card") or {}).get("status") != "undone"
+        ):
+            _patch_row(state, slot, row, {"status": "undone"})
+    except Exception:
+        logger.warning("could not hide a received row in its conversation", exc_info=True)

@@ -29,10 +29,13 @@ the rows it already holds against the transcript by content, not by inode: the
 dashboard's save replaces the file on every turn, so an inode or mtime test would
 rebuild every chat after every turn. Row 0, the last ``VERIFY_ROWS`` rows it
 covers and every row the chat may still edit in place (:func:`editable`) are
-compared by digest. A changed row 0, a changed oldest row of that window, a different chain of files (a size rotation), fewer rows than before (a
+compared by digest. A changed row 0, a changed oldest row of that window, a
+different chain of files, fewer rows than before (a
 rewind or a compaction), another format version or other redaction rules
 (``history_index.loaded_rules_marker``) rebuild the cache; a changed row inside the
-window or a changed watched row is read again; rows past it are appended. The
+window or a changed watched row is read again; rows past it are appended. A size
+rotation moves no row of the corpus the search pages (``archived_prefix.page_reader``),
+so the update appends the rows written since. The
 window stays at 256 rows: a turn often writes more rows than that (tool rows
 included), and rows of the turn in progress are edited in place.
 
@@ -45,8 +48,9 @@ of an update (a new page, re-read rows or a reset) is removed and not built agai
 search stays the paged scan. A chat's file is removed when the chat is deleted or
 moved to trash, or when archive retention expires its segments
 (``history_archive_text.remove_expired_segments``: a cache built before a size
-rotation still holds the rows that moved into them), always by :func:`drop` and
-before the source is unlinked, together with every cache whose chain of
+rotation still holds the rows that moved into them) or a cut-off delete's staged
+segments are put back (``finish_staged_archives``), always by :func:`drop` and
+before the source is unlinked or put back, together with every cache whose chain of
 transcripts reads it. Closing a chat keeps its file, since a closed chat can be
 reopened and searched; the disk cap bounds the folder. No build starts while the
 chat's delete is in flight, nor on a chain that reads a chat moved to the trash
@@ -93,6 +97,7 @@ from kiro_crew.owner_only_files import (
     mkdirs_owner_only,
     prepare_owner_only_sqlite,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
@@ -113,7 +118,18 @@ TOUCH_EVERY_SECS = 60.0
 #: Chat files kept open at once.
 OPEN_MAX = 8
 #: Bump when the stored shape changes; a file of another version is rebuilt.
-FORMAT_VERSION = 2
+#: 3: a row's body is folded with NFKC before the case fold (``fold_text``), and a
+#: query is folded the same way, so rows written under 2 are rebuilt.
+#: 4: a user hit's stored sender stamps are redacted (``static_hit``), so hits
+#: stored under 3 with raw stamps are rebuilt.
+#: 5: a link in a stored snippet and a hit's link count end at a fullwidth mark
+#: (``url_runs``), so hits stored under 4 with the longer link are rebuilt.
+#: 6: a row's body also holds its pictures' alt texts and its media's file names,
+#: a moving picture counts as a video, and a linked local file as a file, so
+#: rows stored under 5 without them are rebuilt.
+#: 7: an attached picture's path keeps its ``#`` and ``?`` (``local_path``), so
+#: hits stored under 6 with the cut path are rebuilt.
+FORMAT_VERSION = 7
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.
@@ -163,6 +179,8 @@ class Snapshot(NamedTuple):
     gen: int
     #: Rows of the transcript the cache covers, ``[0, total)``.
     total: int
+    #: The chain revision those rows were read at.
+    revision: Any
 
 
 def row_digest(msg: Any) -> str:
@@ -311,7 +329,7 @@ def _read_state(conn: Any) -> _State | None:
 def _read_state_read_only(path: Path) -> _State | None:
     """:func:`_read_state` of the file at *path* through a read-only connection."""
     conn = sqlite3.connect(
-        f"{path.absolute().as_uri()}?mode=ro",
+        read_only_uri(path),
         uri=True,
         timeout=_CONNECT_TIMEOUT_SECS,
         isolation_level=None,
@@ -508,7 +526,7 @@ class ChatSearchCache:
             held = self._current.get(key)
         if held is None or held[:3] != (probe.revision, gen, loaded_rules_marker()):
             return None, gen
-        return Snapshot(key, gen, probe.total), gen
+        return Snapshot(key, gen, probe.total, probe.revision), gen
 
     def update(
         self, log: Any, key: str, entry_of: EntryOf, pause: Callable[[], None] | None = None
@@ -567,7 +585,7 @@ class ChatSearchCache:
                 self._remove(stem)
                 raise CacheDropped(key)
         self.evict(keep=self.path(key))
-        return Snapshot(key, gen, total)
+        return Snapshot(key, gen, total, revision)
 
     def _update_once(
         self,

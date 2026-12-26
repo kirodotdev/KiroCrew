@@ -5,7 +5,7 @@
  * was not created) must not run. The outcome the user sees is the gateway's
  * record of these requests, read back afterwards; nothing here decides it.
  */
-import { replayedCard, sendCardStep, type Card, type CardOp, type CardPlanStep } from '../api/cards'
+import { errorCode, replayedCard, sendCardStep, type Card, type CardOp, type CardPlanStep } from '../api/cards'
 
 /** How often a `repeat` step is resent, and for how long at most. */
 export const REPEAT_POLL_MS = 2_000
@@ -90,6 +90,16 @@ export async function runCardPlan(card: Card, op: CardOp, opts: RunOptions = {})
       try {
         response = await sendCardStep(card, op, i, { ...step, path: fillPath(step, responses) }, fillBody(step, inputs, responses))
       } catch (error) {
+        // Another view's poll of this same step is in flight: a poll only reads,
+        // so this view waits its turn instead of failing the press.
+        if (step.repeat && errorCode(error) === 'card_busy' && Date.now() < deadline) {
+          await sleep(opts.pollMs ?? REPEAT_POLL_MS)
+          // That poll may have ended the wait (granted, failed, abandoned): the
+          // record answers then, and this view polls again only while it waits.
+          const current = opts.reload ? await opts.reload() : null
+          if (current && current.status !== 'applying') return { ok: true, card: current }
+          continue
+        }
         return { ok: false, step: i, error }
       }
       const replay = replayedCard(response)

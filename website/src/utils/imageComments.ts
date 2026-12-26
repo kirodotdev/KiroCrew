@@ -9,6 +9,7 @@
  * chat transcript, images render exactly as they always did.
  */
 import { createContext, type CSSProperties } from 'react'
+import { sliceCodePoints } from './codePoints'
 import { pathBasename, stripTrailingSeparators } from './pathBasename'
 
 /** A box on an image as fractions of it: `x`/`y` its top-left corner from the
@@ -281,7 +282,7 @@ export function boxRectOf(box: ImageBoxRect): ImageBoxRect {
  *  and a long label pushes the box number away from the comment under it. */
 export function shortImageLabel(label: string): string {
   if (label.length <= 32) return label
-  const cut = label.slice(0, 32)
+  const cut = sliceCodePoints(label, 0, 32)
   const space = cut.lastIndexOf(' ')
   return (space >= 16 ? cut.slice(0, space) : cut).trimEnd() + '…'
 }
@@ -304,6 +305,8 @@ export function imageAnchorOf(alt: string | undefined, src: string): string {
 
 /** The one slot a file's box draft is kept in (see `composerDraftStoreFor`). */
 export const IMAGE_BOX_DRAFT_SLOT = 'image-box'
+/** The draft store a file's box draft is kept in. */
+export const imageBoxDraftStoreKey = (filePath: string): string => `mc-image-box-draft:${filePath}`
 
 /** A box being commented on, as the panel keeps it across a teardown. */
 export interface SavedImageBoxDraft extends ImageBoxRect, Partial<ImageUse> {

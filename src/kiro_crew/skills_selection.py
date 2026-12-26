@@ -23,6 +23,7 @@ from typing import Callable
 
 from kiro_crew.config import live
 from kiro_crew.deploy import _SKILLS_DIR as _DEPLOY_SKILLS_DIR
+from kiro_crew.frontmatter import user_only
 from kiro_crew.project_scope import project_scope_satisfied
 from kiro_crew.sel import sel
 from kiro_crew.skills_builtin_provenance import _PROVENANCE_MARKER
@@ -57,9 +58,9 @@ _FAMILY_LINE_MAX_LABELS = 6
 # few verbose descriptions can't dominate the block. Sized as a guardrail against
 # a pathological description rather than a routine trim: the description is the
 # only signal the model has for deciding whether to load a skill, so the cap sits
-# above the typical length (~290 chars across the built-in set) and bites only the
-# outliers. Descriptions also arrive from the public registry, where their length
-# is not ours to control — hence a cap rather than hand-trimming.
+# above a packaged one's target (200 characters, test_builtin_skill_index_line.py)
+# and bites only the outliers. Descriptions also arrive from the public registry,
+# where their length is not ours to control — hence a cap rather than hand-trimming.
 _SHORT_DESC_CHARS = 300
 # A skill whose file mtime is within this window gets a recency boost in the
 # ranking so a freshly-added, never-used skill still surfaces instead of being
@@ -197,6 +198,7 @@ def get_triggered_skills(
     *,
     select: Callable[[], list[str] | None] | None = None,
     unusable: Collection[str] = (),
+    only: Collection[str] | None = None,
 ) -> list[str]:
     """Return names of skills whose triggers match the given text.
 
@@ -212,6 +214,10 @@ def get_triggered_skills(
     *unusable* names skills the turn cannot use (their feature is off for the
     session). They are skipped like a ``repo_scope`` mismatch, so one never
     takes a slot under the cap.
+
+    *only*, when given, is the whole candidate set (a worker's conductor-chosen
+    list, :mod:`kiro_crew.worker_trigger_skills`): every other skill is skipped
+    before the cap, and a *select* answer is cut to it too.
 
     *select*, when given, may replace the matched set before the audit row
     is written; it returns ``None`` to keep the match. It is a callable, not
@@ -238,7 +244,7 @@ def get_triggered_skills(
     visible = self._iter_visible(project_dir) if cap > 0 else ()
     text_words: set[str] = words_of(text) if cap > 0 else set()
     for name, skill_file, _within in visible:
-        if name in unusable:
+        if name in unusable or (only is not None and name not in only):
             continue
         # A reader on the per-message path: one SKILL.md that is not UTF-8
         # costs its own match, never the turn (rationale on the helper).
@@ -248,7 +254,7 @@ def get_triggered_skills(
         if meta.get("always", "").strip().lower() == "true":
             continue
         triggers = meta.get("triggers", "")
-        if not triggers:
+        if not triggers or user_only(meta):
             continue
         # Repo-scoped skills are mechanically suppressed outside their
         # repo — word-overlap can fire on ordinary user phrasing, and a
@@ -289,6 +295,8 @@ def get_triggered_skills(
             logger.debug("skills.select: selection failed (%s)", type(exc).__name__)
         if selected is not None:
             triggered = list(selected)
+    if only is not None:
+        triggered = [name for name in triggered if name in only]
 
     # Emit ONE audit event for the matched + denied sets rather than one per
     # skill. A SEL entry per skill (incl. every non-match) on every message

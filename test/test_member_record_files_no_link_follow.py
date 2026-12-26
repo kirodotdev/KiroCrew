@@ -147,8 +147,13 @@ def _assert_written_where_members_points(site: Site, outside: Path) -> None:
         assert stat.S_IMODE(outside.stat().st_mode) == 0o755
 
 
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "no_pin"])
 @pytest.mark.parametrize("site", SITES, ids=IDS)
-def test_a_link_at_members_leads_to_the_folder_it_points_to(site: Site, tmp_path: Path) -> None:
+def test_a_link_at_members_leads_to_the_folder_it_points_to(
+    site: Site, pinned: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not pinned:
+        monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
     outside = _empty_folder(tmp_path)
     make_dir_link(_members(), outside)
     result = _run(site)
@@ -179,8 +184,13 @@ def test_a_junction_at_members_leads_to_the_folder_it_points_to(
     assert (outside / members.member_slug(SLUG) / site.leaf).is_file()
 
 
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "no_pin"])
 @pytest.mark.parametrize("site", SITES, ids=IDS)
-def test_a_link_at_the_member_folder_is_refused(site: Site) -> None:
+def test_a_link_at_the_member_folder_is_refused(
+    site: Site, pinned: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if not pinned:
+        monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
     peer = _peer()
     before = _snapshot(peer)
     make_dir_link(_members() / SLUG, peer)
@@ -216,28 +226,6 @@ def test_a_link_at_the_file_is_refused_without_descriptor_pinning(
     _run(site)
     assert target.read_bytes() == b"untouched"
     assert (folder / site.leaf).is_symlink(), "the link itself was replaced"
-
-
-@pytest.mark.parametrize("site", SITES, ids=IDS)
-def test_a_link_at_members_leads_to_the_folder_it_points_to_without_descriptor_pinning(
-    site: Site, tmp_path: Path, no_pin: None
-) -> None:
-    outside = _empty_folder(tmp_path)
-    make_dir_link(_members(), outside)
-    result = _run(site)
-    assert not isinstance(result, Exception), result
-    _assert_written_where_members_points(site, outside)
-
-
-@pytest.mark.parametrize("site", SITES, ids=IDS)
-def test_a_link_at_the_member_folder_is_refused_without_descriptor_pinning(
-    site: Site, no_pin: None
-) -> None:
-    peer = _peer()
-    before = _snapshot(peer)
-    make_dir_link(_members() / SLUG, peer)
-    assert isinstance(_run(site), members.MemberSlugError)
-    assert _snapshot(peer) == before, f"{site.name} changed what the link points at"
 
 
 @needs_posix_modes

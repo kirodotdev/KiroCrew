@@ -70,8 +70,9 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
-from kiro_crew.history_rewrite import rewrite_transcript
+from kiro_crew.history_rewrite import is_utf8_file, rewrite_transcript, undecodable_copies
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,18 @@ def _cron_copy_target_stem(stem: str) -> str:
     """Cron transcript stem *stem* may be a drifted copy of (``cron_<...>``), or ``""``."""
     target = stem.removeprefix(_DASHBOARD_STEM_PREFIX)
     return target if target != stem and target.startswith("cron_") else ""
+
+
+def retired_copy_stem(stem: str) -> str:
+    """The stem a dashboard copy merged into transcript *stem* was named, or ``""``.
+
+    The merge keeps only the copy's live rows and retires it with
+    ``keep_archive=True``, so its archive segments stay under this stem. They are
+    the conversation's text, and deleting *stem* takes them too.
+    """
+    copy = _DASHBOARD_STEM_PREFIX + stem
+    targets = (_orphan_target_stem(copy), _cron_copy_target_stem(copy))
+    return copy if stem and stem in targets else ""
 
 
 #: Shared with the dashboard save path, which must interleave a channel's
@@ -440,6 +453,20 @@ def _migrate_one(
             log, channel_stem, channel_meta, orphan_stem, orphan_meta
         ):
             return False
+        # The merge rewrites both files' rows and retires the orphan with its
+        # folder, so bytes that are not UTF-8 (read as U+FFFD) would be lost for
+        # good, and so would a byte-exact copy a repair kept in the orphan's
+        # folder: both files stay.
+        for path in (channel_path, orphan_path):
+            if not is_utf8_file(path) or (path == orphan_path and undecodable_copies(path)):
+                logger.warning(
+                    "channel transcript migration: %s holds bytes that are not UTF-8 "
+                    "or keeps a copy of them; leaving %s and %s unmerged",
+                    path.name,
+                    channel_stem,
+                    orphan_stem,
+                )
+                return False
         orphan_messages = list(log.read_messages(orphan_stem))
         channel_messages = list(log.read_messages(channel_stem))
         if cron_copy and not _leads_with_cron_row(channel_messages, orphan_messages):
@@ -479,7 +506,37 @@ def _migrate_one(
         # loss can bring back the old channel transcript with the orphan gone. A
         # failed sync raises, so the orphan is kept for the next pass.
         fsync_dir(channel_path.parent)
-        return log.delete_session(orphan_stem)
+        _unname_record(log._dir, orphan_stem)
+        return log.delete_session(orphan_stem, keep_archive=True)
+
+
+def _unname_record(sessions_dir: Path, stem: str) -> None:
+    """Let the retired copy's archive record name no chat: the channel chat's delete takes it.
+
+    One naming the copy would outlive that delete, which knows only the channel chat.
+    The caller holds *stem*'s lock. Raises ``OSError``, so the copy stays for a later pass.
+    """
+    # circular import: history_archive_text imports history.
+    from kiro_crew.history_archive_text import (
+        _live_identity,
+        _read_record,
+        _record_file,
+        _record_lock,
+        _write_record,
+        restore_rotated_record,
+    )
+
+    restore_rotated_record(sessions_dir, stem)  # the copy's own, should it be set aside
+    record = _record_file(sessions_dir, stem)
+    archive_dir = record.parent.parent
+    if is_link_or_junction(archive_dir) or is_link_or_junction(record.parent):
+        return
+    if not record.exists():
+        return
+    with _record_lock(archive_dir):
+        head, segments, owner = _read_record(record)
+        if isinstance(owner, str) and owner == _live_identity(record, owner):
+            _write_record(record, head, segments, fsync=True)
 
 
 def migrate_channel_transcripts(

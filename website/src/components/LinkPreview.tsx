@@ -152,12 +152,14 @@ function Favicon({ icon, iconDark, className, iconClassName }: {
  * touch, where there is no hover at all. It rests at reduced opacity instead:
  * no layout shift, always hittable, quiet enough to sit mid-paragraph.
  */
-export function LinkChip({ meta, href, children }: {
+export function LinkChip({ meta, href, authored, children }: {
   meta: LinkMeta
   href: string
+  /** The name the author gave the link (`authoredLinkLabel`): shown over the bare domain when the page has no title. */
+  authored?: string
   children?: React.ReactNode
 }) {
-  const label = meta.title || meta.domain
+  const label = meta.title || authored || meta.domain
   return (
     <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
       <a
@@ -179,7 +181,7 @@ export function LinkChip({ meta, href, children }: {
          *  runs 35+ characters, and a container-width cap lets one swallow most of
          *  a line, shunting the rest of the sentence to the right. The full title
          *  stays available through the anchor's `title` attribute. */}
-        <span className="truncate max-w-[24ch]">{label || children}</span>
+        <span className="truncate max-w-[24ch]">{(!meta.title && authored && children) || label || children}</span>
       </a>
       <CopyUrlButton href={href} name={label || href} compact />
     </span>
@@ -205,9 +207,10 @@ export function LinkChip({ meta, href, children }: {
  * do have a provider mark component. The slot mirrors Favicon's box exactly, so
  * both forms of the card line up. Decorative either way — `aria-hidden`.
  */
-export function LinkCard({ meta, href, icon }: { meta: LinkMeta; href: string; icon?: React.ReactNode }) {
+export function LinkCard({ meta, href, icon, authored }: { meta: LinkMeta; href: string; icon?: React.ReactNode; /** The author's name for the link, the card title when the page has none. */ authored?: string }) {
+  const title = meta.title || authored || meta.domain
   return (
-    <span className="relative flex items-start gap-3 my-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-border-strong focus-within:border-border-strong">
+    <span data-fills-bubble="" className="relative flex items-start gap-3 my-2 rounded-lg border border-border bg-card p-3 transition-colors hover:border-border-strong focus-within:border-border-strong">
       <a
         href={href}
         target="_blank"
@@ -229,10 +232,10 @@ export function LinkCard({ meta, href, icon }: { meta: LinkMeta; href: string; i
         )}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-text font-semibold">
-            {meta.title || meta.domain}
+            {title}
           </span>
           {meta.description && (
-            <span className="mt-0.5 block text-[13px] leading-snug text-muted line-clamp-2">
+            <span className="mt-0.5 text-[13px] leading-snug text-muted line-clamp-2">
               {meta.description}
             </span>
           )}
@@ -241,7 +244,7 @@ export function LinkCard({ meta, href, icon }: { meta: LinkMeta; href: string; i
           )}
         </span>
       </a>
-      <CopyUrlButton href={href} name={meta.title || meta.domain} />
+      <CopyUrlButton href={href} name={title} />
     </span>
   )
 }

@@ -10,16 +10,16 @@ List the agents and Bots the caller can use.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner and apps |
+| Status | Available now: owner, remote owner credential and apps |
 | Tier | Public |
 | Stability | stable |
-| Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
+| Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `responses:write`. An app, with any credential the user granted it. |
 
 Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Lists only what the current credential can use: for a delegated credential, the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, plus the grant's bots; for the owner, everything.
+Lists only what the current credential can use: for a delegated credential, the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, plus the grant's bots; for the owner, everything. Served so far: the owner gets every Bot and agent template a turn can name. Amendment, 2026-12-03, accepted by a maintainer on 2026-12-07: An app credential is listed the Bots its grant may run a turn with, and none without `bots:chat`. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with responses:write.
 
 Request headers:
 

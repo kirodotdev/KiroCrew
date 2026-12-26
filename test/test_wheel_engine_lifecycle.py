@@ -1169,8 +1169,8 @@ class TestBuildChildEnvironment:
 
         Excluded from the sharded Backend Tests lane by the ``real_venv``
         marker (those shards use ``-m "not ipv6_required and not real_venv"``);
-        the ``wheel-engine-real-venv`` CI job runs it alone on a plain
-        ``ubuntu-latest`` runner with no shard contention.  The 300 s mark
+        the ``wheel-engine-real-venv`` CI job runs it alone on a runner of its
+        own with no shard contention.  The 300 s mark
         overrides the per-test timeout cap so a slow runner does not kill a
         valid real venv build.
         """
@@ -1200,7 +1200,9 @@ class TestBuildChildEnvironment:
         )
         monkeypatch.setenv("PYTHONPATH", str(foreign))
         monkeypatch.setenv("PIP_NO_INDEX", "1")
-        monkeypatch.setenv("PIP_FIND_LINKS", str(links))
+        # pip splits a find-links value from the environment on whitespace, so the
+        # directory goes in as a file: URL, where a space is %20.
+        monkeypatch.setenv("PIP_FIND_LINKS", links.as_uri())
         monkeypatch.setenv("PIP_DISABLE_PIP_VERSION_CHECK", "1")
         ctx = wheel_engine._BuildContext(trusted_env=False)
 

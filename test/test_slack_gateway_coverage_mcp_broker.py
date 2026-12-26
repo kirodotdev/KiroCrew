@@ -547,6 +547,30 @@ class TestInitMcpGateway:
         assert orch._mcp_stub_servers_started == frozenset({"alpha-mcp"})
 
     @pytest.mark.asyncio
+    async def test_the_start_pass_withholds_crewmate_vault_launches_from_auto(self, tmp_path):
+        """The rewrite admits with ``auto`` but not a crewmate's ``secret://`` server."""
+        orch = _make_orchestrator()
+        orch._cfg.mcp_gateway.enabled = True
+        orch._cfg.mcp_gateway.stub_servers = ["alpha-mcp"]
+        manager = MagicMock()
+        manager.start = AsyncMock(return_value=True)
+        with (
+            patch("kiro_crew.slack.gateway.is_gateway_supported", return_value=True),
+            patch(
+                "kiro_crew.slack.gateway.rewrite_kwargs",
+                side_effect=_gateway_rewrite_inputs(tmp_path),
+            ),
+            patch("kiro_crew.mcp_gateway.folder_use.mate_vault_stems", return_value={"MATE_GH"}),
+            patch("kiro_crew.slack.gateway.rewrite_agents", return_value=(None, {})) as rewriter,
+            patch("kiro_crew.slack.gateway.GatewayManager", return_value=manager),
+        ):
+            await orch._init_mcp_gateway()
+
+        approvals = rewriter.call_args.kwargs["approvals"]
+        assert approvals.auto is True
+        assert approvals.auto_withheld == {"MATE_GH"}
+
+    @pytest.mark.asyncio
     async def test_the_ready_log_counts_the_served_set_not_the_configured_one(
         self, tmp_path, caplog
     ):
@@ -846,6 +870,8 @@ class TestFailedMcpBrokerStartIsRetried:
 
         monkeypatch.setattr(manager, "_start_locked", start_locked)
         monkeypatch.setattr(manager, "_control_roundtrip", roundtrip)
+        monkeypatch.setattr("kiro_crew.mcp_gateway.manager.shared_crew_off", lambda: True)
+        monkeypatch.setattr("kiro_crew.mcp_gateway.manager.ceiling_bundled", lambda: False)
         monkeypatch.setattr(manager, "shutdown", AsyncMock())
         return manager, received
 
@@ -877,7 +903,17 @@ class TestFailedMcpBrokerStartIsRetried:
             )
             assert orch._mcp_gateway_manager is manager
             await finished(orch._stop_mcp_broker(), "the broker stop")
-        assert received == [({"type": "owner-port", "port": 47211}, False)]
+        assert received == [
+            (
+                {
+                    "type": "owner-port",
+                    "port": 47211,
+                    "shared_crew_off": True,
+                    "ceiling_bundled": False,
+                },
+                False,
+            )
+        ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -917,7 +953,17 @@ class TestFailedMcpBrokerStartIsRetried:
             ]
             await finished(asyncio.gather(*announces), "the detached announce")
             await finished(orch._stop_mcp_broker(), "the broker stop")
-        assert received == [({"type": "owner-port", "port": 47211}, True)]
+        assert received == [
+            (
+                {
+                    "type": "owner-port",
+                    "port": 47211,
+                    "shared_crew_off": True,
+                    "ceiling_bundled": False,
+                },
+                True,
+            )
+        ]
         assert manager.owner_port == 47211
 
 
@@ -1161,6 +1207,44 @@ class TestMcpBrokerRefreshPrefetchAndPersistArms:
                 await asyncio.sleep(0)
         assert "could not persist the approval store" in caplog.text
         assert orch._background_tasks == set()
+
+    @pytest.mark.asyncio
+    async def test_the_exit_stop_cancels_a_broker_start_the_auto_share_task_is_inside(self):
+        """A stop that lands mid-start must not leave the start to spawn gatewayd after it."""
+        orch = _make_orchestrator()
+        orch._mcp_gateway_manager = None
+        entered = asyncio.Event()
+        spawned: list[str] = []
+
+        async def _slow_boot_start() -> None:
+            entered.set()
+            # flake-ok: stands in for the multi-second rewrite before manager.start(); cancelled by the stop
+            await asyncio.Event().wait()
+            spawned.append("gatewayd")
+
+        task = asyncio.create_task(_slow_boot_start())
+        orch._mcp_auto_share_task = task
+        await finished(entered.wait(), "the boot start reaching its slow step")
+
+        try:
+            await finished(orch._stop_mcp_broker_for_exit(), "the exit stop")
+            # Done before the broker stop returned: nothing is left to spawn after it.
+            assert task.cancelled()
+            assert spawned == []
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await finished(task, "the boot start task ending")
+
+    @pytest.mark.asyncio
+    async def test_the_dashboard_restart_stop_is_the_exit_stop(self):
+        """The in-app restart execs without ``_shutdown``: it must cancel the task too."""
+        orch = _make_orchestrator()
+        orch.dashboard_state = MagicMock()
+        orch.dashboard_state._listener_bound_port = 0
+        orch._wire_mcp_gateway_dashboard()
+
+        assert orch.dashboard_state._mcp_gateway_stop == orch._stop_mcp_broker_for_exit
 
     @pytest.mark.asyncio
     async def test_stopping_the_broker_cancels_an_in_flight_prefetch(self):

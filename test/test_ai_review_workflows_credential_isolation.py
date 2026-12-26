@@ -354,7 +354,7 @@ class TestForkGptLaneKeepsCredentialsOutOfTheModelShell:
         # codex talks to a loopback signing proxy running as a DIFFERENT UID that
         # holds the credentials, so the config names a custom 127.0.0.1 provider.
         config = self._config(tmp_path)
-        assert config["model"] == "openai.gpt-6.1-sol"
+        assert config["model"] == "openai.gpt-6.2-astra"
         assert config["model_provider"] == "bedrock-signer", (
             "the fork GPT lane must route the model through the loopback signing "
             "proxy, not the amazon-bedrock provider that reads credentials from "
@@ -610,16 +610,16 @@ class TestModelStepsRunAfterTheCredentialFilesAreScrubbed:
                         ), f"{where}: the step before it is {prev!r}, not the scrub"
         # Guard the enumeration itself: a rename that makes `_is_model_step` match
         # nothing would otherwise turn this into a vacuous pass.
-        # Six: the fork Opus lane's rate-limit retry of validation is a model
-        # step too, and needs its own scrub.
-        assert seen == 6, f"expected 6 model steps across both lanes, found {seen}"
+        # Seven: the fork Opus lane's discovery resume and its rate-limit retry
+        # of validation are model steps too, and each needs its own scrub.
+        assert seen == 7, f"expected 7 model steps across both lanes, found {seen}"
 
     def test_the_scrub_is_byte_identical_at_every_site(self) -> None:
-        # Four scrub sites: the fork GPT lane's Opus adjudication pass and the fork
-        # Opus lane's discovery, validation and rate-limit retry. The codex passes
-        # follow the UID-boundary steps instead.
+        # Five scrub sites: the fork GPT lane's Opus adjudication pass and the fork
+        # Opus lane's discovery, discovery resume, validation and rate-limit
+        # retry. The codex passes follow the UID-boundary steps instead.
         bodies = self._scrub_bodies()
-        assert len(bodies) == 4, f"expected 4 scrub steps, found {len(bodies)}"
+        assert len(bodies) == 5, f"expected 5 scrub steps, found {len(bodies)}"
         assert len(set(bodies)) == 1, "the scrub bodies have drifted apart"
 
     def test_every_boundary_step_also_truncates_the_set_env_files(self) -> None:
@@ -779,7 +779,10 @@ class TestReviewSandboxFailsClosed:
             env={
                 **os.environ,
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-                "CODEX_BIN": str(codex),
+                # The step keeps `$CODEX_BIN` in a command string it expands unquoted,
+                # so the value must be one word: the stub's name, first on PATH. A path
+                # under tmp_path would split wherever the temp folder holds a space.
+                "CODEX_BIN": codex.name,
                 "CRED_FILE": str(tmp_path / "absent"),
             },
             cwd=str(tmp_path),

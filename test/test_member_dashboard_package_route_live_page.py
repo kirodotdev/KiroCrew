@@ -423,11 +423,9 @@ class TestTheWorkerIsRefusedAtTheRealWritePath:
         ), "the controller is imported at module scope, which puts it on the boot path"
 
 
-# --------------------------------------------------------------------------- #
 # The tree fold, through the production route. This is what makes
 # `read_tree_projection` reachable at all: it has no bus scope, so nothing can push
 # it, and the controller reads it on arm and on refetch.
-# --------------------------------------------------------------------------- #
 
 GALLERY = (
     Path(mdf.__file__).resolve().parents[2]
@@ -617,7 +615,19 @@ async def test_a_work_ledger_push_still_rides_beside_the_tree(tree_wired: Any) -
     assert len(tree_wired.frames[-1][1]["read"]["fields"]["work_items"]) == 2
 
 
+@pytest.fixture
+def _borrowed_node_child() -> Any:
+    """Reap the ``node`` that ``test_dashboard_frame_subscribe._run`` starts here."""
+    import test_dashboard_frame_subscribe as frame_subscribe
+
+    try:
+        yield
+    finally:
+        frame_subscribe._CHILD.close()
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_borrowed_node_child")
 async def test_the_gallery_pages_own_subscriber_receives_the_tree(tree_wired: Any) -> None:
     """The gallery page's ``window.kirocrew.subscribe('boards', draw)`` gets the tree.
 
@@ -660,11 +670,9 @@ async def test_the_gallery_pages_own_subscriber_receives_the_tree(tree_wired: An
     assert "chat-1-1790" in calls
 
 
-# --------------------------------------------------------------------------- #
 # What leaves the gateway for a page. The wildcard `postMessage` target is
 # unavoidable for an opaque-origin frame, so the two properties that make it
 # safe are pinned here rather than argued in a comment.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -735,11 +743,9 @@ def test_the_tab_ignores_a_message_from_any_other_window() -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # The two fenced findings on 6ec89205e5. Each asserts the ATTACK FAILS, not
 # merely that a guard exists, because a guard that is present and reachable
 # around is the shape both of these had.
-# --------------------------------------------------------------------------- #
 
 
 class _Linked:

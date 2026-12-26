@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Gauge, Loader2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, Btn, Toggle, EmptyState } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
 import {
   Select,
   SelectTrigger,
@@ -11,11 +12,27 @@ import {
   SelectContent,
   SelectItem,
 } from '../../components/ui/select'
-import type { SkillBudgetResponse, SkillBudgetRow } from '../../types'
-import { fmtBytes, fmtCompact, fmtPercent } from '../../i18n/format'
+import type { SkillAllowanceSource, SkillBudgetResponse, SkillBudgetRow } from '../../types'
+import { fmtBytes, fmtCompact, fmtNumber, fmtPercent, joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 
 type SortKey = 'cost' | 'size' | 'recent'
+
+/** One whole sentence per allowance and source, so no locale has to splice a
+ *  source phrase into a sentence it cannot reorder. */
+const indexAllowanceText = (chars: number, source: SkillAllowanceSource) => {
+  const values = { chars: fmtNumber(chars) }
+  if (source === 'policy') return i18nT('pages.overview.skillsTab.budget_index_allowance_policy', values)
+  if (source === 'config') return i18nT('pages.overview.skillsTab.budget_index_allowance_config', values)
+  return i18nT('pages.overview.skillsTab.budget_index_allowance_default', values)
+}
+
+const projectAllowanceText = (chars: number, source: SkillAllowanceSource) => {
+  const values = { chars: fmtNumber(chars) }
+  if (source === 'policy') return i18nT('pages.overview.skillsTab.budget_project_allowance_policy', values)
+  if (source === 'config') return i18nT('pages.overview.skillsTab.budget_project_allowance_config', values)
+  return i18nT('pages.overview.skillsTab.budget_project_allowance_default', values)
+}
 
 /** Humanize a skill name for display.
  *
@@ -47,7 +64,7 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
   const [pendingKeys, setPendingKeys] = useState<Set<string>>(new Set())
   const [failedKey, setFailedKey] = useState<string | null>(null)
 
-  const { data, isLoading } = useQuery<SkillBudgetResponse>({
+  const { data, isLoading, error } = useQuery<SkillBudgetResponse>({
     queryKey: ['skills-budget'],
     queryFn: () => api.skillsBudget(),
     staleTime: 0,
@@ -122,6 +139,20 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
     )
   }
 
+  // A failed read with nothing held is an error, not an empty budget. A failed
+  // refetch keeps the answer it holds, rows or the empty budget.
+  if (!data && error) {
+    return (
+      <div className="mt-4">
+        <Btn onClick={onBack} className="mb-3">
+          <ArrowLeft size={14} /> {i18nT('pages.overview.skillsTab.budget_back')}
+        </Btn>
+        {/* Read-only view: no draft sits beside this notice, so the agent hand-off is safe. */}
+        <ErrorNotice askAgent message={error.message} testId="skill-budget-read-failure" />
+      </div>
+    )
+  }
+
   if (rows.length === 0) {
     return (
       <div className="mt-4">
@@ -159,6 +190,17 @@ export default function SkillContextBudget({ onBack }: { onBack: () => void }) {
           {data.index_listed < data.index_total && (
             <> {i18nT('pages.overview.skillsTab.budget_startup_index_hidden')}</>
           )}
+        </p>
+      )}
+      {/* The two allowances in use and who set them: an operator who raised one,
+       *  or whose organization's policy did, sees which value won. */}
+      {data?.index_budget_chars != null && data.index_budget_source != null && (
+        <p className="text-[12.5px] text-muted mb-1" data-testid="skill-allowances">
+          {joinSentences([
+            indexAllowanceText(data.index_budget_chars, data.index_budget_source),
+            data.project_always_budget_chars != null && data.project_always_budget_source != null
+              && projectAllowanceText(data.project_always_budget_chars, data.project_always_budget_source),
+          ])}
         </p>
       )}
       <p className="text-[12.5px] text-muted mb-3">{i18nT('pages.overview.skillsTab.budget_why')}</p>

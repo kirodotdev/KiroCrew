@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 from test_memory_edit import store  # noqa: F401  (the v1 / v2 store fixture)
@@ -319,6 +321,24 @@ def test_a_prefixed_source_counts_and_filters_under_its_prefix():
     assert all(memory_record_facets.matches(s, {"source": ["consolidation"]}) for s in summaries)
 
 
+def test_box_counts_follow_the_ids_the_box_holds_now():
+    summaries = [
+        {
+            "id": f"f{n}",
+            "kind": "fact",
+            "confidence": 0.9,
+            "facets": memory_record_facets.summary_facets("fact", "1", "", "user_explicit"),
+        }
+        for n in range(3)
+    ]
+    box = {"box": [[0, 0.0, 0.0, 1.0, 1.0]]}
+    before = {**box, memory_record_facets.BOX_IDS: frozenset({"f0"})}
+    after = {**box, memory_record_facets.BOX_IDS: frozenset({"f0", "f1", "f2"})}
+
+    assert memory_edit._cached_facets(summaries, before, "all")["kind"] == {"fact": 1}
+    assert memory_edit._cached_facets(summaries, after, "all")["kind"] == {"fact": 3}
+
+
 def test_a_repeated_listing_reuses_its_pass_until_the_store_changes(
     store, monkeypatch  # noqa: F811
 ):
@@ -445,6 +465,62 @@ def test_a_write_from_another_connection_mid_scan_does_not_shift_the_rest(
         assert list(memory_edit._rows(store, query, summaries=True)) == by_cursor
 
 
+class _BlockClock:
+    """``time`` for memory_edit whose monotonic() answers from a script, then holds."""
+
+    def __init__(self, *readings):
+        self._readings = list(readings)
+
+    def monotonic(self):
+        if len(self._readings) > 1:
+            return self._readings.pop(0)
+        return self._readings[0]
+
+
+@pytest.mark.parametrize("store", ["v1"], indirect=True)
+def test_a_scan_that_turns_slow_after_its_first_block_reads_the_rest_packed(
+    store, monkeypatch  # noqa: F811
+):
+    # The other threads can start after the first rows were quick: every block is
+    # timed, so the second block's wait still moves the rest to the packed read.
+    _seed(store)
+    query = {"q": "", "kind": "all"}
+    by_cursor = list(memory_edit._rows(store, query, summaries=True))
+    monkeypatch.setattr(memory_edit, "_SCAN_PROBE_ROWS", 2)
+    # The default slow bar stays: start 0, first block ends at 0 (fast), second
+    # block ends at 5 (slow).
+    monkeypatch.setattr(memory_edit, "time", _BlockClock(0.0, 0.0, 5.0))
+    skips = []
+    real = memory_edit._packed_rows
+
+    def seen(*args, **kwargs):
+        skips.append(kwargs["skip"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(memory_edit, "_packed_rows", seen)
+    with memory_edit._read_snapshot(store):
+        assert list(memory_edit._rows(store, query, summaries=True)) == by_cursor
+    assert skips == [4]
+
+
+@pytest.mark.parametrize("store", ["v1"], indirect=True)
+def test_a_scan_that_cannot_be_packed_asks_once(store, monkeypatch):  # noqa: F811
+    _seed(store)
+    query = {"q": "", "kind": "all"}
+    by_cursor = list(memory_edit._rows(store, query, summaries=True))
+    monkeypatch.setattr(memory_edit, "_SCAN_PROBE_ROWS", 1)
+    monkeypatch.setattr(memory_edit, "_SCAN_SLOW_SECS", 0)
+    asked = []
+
+    def cannot(*args, **kwargs):
+        asked.append(kwargs["skip"])
+
+    monkeypatch.setattr(memory_edit, "_packed_rows", cannot)
+    with memory_edit._read_snapshot(store):
+        assert list(memory_edit._rows(store, query, summaries=True)) == by_cursor
+    assert asked == [1]
+
+
 def test_a_slow_scan_outside_a_transaction_stays_on_its_cursor(store, monkeypatch):  # noqa: F811
     # Without the caller's snapshot the cursor's own one can end with its last row,
     # so the rows a packed read would number may not be the rows the cursor read.
@@ -525,3 +601,14 @@ def test_counts_are_reused_until_the_store_changes(store, monkeypatch):  # noqa:
     # The counts of the list the write replaced went with it.
     live = {id(entry[1]) for entry in memory_edit._SUMMARY_CACHE.values()}
     assert all(id(held) in live for held, _counts in memory_edit._FACET_CACHE.values())
+
+
+def test_the_pages_hand_pick_limit_is_the_servers():
+    """The memory page's MANUAL_LIMIT (the list's hand selection, the graph's Select all) is the
+    server's cap on picks in one copy and on refs in one list filter, so no button offers more."""
+    source = (
+        Path(__file__).resolve().parents[1] / "website/src/pages/overview/useMemoryRecordEdit.tsx"
+    )
+    found = re.search(r"export const MANUAL_LIMIT = (\d+)", source.read_text(encoding="utf-8"))
+    assert found is not None
+    assert int(found.group(1)) == memory_edit.MAX_EXPLICIT_ROWS == memory_record_facets._MAX_REFS

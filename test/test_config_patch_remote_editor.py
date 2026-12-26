@@ -24,6 +24,8 @@ from test_config_patch import _make_app, _patch, tmp_config  # noqa: F401
         # Becomes the link's URL scheme, so only a listed editor is written.
         ("dashboard.remote_editor.editor", "javascript", 400),
         ("dashboard.remote_editor.host", "dev-box.example.com", 200),
+        # An ~/.ssh/config alias may hold an underscore.
+        ("dashboard.remote_editor.host", "my_host", 200),
         # A port, path or query would add URL structure after ssh-remote+.
         ("dashboard.remote_editor.host", "dev-box:22", 400),
         ("dashboard.remote_editor.host", "dev-box/x?y", 400),

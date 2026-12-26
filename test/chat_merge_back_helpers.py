@@ -323,9 +323,13 @@ async def _run_turn(
     state.context_builder.build_message.side_effect = lambda text, *_a, **_k: (text, None)
     state._background_tasks = set()
     slot.append("user", message, "msg msg-u")
-    with patch(
-        "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
-        new=AsyncMock(return_value=False),
+    with (
+        patch(
+            "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
+            new=AsyncMock(return_value=False),
+        ),
+        # *yolo* is the gateway grant, which ``yolo_reaches`` reads from the grant.
+        patch("kiro_crew.safety_override.SafetyOverride.has_grant", return_value=yolo),
     ):
         turn = asyncio.create_task(
             _run_chat(state, slot, message, _synthetic_payload=synthetic_payload)
@@ -462,13 +466,14 @@ def _queued_merge_context(index: int) -> dict:
 
 
 def _restrict_parent_chain(chats, mode: str = "temporary") -> str:
-    """Restrict the parent's requested member of its real transcript chain."""
-    from kiro_crew import history as history_mod
+    """Restrict the parent's requested member of its real transcript chain.
 
+    A coroutine awaits ``asyncio.to_thread(_restrict_parent_chain, chats)``: the
+    write's rename gets no Windows retry on the event loop.
+    """
     log = chats.state.conversation_log
     parent_key = slot_history_key(chats.parent)
-    with history_mod.allow_on_loop_persist():
-        log.update_metadata(parent_key, {"memory_mode": mode})
+    log.update_metadata(parent_key, {"memory_mode": mode})
     assert log.get_metadata(parent_key)["memory_mode"] == mode
     return parent_key
 

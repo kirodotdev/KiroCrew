@@ -284,8 +284,12 @@ def _model_file_stamp_unaliased(path: Path) -> tuple[int, ...] | None:
     operator's own file, outside the seal, and keeps the plain stamp.
     """
     models_root = os.path.abspath(models_dir())
+    # normcase on both sides: Windows paths ignore case, so a configured path spelled in
+    # another case (a lower-case drive letter) still names a file under the models tree.
+    folded_root = os.path.normcase(models_root)
     try:
-        inside = os.path.commonpath([os.path.abspath(path), models_root]) == models_root
+        folded_path = os.path.normcase(os.path.abspath(path))
+        inside = os.path.commonpath([folded_path, folded_root]) == folded_root
     except ValueError:  # different Windows drives: not under the models tree
         inside = False
     if not inside:
@@ -467,6 +471,17 @@ def resolve_custom_model() -> "CustomModelSpec | None":
     if isinstance(raw_dim, int) and not isinstance(raw_dim, bool) and raw_dim > 0:
         dim = raw_dim
     configured_id = str(memory_cfg.get("embed_model_id", "") or "").strip()
+
+    from kiro_crew import embedding_source_governance as source_gov
+
+    if not source_gov.source_permitted(source_gov.CUSTOM):
+        # Refused before the file is read or hashed: it takes the broken-path
+        # branch everywhere (keyword search), never another source.
+        error = source_gov.refused_reason(source_gov.CUSTOM)
+        _log_custom_model_error(error)
+        return CustomModelSpec(
+            Path(raw).expanduser(), "custom:unavailable", dim, error, source_gov.LOCKED_CODE
+        )
 
     path, error, code = validate_custom_model_path(raw, origin)
     if (not configured_id or configured_id.split(":sha256:", 1)[0] == _CUSTOM_LABEL) and Path(

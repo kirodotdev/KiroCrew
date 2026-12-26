@@ -10,20 +10,23 @@ below are copied from live runs (``run-opencode-signedout``, ``run-opencode-unau
 from __future__ import annotations
 
 import asyncio
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from kiro_crew import model_registry as mr
+from kiro_crew.acp import pi_steer_turn
 from kiro_crew.acp.client import AcpClient, AcpError
 from kiro_crew.acp.harness import opencode as opencode_mod
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.transport_errors import _format_acp_error
-from kiro_crew.acp.types import ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE
+from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE
 from kiro_crew.agent_sdk import host_auth
+from kiro_crew.agent_sdk.tool_gate import adapter_expose_files, adapter_hidden_credential_dirs
 
 #: The ``model`` select of ``session/new`` on a host with no provider set up.
 _SIGNED_OUT_MODELS = (
@@ -138,6 +141,52 @@ class TestAChosenModelIsLeftAlone:
         assert client._resolved_model_id == "opencode/big-pickle"
 
 
+@pytest.mark.asyncio
+async def test_a_refused_start_still_fills_the_picker_it_points_at(tmp_path, monkeypatch):
+    """The refusal sends the user to the model picker. opencode has no shared runtime,
+    so no cold probe fills that picker, and a refused start sends no ``spawned`` frame:
+    the capture of ``session/new`` is what tells the dashboards to read the list again.
+    """
+    told: list[int] = []
+    monkeypatch.setattr(mr, "_ADVERTISED_META", {})
+    monkeypatch.setattr(mr, "_PENDING_ADVERTISED_SHRINK", {})
+    monkeypatch.setattr(mr, "persist_advertised_models", lambda: None)
+    monkeypatch.setattr(mr, "_advertised_models_changed", None)
+    mr.on_advertised_models_changed(lambda: told.append(1))
+    client = _client(tmp_path, advertised=(), current="")
+    client._capture_available_models(
+        {
+            "sessionId": "ses-1",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "type": "select",
+                    "currentValue": "opencode/big-pickle",
+                    "options": [{"value": m, "name": m} for m in _SIGNED_OUT_MODELS],
+                }
+            ],
+        }
+    )
+    await client._persist_advertised_models_if_changed()
+    # Told once, with the hosted models (the free ones among them) on the list.
+    assert told == [1]
+    assert mr.advertised_models("opencode") == list(_SIGNED_OUT_MODELS)
+    await client._persist_advertised_models_if_changed()
+    assert told == [1]
+    with pytest.raises(AcpNoModelProvider):
+        await client._apply_startup_model()
+
+
+def test_a_failing_models_listener_does_not_raise(monkeypatch):
+    def _boom() -> None:
+        raise RuntimeError("consumer")
+
+    monkeypatch.setattr(mr, "_advertised_models_changed", _boom)
+    mr.notify_advertised_models_changed()
+    mr.on_advertised_models_changed(None)
+    assert mr._advertised_models_changed is None
+
+
 def test_the_refusal_is_not_retried() -> None:
     spawns: list[int] = []
     client = AcpClient(acp_backend=ACP_BACKEND_OPENCODE)
@@ -200,3 +249,50 @@ class TestABadKeyNamesTheFix:
         with pytest.raises(AcpError) as info:
             _raise_acp_error(_BAD_KEY_ERROR, backend=ACP_BACKEND_OPENCODE)
         assert info.value.transient is False
+
+
+#: OpenCode 1.19.6 on Amazon Bedrock with an AWS profile, under the credential mask.
+_NO_AWS_CREDENTIAL_ERROR = {
+    "code": -32603,
+    "data": {"errorName": "UnknownError", "service": "session"},
+    "message": "Internal error: AWS credential provider failed: Could not load credentials "
+    "from any providers. Please ensure your credential provider returns valid AWS "
+    "credentials with accessKeyId and secretAccessKey properties.",
+}
+_REFUSED_BY_BEDROCK_ERROR = {
+    "code": -32603,
+    "data": {"errorName": "APIError", "service": "session"},
+    "message": "Internal error: AccessDeniedException: not authorized",
+}
+
+
+class TestAHiddenAwsProfileNamesTheMask:
+    def test_a_turn_with_no_aws_credential_names_the_mask_and_the_key(self):
+        """Through the prompt-error path OpenCode's own transport raises on."""
+        client = AcpClient(acp_backend=ACP_BACKEND_OPENCODE)
+        with pytest.raises(AcpError) as info:
+            pi_steer_turn.raise_prompt_error(client, _NO_AWS_CREDENTIAL_ERROR, None)
+        text = str(info.value)
+        assert text == host_auth.bedrock_auth_remedy(ACP_BACKEND_OPENCODE)
+        assert "OpenCode's own credential mask plan exposes no files under ~/.aws" in text
+        assert "Bedrock API key" in text and "`opencode auth login`" in text
+        assert info.value.transient is False
+        # The SDK's own words stay available for the log.
+        assert "Could not load credentials" in info.value.raw_detail
+
+    def test_the_message_is_true_of_the_real_mask(self):
+        home = os.path.expanduser("~")
+        hidden = adapter_hidden_credential_dirs(ACP_BACKEND_OPENCODE)
+        assert os.path.join(home, ".aws") in hidden
+        exposed = adapter_expose_files(ACP_BACKEND_OPENCODE, hidden)
+        assert not [path for path in exposed if ".aws" in path]
+
+    def test_a_refused_key_is_not_answered_with_an_aws_sign_in(self):
+        text = _format_acp_error(_REFUSED_BY_BEDROCK_ERROR, backend=ACP_BACKEND_OPENCODE)
+        assert text == host_auth.bedrock_auth_remedy(ACP_BACKEND_OPENCODE)
+        assert "aws sso login" not in text
+
+    def test_another_harness_keeps_the_sdk_text(self):
+        text = _format_acp_error(_NO_AWS_CREDENTIAL_ERROR, backend=ACP_BACKEND_CLAUDE)
+        assert "Could not load credentials from any providers" in text
+        assert "OpenCode" not in text

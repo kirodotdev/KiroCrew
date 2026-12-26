@@ -60,7 +60,7 @@ RECENT_TINT_COUNT_MAX RECENT_TINT_COUNT_MIN ROLE_MODEL_KEYS ResolvedBindings
 ResourceLimitsConfig SECRET_URI_PREFIX SESSION_FOLDER_NAME_MAX SESSION_START_TIMEOUT_MAX
 SESSION_START_TIMEOUT_MIN SESSION_TIMEOUT_MAX SESSION_TIMEOUT_MIN SOFT_STOP_BUDGET_MAX
 SOFT_STOP_BUDGET_MIN STT_LANGUAGE_AUTO STT_LANGUAGE_FALLBACK STT_PROVIDER_LOCAL STT_PROVIDER_OFF
-SUBAGENT_AUTO_MAX_CEILING SUBAGENT_MAX_TURNS_CEILING SWEEP_CHUNK_BUDGET_MAX SessionConfig
+SUBAGENT_AUTO_MAX_CEILING SWEEP_CHUNK_BUDGET_MAX SessionConfig
 SessionSummaryConfig SkillsConfig SlackConfig SttConfig TELEGRAM_ACTIVATIONS THRESHOLD_PCT_MAX
 THRESHOLD_PCT_MIN TOOL_APPROVAL_TIMEOUT_MAX TOOL_APPROVAL_TIMEOUT_MIN TailscaleConfig
 TaskRunnerConfig TeamsConfig TelegramAccountConfig TelegramConfig TelemetryConfig TunnelConfig
@@ -72,12 +72,13 @@ _CONNECT_TIMEOUT_CEILING _CU_DEFAULT_ATTACH_SCREENSHOT _CU_DEFAULT_MAX_TREE_DEPT
 _CU_DEFAULT_MAX_TREE_NODES _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY _CU_DEFAULT_SCREENSHOT_MAX_PX
 _CU_DEFAULT_TEXT_LIMIT _DEFAULT_BACKOFF_MAX _DEFAULT_BEACON_ENDPOINT
 _DEFAULT_CHAT_TURN_TIMEOUT_SECS _DEFAULT_MAX_RECOVERY _DEFAULT_PROBE_FAILS
-_DEFAULT_SSH_COMPRESSION _DEFAULT_SUBAGENT_MAX_TURNS _DEFAULT_TUNNEL_BASE_PORT
+_DEFAULT_SSH_COMPRESSION _DEFAULT_SUBAGENT_MAX_CREDITS _DEFAULT_SUBAGENT_MAX_TURNS
+_DEFAULT_SUBAGENT_TIMEOUT_SECS _DEFAULT_TUNNEL_BASE_PORT
 _DEFAULT_WARM_SET_CAP _GITLAB_HOST_NAME_RE _MANAGED_SERVICE_ENV _MAX_RECOVERY_CEILING
 _MINT_TIMEOUT_CEILING _MINT_TIMEOUT_FLOOR _OBSERVED_DEGRADED_SECTIONS _RECOVER_BACKOFF_CEILING
 _RETIRED_STT_PROVIDERS _STT_CATALOG _STT_DEFAULT_IDLE_EVICT_SECS _STT_DEFAULT_MODEL
-_STT_DEFAULT_PARTIAL_INTERVAL_MS _STT_DEFAULT_SILENCE_MS _SUBAGENT_TIMEOUT_MAX
-_SUBAGENT_TIMEOUT_MIN _SUBAGENT_TIMEOUT_SECS _VALID_ACTIVATIONS _VALID_CHANNEL_PREFIXES
+_STT_DEFAULT_PARTIAL_INTERVAL_MS _STT_DEFAULT_SILENCE_MS
+_SUBAGENT_TIMEOUT_MIN _VALID_ACTIVATIONS _VALID_CHANNEL_PREFIXES
 _VALID_COMPLETION_KEEP _VALID_JAIL_MODES _VALID_STT_MODELS _VALID_STT_PROVIDERS
 _WARM_SET_CAP_AUTO _WARNED_RESOURCE_LIMIT_KEYS _WARNED_STT_PROVIDERS
 _WHATSAPP_GROUP_COOLDOWN_DEFAULT _WHATSAPP_GROUP_MODES _YOLO_DURATION_DEFAULT
@@ -106,7 +107,7 @@ CHAT_ENTRY_CACHE_BYTES_DEFAULT CHAT_ENTRY_CACHE_BYTES_MAX CHAT_ENTRY_CACHE_BYTES
 CHAT_ENTRY_CACHE_ENTRIES_DEFAULT CHAT_ENTRY_CACHE_ENTRIES_MAX CHAT_ENTRY_CACHE_ENTRIES_MIN
 CHAT_TURN_TIMEOUT_MAX CHAT_TURN_TIMEOUT_MIN COMPLETION_KEEP_CHARS_MAX COMPLETION_KEEP_CHARS_MIN
 CONFIG_DIR_NAME CONFIG_RESERVED_TOP_KEYS CONNECTIONS_UI_MIGRATION_MARKER CONTEXT_WARN_MARGIN_PCT
-CREDENTIAL_KEYS CRED_AZURE_DEVOPS_EXT_PAT CRED_BITBUCKET_API_TOKEN CRED_BITBUCKET_EMAIL
+CREDENTIAL_KEYS CRED_AZURE_DEVOPS_EXT_PAT CRED_BITBUCKET_ACCESS_TOKEN CRED_BITBUCKET_API_TOKEN CRED_BITBUCKET_EMAIL
 CRED_DISCORD_BOT_TOKEN CRED_FEISHU_APP_ID CRED_FEISHU_APP_SECRET CRED_JIRA_API_TOKEN
 CRED_KIRO_API_KEY CRED_MICROSOFT_APP_ID CRED_MICROSOFT_APP_PASSWORD CRED_MICROSOFT_APP_TENANT_ID
 CRED_OWNER_ID CRED_SLACK_APP_TOKEN CRED_SLACK_BOT_TOKEN CRED_TELEGRAM_BOT_TOKEN
@@ -131,7 +132,7 @@ POOL_TTL_SECS_MAX POOL_TTL_SECS_MIN Path PublishConfig RECENT_TINT_COUNT_MAX
 RECENT_TINT_COUNT_MIN ROLE_MODEL_KEYS ResolvedBindings ResourceLimitsConfig
 SESSION_FOLDER_NAME_MAX SESSION_START_TIMEOUT_MAX SESSION_START_TIMEOUT_MIN SESSION_TIMEOUT_MAX
 SESSION_TIMEOUT_MIN SOFT_STOP_BUDGET_MAX SOFT_STOP_BUDGET_MIN STT_PROVIDER_LOCAL
-SUBAGENT_AUTO_MAX_CEILING SUBAGENT_MAX_TURNS_CEILING SUBAGENT_TIMEOUT_MAX SUBAGENT_TIMEOUT_MIN
+SUBAGENT_AUTO_MAX_CEILING SUBAGENT_TIMEOUT_MIN
 SUBAGENT_TIMEOUT_SECS SWEEP_CHUNK_BUDGET_MAX SessionConfig SessionSummaryConfig SkillsConfig
 SlackConfig SttConfig SupersededDefault TELEGRAM_ACTIVATIONS THRESHOLD_PCT_MAX THRESHOLD_PCT_MIN
 TOOL_APPROVAL_TIMEOUT_MAX TOOL_APPROVAL_TIMEOUT_MIN TailscaleConfig TaskRunnerConfig TeamsConfig
@@ -290,6 +291,7 @@ class TestMonitoringRuntimeCeiling:
             "max_runtime_secs",
             "prefer_structured_arming",
             "budget_notice_pct",
+            "require_system_cli",
         ]
         ceiling = fields[0]
         assert ceiling.type == "int"
@@ -307,11 +309,13 @@ class TestMonitoringRuntimeCeiling:
             "max_runtime_secs",
             "prefer_structured_arming",
             "budget_notice_pct",
+            "require_system_cli",
         ]
         assert section == {
             "max_runtime_secs": 604800,
             "prefer_structured_arming": False,
             "budget_notice_pct": 0,
+            "require_system_cli": False,
         }
 
     def test_unset_value_is_silent(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -320,7 +324,11 @@ class TestMonitoringRuntimeCeiling:
         assert built == sections.MonitoringConfig(
             max_runtime_secs=DEFAULT_RUNTIME_CEILING_SECS, prefer_structured_arming=True
         )
-        assert caplog.records == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name in ("kiro_crew.config.loader", "kiro_crew.monitoring.limits")
+        ] == []
 
     @pytest.mark.parametrize("raw", [0, -1, MAX_RUNTIME_CEILING_SECS + 1, True, "3600", 3600.0])
     def test_rejected_value_warns_with_the_value_and_the_fallback(
@@ -457,26 +465,26 @@ class TestLoaderSeamsReachTheOwners:
     ) -> None:
         events: list[tuple] = []
         monkeypatch.setattr(loader, "_log_config_clamp_event", lambda *a: events.append(a))
-        cfg = _load_document(tmp_path, monkeypatch, {"agent": {"subagent_max_turns": 0}})
-        assert cfg.agent.subagent_max_turns == 1
-        assert [e[0] for e in events] == ["agent.subagent_max_turns"]
+        cfg = _load_document(tmp_path, monkeypatch, {"agent": {"subagent_timeout_secs": 5}})
+        assert cfg.agent.subagent_timeout_secs == 60
+        assert [e[0] for e in events] == ["agent.subagent_timeout_secs"]
 
     def test_patched_ledger_writer_reaches_the_migration_transform(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen: dict[str, object] = {}
         monkeypatch.setattr(loader, "record_adoptions", lambda values: seen.update(values))
-        doc = {"agent": {"subagent_timeout_secs": 1800}}
+        doc = {"agent": {"chat_turn_timeout_secs": 7200}}
         changed = loader._apply_document_migrations(
             doc,
             frozenset({loader.MIGRATE_SUPERSEDED_DEFAULTS}),
             overlay_kiro_agent=None,
             default_kiro_agent="kirocrew",
-            adopt_keys=frozenset({"agent.subagent_timeout_secs"}),
+            adopt_keys=frozenset({"agent.chat_turn_timeout_secs"}),
             recorded_adoptions=[],
         )
         assert changed is True
-        assert seen == {"agent.subagent_timeout_secs": 1800}
+        assert seen == {"agent.chat_turn_timeout_secs": 7200}
         assert doc == {"agent": {}}
 
     def test_patched_env_path_steers_the_credential_reader(
@@ -490,9 +498,10 @@ class TestLoaderSeamsReachTheOwners:
 
     def test_moved_builders_are_the_loader_names(self) -> None:
         moved = sorted(n for n in vars(section_builders) if n.startswith("_build_"))
-        # 32: ``_build_code_channel_defaults`` (Slack Code), ``_build_shared_access``
-        # (slack.shared_access) and ``_build_heartbeat_config`` joined the moved builders.
-        assert len(moved) == 32
+        # 33: ``_build_code_channel_defaults`` (Slack Code), ``_build_shared_access``
+        # (slack.shared_access), ``_build_heartbeat_config`` and ``_build_cron_config``
+        # (the ``cron`` section) joined the moved builders.
+        assert len(moved) == 33
         assert [n for n in moved if getattr(loader, n) is not getattr(section_builders, n)] == []
         loader_owned = sorted(
             n
@@ -589,6 +598,7 @@ class TestMigrationContract:
     def test_pending_migrations_produce_this_document_and_are_idempotent(self) -> None:
         """Pins the migrated document, its key order, and that a second pass is a no-op."""
         doc = {
+            "meta": {"lastTouchedVersion": "0.6.0"},
             "agent": {"default_agent": "kiro-base"},
             "workspaces": {"default": "~/w", "kept": {"dir": "~/k"}},
             "connections_ui": False,
@@ -605,7 +615,7 @@ class TestMigrationContract:
         kwargs = {"overlay_kiro_agent": None, "default_kiro_agent": "kirocrew"}
 
         assert loader._apply_document_migrations(doc, pending, **kwargs) is True
-        assert list(doc) == ["agent", "workspaces", "default_agent", "agents"]
+        assert list(doc) == ["meta", "agent", "workspaces", "default_agent", "agents"]
         assert doc["workspaces"] == {"default": {"dir": "~/w"}, "kept": {"dir": "~/k"}}
         assert doc["agents"]["default"]["kiro_agent"] == "kiro-base"
         assert doc["agents"]["default"]["workspace"] == "default"

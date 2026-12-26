@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
         RESTORED_QUEUE_KEY,
         RESTORED_SEND_CHOSEN_KEY,
+        SOUND_AUTOMATION_META_KEY,
         DashboardState,
         _app_cancel_denied,
         _ChatSlot,
@@ -37,13 +38,16 @@ if TYPE_CHECKING:
         read_bounded_json,
         relay_archive_refusal,
         sel,
+        signout_hold_active,
         slot_not_found,
         stop_declined_armed,
         teardown_hold_active,
     )
 
 
-def _reject_pending_approvals(slot: _ChatSlot) -> None:
+def _reject_pending_approvals(
+    slot: _ChatSlot, *, open_cards_only: bool = False, keep_open_cards: bool = False
+) -> None:
     """Reject all pending approval futures so the chat runner unblocks.
 
     When a stop/interrupt is triggered while the agent is waiting for tool
@@ -56,9 +60,20 @@ def _reject_pending_approvals(slot: _ChatSlot) -> None:
     Otherwise the future is gone while the message still reads pending, so the
     bar survives a history reload and every button on it answers
     ``404 no pending approval`` — an approval card the user cannot action.
+
+    *open_cards_only* is for a Stop with no turn of the slot's own to end: it rejects just
+    the cards an earlier turn went on from (``deferred_approvals``).
+
+    *keep_open_cards* is for a session that is replaced while the conversation goes on: it
+    rejects what a turn waits on, and leaves those cards and the late answers alone.
     """
+    from kiro_crew.dashboard.deferred_approvals import drop_late_answers, is_deferred
+
+    if not keep_open_cards:
+        drop_late_answers(slot)
     for aid, fut in list(slot._approval_futures.items()):
-        if not fut.done():
+        skipped = keep_open_cards if is_deferred(slot, aid, fut) else open_cards_only
+        if not fut.done() and not skipped:
             # Mark BEFORE resolving. Resolving can wake the runner immediately,
             # and the runner reads this set where it records who decided; marking
             # after would race its own reader. The provenance is already known
@@ -378,7 +393,7 @@ def _make_stop_resolver(
                     and not slot.running
                     and not slot._turn_admission_reserved
                     and not slot.is_closing
-                    and not slot._last_turn_auth_required
+                    and not signout_hold_active(slot)
                     and slot._stop_state == "idle"
                     and not responsive_chat.pending_interaction(slot, idle=True)
                 ):
@@ -387,6 +402,10 @@ def _make_stop_resolver(
                         await _start_next_queued_turn(state, slot)
                     finally:
                         slot._turn_admission_reserved = False
+                        # The slot list read the reservation as running; a
+                        # drain that started nothing has no task to publish
+                        # the idle slot.
+                        state.push_slots_update()
 
     return _resolve
 
@@ -447,7 +466,7 @@ async def _may_cancel_cron_run(
     if job_id == cancel_key or not job_id or ":" in job_id:
         return False
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-    from kiro_crew.dashboard.handlers.cron_shared import _refuse_foreign_app_job
+    from kiro_crew.dashboard.handlers.cron import _refuse_foreign_app_job
 
     if request.get("app") == "":
         if await require_owner_dashboard_request(request, "crons.cancel") is not None:
@@ -767,6 +786,7 @@ async def stop_slot_turn(
                 "retryable": False,
             }
         if cron_cancelled:
+            _reject_pending_approvals(slot, open_cards_only=True)
             logger.info("Stop: cancelled the cron run on slot %s", name)
             sel().log_tool_invocation(
                 session_key=_history_key_for(name),
@@ -803,6 +823,8 @@ async def stop_slot_turn(
             name,
         )
         outcome = await state.sessions.stop_turn(cancel_key, force=hard, preserve_queue=True)
+        if outcome != "compacting":
+            _reject_pending_approvals(slot, open_cards_only=True)
         if hard:
             slot._stop_declined_at = 0.0
         elif outcome == "compacting" and escalate:
@@ -829,6 +851,9 @@ async def stop_slot_turn(
     if slot._stop_state != "idle" or not slot.running:
         if not slot.running:
             logger.info("Stop: slot %s not running, ignoring", name)
+            # The turn may have ended while the press was on its way: its open cards still
+            # belong to the work the person stops.
+            _reject_pending_approvals(slot, open_cards_only=True)
             _info = "not running"
         else:
             _info = "stop already in progress"
@@ -917,12 +942,15 @@ async def stop_slot_turn(
     _unblock_pending_waits(state, slot)
 
     preparing = getattr(slot, "_preparing_turn", None)
+    from kiro_crew.dashboard.chat_runner import compact_command_stop_wait
+
     outcome = await state.sessions.stop_turn(
         cancel_key,
         force=False,
         preserve_queue=True,
         on_soft=_on_soft,
         on_hard=_on_hard,
+        **compact_command_stop_wait(state, slot, pressed=source == "dashboard" and escalate),
     )
     # A genuine in-flight turn whose cooperative cancel does not confirm within
     # the budget answers ``stop_turn`` with a non-acked outcome, which that
@@ -1112,26 +1140,72 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     force = request.query.get("force", "").lower() == "true"
-    if not request_app:
-        from kiro_crew.dashboard import mate_thread_wakes
-
-        mate_thread_wakes.hold_after_stop(state, slot)
     # The audit has to name who asked: ``stop_slot_turn`` defaults its
     # ``source`` to ``dashboard`` and logs it as the SEL line's ``via``, so the
     # default would audit an app's stop — soft, force or the escalated second
     # press — as the owner's dashboard press. This route is the only layer
     # holding the request the token rode on; the same value the deny checks
     # just authorized against is the one recorded.
-    return web.json_response(
-        await stop_slot_turn(
-            state,
-            slot,
-            force=force,
-            cancel_key=cancel_key,
-            source=f"app:{request_app}" if request_app else "dashboard",
-            cron_cancel=await _may_cancel_cron_run(request, state, cancel_key),
-        )
+    answer = await stop_slot_turn_for_person(
+        state,
+        slot,
+        person=not request_app,
+        cron_cancel_of=lambda: _may_cancel_cron_run(request, state, cancel_key),
+        force=force,
+        cancel_key=cancel_key,
+        source=f"app:{request_app}" if request_app else "dashboard",
     )
+    return web.json_response(answer)
+
+
+async def stop_slot_turn_for_person(
+    state: DashboardState,
+    slot: _ChatSlot,
+    *,
+    person: bool,
+    cron_cancel_of: Callable[[], Awaitable[bool]] | None = None,
+    **stop_kwargs: Any,
+) -> dict[str, Any]:
+    """:func:`stop_slot_turn` with the holds a person's Stop sets around it.
+
+    One sequence for the chat's Stop and Stop all's stop of a wake turn
+    (``handlers/background_tasks._stop_wake``). With *person* the Stop holds a
+    Bot thread's next wake and the turn's sub-agent reports, and undoes the
+    report hold when the stop did not take; an app's Stop holds neither.
+    *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
+    """
+    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
+
+    if person:
+        mate_thread_wakes.hold_after_stop(state, slot)
+    if cron_cancel_of is not None:
+        stop_kwargs["cron_cancel"] = await cron_cancel_of()
+    # The turn's sub-agents keep running; a person's Stop holds their reports for
+    # the tab's next turn. Set with no await before the stop, so the stopped turn's
+    # own end starts none either.
+    held = stop_report_hold.hold(state, slot) if person else None
+    # So do the terminal commands the person ran: their ends start no turn.
+    runs_held = terminal_run_wake.hold(state, slot) if person else []
+    before_stop = (slot._stop_generation, slot._stop_state)
+    try:
+        answer = await stop_slot_turn(state, slot, **stop_kwargs)
+    except BaseException:
+        # Raised before the stop moved the slot's stop state, which it does before
+        # any await: nothing was stopped, so nothing is held. After that it stays.
+        if (slot._stop_generation, slot._stop_state) == before_stop:
+            if held is not None:
+                stop_report_hold.undo(slot, held)
+            terminal_run_wake.undo(runs_held)
+        raise
+    if answer.get("compacting"):
+        # The compaction declined the stop, with no await, and the turn goes on.
+        if held is not None:
+            stop_report_hold.undo(slot, held)
+        terminal_run_wake.undo(runs_held)
+    if held is not None and len(slot._queue) < len(held):
+        # An open dashboard still shows the reports the Stop set aside as queued.
+        state.push_slots_update()
+    return answer
 
 
 def _unchoose_restored_card(slot: _ChatSlot, queue_id: str) -> None:
@@ -1194,8 +1268,9 @@ async def _start_chosen_restored_card(
             started = await _start_next_queued_turn(state, slot, required_queue_id=queue_id)
         finally:
             slot._turn_admission_reserved = False
-    if started:
-        state.push_slots_update()
+            # The slot list read the reservation as running: the frame goes out
+            # whether a turn started or the drain left the slot idle.
+            state.push_slots_update()
     return started
 
 
@@ -1335,6 +1410,7 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
             slot,
             queue_id,
             {"slot": name, "queue_id": queue_id},
+            person_selected=not bool(request.get("app", "")),
             replaced=_replaced,
             reauthorize=_reauthorize,
             refuse=lambda error, code: web.json_response(
@@ -1420,6 +1496,14 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     queue_id = body.get("queue_id")
+    from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+
+    entry = next((item for item in slot._queue if item.get("id") == queue_id), None)
+    refusal = app_row_replay_refusal(slot, entry)
+    if refusal is not None:
+        if slot._stop_state == "soft_pending" and slot._stop_generation == claim_generation:
+            slot._stop_state = "idle"
+        return refusal
     chosen_restored = False
     promoted = False
     if queue_id and slot._stop_generation == claim_generation:
@@ -1444,8 +1528,19 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
         # so mark it chosen; it keeps its restored provenance otherwise.
         promoted = slot.queue_promote_by_id(queue_id)
         if promoted:
+            # Keep actor and authority provenance unchanged. False is a
+            # sound-only override that can add a chime but cannot silence one.
+            if not request.get("app", ""):
+                meta = slot._queue[0].get("meta")
+                if not isinstance(meta, dict):
+                    meta = {}
+                    slot._queue[0]["meta"] = meta
+                meta[SOUND_AUTOMATION_META_KEY] = False
             # The person's choice outranks one an agent made earlier.
             clear_run_now_choice(slot)
+            from kiro_crew.dashboard.session_control_queue import announce_queue_order
+
+            announce_queue_order(state, slot)
         if promoted and slot._queue[0].get(RESTORED_QUEUE_KEY):
             slot._queue[0][RESTORED_SEND_CHOSEN_KEY] = True
             chosen_restored = True
@@ -1580,6 +1675,7 @@ async def _dispatch_run_now_idle(
     queue_id: str,
     metadata: dict[str, Any],
     *,
+    person_selected: bool = False,
     replaced: Callable[[], Any],
     reauthorize: Callable[[], Any],
     refuse: Callable[[str, str], Any],
@@ -1589,9 +1685,11 @@ async def _dispatch_run_now_idle(
     The Run now dispatch shared by the queue card's route and
     ``session_run_queued``. Under ``slot._lock`` it asks *replaced*, re-reads
     the two states either await could have changed, asks *reauthorize* and
-    dispatches. *replaced* and *reauthorize* return a refusal or ``None`` (or
-    raise); *refuse* builds one from ``(error, code)``. Returns the refusal, or
-    ``None`` once the entry started.
+    dispatches. *person_selected* adds only the sound override to that entry;
+    its actor and authority provenance stay unchanged. *replaced* and
+    *reauthorize* return a refusal or ``None`` (or raise); *refuse* builds one
+    from ``(error, code)``. Returns the refusal, or ``None`` once the entry
+    started.
     """
     async with slot._lock:
         refusal = replaced()
@@ -1604,6 +1702,22 @@ async def _dispatch_run_now_idle(
         refusal = reauthorize()
         if refusal is not None:
             return refusal
+        from kiro_crew.dashboard.crew_api_app_turn import (
+            APP_ROW_REPLAY_CODE,
+            APP_ROW_REPLAY_MESSAGE,
+            app_row_replay_refused,
+        )
+
+        entry = next((item for item in slot._queue if item.get("id") == queue_id), None)
+        if app_row_replay_refused(slot, entry):
+            return refuse(APP_ROW_REPLAY_MESSAGE, APP_ROW_REPLAY_CODE)
+        if person_selected:
+            if entry is not None:
+                meta = entry.get("meta")
+                if not isinstance(meta, dict):
+                    meta = {}
+                    entry["meta"] = meta
+                meta[SOUND_AUTOMATION_META_KEY] = False
         started = await _start_next_queued_turn(
             state,
             slot,

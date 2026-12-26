@@ -149,7 +149,9 @@ describe('the Audit tab', () => {
       expect(screen.queryByRole('complementary', { name: 'Filters' })).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
       const filters = await screen.findByRole('dialog', { name: 'Filters' })
-      expect(await within(filters).findByRole('checkbox', { name: 'Refused' })).toBeVisible()
+      // The sheet mounts on the first frame of its enter animation (opacity 0),
+      // so wait for a frame to land rather than asserting at mount (#44060).
+      await waitFor(() => expect(within(filters).getByRole('checkbox', { name: 'Refused' })).toBeVisible())
     }
   })
 

@@ -3,7 +3,10 @@
 A Crew bot with no pin of its own and no stored ``agent.member_acp_backend`` runs on
 ``agent.acp_backend`` (Settings -> Agent Harness). When that harness is one Crew bots
 cannot run on, the loader runs them on KAS instead and logs why
-(``config.loader_builders._note_member_fallback``, harness-parity H3). The log is for
+(``config.loader_builders._note_member_fallback``, harness-parity H3). Where a policy
+denies KAS it runs them on the harness a Bot pin lands on and logs that, or, when no
+selectable harness carries a Bot, leaves them on the gate's own landing and logs
+nothing. The log is for
 the operator; this note is for the person, in the bell, and it opens the Agent
 Harness panel, which shows the same fact beside the picker.
 
@@ -14,14 +17,16 @@ page on the Bots page.
 
 Sent at gateway start and on every config change that touches either harness field,
 once per fact per process: the bell is not refilled on each reload, and a fact that
-stops holding and holds again is told again.
+stops holding and holds again is told again. A Bot's cold start sends it too when the
+fresh read of the Bot's file finds what moves it onto KAS
+(``crewmate_harness.refresh_session_verdict``), on the bell :func:`schedule` bound at
+gateway start (:func:`bound_state`); a Bot's scheduled turn is such a cold start.
 
 A person whose unpinned Bots left KAS because they now follow the Settings harness
 (Claude Code, Codex, Pi) gets one more note, once per install (RFC
 ``rfc-crewmate-harness-follows-settings`` section 6): the first time a Bot of theirs
 starts (:func:`deliver_moved`). It is claimed with an ``O_EXCL`` marker under the
-data home before it goes out, as ``kiro_on_kas_notice`` does, so a restart or a
-second gateway never repeats it.
+data home before it goes out, so a restart or a second gateway never repeats it.
 """
 
 from __future__ import annotations
@@ -320,6 +325,7 @@ def moved_note(config: Any, crew: str) -> dict[str, str] | None:
             f"a new conversation. To keep a bot on {kas}, set " + ROUTE
         ),
         "url": f"/members?member={quote(crew)}",
+        "harness": chosen,
     }
 
 
@@ -329,7 +335,14 @@ async def deliver_moved(state: Any, config: Any, crew: str) -> bool:
     if note is None:
         return False
     try:
-        state.notify(NOTE_KIND, note["title"], note["body"], url=note["url"], channel=NOTE_CHANNEL)
+        state.notify(
+            NOTE_KIND,
+            note["title"],
+            note["body"],
+            url=note["url"],
+            channel=NOTE_CHANNEL,
+            i18n={"id": "bots_follow_settings_harness", "params": {"harness": note["harness"]}},
+        )
     except Exception:  # noqa: BLE001 - the claim is spent; the Settings line still says it
         logger.warning("could not deliver the moved bots notice", exc_info=True)
         return False
@@ -339,9 +352,24 @@ async def deliver_moved(state: Any, config: Any, crew: str) -> bool:
 #: Strong reference to the boot delivery: the loop holds tasks weakly.
 _TASK: "asyncio.Task[int] | None" = None
 
+#: The bell :func:`schedule` was handed at gateway start, for the notes a Bot's
+#: cold start owes later (``crewmate_harness.refresh_session_verdict``). Kept here,
+#: not read from the Slack handler: that handler's copy is published only when
+#: Slack is enabled, so a gateway without Slack would ring none of them.
+_STATE: Any | None = None
+
 
 def schedule(state: Any) -> "asyncio.Task[int]":
-    """Run :func:`deliver` once in the background, at gateway start. Call on the loop."""
-    global _TASK
+    """Run :func:`deliver` once in the background, at gateway start. Call on the loop.
+
+    *state* is also what the cold-start notes ring on from then on (:func:`bound_state`).
+    """
+    global _STATE, _TASK
+    _STATE = state
     _TASK = asyncio.create_task(deliver(state), name="crewmate-harness-fallback-notice")
     return _TASK
+
+
+def bound_state() -> Any | None:
+    """The bell :func:`schedule` bound at gateway start; ``None`` before it ran."""
+    return _STATE

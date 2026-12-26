@@ -8,6 +8,7 @@ directly. This keeps the dispatch logic in one place and makes the
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -17,6 +18,7 @@ from pathlib import Path
 from kiro_crew.service import linux, macos
 from kiro_crew.service.common import (
     LAUNCHD_LABEL,
+    RESTART_NOT_UP,
     RESTART_REFUSED,
     SERVICE_NAME,
     Platform,
@@ -325,12 +327,21 @@ def _print_install_mode(headless: bool, *, chosen: bool) -> bool:
 
 
 def _unsupported_message() -> None:
-    print(
-        "Error: kirocrew service management is only supported on Linux (systemd)\n"
-        "   and macOS (launchd). On other platforms run `kirocrew gateway`\n"
-        "   directly or wrap it in tmux/screen yourself.",
-        file=sys.stderr,
-    )
+    if sys.platform == "win32":
+        text = (
+            "Error: kirocrew service management is not available on Windows.\n"
+            "   The desktop app runs the gateway for you. Without the app, run\n"
+            "   `kirocrew gateway` in a window you keep open, as described in:\n"
+            "   https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md"
+            "#running-the-gateway-without-the-desktop-app"
+        )
+    else:
+        text = (
+            "Error: kirocrew service management is only supported on Linux (systemd)\n"
+            "   and macOS (launchd). On other platforms run `kirocrew gateway`\n"
+            "   directly or wrap it in tmux/screen yourself."
+        )
+    print(text, file=sys.stderr)
 
 
 def install_service(headless: "bool | None" = None) -> int:
@@ -362,7 +373,20 @@ def install_service(headless: "bool | None" = None) -> int:
         except linux.ServiceInstallError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
-        print("kirocrew service installed and started.")
+        # `systemctl restart` exits 0 once the process is forked, so only the
+        # state read after it says whether the gateway stayed up.
+        started = linux.confirm_installed_unit()
+        if started.kind == RESTART_NOT_UP:
+            print(
+                f"Error: the kirocrew service was installed but is not running: "
+                f"{started.reason}.\n"
+                f"   To see why: {started.hint}{linux.selinux_start_failure_hint()}",
+                file=sys.stderr,
+            )
+        elif started.ok:
+            print("kirocrew service installed and started.")
+        else:
+            print(f"kirocrew service installed. Warning: {started.reason}.")
         print(f"   unit: {linux.UNIT_PATH}")
         stated = _print_install_mode(mode, chosen=headless is not None)
         # Reported here, but performed inside linux.install() before the unit is
@@ -375,6 +399,19 @@ def install_service(headless: "bool | None" = None) -> int:
         linger = linux.enable_service_account_linger()
         if linger is not None:
             print(f"   {'' if linger[0] else 'Warning: '}{linger[1]}")
+        # The gateway's one-time catch-up for older installs reads this record.
+        from kiro_crew.service import linger_keep
+
+        if linger is None:
+            outcome = "not_needed"
+        elif linger[0]:
+            outcome = "turned_on"
+        else:
+            outcome = "refused"
+        linger_keep.note_install_step(outcome)
+        # Only now: the unit is enabled, so a later start needs the steps above too.
+        if started.kind == RESTART_NOT_UP:
+            return 1
         _print_headless_auth_warning()
         _print_dropped_host_env_warning(plat)
         print()
@@ -581,9 +618,13 @@ def service_alias_holder() -> "linux.AliasHolder | None":
 
 def stale_unit_notes() -> list[str]:
     """One line per way an installed systemd unit lags this build's unit, with
-    its remedy (:func:`linux.stale_unit_notes`); empty off systemd."""
-    if current_platform() == Platform.SYSTEMD:
+    its remedy (:func:`linux.stale_unit_notes`), or the line saying the launchd
+    agent's launcher cannot start the gateway (:func:`macos.launcher_notes`)."""
+    plat = current_platform()
+    if plat == Platform.SYSTEMD:
         return linux.stale_unit_notes()
+    if plat == Platform.LAUNCHD:
+        return macos.launcher_notes()
     return []
 
 
@@ -594,6 +635,15 @@ def restart_policy_notes() -> list[str]:
     if current_platform() == Platform.SYSTEMD:
         return linux.restart_policy_notes()
     return []
+
+
+def two_scope_unit_note() -> "str | None":
+    """The note saying our unit is installed in both systemd scopes, with the
+    cleanup of the per-user one (:func:`linux.two_scope_unit_note`); ``None``
+    off systemd and when one scope or neither holds it."""
+    if current_platform() == Platform.SYSTEMD:
+        return linux.two_scope_unit_note()
+    return None
 
 
 class ServiceStopRefused(RuntimeError):
@@ -654,6 +704,7 @@ def restart_service() -> RestartReport:
         # would send `kirocrew restart` to the foreground path and spawn an
         # unmanaged gateway beside the KeepAlive one.
         if macos.is_loaded():
+            _repair_dead_launchd_launcher()
             ok = macos.restart()
             return RestartReport(
                 (
@@ -668,6 +719,25 @@ def restart_service() -> RestartReport:
             )
         return RestartReport()
     return RestartReport()
+
+
+def _repair_dead_launchd_launcher() -> None:
+    """Heal the real service's launcher before a restart kickstarts it.
+
+    Only for the default data home: the launcher is one per-user file that
+    ``KIROCREW_HOME`` does not scope, so a dev or pod home must not rewrite the
+    user's real agent. Any failure is logged and the restart goes on: launchd
+    may still hold a job that a kickstart brings up.
+    """
+    try:
+        from kiro_crew.beacon import is_default_home
+
+        if is_default_home():
+            macos.repair_dead_launcher()
+    except Exception as exc:  # noqa: BLE001 - a repair must never stop the restart
+        logging.getLogger(__name__).warning(
+            "Could not repair the launchd live-gateway launcher: %s", exc
+        )
 
 
 def manual_restart_hint() -> str:

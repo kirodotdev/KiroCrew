@@ -74,3 +74,40 @@ describe('SkillContextBudget — startup index count', () => {
     expect(screen.queryByTestId('startup-index-count')).toBeNull()
   })
 })
+
+/** The two skill allowances in use, and who set each one (#48767). */
+describe('SkillContextBudget — skill allowances and their source', () => {
+  const COUNTS = { index_listed: 12, index_total: 12 }
+
+  it('names the built-in default when nothing sets either allowance', async () => {
+    mount({
+      ...COUNTS,
+      index_budget_chars: 24750,
+      index_budget_source: 'default',
+      project_always_budget_chars: 24750,
+      project_always_budget_source: 'default',
+    })
+    const line = await screen.findByTestId('skill-allowances')
+    expect(line.textContent).toContain('The startup index may use 24,750 characters, the built-in default.')
+    expect(line.textContent).toContain("A trusted project's always-on skills share 24,750 characters, the built-in default.")
+  })
+
+  it('names the config key and the policy as sources', async () => {
+    mount({
+      ...COUNTS,
+      index_budget_chars: 60000,
+      index_budget_source: 'config',
+      project_always_budget_chars: 40000,
+      project_always_budget_source: 'policy',
+    })
+    const line = await screen.findByTestId('skill-allowances')
+    expect(line.textContent).toContain('60,000 characters, set by skills.index_budget_chars in your config.')
+    expect(line.textContent).toContain("40,000 characters, set by your organization's security policy.")
+  })
+
+  it('shows no allowance line for an older gateway that reports no source', async () => {
+    mount({ ...COUNTS, index_budget_chars: 24750 })
+    await screen.findByTestId('startup-index-count')
+    expect(screen.queryByTestId('skill-allowances')).toBeNull()
+  })
+})

@@ -32,7 +32,7 @@
  "rebound": {
   "apply_carveouts": "kiro_crew.sandbox_launcher_parts.mask_stages",
   "check_crew_home_aliases": "kiro_crew.sandbox_launcher_parts.mask_stages",
-  "confirm_crew_home_aliases": "kiro_crew.sandbox_launcher_parts.mask_stages",
+  "confirm_crew_home_aliases": "kiro_crew.sandbox_launcher_parts.sealed_roots",
   "drop_privileges": "kiro_crew.sandbox_launcher_parts.exec_lockdown",
   "enter_exec_cwd": "kiro_crew.sandbox_launcher_parts.exec_lockdown",
   "exec_agent": "kiro_crew.sandbox_launcher_parts.exec_lockdown",

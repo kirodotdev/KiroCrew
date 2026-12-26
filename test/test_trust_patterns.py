@@ -1686,10 +1686,11 @@ class TestRedirectOutsideGrant:
         still end in ``<glue>`` for the redirect to read as a write.
         """
         command = f"ls >&2{glue}; ls"
-        split = _canonical_split_command_segments(command)
-        assert split is not None
-        assert split[1] == [f"ls >&2{glue}", "ls"]
-        assert redirect_outside_grant(command, base_trust_patterns("ls")) is True
+        with patch.object(platform_compat, "IS_WINDOWS", False):
+            split = _canonical_split_command_segments(command)
+            assert split is not None
+            assert split[1] == [f"ls >&2{glue}", "ls"]
+            assert redirect_outside_grant(command, base_trust_patterns("ls")) is True
         # A blank bash does split on is still dropped around the separator.
         assert _canonical_split_command_segments("ls >&2 \t; \tls")[1] == ["ls >&2", "ls"]
 

@@ -45,8 +45,15 @@ from kiro_crew.session_compaction import (
     COMPACT_OUTCOME_COMPACTED,
     COMPACT_OUTCOME_COMPACTED_IDLE,
     COMPACT_OUTCOME_RECYCLED,
+    COMPACT_OUTCOME_RESET,
     COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE,
     COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
+)
+from kiro_crew.session_compaction_methods import (
+    COMPACTION_METHOD_NATIVE,
+    COMPACTION_METHOD_SOFT,
+    ROTATION_NOTICE_META_KEY,
+    SOFT_HISTORY_FATE,
 )
 
 if TYPE_CHECKING:
@@ -126,6 +133,67 @@ def _record_crew_log_class(state: Any, slot: Any) -> None:
         )
 
 
+def _open_slots(state: Any) -> list[Any]:
+    """The open slots, in slot order; a slot under construction is not one yet."""
+    names = list(getattr(state, "_slots", None) or {})
+    return [s for s in (state.get_slot(name) for name in names) if s is not None]
+
+
+def _slots_showing(state: Any, key: str) -> list[Any]:
+    """The open slots whose turns run on session *key*, in slot order."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    # A stubbed state can hand back a stand-in with no ``key``; it names no session.
+    return [
+        s
+        for s in _open_slots(state)
+        if isinstance(getattr(s, "key", None), str) and effective_session_key(s) == key
+    ]
+
+
+def _displaying_slot(state: Any, key: str) -> Any:
+    """The open tab a notice for session *key* belongs in, ``None`` when it has none.
+
+    The tab running a turn on the key comes first, then the slot ``dashboard_slot_key``
+    names, then any other tab whose turns run on the key. ``dashboard_slot_key``
+    answers the key folded, which is the tab's own name for a dashboard or channel
+    chat but not for every tab: a Task Runner result chat is ``task-review-<token>``
+    on ``taskrunner:<task>:chat:<token>``, and a workflow result tab runs on its
+    closed chat's key. Only the last step finds those, so a reopened origin chat
+    still wins over a workflow result tab while neither runs a turn.
+    """
+    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+
+    showing = _slots_showing(state, key)
+    for slot in showing:
+        if getattr(slot, "_active_turn_session_key", "") == key:
+            return slot
+    slot_key = dashboard_slot_key(key)
+    getter = getattr(state, "get_slot", None)
+    named = getter(slot_key) if slot_key and callable(getter) else None
+    if named is not None:
+        return named
+    return showing[0] if showing else None
+
+
+def _cut_streamed_segment(slot: Any) -> None:
+    """Finalize the text *slot*'s open turn streamed so far as a segment of its own.
+
+    For a notice appended while a turn may be streaming: otherwise the chunks above
+    the notice are stranded when the segment flushes below it, and the whole reply
+    is saved again under the notice. The reply goes on, so the cut is the one a
+    tool call makes inside a reply (``_notice_segment_cut``), not a steer's. A slot
+    with no dashboard turn has no cut, and nothing happens. A cut that fails is
+    logged, and the caller still posts its notice.
+    """
+    cut = getattr(slot, "_notice_segment_cut", None)
+    if callable(cut):
+        try:
+            cut()
+        except Exception:
+            logger.warning("Segment cut before a notice failed on %s", slot.key, exc_info=True)
+
+
 _AUTO_COMPACT_NOTICE = "🔄 Auto-compacted at {pct:.0f}%."
 
 
@@ -175,6 +243,15 @@ _AUTO_RESTART_UNCOMPACTABLE_NOTICE = (
 )
 
 
+#: The compaction ran but freed too little, so the session was reset with its
+#: conversation cleared. No excerpt is replayed (the reset suppresses replay), so
+#: unlike the restart notices this one promises no memory of the conversation.
+_AUTO_COMPACT_RESET_NOTICE = (
+    "♻ Compaction at {pct:.0f}% freed too little room, so the session was reset. "
+    "The conversation above is still here, but the agent's next reply starts without it."
+)
+
+
 #: A user Stop ended the compaction turn. The only Stop that reaches a compacting
 #: session is the FORCED one, and a forced stop restarts the session, so the
 #: notice says so with the restart notices' own verb and memory tail; what tells
@@ -187,15 +264,57 @@ _AUTO_COMPACT_CANCELLED_NOTICE = (
 )
 
 
+#: The same forced Stop, landing while a rotation waited for its sub-agents. A
+#: rotation condenses nothing, so the notice names the rotation it ended instead of
+#: the native summary; it carries ``meta.rotation_method`` like every notice a
+#: rotation posts. ``Stopped:`` is the word lead CompactionCard's STOP_LEAD_RE draws
+#: with the stop-square icon.
+_AUTO_ROTATION_CANCELLED_NOTICE = (
+    "Stopped: Your forced Stop ended the compaction at {pct:.0f}% before it rotated "
+    "the session ({method}), so the session was restarted. " + _RESTART_MEMORY_TAIL
+)
+
+
 _AUTO_COMPACT_WAITING_NOTICE = (
     "⏸ Context reached {pct:.0f}%. The session is waiting for its sub-agents "
     "to finish before it restarts. Your messages are kept."
 )
 
 
+#: A rotation restarts the session on purpose and waits for the same sub-agents
+#: first, so it names the method it is about to run.
+_AUTO_ROTATION_WAITING_NOTICE = (
+    "Auto-compacting at {pct:.0f}%. The session is waiting for its sub-agents "
+    "to finish before it rotates ({method}). Your messages are kept."
+)
+
+
+#: A rotation reaches the same callback with success=True, but the user now has a
+#: different memory: the recent tail carried over, everything older gone from the
+#: agent's memory. The native line would call that a summary, and the restart lines
+#: would call it a failure. The transcript on screen is untouched, so the notice says
+#: so first and then speaks of memory: "older history dropped" beside an intact
+#: transcript reads as a deletion. CompactionCard draws a compaction row with no
+#: status lead as a notice card, and the notice carries no "failed" wording, which
+#: its FAILED_LEAD_RE would read as an error.
+_AUTO_COMPACT_ROTATED_NOTICE = (
+    "Auto-compacted at {pct:.0f}%. Session rotated ({method}). The conversation "
+    "above is still here; the agent remembers only the recent turns, earlier ones "
+    "are {fate}."
+)
+
+
 _AUTO_COMPACT_FAILED_NOTICE = (
     "⚠ Auto-compact failed at {pct:.0f}% — will retry after cooldown. "
     "You can run `/compact` manually."
+)
+
+
+#: The restart of a backend that cannot compact did not start its new session, so
+#: the old one was kept. No ``/compact`` advice: this backend has none.
+_AUTO_RESTART_UNCOMPACTABLE_FAILED_NOTICE = (
+    "⚠ Context reached {pct:.0f}% and this backend cannot compact, but the session "
+    "could not be restarted, so it was kept. The restart retries after a cooldown."
 )
 
 
@@ -341,6 +460,7 @@ def wire_session_compact_callback(self: DashboardState) -> None:
         *,
         success: bool,
         outcome: str = COMPACT_OUTCOME_COMPACTED,
+        method: str = COMPACTION_METHOD_NATIVE,
     ) -> None:
         from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
@@ -358,27 +478,52 @@ def wire_session_compact_callback(self: DashboardState) -> None:
             # it to its own conversation instead.
             await self._notify_channel_compaction(key, pct, success=success, outcome=outcome)
             return
-        slot = self.get_slot(slot_key)
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
+        # A rotation is a recycle too, so ``method`` is read before ``outcome``:
+        # the restart templates would otherwise announce a failure the user
+        # never had.
+        fate = SOFT_HISTORY_FATE if method == COMPACTION_METHOD_SOFT else None
         if outcome == COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS:
-            template = _AUTO_COMPACT_WAITING_NOTICE
+            # A rotation waits for the same sub-agents a failed compaction's
+            # restart does, but nothing has failed: it is planned.
+            template = (
+                _AUTO_ROTATION_WAITING_NOTICE if fate is not None else _AUTO_COMPACT_WAITING_NOTICE
+            )
         elif outcome == COMPACT_OUTCOME_CANCELLED:
-            template = _AUTO_COMPACT_CANCELLED_NOTICE
+            template = (
+                _AUTO_ROTATION_CANCELLED_NOTICE
+                if fate is not None
+                else _AUTO_COMPACT_CANCELLED_NOTICE
+            )
         elif not success and outcome == COMPACT_OUTCOME_COMPACTED_IDLE:
             template = _AUTO_COMPACT_IDLE_FAILED_NOTICE
+        elif not success and outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:
+            template = _AUTO_RESTART_UNCOMPACTABLE_FAILED_NOTICE
         elif not success:
             template = _AUTO_COMPACT_FAILED_NOTICE
+        elif fate is not None:
+            template = _AUTO_COMPACT_ROTATED_NOTICE
         elif outcome == COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE:
             template = _AUTO_RESTART_UNCOMPACTABLE_NOTICE
         elif outcome == COMPACT_OUTCOME_RECYCLED:
             template = _AUTO_RECYCLE_NOTICE
+        elif outcome == COMPACT_OUTCOME_RESET:
+            template = _AUTO_COMPACT_RESET_NOTICE
         elif outcome == COMPACT_OUTCOME_COMPACTED_IDLE:
             template = _AUTO_COMPACT_IDLE_NOTICE
         else:
             template = _AUTO_COMPACT_NOTICE
-        message = template.format(pct=pct)
+        # ``str.format`` ignores names a template does not use.
+        message = template.format(pct=pct, method=method, fate=fate)
         meta: dict[str, Any] = {"kind": "compaction"}
+        if fate is not None:
+            # Every notice a rotation posts is status for the person: the
+            # successor's replay leaves it out, so it cannot spend the tail
+            # budget the rotation's projection charged.
+            meta[ROTATION_NOTICE_META_KEY] = method
         record = _compaction_keep_record(key)
         if record is not None:
             # The SAME field the two other decision receipts ride
@@ -422,22 +567,37 @@ def wire_session_compact_callback(self: DashboardState) -> None:
         # the composer shows it and the Stop button warns on it.
         # Synchronous, from the tick that committed the membership change,
         # so the broadcast that follows agrees with ``is_compacting``.
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-        slot_key = dashboard_slot_key(key)
-        slot = self.get_slot(slot_key) if slot_key else None
-        if slot is None or slot._compacting == on:
-            return
-        slot._compacting = on
-        if not on:
-            # The decline marker was this compaction's; the next one, even
-            # inside the window, owes its own first refusal.
-            slot._stop_declined_at = 0.0
+        if on:
+            slot = _displaying_slot(self, key)
+            if slot is None or slot._compacting:
+                return
+            slot._compacting = True
+        else:
+            # Every tab marked for this key is cleared, not only the one that shows
+            # it now: a tab opened or closed while it ran changes that answer.
+            candidates = [_displaying_slot(self, key), *_slots_showing(self, key)]
+            marked: list[Any] = []
+            for s in candidates:
+                if s is not None and s._compacting and all(s is not m for m in marked):
+                    marked.append(s)
+            if not marked:
+                return
+            for slot in marked:
+                slot._compacting = False
+                # The decline marker was this compaction's; the next one, even
+                # inside the window, owes its own first refusal.
+                slot._stop_declined_at = 0.0
         self.push_slots_update()
 
     setter = getattr(self.sessions, "set_compacting_callback", None)
     if callable(setter):
         setter(_on_compacting_changed)
+
+    # circular import: compaction_seed imports chat_utils, which imports the
+    # dashboard state at scope.
+    from kiro_crew.dashboard.compaction_seed import supports_seed
+
+    self.sessions.set_compaction_seed_probe(lambda key: supports_seed(self, key))
 
 
 async def _notify_channel_compaction(
@@ -675,13 +835,12 @@ async def _notify_inbound_unbind(
 def _unbind_notice_title(self: DashboardState, key: str) -> str:
     """Name the detached session the way the user saw it, falling back to *key*.
 
-    A title only exists while a slot is displaying the session; the raw key
-    still identifies it, so nothing beyond the in-memory slot is worth a lookup.
+    A title only exists while a slot is displaying the session
+    (``_displaying_slot``, so a Task Runner result chat and a workflow result tab
+    are found too); the raw key still identifies it, so nothing beyond the
+    in-memory slot is worth a lookup.
     """
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-    slot_key = dashboard_slot_key(key)
-    slot = self.get_slot(slot_key) if slot_key else None
+    slot = _displaying_slot(self, key)
     if slot is None:
         return key
     return slot.display_title or key
@@ -708,20 +867,15 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
 
     async def _on_recycled(key: str, *, reason: str) -> None:
         from kiro_crew.dashboard.chat_handlers import _has_conversation
-        from kiro_crew.dashboard.chat_utils import (
-            _broadcast_expired_oauth_banners,
-            dashboard_slot_key,
-        )
+        from kiro_crew.dashboard.chat_utils import _broadcast_expired_oauth_banners
 
         # A channel-born session's key is the channel's own even while its
         # tab is open, so ask which tab displays it rather than reading the
         # key's prefix — otherwise that tab resets with no explanation.
-        slot_key = dashboard_slot_key(key)
-        if not slot_key:
-            return
-        slot = self.get_slot(slot_key)
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         message = _SESSION_RECYCLED_NOTICE.format(reason=reason)
         try:
             # A tab starts its agent before the first message (eager spawn),
@@ -781,16 +935,12 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
         Sync, unlike ``_on_recycled``: the hook that fires this is not
         awaiting anything, and appending to a slot needs no I/O.
         """
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
         # A channel-born session's key is the channel's own even while its tab
         # is open, so ask which tab displays it (see _on_recycled).
-        slot_key = dashboard_slot_key(key)
-        if not slot_key:
-            return
-        slot = self.get_slot(slot_key)
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         message = stuck_turn_notice(parked_secs)
         try:
             # kind="compaction" for the same reason as the recycle notice: it
@@ -799,6 +949,10 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
             # `notice` marks the borrowed tag: a stuck turn is the OPPOSITE
             # of a completed one, so `is_turn_interrupted` must not read
             # this row as a `/compact` request's result.
+            #
+            # The turn is still open and may resume, so its text so far becomes
+            # a segment first, as a tool call inside the reply does.
+            _cut_streamed_segment(slot)
             slot.append(
                 "assistant",
                 message,
@@ -833,10 +987,8 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
             note_message_failed_before_start,
             unanswered_turn_opener,
         )
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
-        slot_key = dashboard_slot_key(key)
-        slot = self.get_slot(slot_key) if slot_key else None
+        slot = _displaying_slot(self, key)
         if slot is None or getattr(slot, "_active_turn_session_key", "") != key:
             return
         opener = unanswered_turn_opener(slot)
@@ -855,7 +1007,7 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
         try:
             note_message_failed_before_start(slot, turn_failed=False)
         except Exception:
-            logger.exception("Failed to append the unanswered-message row to slot %s", slot_key)
+            logger.exception("Failed to append the unanswered-message row to slot %s", slot.key)
 
     self.sessions.on_idle_expired = _on_idle_expired
 
@@ -866,12 +1018,10 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
         per turn (the RSS tick decides that). ``notice`` marks the borrowed
         ``compaction`` tag, so the row reads as a status, not a turn's result.
         """
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-        slot_key = dashboard_slot_key(key)
-        slot = self.get_slot(slot_key) if slot_key else None
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         try:
             # The turn is streaming, so finalize its text so far as a segment
             # first, as a crewmate send does: otherwise the chunks above this
@@ -903,14 +1053,11 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
         conversation, like the recycle notice it follows.
         """
         from kiro_crew.dashboard.chat_handlers import _has_conversation
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
-        slot_key = dashboard_slot_key(key)
-        if not slot_key:
-            return
-        slot = self.get_slot(slot_key)
+        slot = _displaying_slot(self, key)
         if slot is None:
             return
+        slot_key = slot.key
         try:
             # kind="compaction" with its own `notice` token, as the recycle
             # notice does, so the [OPTIONS:] scan and `is_turn_interrupted`
@@ -930,5 +1077,7 @@ def wire_session_recycle_callback(self: DashboardState) -> None:
     self.sessions.on_rss_hold = _on_rss_hold
 
     from kiro_crew.dashboard.memory_guard_events import wire_memory_guard
+    from kiro_crew.dashboard.prewarm_pressure import wire_prewarm_pressure
 
     wire_memory_guard(self)
+    wire_prewarm_pressure(self)

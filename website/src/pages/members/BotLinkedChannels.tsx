@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Link2, Pause, Settings } from 'lucide-react'
+import { ChevronDown, Link2, Pause } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { api } from '../../api/client'
@@ -8,7 +8,6 @@ import { useAppSelector } from '../../store'
 import { slotRowByKey } from '../../store/slotIndex'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { useLabelTip } from '../../components/InstantTip'
-import { useAskingNavigate } from '../../components/NavigationLeaveGuard'
 import LinkedSurfacesSection from '../../components/LinkedSurfacesSection'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import SearchMenuRow from '../../components/chatHistorySearch/SearchMenuRow'
@@ -24,18 +23,16 @@ import HeaderControl from './HeaderControl'
  * The chip stays while the Bot chat has a link OR a channel it can connect to:
  * the rows' Connect offers are how an unlinked chat links again, so hiding the
  * chip with the last link would make an Unlink a one-way door. With no link
- * and nothing configured to connect to there is nothing to offer, so the chip
- * becomes a button to the channel settings instead: without it the feature has
- * no trace on the page and nothing says where to look. It shows its label as
- * text and a settings glyph, so it is not read as the connect chip (whose
- * menu stays on the page) or as a share link. A failed read of what can be
- * connected keeps the chip, whose menu says so.
- * The label names the page: an empty target list does not prove no channel exists.
+ * and nothing configured to connect to there is nothing to offer, so the
+ * header shows the Search button in the chip's place. The header names no
+ * channel settings: setting a channel up is not about this Bot, and
+ * Settings → Messaging Channels is where it is done. A failed read of what
+ * can be connected keeps the chip, whose menu says so.
  *
  * shortcut: the chip names the first link only; a Bot linked to two channels
  * still gets every row in the menu. Name them all if that becomes common.
  */
-export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, searchFallback = null }: {
+export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, searchFallback = null, leadRow = null }: {
   /** The CONFIRMED slot, or null while there is none: the rows write, so no
    *  chip shows for a slot the thread endpoint has not confirmed. The header
    *  renders this component either way, so the Search fallback keeps one place
@@ -43,12 +40,17 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
   slotKey: string | null | undefined
   inBar: boolean
   /** Opens the chat's history search. While the chip shows, Search is the
-   *  first row of its menu: the header holds the chip and the panel opener,
-   *  two peers (`max-two-buttons-per-row`), and the chip keeps its label. */
+   *  first row of its menu unless a `leadRow` takes that place: the header
+   *  holds the chip and the panel opener, two peers (`max-two-buttons-per-row`),
+   *  and the chip keeps its label. */
   onOpenSearch?: () => void
   /** What the header shows in the chip's place while there is no chip: the
    *  Search button, so Search stays one click away. */
   searchFallback?: ReactNode
+  /** The menu's first row in Search's place, for a header whose fallback is
+   *  not Search (a Bot's Working transcript switch), so it stays reachable
+   *  while the chip shows. */
+  leadRow?: ReactNode
 }) {
   const { t } = useTranslation()
   const link = useAppSelector(s => (slotKey ? slotRowByKey(s.dashboard.slots, slotKey) : undefined))?.links?.[0]
@@ -70,50 +72,20 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
   // start the loop again.
   const targetsFailed = errorUpdatedAt > dataUpdatedAt
   const visible = !!slotKey && (!!link || targets.length > 0 || targetsFailed)
-  // Only once the read has answered "nothing": before it does, a settings link
-  // would flash on a crew that has a channel.
-  const setUp = !visible && data !== undefined
   const label = link
     ? t(link.paused ? 'pages.membersPage.linked_to_paused' : 'pages.membersPage.linked_to', { label: link.label })
-    : t(setUp ? 'pages.membersPage.open_messaging_channels' : 'pages.membersPage.connect_channel')
+    : t('pages.membersPage.connect_channel')
   const tip = useLabelTip(label)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   // The tip names the chip; once its menu is open the rows say it, and a tip
   // left up would paint over the first row.
   const [open, setOpen] = useState(false)
-  // Asks the page's leave guard first, so an unsaved draft on the Bots page
-  // (a schedule in the docked Profile) is not dropped without a prompt.
-  const navigate = useAskingNavigate()
   if (!visible) {
     // A row that keeps its menu open on select (Unlink does) never closes the
     // menu when the chip goes: drop the open state with the chip, or the menu
     // would pop open by itself when the chip comes back.
     if (open) setOpen(false)
-    // The phone bar has no room for it beside the centred identity pill.
-    if (!setUp || inBar) return <>{searchFallback}</>
-    // The set-up link takes the chip's place, and the header holds two
-    // controls (`max-two-buttons-per-row`): Search stays on the panel's
-    // + menu and ⌘F / Ctrl+F.
-    return (
-      <>
-      <HeaderControl
-        inBar={false}
-        chipClassName="glass-hover flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-full min-w-0 max-w-full text-[12.5px] text-text cursor-pointer"
-        barClassName=""
-        data-testid="member-set-up-channel"
-        onClick={() => navigate('/settings/channels')}
-        {...tip.handlers}
-      >
-        <Settings size={14} className="shrink-0 text-muted" aria-hidden />
-        {/* Visible text, not a tooltip: this is the one control on the page
-            that says where a channel is set up. It shrinks with its header
-            cell and truncates rather than run over the identity pill; the
-            tip shows the same label on every hover and keyboard focus. */}
-        <span className="truncate">{label}</span>
-        {tip.bubble}
-      </HeaderControl>
-      </>
-    )
+    return <>{searchFallback}</>
   }
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -155,7 +127,12 @@ export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, search
         }}
       >
 
-        {onOpenSearch && (
+        {leadRow ? (
+          <>
+            {leadRow}
+            <DropdownMenuSeparator />
+          </>
+        ) : onOpenSearch && (
           <>
             <SearchMenuRow onSelect={onOpenSearch} testId="member-header-search" />
             <DropdownMenuSeparator />

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, act, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import userEvent from '@testing-library/user-event'
+import { pressMouse } from './mousePress'
 
 /**
  * Companion to integration/MemoryTab.integration.test.tsx (which drives the tab
@@ -56,6 +57,8 @@ vi.mock('react-router-dom', async () => {
 // report the vector/migration state this tab branches on.
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="embed-card" /> }))
 vi.mock('../pages/overview/memoryPage/MemoryList', () => ({ default: () => <div data-testid="memory-list" /> }))
+// Its own config read and notices are covered in LessonSweepNoticeToggle.test.tsx.
+vi.mock('../pages/overview/LessonSweepNoticeToggle', () => ({ default: () => null }))
 vi.mock('../pages/overview/MemoryFailuresCard', () => ({
   default: ({ onLessonSaved }: { onLessonSaved?: () => unknown }) => <button type="button" aria-label="save a failure lesson" data-testid="failures-card" onClick={() => void onLessonSaved?.()} />,
 }))
@@ -104,7 +107,7 @@ afterEach(() => {
 
 /** Open one of the page's tabs. Radix selects a tab on a primary-button mousedown. */
 function openTab(name: 'Memories' | 'Profile' | 'Recovery' | 'Failures' | 'Settings') {
-  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
+  pressMouse(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
 }
 
 /** The Save button inside the card whose heading contains `heading`.
@@ -375,7 +378,7 @@ describe('MemoryTab — the three text stores', () => {
     const save = saveIn(/^Preferences$/)
     await waitFor(() => expect(save).toBeEnabled())
     fireEvent.click(save)
-    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('', undefined))
+    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('', undefined, ''))
   })
 
   it('shows a redacted document read-only and never sends its masked body', async () => {
@@ -453,17 +456,17 @@ describe('MemoryTab — the three text stores', () => {
 
     fireEvent.change(prefs, { target: { value: 'zzq-prefs-edited' } })
     await userEvent.click(saveIn(/^Preferences$/))
-    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('zzq-prefs-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('zzq-prefs-edited', undefined, 'zzq-prefs-body'))
 
     const projects = screen.getByRole('textbox', { name: /projects/i }) as HTMLTextAreaElement
     fireEvent.change(projects, { target: { value: 'zzq-projects-edited' } })
     await userEvent.click(saveIn(/^Projects$/))
-    await waitFor(() => expect(api.saveMemoryProjects).toHaveBeenCalledWith('zzq-projects-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryProjects).toHaveBeenCalledWith('zzq-projects-edited', undefined, 'zzq-projects-body'))
 
     const history = screen.getByRole('textbox', { name: /daily history/i }) as HTMLTextAreaElement
     fireEvent.change(history, { target: { value: 'zzq-history-edited' } })
     await userEvent.click(saveIn(/Daily History/i))
-    await waitFor(() => expect(api.saveMemoryHistory).toHaveBeenCalledWith('zzq-history-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryHistory).toHaveBeenCalledWith('zzq-history-edited', undefined, 'zzq-history-body'))
   })
 
   it('re-reads every store when the parent bumps the refresh trigger', async () => {
@@ -561,6 +564,7 @@ describe('MemoryTab — lessons', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       /Lesson not saved.*blocked_not_clause.*Edit it and try again/i,
     )
+    expect(screen.getByText(/Could not add the lesson/i)).toBeInTheDocument()
     expect(input.value).toBe('zzq-refused-rule')
     expect(api.lessons).toHaveBeenCalledTimes(reads)
   })
@@ -581,6 +585,26 @@ describe('MemoryTab — lessons', () => {
     )
     expect(input.value).toBe('zzq-covered-rule')
     expect(api.lessons).toHaveBeenCalledTimes(reads)
+  })
+
+  it('names the kept lesson when its NOT part kept it', async () => {
+    api.createLesson.mockResolvedValue({
+      ok: false, outcome: 'deduped', reason: 'stored_clause_kept',
+      winner: 'zzq-rule-beta — NOT: zzq-clause',
+    })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await screen.findByText('zzq-rule-beta')
+    const input = screen.getByPlaceholderText(/Rule/) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'zzq-bare-rule' } })
+    await userEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+
+    const note = await screen.findByRole('status')
+    expect(note).toHaveTextContent(
+      /stored lesson “zzq-rule-beta — NOT: zzq-clause” overlaps it and was kept \(stored_clause_kept\)/,
+    )
+    expect(note).not.toHaveTextContent(/Edit|Forget/)
+    expect(note).not.toHaveTextContent(/Reword/)
+    expect(input.value).toBe('zzq-bare-rule')
   })
 
   it('clears an unchanged resubmission but says it was already stored', async () => {
@@ -944,9 +968,78 @@ describe('MemoryTab — lesson search and edit (#17982)', () => {
       expect(within(rowOf(rule)).getByRole('button', { name: /^Delete/ })).toBeInTheDocument()
     }
   })
+
+  // Line breaks in a stored rule (#52238): the edit box holds them, and Save sends them.
+  const openMultiLineEdit = async (rule: string) => {
+    api.createLesson.mockResolvedValue({ ok: true, outcome: 'replaced', reason: null, superseded: [] })
+    api.lessons.mockResolvedValue({ lessons: [{ ...ROW, rule }] })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    const row = (await screen.findByText(/^zzq-line-one/)).closest('tr') as HTMLElement
+    await userEvent.click(within(row).getByRole('button', { name: /^Edit$/ }))
+    return screen.getByRole('textbox', { name: /^Edit rule$/ })
+  }
+  const saveRow = (box: HTMLElement) =>
+    userEvent.click(within(box.closest('tr') as HTMLElement).getByRole('button', { name: /^Save$/ }))
+
+  it('keeps a multi-line rule\'s line breaks through an edit, and a typed Enter adds one', async () => {
+    const box = await openMultiLineEdit('zzq-line-one\nzzq-line-two')
+    expect(box).toHaveValue('zzq-line-one\nzzq-line-two')
+    await userEvent.type(box, '{Enter}zzq-line-three')
+    await saveRow(box)
+
+    await waitFor(() => expect(api.createLesson).toHaveBeenCalledWith('zzq-line-one\nzzq-line-two\nzzq-line-three', 'tool', expect.objectContaining({
+      replaces: { rule: 'zzq-line-one\nzzq-line-two', repo_scope: 'src/pkg' },
+    })))
+  })
+
+  it('keeps a Windows line break through an edit, and still names the stored row', async () => {
+    const box = await openMultiLineEdit('zzq-line-one\r\nzzq-line-two')
+    await userEvent.type(box, '-zzq-edit')
+    await saveRow(box)
+
+    // A browser's text box reads "\r\n" back as "\n" (the HTML standard) and the test
+    // DOM keeps it, so either spelling is the line break kept. `replaces` carries the
+    // stored bytes, so the server still finds the row.
+    await waitFor(() => expect(api.createLesson).toHaveBeenCalledWith(expect.stringMatching(/^zzq-line-one\r?\nzzq-line-two-zzq-edit$/), 'tool', expect.objectContaining({
+      replaces: { rule: 'zzq-line-one\r\nzzq-line-two', repo_scope: 'src/pkg' },
+    })))
+  })
+
+  it('shows a multi-line rule on its own lines in the table', async () => {
+    api.lessons.mockResolvedValue({ lessons: [{ ...ROW, rule: 'zzq-line-one\nzzq-line-two' }] })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    const cell = (await screen.findByText(/^zzq-line-one/)).closest('td') as HTMLElement
+
+    // The test DOM lays nothing out, so the cell's white-space rule is what keeps the lines apart.
+    expect(cell.textContent).toBe('zzq-line-one\nzzq-line-two')
+    expect(cell).toHaveClass('whitespace-pre-wrap')
+  })
+
+  it('offers no Save for a draft of only line breaks', async () => {
+    api.lessons.mockResolvedValue({ lessons: [ROW] })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await screen.findByText('zzq-old-rule')
+    await userEvent.click(within(rowOf('zzq-old-rule')).getByRole('button', { name: /^Edit$/ }))
+    const box = screen.getByRole('textbox', { name: /^Edit rule$/ })
+    await userEvent.clear(box)
+    await userEvent.type(box, '{Enter}{Enter}')
+
+    expect(box).toHaveValue('\n\n')
+    expect(within(box.closest('tr') as HTMLElement).getByRole('button', { name: /^Save$/ })).toBeDisabled()
+  })
 })
 
 describe('MemoryTab — manual consolidation', () => {
+  it('releases the button when the session list has an unexpected shape', async () => {
+    api.sessions.mockResolvedValueOnce({ sessions: { key: 'zzq-s1' } })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    openTab('Settings')
+    const button = await screen.findByRole('button', { name: /Summarize now/i })
+    await userEvent.click(button)
+    await waitFor(() => expect(api.sessions).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: /Summarize now/i })).toBeEnabled())
+  })
+
   it('consolidates every known session and reports the count', async () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     openTab('Settings')
@@ -1038,18 +1131,33 @@ describe('MemoryTab — manual consolidation', () => {
     expect(within(notice).getByTestId('consolidate-failed-detail').textContent).toBe('zzq-first-failure')
   })
 
-  it('says what the button does, under it, before it is ever pressed', async () => {
+  it('shows a tag- or placeholder-shaped session title and reply verbatim (#22834)', async () => {
+    const title = '<i>x</i> <session>y</session> {{count}}'
+    const reply = '<i>boom</i> <reply>z</reply> {{reply}}'
+    api.sessions.mockResolvedValue({ sessions: [{ key: 'zzq-s1', title }] })
+    api.consolidateMemory.mockRejectedValueOnce(new Error(reply))
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     openTab('Settings')
-    await screen.findByRole('button', { name: /Summarize now/i })
+    await userEvent.click(await screen.findByRole('button', { name: /Summarize now/i }))
+
+    const notice = await screen.findByRole('alert')
+    expect(notice.querySelector('i')).toBeNull()
+    expect(within(notice).getByTestId('consolidate-failed-session-link').textContent).toBe(title)
+    expect(within(notice).getByTestId('consolidate-failed-detail').textContent).toBe(reply)
+  })
+
+  it('says what the button does, in one line under the row, before it is ever pressed', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    openTab('Settings')
+    const button = await screen.findByRole('button', { name: /Summarize now/i })
     // Load-bearing for the blind reader: hesitant over "summarize WHAT" without
-    // it, willing to press with it. Static text under the row, not part of the
-    // button's name.
+    // it. A line, not an info button: Save and Summarize now are the row's two
+    // controls already.
     const help = screen.getByTestId('summarize-now-help')
-    expect(help.textContent).toBe(
-      'Summarize now writes the facts, decisions and lessons from your sessions into memory; the sessions themselves stay untouched.',
-    )
-    expect(help.closest('button')).toBeNull()
+    expect(help).toHaveTextContent('Saves the facts, decisions and lessons from your sessions into memory. The sessions are not changed.')
+    expect(within(help).queryByRole('button')).toBeNull()
+    expect(button.contains(help)).toBe(false)
+    expect(button.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('keeps the failure notice until it is dismissed', async () => {

@@ -111,6 +111,15 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "Patrol with `monitor_start`, never with `wait`" in prompt
         assert "a worker's report cannot wake a busy turn" in prompt
 
+    def test_prompt_arms_nothing_over_a_kept_stop(self, tmp_path, monkeypatch):
+        """A kept stop refuses every re-arm, so the patrol rule must not ask for one."""
+        data = self._install(tmp_path, monkeypatch)
+        prompt = " ".join(data["prompt"].split())
+        assert (
+            "When it is `refused (user-stopped)`, your loop was stopped and is kept: "
+            "arm nothing and do not `wait` on the round" in prompt
+        )
+
     def test_prompt_names_the_tools_it_expects_to_be_used(self, tmp_path, monkeypatch):
         """The charter mounts whole servers, so the prompt must name what it wants.
 
@@ -197,6 +206,9 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             # unattended patrol cycle -- so gating it would put an approval prompt
             # in a loop with nobody at the keyboard.
             "session_status",
+            # A read of the caller's own next worker's server names, the check
+            # made before a dispatch.
+            "worker_capabilities",
         ):
             assert f"@kirocrew-dashboard/{verb}" in granted, verb
 
@@ -214,6 +226,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
         }
         # The bare server must never appear: it would grant every verb, including
         # the four the test above withholds.
@@ -540,7 +553,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "Needs-human checklist" in body
         for text in (prompt, body):
             assert "Round-0 go-ahead" in text
-            assert "7-day runaway backstop" in text
+            assert "7 days with no ledger activity" in text
             assert "Is it one of the ask cases (a)-(e)?" in text
             assert "Park just this item" in text
 
@@ -573,7 +586,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "goal_concurrency_cap_reached" in text
             assert "concurrency_cap=<N>" in text
             assert "`resource_status` decides the wave" in text
-            # Whole words, so "at most 600 characters" elsewhere is not the old bound.
+            # Whole words.
             words = [w.strip(".,;:()`*") for w in text.split()]
             triples = {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
             assert ("at", "most", "6") not in triples
@@ -585,6 +598,99 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "cap_exceeded" not in text
             assert "keep going?" not in text.lower()
             assert "goal_item_cap_reached" not in text
+
+    def test_the_conductor_sizes_the_wave_and_backfills_a_finished_line(
+        self, tmp_path, monkeypatch
+    ):
+        """The prompt has no default toward fewer workers. The conductor counts the
+        independent lines left against ``resource_status``, the ledger's cap is the
+        only hard bound, and a line that lands is replaced at once. A prompt that says
+        "Do not split by default" or "Unsure: do not split" fails here.
+        """
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        assert "Do not split by default" not in prompt
+        assert "do not split" not in prompt.lower()
+        assert "You decide how many workers run" in prompt
+        assert "start every line it has room for" in prompt
+        assert "open the next line in that same turn" in prompt
+
+    def test_lines_are_counted_by_two_questions_and_dispatched_together(
+        self, tmp_path, monkeypatch
+    ):
+        """One worker per independent line: a line is split by whether one part needs
+        the other's result and whether they change one file, the length check runs per
+        line after the count, and different items' dispatches share a block. The
+        sentences that sent one worker for several lines are gone."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        assert "neither needs the other's result and they do not change the same file" in prompt
+        assert "**Count the lines first**, with your prompt's split rule's two questions" in body
+        assert "judged per line, after the count" in body
+        assert "dispatch them together, in one block" in prompt
+        assert "several `work_dispatch` calls, sent together in one block" in prompt
+        assert "the `seed` described below, all in one block" in body
+        for text in (prompt, body):
+            assert "a worker cannot dispatch" not in text
+            assert "Fewer than two qualifying" not in text
+
+    def test_read_only_parts_are_separate_lines_and_the_reviewer_goes_first(
+        self, tmp_path, monkeypatch
+    ):
+        """Independent read-only parts are lines of their own, so the "Which agent"
+        table keeps one worker only for parts that land in one pull request. A report
+        the conductor picks to collect them does not join them, and a round's opening
+        block of dispatches still waits for the plan reviewer."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        assert "a line whose independent parts are read-only" not in prompt
+        assert "| a line whose independent parts all land in one pull request |" in prompt
+        assert "independent parts are read-only" not in body
+        assert "| a line whose independent parts all land in one PR |" in body
+        assert "A report you choose to collect them in is not a shared file" in prompt
+        assert "at a round's start, that block follows the plan reviewer's report" in prompt
+
+    def test_a_landed_line_is_backfilled_after_a_board_read_without_locking_the_plan(
+        self, tmp_path, monkeypatch
+    ):
+        """Backfill reads the whole board and checks the plan first, and is the default
+        move, not the only one. No sentence holds a re-plan to a round boundary: the
+        conductor decides what follows a round and re-plans on new evidence at once."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        close = " ".join(skill_text((SKILL_DIR / "references" / "round-close.md")).split())
+        assert "read the whole board with `work_ledger_read`" in prompt
+        assert "That is the default move, not the only one" in prompt
+        assert "decide yourself what comes next" in prompt
+        for text in (body, close):
+            assert (
+                "Re-planning is expected at any point, mid-round as well as between rounds" in text
+            )
+        assert "re-plan what it touches at once" in close
+        for text in (prompt, body, close):
+            assert "round boundary" not in text
+            assert "waits for the round" not in text
+            assert "only one item at a time" not in text
+            assert "only the plan text moves now" not in text
+
+    def test_the_worker_splits_independent_parts_and_reports_a_large_line(self):
+        """A worker hands independent parts to sub-agents and hands a line that needs
+        its own PR back as a ``question`` the conductor decides, never as a person's
+        ask. Parts are independent by the result question; readers run freely, and no
+        two writers share a file or a checkout (one checkout is one git index, under
+        either sub-agent tool). The rule names no tool: under the ``kas_subagents``
+        preview the worker's ``spawn_run`` is switched off for the engine's own tool,
+        and each tool's own description carries how to call it."""
+        rule = agent._LEDGER_WORKER_RULES["split_line"]
+        flat = " ".join(rule.split())
+        assert (
+            "neither needs the other's result; readers run freely,"
+            " no two writers share a file or a checkout." in flat
+        )
+        assert "Hand such parts to sub-agents at once" in flat
+        assert "report `question` without `needs_human`" in flat
+        for tool in ("spawn_run", "spawn_sub_agents", "invoke_sub_agent"):
+            assert tool not in rule, tool
+        assert rule in agent._WORKER_SYSTEM_PROMPT
 
     def test_prompt_names_its_own_skill_and_not_the_deprecated_alias(self, tmp_path, monkeypatch):
         """The procedure lives in ``goal-conductor``. ``goal-ledger-conductor`` is a
@@ -736,6 +842,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -779,6 +886,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "kirocrew-dashboard/session_create",
             "kirocrew-dashboard/session_read_message",
             "kirocrew-dashboard/session_status",
+            "kirocrew-dashboard/worker_capabilities",
         ]
         work_resources = [
             "kirocrew-work/accept_eval",
@@ -836,7 +944,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert data["permissions"] == {"rules": []}
         assert data["allowedTools"] == []
 
-    def test_the_permissions_field_is_gated_on_the_installed_kiro_cli(self, tmp_path, monkeypatch):
+    def test_the_permissions_field_ignores_the_installed_kiro_cli(self, tmp_path, monkeypatch):
         """Written on an accepting release, withheld on a refusing or unknown one.
 
         The generated conductor spec gates its ``permissions`` write on the
@@ -854,9 +962,11 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         )
         assert accepting["allowedTools"], "the grant list is never withheld"
 
+        # No harness runs kiro-cli, so an old or unknown one left installed is not
+        # a reader: the block is written whatever it reports.
         for refusing in ("refuses", "unknown"):
             data = self._install(tmp_path, monkeypatch, cli_version=refusing)
-            assert "permissions" not in data, f"{refusing} CLI must get no block"
+            assert data["permissions"] == accepting["permissions"]
             assert data["allowedTools"], "the grant list is never withheld"
 
     def test_withholding_a_grant_is_audit_logged(self, tmp_path, monkeypatch):
@@ -932,6 +1042,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             "@kirocrew-dashboard/session_create",
             "@kirocrew-dashboard/session_read_message",
             "@kirocrew-dashboard/session_status",
+            "@kirocrew-dashboard/worker_capabilities",
             "@kirocrew-work/work_ledger_read",
             "@kirocrew-work/work_ledger_record",
             "@kirocrew-work/work_ask_record",
@@ -1075,8 +1186,8 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
     def test_pr_checks_seed_may_name_the_prepare_pr_skill_by_path(self):
         """A ``pr_checks`` seed can point the worker at kirocrew-prepare-pr's SKILL.md.
 
-        ``kirocrew-worker`` gets no per-message trigger matching (``build_message`` gates
-        it on ``not is_custom``), so however a seed is worded nothing auto-loads
+        ``kirocrew-worker`` matches triggers only over a list its conductor passed
+        (``session_create(skills=...)``), so a seed cannot rely on its wording to load
         ``kirocrew-prepare-pr`` in the worker session. The conductor naming the file is
         what makes the worker follow it. Pinned as an OPTIONAL hint, not a mandate: a user
         who does not want kirocrew-prepare-pr must not have it forced on every worker.

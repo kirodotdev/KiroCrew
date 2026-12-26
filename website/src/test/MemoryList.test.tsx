@@ -1,7 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { memoryRecordParams } from '../api/client/memory'
+import { ApiError, friendlyErrText } from '../api/apiError'
+import { noteTransportResponse } from '../api/transportHealth'
+import ConnectionBanner from '../components/ConnectionBanner'
 
 /**
  * The memory page's record list: it asks the records route for a sorted page
@@ -66,9 +69,95 @@ describe('the memory list selection', () => {
     await waitFor(() => expect(screen.getByText('Selected: 0')).toBeVisible())
     expect(within(screen.getByRole('toolbar')).getByRole('button', { name: /^Edit/ })).toBeDisabled()
   })
+
+  it('offers no page pick on a page whose only rows are removed', async () => {
+    const removed = { ...LESSON, removed: true, metadata: { pending_conflicts: 1, revision: 3 } }
+    api.memoryRecords.mockResolvedValue({ entries: [removed], total: 1, removed: 1, has_more: false, facets: FACETS })
+    renderWithProviders(<List selecting />)
+    expect(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ })).toBeDisabled()
+    expect(screen.queryByRole('checkbox', { name: 'Select this page' })).toBeNull()
+  })
+
+  it('keeps hand-picked rows when the local day turns over with no date range set', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date(2026, 11, 18, 23, 59, 50))
+    renderWithProviders(<List selecting />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ }))
+    expect(screen.getByText('Selected: 1')).toBeVisible()
+    vi.setSystemTime(new Date(2026, 11, 19, 0, 0, 5))
+    // The same day check the midnight timer runs.
+    fireEvent(document, new Event('visibilitychange'))
+    expect(screen.getByText('Selected: 1')).toBeVisible()
+  })
+
+  it('keeps a custom date range on the days it names when the browser changes time zone', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.setSystemTime(new Date('2026-12-19T06:30:00Z'))
+    sessionStorage.setItem(`kirocrew:memory-page-view:${STORE}`, JSON.stringify({ q: '', kind: 'all', sort: 'updated', order: 'desc', filters: {}, mode: 'words', range: { preset: 'custom', from: '2026-12-18', to: '2026-12-18' } }))
+    renderWithProviders(<List selecting />)
+    await waitFor(() => expect(lastView()[1].filters.since).toBe('2026-12-18T05:00:00.000Z'))
+    // Los Angeles is still on Dec 18, so the same day check sees the day change.
+    vi.stubEnv('TZ', 'America/Los_Angeles')
+    fireEvent(document, new Event('visibilitychange'))
+    await waitFor(() => expect(lastView()[1].filters).toEqual({ since: '2026-12-18T08:00:00.000Z', until: '2026-12-19T08:00:00.000Z' }))
+  })
 })
 
 describe('the memory list', () => {
+  it.each([
+    { q: undefined, mode: undefined }, { q: 'worktree', mode: 'words' as const }, { q: 'worktree', mode: 'meaning' as const },
+  ])('sends the picked layout and search $q ($mode) with the box, including after a kind change', async ({ q, mode }) => {
+    const boxes: [number, number, number, number, number][] = [[0, 0, 0, 1, 1], [3, -2, -2, -1, -1]]
+    const box = { boxes, layout: 'L1', count: 2, kinds: ['fact', 'lesson'], q, mode }
+    renderWithProviders(<List jump={{ refs: [], box, seq: 1 }} />)
+    await waitFor(() => expect(lastView()[1].filters).toEqual({ box: boxes, box_layout: 'L1', box_count: 2, box_kinds: box.kinds }))
+    const params = memoryRecordParams(STORE, lastView()[1], 0, 50)
+    expect(params.get('box_layout')).toBe('L1')
+    // The boxes go in the list request's body, never the URL.
+    expect(params.has('box')).toBe(false)
+    expect(params.get('q') ?? '').toBe(q ?? '')
+    // The list reads the box in the mode the graph counted it in.
+    expect(lastView()[4].meaning).toBe(mode === 'meaning' ? true : undefined)
+    expect(screen.getByRole('textbox', { name: 'Search memory' })).toHaveValue(q ?? '')
+    fireEvent.click(screen.getByRole('radio', { name: /^Lessons/ }))
+    await waitFor(() => expect(lastView()[1].kind).toBe('directive'))
+    expect(lastView()[1].q).toBe(q ?? '')
+    expect(lastView()[1].filters.box_layout).toBe('L1')
+  })
+
+  it.each([
+    { mode: 'words' as const, offered: true }, { mode: 'meaning' as const, offered: false },
+  ])('offers "all matching" for a box over a $mode search: $offered', async ({ mode, offered }) => {
+    // More matches than the page: "all matching" would edit or copy by the query, not by rows.
+    api.memoryRecords.mockResolvedValue({ entries: [LESSON, EPISODE], total: 900, has_more: false, facets: FACETS })
+    const box = { bbox: '0,0,1,1', layout: 'L1', count: 900, q: 'worktree', mode }
+    renderWithProviders(<List selecting jump={{ refs: [], box, seq: 1 }} />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ }))
+    // Over a meaning search only the rows shown can be picked: what is edited or copied is what was seen.
+    expect(!!screen.queryByRole('button', { name: /^Select all/ })).toBe(offered)
+  })
+
+  it('shows a stale box refusal instead of an empty list or a meaning error', async () => {
+    api.memoryRecords.mockRejectedValue(new ApiError(409, 'server detail', JSON.stringify({ code: 'stale_memory_box' })))
+    renderWithProviders(<List jump={{ refs: [], box: { boxes: [[0, 0, 0, 1, 1]], layout: 'L1', count: 2 }, seq: 1 }} />)
+    expect(await screen.findByText('The graph changed since this box was drawn. Draw it again.')).toBeVisible()
+    expect(screen.queryByRole('list', { name: 'Memories' })).toBeNull()
+    expect(screen.queryByText('No memories match your search')).toBeNull()
+    expect(screen.queryByText('Search by meaning is not available')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search by words', exact: true })).toBeNull()
+  })
+
+  it('shows a stale box refusal over a meaning hand-off as the stale box, not as meaning unavailable', async () => {
+    api.memoryRecords.mockRejectedValue(new ApiError(409, 'server detail', JSON.stringify({ code: 'stale_memory_box' })))
+    renderWithProviders(<List jump={{ refs: [], box: { bbox: '0,0,1,1', layout: 'L1', count: 2, q: 'zebra', mode: 'meaning' }, seq: 1 }} />)
+    expect(await screen.findByText('The graph changed since this box was drawn. Draw it again.')).toBeVisible()
+    expect(screen.queryByText('Search by meaning is not available')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search by words', exact: true })).toBeNull()
+  })
+
   it('asks for the newest first with facet counts, and labels each pill and score', async () => {
     renderWithProviders(<List />)
     expect(await screen.findByText('Work in a worktree')).toBeVisible()
@@ -173,6 +262,16 @@ describe('the memory list', () => {
     await waitFor(() => expect(screen.queryByTestId('memory-record-detail')).toBeNull())
   })
 
+  it('shows a cut-off record key in the tip on keyboard focus, never in a native title', async () => {
+    renderWithProviders(<List />)
+    const key = await screen.findByText('lesson.tool')
+    expect(key).toHaveAttribute('title', '')
+    expect(key).toHaveAttribute('tabindex', '0')
+    fireEvent.focus(key)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('lesson.tool')
+    fireEvent.blur(key)
+  })
+
   it('slides the detail panel in and out, crossfades a switch, and snaps under reduced motion', async () => {
     renderWithProviders(<List />)
     fireEvent.click((await screen.findAllByRole('button', { name: 'View details' }))[0])
@@ -189,4 +288,70 @@ describe('the memory list', () => {
       window.matchMedia = original
     }
   })
+})
+
+describe('a confidence change while its answer loads', () => {
+  // Answers the first list and counts reads; every later read stays in flight.
+  // The list shows a read's state in a deferred render after the one that starts it,
+  // so each case waits on that state, not only on the call.
+  function answerOnceThenHold(first: object) {
+    let calls = 0
+    api.memoryRecords.mockImplementation(() => (calls++ < 2 ? Promise.resolve(first) : new Promise(() => {})))
+  }
+  const savedRange = (conf_min: number) => sessionStorage.setItem(`kirocrew:memory-page-view:${STORE}`, JSON.stringify({ q: '', kind: 'all', sort: 'updated', order: 'desc', filters: { conf_min }, mode: 'words' }))
+
+  it('loads a wider range as a new list, not as the empty one it replaces', async () => {
+    savedRange(0.9)
+    answerOnceThenHold({ entries: [], total: 0, has_more: false, facets: FACETS })
+    renderWithProviders(<List />)
+    expect(await screen.findByText('No memories match your search')).toBeInTheDocument()
+    const reads = api.memoryRecords.mock.calls.length
+    fireEvent.keyDown(screen.getAllByRole('slider')[0], { key: 'ArrowLeft' })
+    await waitFor(() => expect(api.memoryRecords.mock.calls.length).toBeGreaterThan(reads))
+    // The wider range can hold rows the empty answer has not: it shows loading, not the empty state.
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Loading…' })).toBeInTheDocument())
+    expect(screen.queryByText('No memories match your search')).toBeNull()
+  })
+
+  it('keeps the rows of a wider range while a narrower one loads', async () => {
+    savedRange(0.1)
+    answerOnceThenHold({ entries: [LESSON], total: 1, has_more: false, facets: FACETS })
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    const reads = api.memoryRecords.mock.calls.length
+    fireEvent.keyDown(screen.getAllByRole('slider')[0], { key: 'ArrowRight' })
+    await waitFor(() => expect(api.memoryRecords.mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Memories' })).toHaveAttribute('aria-busy', 'true'))
+    expect(screen.getByText('Work in a worktree')).toBeInTheDocument()
+  })
+})
+
+describe('a failed read while the gateway cannot be reached', () => {
+  const RELAY_429 = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+  const NOW = new Date('2026-01-01T00:00:00Z').getTime()
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("hides the list's Retry beside the wait line, and brings it back with the card", async () => {
+    api.memoryRecords.mockRejectedValue(new Error(`${friendlyErrText(429, RELAY_429)} Waiting for your Crew to answer.`))
+    renderWithProviders(<><ConnectionBanner covered={false} /><List /></>)
+    // The records read is retried once (memoryQueryRetry) before its notice and Retry show.
+    expect(await screen.findByRole('button', { name: 'Retry memory access' }, { timeout: 15000 })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/memory/records', new Response(RELAY_429, { status: 429, headers: { 'Retry-After': '30' } }), NOW)
+    })
+    expect(screen.getByTestId('transport-wait')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry memory access' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry now' })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/memory/records', new Response('{}', { status: 200 }), NOW + 1_000)
+    })
+    expect(screen.queryByTestId('transport-wait')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry memory access' })).toBeVisible()
+  }, 30000)
 })

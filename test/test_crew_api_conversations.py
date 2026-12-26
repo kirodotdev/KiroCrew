@@ -77,7 +77,10 @@ def store(tmp_path, clock) -> ConversationStore:
 
 
 def _files(directory: Path | None) -> list[str]:
-    return sorted(p.name for p in directory.iterdir()) if directory and directory.exists() else []
+    """The record files; the event streams' directory beside them is not one."""
+    if not (directory and directory.exists()):
+        return []
+    return sorted(p.name for p in directory.iterdir() if p.is_file())
 
 
 # ── the record ───────────────────────────────────────────────────────────────
@@ -104,6 +107,30 @@ def test_a_conversation_of_another_caller_reads_as_absent(store) -> None:
     # And none of them can note a turn in it.
     assert store.turn_ended(grants["id"], OWNER, model="m", kept=None) is None
     assert store.load(grants["id"], Caller("grant_a")) == grants
+
+
+@pytest.mark.parametrize("grant", [None, "grant_a"])
+@pytest.mark.parametrize("conversation", ["none", "listed", "unlisted", "gone", "other_owner"])
+def test_kept_turn_checks_its_owner_before_every_return(
+    store, tmp_path, clock, grant, conversation
+):
+    from test_crew_api_response_records import ID, _record
+
+    responses = ResponseStore(directory=tmp_path / "responses", clock=clock)
+    record = _record(created_by_grant=grant)
+    caller = Caller(grant)
+    if conversation != "none":
+        conv = store.create({}, Caller("other") if conversation == "other_owner" else caller)
+        record["response"]["conversation"] = {"id": conv["id"]}
+        if conversation != "unlisted":
+            store.turn_ended(conv["id"], Caller(conv["created_by_grant"]), model="writer", kept=ID)
+        if conversation == "gone":
+            store.delete(conv["id"], caller, responses)
+    responses.save(record)
+    for reader in (OWNER, Caller("grant_a"), Caller("grant_b")):
+        expected = record if reader == caller and conversation in ("none", "listed") else None
+        assert store.kept_turn(responses, ID, reader) == expected
+    assert responses.load(ID) == record
 
 
 @pytest.mark.parametrize("name", [*NOT_IDS, "../conv_" + "0" * 32, "", "conv_" + "0" * 32 + "/x"])
@@ -283,19 +310,16 @@ async def test_the_owner_makes_a_conversation_and_reads_it(client, monkeypatch) 
 async def test_what_the_spec_marks_not_served_yet_is_not_served(client) -> None:
     paths = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
     quota = ["X-Crew-Quota-Limit", "X-Crew-Quota-Remaining", "X-Crew-Quota-Reset"]
-    assert paths[PATH]["post"]["x-crew-not-served-yet"] == {
-        "request-headers": ["Idempotency-Key"],
-        "response-headers": quota,
-    }
+    assert paths[PATH]["post"]["x-crew-not-served-yet"] == {"response-headers": quota}
     assert paths[PATH + "/{conversation_id}"]["get"]["x-crew-not-served-yet"] == {
         "response-headers": quota
     }
-    # The same key twice makes two conversations: the header is not read.
+    # The same key twice makes one conversation (crew_api_idempotency).
     again = {**AS_OWNER, "Idempotency-Key": "one-key"}
     first = await client.post(PATH, json={}, headers=again)
     second = await client.post(PATH, json={}, headers=again)
     made, other = await first.json(), await second.json()
-    assert made["id"] != other["id"]
+    assert made["id"] == other["id"]
     read = await client.get(f"{PATH}/{made['id']}", headers=AS_OWNER)
     for response in (first, second, read):
         assert response.status == 200
@@ -667,6 +691,9 @@ async def test_a_sweep_reads_current_file_times_not_cached_directory_entries(
     conversation_store, response_store = _conversations(client), _responses(client)
     monkeypatch.setattr(conversation_store, "clock", clock)
     monkeypatch.setattr(response_store, "clock", clock)
+    # A turn's file time is its ``created_at``, which the route stamps from its own
+    # ``time``: one clock for both, so how long the writes take decides nothing.
+    ManualClock(start=clock.now).install(monkeypatch, responses)
     _response, renewed = await _ask(client)
     _response, expired = await _ask(client)
     subject = conversation_store if kind == "conversation" else response_store
@@ -1365,3 +1392,37 @@ async def test_a_response_record_with_another_conversation_shape_is_not_believed
     response, body = await _ask(client, {**ASK, "previous_response_id": answered["id"]})
     _contract_error(response, body, 404, "not_found")
     assert len(client.turn.entered) == 1
+
+
+def test_a_conversation_made_after_a_backward_clock_step_is_not_dated_before_the_newest(
+    store, clock
+) -> None:
+    # The list sorts by ``created_at`` and pages after an id, so a stamp from a clock
+    # that stepped back would land behind every conversation a client already holds.
+    first = store.create({}, Caller("grant_a"))
+    clock.now -= 3600
+    second = store.create({}, Caller("grant_a"))
+    # One second after the newest, so it never ties with a row a cursor names.
+    assert second["created_at"] == first["created_at"] + 1
+    listed = [record["id"] for record in store.listed(Caller("grant_a"))]
+    assert listed == [first["id"], second["id"]]
+    # Another caller's newest does not hold this caller's stamp.
+    other = store.create({}, Caller("grant_b"))
+    assert other["created_at"] == int(clock.now)
+
+
+def test_a_newest_that_could_not_be_read_is_read_again_on_the_next_create(
+    store, clock, monkeypatch
+) -> None:
+    first = store.create({}, Caller("grant_a"))
+    restarted = ConversationStore(directory=store.directory, clock=clock)
+    clock.now -= 3600
+
+    def _unreadable(_caller: Caller) -> list[dict[str, Any]]:
+        raise OSError("busy")
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(restarted, "listed", _unreadable)
+        # The clock stamps as on main, and nothing is kept for this caller.
+        assert restarted.create({}, Caller("grant_a"))["created_at"] == int(clock.now)
+    assert restarted.create({}, Caller("grant_a"))["created_at"] == first["created_at"] + 1

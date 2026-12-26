@@ -33,7 +33,9 @@ _FENCES = (
 def _reference_scrub(text: str) -> str:
     for pattern in _REFERENCE_RES:
         text = pattern.sub(openai_compat._FENCE_NEUTRALIZED, text)
-    return text
+    # Then the role labels, with touching labels rewritten as one, as the scrub does.
+    label_run = r"(?:\[\s*SYSTEM\s*\])+"
+    return re.sub(label_run, openai_compat._FENCE_NEUTRALIZED, text, flags=re.I)
 
 
 @pytest.mark.parametrize("fence", _FENCES)
@@ -71,8 +73,9 @@ def test_no_pattern_starts_a_match_after_a_dash(pattern) -> None:
     assert pattern.match(f"x---{word}---", 1) is not None
 
 
-def test_a_long_run_of_dashes_is_left_alone() -> None:
-    text = "-" * 5000
+@pytest.mark.parametrize("dash", ["-", "\u2013"], ids=["hyphen", "en-dash"])
+def test_a_long_run_of_dashes_is_left_alone(dash) -> None:
+    text = dash * 5000
     assert _scrub_caller_fences(text) == text
     assert _scrub_caller_fences(text + "tail") == text + "tail"
 

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _CIRCUIT_BREAKER_THRESHOLD,
         _COMPACTION_FAILED_RETRIES,
         _COMPACTION_RETRY_NOTICE,
+        _REVIEW_PLACEHOLDER_TS,
         _STATUS_WORKING,
         _TIMEOUT_REPLY,
         _UNFINISHED_STOP_REASONS,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
         EVENT_TEXT_CHUNK,
         EVENT_THINKING_CHUNK,
         EVENT_TOOL_CALL,
+        EVENT_TOOL_CALL_UPDATE,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         SESSION_NOT_FOUND_RETRY_NOTICE,
@@ -87,6 +89,8 @@ if TYPE_CHECKING:
         build_session_replay,
         build_working_blocks,
         canonical_key,
+        capabilities_of,
+        chat_runs_bot,
         consume_reinjection,
         context_template,
         continue_timed_out_calls,
@@ -107,7 +111,9 @@ if TYPE_CHECKING:
         record_interaction_event,
         redact,
         redact_local_paths,
+        reinjection_landed,
         resolve_channel_crew,
+        retry_refused_model,
         rollback_skill_bodies,
         run_in_embed_pool,
         runtime_death,
@@ -192,10 +198,16 @@ class _SlackTurn:
     # Opened by ``_run_turn`` (native Stop's write fence); ``close_turn_scope`` closes it
     # from ``handle_message``'s ``finally``, after delivery.
     _turn_scope: "_TurnScopeReset | None"
+    # The completion's usage, which the timed-out continuation folds every prompt
+    # of the turn into; read by ``book_success``'s telemetry event.
+    completion_usage: "Any"
 
     # Set by ``_deliver_answer`` before its first await; ``book_success`` and
     # ``book_failure`` read and set it, so the turn books exactly one verdict.
     _verdict_booked: "bool"
+    # A turn KAS started when a background job ended (``slack.wake_turns``): no sender.
+    # A class default, so a turn built without ``__init__`` reads False too.
+    _wake: "bool" = False
 
     def __init__(
         self,
@@ -276,6 +288,8 @@ class _SlackTurn:
         # phase the cancel lands in.
         self._working_ts = None
         self._indicators_cleared = False
+        self.completion_usage = None
+        self._wake = False
 
     if not TYPE_CHECKING:
 
@@ -375,7 +389,12 @@ class _SlackTurn:
         runtime_death.clear_shared_deaths(self.session_key)
         Stats().inc_message_success()
         if self.client is not None:
-            record_interaction_event(self.client, self.session_key, "slack")
+            record_interaction_event(
+                self.client,
+                self.session_key,
+                "slack",
+                usage=self.completion_usage,
+            )
 
     async def book_failure(self) -> None:
         if self._verdict_booked:
@@ -395,7 +414,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     The turn body of ``handle_message``, from the queued reaction to the ``finally`` that
     releases or keeps the session permit: the Working block and the answer stream, the
     route to the thread's owner and the session claim, the prompt and its context, the
-    gates before the prompt opens (a cancelled message, a stopped replay, the turn
+    gates before the prompt opens (a cancelled message, a Stop since the claim, the turn
     ceiling, a shutdown), the stream loop, the stop reasons, the compaction and lost-
     session replays, and the except arms that book a failed turn. ``False`` means the
     turn ended before an answer was due; a raise propagates as it did.
@@ -502,7 +521,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         team_id=team_id,
         user_id=user_id,
         channel_activation=channel_activation,
-        show_thinking=KiroCrewConfig.load().slack.show_thinking,
+        show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
     )
 
     task = Task(id=msg_ts)
@@ -551,9 +570,13 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     # whether the backend reported that it compacted the session.
     _needs_reinjection = False
     _turn_landed = False
-    # Whether this turn took the session's soft-cancel flag, to give it back if
-    # the turn's prompt never goes out.
+    # Whether the context this turn carried is in the conversation, which a
+    # capped turn also counts as (``reinjection_landed``); the re-arm reads it.
+    _reinjection_landed = False
+    # Whether this turn took the session's soft-cancel flag, and the session it
+    # took it from, to give it back if the turn's prompt never goes out.
     _took_cancel_flag = False
+    _session: Any = None
     _turn_compacted = False
     # The settle call for the tab notices THIS turn's build read, settled in the finally.
     _tab_notices: list[Any] = []
@@ -590,7 +613,20 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # thinking-only attempt left above where the answer would have gone. The
         # nested call posts its own.
         status_ctrl.finalize(error=False)
-        for _ts in (_working_ts, answer.thinking_ts):
+        # An attempt whose only text was the adapter's control notices opened
+        # its answer message for them; stop it and take it down too.
+        await answer.abandon()
+        _answer_ts = answer.stream_ts
+        answer.stream_ts = None
+        if _answer_ts == _REVIEW_PLACEHOLDER_TS:
+            _answer_ts = None
+        elif _answer_ts and answer.use_slack_stream:
+            try:
+                await slack.stop_stream(channel, _answer_ts)
+            except Exception:
+                # The message is deleted next either way.
+                pass
+        for _ts in (_working_ts, answer.thinking_ts, _answer_ts):
             if _ts:
                 try:
                     await slack.delete_message(channel, _ts)
@@ -614,6 +650,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # for a draft it already posted): the clear marks this turn's indicators
         # done, so a later clear here is a no-op.
         await turn.clear_working_indicators()
+        running_bot_turns.end(turn)  # the replay is its own turn, with its own note
         try:
             await handle_message(
                 slack,
@@ -652,6 +689,23 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # The replay has settled and released its permit (or never got
             # there); a waiter admitted now finds an idle session.
             sessions.close_replay_gap(session_key)
+
+    def _give_back_unsent(is_new: bool, resumed: bool) -> None:
+        """Give back what the claim took, for a turn whose prompt never reached the model."""
+        # Probed: the session manager's own hand-back (`turn_bracket.rearm_first_turn`).
+        _rearm = getattr(sessions, "rearm_first_turn", None)
+        if is_new and callable(_rearm):
+            _rearm(session_key, client, resumed=resumed)
+        # The stopped turn is still the one to recall, on the session this turn
+        # took the flag from.
+        if (
+            _took_cancel_flag
+            and _session is not None
+            and getattr(sessions, "_sessions", {}).get(session_key) is _session
+        ):
+            _session.prev_turn_cancelled = True
+
+    from kiro_crew import running_bot_turns
 
     _delivery_pending = False
     try:
@@ -701,20 +755,35 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # crew identity, workspace cwd) -- see slack/channel_crew.py. Same rule
         # as the messaging transport: only when the selected agent IS the
         # channel's binding (a thread value equal to it is that binding restored
-        # from the transcript header) or the thread's own agent (``!bot``), and
-        # the session is Slack's own.
+        # from the transcript header) or the thread's own agent (``!bot``). A
+        # session a dashboard chat owns runs it only when that chat runs that Bot,
+        # and is passed no cwd.
         _channel_crew = (
             await asyncio.to_thread(resolve_channel_crew, _agent)
             if _agent in (_thread_agents.get(session_key), channel_agent)
-            and is_slack_born(session_key)
             else None
         )
+        if (
+            _channel_crew is not None
+            and not is_slack_born(session_key)
+            and not await asyncio.to_thread(
+                chat_runs_bot, session_key, _channel_crew.crew_agent, conversation_log
+            )
+        ):
+            _channel_crew = None
         # The context builder takes the TEMPLATE the turn runs, never a record's
         # name, including on a dashboard-linked session (``context_template``).
         _context_agent = await asyncio.to_thread(context_template, _agent, _channel_crew)
         _alloc: dict[str, Any] = (
-            _channel_crew.allocation_kwargs() if _channel_crew else {"agent": _agent}
+            _channel_crew.allocation_kwargs(with_cwd=is_slack_born(session_key))
+            if _channel_crew
+            else {"agent": _agent}
         )
+        # Before the session starts: a thread bound to a Bot or Crew agent record gets
+        # no background jobs (``agent_sdk.background_tasks.note_slack_binding``).
+        from kiro_crew.agent_sdk.background_tasks import note_slack_binding
+
+        note_slack_binding(session_key, bound=_channel_crew is not None)
         client, is_new, resumed = await sessions.get_or_create(
             session_key, channel_id=channel, start_priority=start_priority, **_alloc
         )
@@ -726,11 +795,14 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # which a further retry's reset would pop from under it.
             _stop_gen_at_entry = _compaction_replay.stop_gen_at_entry
         else:
-            # The user's Stop count for this key at turn start; a replay of
-            # this message re-reads it before opening its prompt, so a Stop
-            # issued anywhere in between -- on any surface -- keeps the
-            # abandoned message dropped.
+            # The user's Stop count for this key at turn start; this turn and a
+            # replay of this message re-read it before opening the prompt, so a
+            # Stop issued anywhere in between -- on any surface -- keeps the
+            # message dropped.
             _stop_gen_at_entry = session_stop_generation(sessions, session_key)
+        await running_bot_turns.begin_channel(
+            turn, sessions, session_key, _alloc.get("agent"), _alloc.get("crew_agent")
+        )
         # The Hooks page's hooks, once per inbound message: a replay carries the
         # first attempt's turn, with the context its UserPromptSubmit recorded.
         _hook_turn = (
@@ -777,6 +849,25 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # Publish this turn's session identity so managed MCP tools resolve
         # X-Session-Key; one shared writer lives in messaging.identity.
         await publish_turn_identity(sessions, session_key)
+        # A native thread reads the turn a background job's end starts (``slack.wake_turns``).
+        from kiro_crew.slack import wake_turns
+
+        wake_turns.watch(
+            client,
+            **wake_turns.thread_kwargs(turn, session_key, _alloc.get("agent"), _context_agent),
+        )
+        # A job-end turn still pending is read first, under its own rules: before this
+        # message's opener is noted and its prompt is built (the wake may re-arm the
+        # session-start context, or meet a Stop this turn then re-reads), so this
+        # prompt's drain does not take it over (``slack.wake_turns``).
+        if await wake_turns.read_before_prompt(client, session_key):
+            # The wake ended unfinished and the engine may still count it running:
+            # reset as an unfinished typed turn does, and ask for the message again.
+            await wake_turns.recover_for_typed(
+                sessions, session_key, slack, channel, reply_ts, client
+            )
+            await turn.clear_working_indicators()
+            return False
 
         # Build message with context injection
         compressed: str | None = None
@@ -846,6 +937,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             agent=_agent,
         )
 
+        # The owner is told once that the people they share Slack access with are guests.
+        from kiro_crew.slack import roles_notice
+
+        await roles_notice.send_if_due(slack)
+
         if context_builder:
             # Thread-scoped temporary mode: blocks memory reads.
             _slack_blocks_reads = is_thread_temporary(session_key)
@@ -875,6 +971,8 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # one-shot flag so this turn re-injects that context exactly once;
             # the finally re-arms it if this turn never lands.
             _needs_reinjection = consume_reinjection(sessions, session_key)
+            # Passed only when set, so a person's turn builds with the arguments it always did.
+            _bot_kwargs: dict[str, Any] = {"from_trusted_bot": True} if from_trusted_bot else {}
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_message, _ = await run_in_embed_pool(
                 context_builder.build_message,
@@ -884,6 +982,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 channel_id=channel,
                 thread_ts=thread_ts or msg_ts,
                 agent=_context_agent,
+                # After `!ta off` with no default agent configured this turn names none:
+                # it runs on the default one, never on the one the history names.
+                prompt_agent=_context_agent or "kirocrew",
                 memory_store=_memory_store,
                 resumed=resumed,
                 needs_reinjection=_needs_reinjection,
@@ -899,6 +1000,12 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 user_text_range=_user_text_range,
                 context_provider=client,
                 tab_notices=_tab_notices,
+                # Commands off reaches a Slack turn only from an option tap, whose
+                # label the model wrote: a leading quick-prompt token goes as written.
+                quick_prompts=turn.interpret_commands,
+                # A Slack message opened this turn: its sender's role line and block.
+                slack_sender=user_id,
+                **_bot_kwargs,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:
@@ -909,14 +1016,14 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             logger.info("Message %s cancelled before LLM call — skipping", msg_ts)
             await turn.clear_working_indicators()
             return False
-        # A replay must not run a message the user has stopped since its first
-        # attempt began. Same shape and same placement as the check above: the
-        # last look before the prompt opens.
-        if (
-            _compaction_replay is not None
-            and session_stop_generation(sessions, session_key) != _stop_gen_at_entry
-        ):
-            logger.info("Message %s stopped before its compaction replay — skipping", msg_ts)
+        # A Stop since this turn took its session (while the prompt was built, or
+        # since a replay's first attempt began) had no provider turn to cancel, and
+        # a sender without script hooks has nothing else that reads the count
+        # before the prompt goes out. Same placement as the check above: the last
+        # look before the prompt opens.
+        if session_stop_generation(sessions, session_key) != _stop_gen_at_entry:
+            logger.info("Message %s stopped before its prompt went out — skipping", msg_ts)
+            _give_back_unsent(is_new, resumed)
             await turn.clear_working_indicators()
             return False
         if _hook_turn is not None:
@@ -934,9 +1041,34 @@ async def _run_turn(turn: _SlackTurn) -> bool:
 
         # The permission ladder reads the routed conversation, its agent and this
         # turn's presentation off the turn (``_answer_permission_request``); none of
-        # them is rebound past this point. Its spec hooks are the template's, so a
-        # channel bound to a Crew record is gated by the agent the record runs.
+        # them is rebound past this point. Its spec hooks are those of the agent the
+        # session runs, else the template's, so a channel bound to a Crew record is
+        # gated by the agent the record runs.
         turn.session_key = session_key
+        # The prompt opens below: a shared user's message marks this session so its
+        # Crew tools stay off the owner's data, and the owner's own typed words clear
+        # it unless a dashboard tab on the session has text queued or a turn under way
+        # (a button's or card's answer carries the agent's text, so it does not).
+        from kiro_crew.slack.turn_requester import note_slack_turn
+
+        note_slack_turn(
+            session_key,
+            user_id,
+            typed=turn.interpret_commands and turn.action_context is None,
+        )
+        # The same opening, for the ``permissions`` tool: it answers a card request
+        # only while this task runs a turn the owner's own typed message opened.
+        from kiro_crew.slack.permission_cards import note_slack_opener
+
+        note_slack_opener(
+            session_key,
+            user_id,
+            typed=turn.interpret_commands and turn.action_context is None,
+            channel=channel,
+            reply_ts=reply_ts,
+            post_thread_ts=reply_ts,
+            sessions=sessions,
+        )
         turn._agent = _agent
         turn.spec_agent = _context_agent
         turn.answer = answer
@@ -978,20 +1110,43 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             await turn.clear_working_indicators()
             return False
 
+        _refines_titles = capabilities_of(client).refines_tool_call_titles
         # A call whose own silence timer ends the prompt is handed back to the
         # model inside this turn (``acp.timed_out_continuation``): the same session
         # is told the call timed out, and its answer streams on into this reply.
         # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
         from kiro_crew.slack.thread_trust import end_grants_on_turn_event
 
-        async for event in continue_timed_out_calls(
-            lambda prompt: drop_echo(client.stream(prompt)), full_message
+        # The answer text that is only the adapter's control notices (claude's
+        # "Compacting..."), and whether any other text arrived. The compaction
+        # replay below reads a notice-only answer as nothing landed.
+        _notice_text = ""
+        _model_text = False
+        async for event in retry_refused_model(
+            lambda message: continue_timed_out_calls(
+                lambda prompt: drop_echo(client.stream(prompt)), message
+            ),
+            client,
+            full_message,
+            session_key=session_key,
+            switched=answer.switched,
+            stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry
+            or sessions.is_cancelled(session_key, msg_ts),
+            gate=lambda: sessions.begin_turn(session_key),
         ):
             # A harness that switches this session's agent in place ends the Trust
             # a shared user set for their own turns, before any later call asks.
             end_grants_on_turn_event(session_key, event)
             if event.kind == EVENT_TEXT_CHUNK:
+                # Compared against True, as the driver reads it.
+                _is_notice = getattr(event, "control_notice", False) is True
+                _only_notices = (
+                    _is_notice and not _model_text and answer.accumulated == _notice_text
+                )
+                _model_text = _model_text or bool(event.text and not _is_notice)
                 await answer.on_text(event)
+                if _only_notices:
+                    _notice_text = answer.accumulated
 
             elif event.kind == EVENT_THINKING_CHUNK:
                 await answer.on_thinking(event)
@@ -999,6 +1154,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             elif event.kind == EVENT_TOOL_CALL:
                 await answer.release_quoted_hold()
                 await _screen_tool_call(turn, event)
+
+            elif event.kind == EVENT_TOOL_CALL_UPDATE:
+                # Refining backends only: a kiro-cli update titles a failed call by its tool.
+                if _refines_titles:
+                    await answer.on_tool_title(event)
 
             elif event.kind == EVENT_PERMISSION_REQUEST:
                 await answer.release_quoted_hold()
@@ -1022,6 +1182,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 answer.take_carried()
                 _stop_reason = event.stop_reason
                 _completion_observed = True
+                turn.completion_usage = getattr(event, "usage", None)
                 if (
                     _stop_reason
                     and _stop_reason != STOP_REASON_END_TURN
@@ -1087,6 +1248,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             _turn_landed = stop_reason_landed(
                 (_stop_reason or "") if _completion_observed else None
             )
+            _reinjection_landed = reinjection_landed(
+                (_stop_reason or "") if _completion_observed else None
+            )
             if _turn_landed:
                 note_turn_landed(sessions, session_key)
 
@@ -1139,8 +1303,12 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 # Verbatim replay is only safe before anything landed in the
                 # thread — text or a tool card. Once output or a tool call has
                 # landed, re-sending could repeat a side effect, so an emitted
-                # turn keeps the give-up behaviour.
-                and not answer.accumulated
+                # turn keeps the give-up behaviour. Text that is only control
+                # notices is neither the model's output nor a side effect.
+                and (
+                    not answer.accumulated
+                    or (not _model_text and answer.accumulated == _notice_text)
+                )
                 and answer.task_counter == 0
                 and _attempt < _COMPACTION_FAILED_RETRIES
             ):
@@ -1192,7 +1360,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # process running, so this ending is handled like the stop-reason one:
         # the text that streamed (or the partial output the error carries) is
         # kept with the notice after it, and the session this turn held is reset.
-        _partial = e.partial_output or answer.accumulated
+        _partial = answer.switched.above(e.partial_output) or answer.accumulated
         answer.accumulated = f"{_partial}\n\n{_TIMEOUT_REPLY}" if _partial else _TIMEOUT_REPLY
         task.fail("timeout")
         # As in the unfinished-turn branch: the breaker that trips here has reset
@@ -1359,23 +1527,15 @@ async def _run_turn(turn: _SlackTurn) -> bool:
     except (UnknownMemoryStore, EmbedAdmissionTimeout) as exc:
         _had_error = True
         if _acquired and isinstance(exc, EmbedAdmissionTimeout):
-            # Probed: the session manager's own hand-back (`turn_bracket.rearm_first_turn`).
-            _rearm = getattr(sessions, "rearm_first_turn", None)
-            if is_new and callable(_rearm):
-                _rearm(session_key, client, resumed=resumed)
-            # Nothing reached the model, so the stopped turn is still the one to
-            # recall, on the session this turn took the flag from.
-            if (
-                _took_cancel_flag
-                and _session is not None
-                and getattr(sessions, "_sessions", {}).get(session_key) is _session
-            ):
-                _session.prev_turn_cancelled = True
+            _give_back_unsent(is_new, resumed)
             _unsent = True
         answer.accumulated = redact_local_paths(redact(str(exc)))[0][:1000]
         task.fail("memory_unavailable")
         Stats().inc_message_failed()
         _delivery_pending = True
+    except SessionClosingError:  # shutdown began before a refused message's second send
+        await turn.clear_working_indicators()
+        return False
     except Exception:
         _had_error = True
         logger.exception("Unexpected error handling message")
@@ -1385,6 +1545,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         Stats().inc_message_failed()
         _delivery_pending = True
     finally:
+        running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
         # A turn that consumed the post-compaction flag but never landed (an
         # error arm, a cancel) discarded the prompt carrying the re-injected
         # context, and a backend that compacted the session during the turn
@@ -1393,7 +1554,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=_turn_compacted,
         )
         # The replies watermark moves only past a turn that landed after a good

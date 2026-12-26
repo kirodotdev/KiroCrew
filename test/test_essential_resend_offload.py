@@ -91,15 +91,54 @@ async def test_a_change_outside_the_briefing_sends_the_whole_envelope():
     assert wire.sent[1] == "before HEAD|[NOTES one]|REST2 after"
 
 
+_ERROR_STOP = [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")]
+
+
 @pytest.mark.asyncio
-async def test_a_briefing_only_send_that_fails_sends_the_whole_envelope_next():
+@pytest.mark.parametrize(
+    ("failure", "keeps", "next_send"),
+    [
+        # Failed after the model answered: nothing tells what the history kept.
+        (
+            [AcpEvent(kind=EVENT_TEXT_CHUNK, text="partial"), *_ERROR_STOP],
+            True,
+            "before HEAD|[NOTES two]|REST after",
+        ),
+        # Failed before any output, on a harness that keeps the conversation across
+        # it: the model never read it, so the rest is still held and only the changed
+        # briefing goes again.
+        (_ERROR_STOP, True, "before [NOTES two] after"),
+        # The same failure where the harness is not known to keep it (no answer, or
+        # a False one): the whole envelope goes again.
+        (_ERROR_STOP, False, "before HEAD|[NOTES two]|REST after"),
+        (_ERROR_STOP, None, "before HEAD|[NOTES two]|REST after"),
+    ],
+)
+async def test_a_briefing_only_send_that_fails_sends_what_the_history_may_lack(
+    failure, keeps, next_send
+):
     delivery, wire = EssentialDelivery(), _Recorder()
-    await _drain(delivery, _bind(delivery, "[NOTES one]"), wire)
-    wire.events = [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")]
-    await _drain(delivery, _bind(delivery, "[NOTES two]"), wire)
+    kwargs = {} if keeps is None else {"unanswered_failure_keeps_history": lambda: keeps}
+    await _drain(delivery, _bind(delivery, "[NOTES one]"), wire, **kwargs)
+    wire.events = failure
+    await _drain(delivery, _bind(delivery, "[NOTES two]"), wire, **kwargs)
     wire.events = list(_DONE)
-    await _drain(delivery, _bind(delivery, "[NOTES two]"), wire)
-    assert wire.sent[1:] == ["before [NOTES two] after", "before HEAD|[NOTES two]|REST after"]
+    await _drain(delivery, _bind(delivery, "[NOTES two]"), wire, **kwargs)
+    assert wire.sent[1:] == ["before [NOTES two] after", next_send]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_with_no_bound_block_does_not_ask_the_harness():
+    """Nothing to void, so the capability is not read: a turn whose message carried
+    no bound block (a sub-agent's own turn) never reaches the provider's backend."""
+    delivery, wire = EssentialDelivery(), _Recorder()
+    wire.events = [AcpEvent(kind=EVENT_COMPLETE, stop_reason="error")]
+
+    def _not_asked() -> bool:
+        raise AssertionError("asked for a message that carried no bound block")
+
+    await _drain(delivery, "a bare prompt", wire, unanswered_failure_keeps_history=_not_asked)
+    assert wire.sent == ["a bare prompt"]
 
 
 @pytest.mark.asyncio
@@ -142,6 +181,61 @@ async def test_a_saved_note_through_the_builder_sends_only_the_assignment(env):
     assert "[CURRENT ASSIGNMENT" in second
     assert "You are writer." not in second
     assert "NOTE_TWO" not in third and HEADER not in third
+
+
+@pytest.mark.asyncio
+async def test_a_dashboard_save_through_the_builder_sends_only_the_status_span(env, monkeypatch):
+    """Each ``dashboard_save`` bumps the page's package version in ``[DASHBOARD]``; that
+    block goes out with the briefing, apart from the rest, so a bump re-sends the
+    snapshot no more than a briefing edit does. A memory change still sends it whole."""
+    from kiro_crew import dashboard_agentic
+
+    version = {"n": 1}
+    monkeypatch.setattr(
+        dashboard_agentic,
+        "turn_block",
+        lambda slug, member="", **_: (
+            "[DASHBOARD]\nYour Dashboard tab shows the page you saved with "
+            f"dashboard_save (package version {version['n']})."
+        ),
+    )
+    target = provider(env.project)
+    await send(target, build(env, target, fresh=True))
+    version["n"] = 2
+    await send(target, build(env, target))
+    await send(target, build(env, target))
+    env.memory.write_preferences("PREFERENCE_CHANGED")
+    await send(target, build(env, target))
+    first, bumped, unchanged, changed = target.client.messages
+    assert first.count(HEADER) == 1 and "(package version 1)" in first
+    assert HEADER not in bumped and bumped.count("(package version 2)") == 1
+    assert "You are writer." not in bumped
+    assert HEADER not in unchanged and "package version" not in unchanged
+    assert changed.count(HEADER) == 1 and "(package version 2)" in changed
+
+
+@pytest.mark.parametrize("include_briefing", [True, False], ids=["briefing", "no-briefing"])
+def test_the_status_span_is_the_dashboard_block_with_or_without_a_briefing(
+    env, monkeypatch, include_briefing
+):
+    """The span starts at the briefing when one renders, else at ``[DASHBOARD]``, and
+    occurs once in the section, so a delivery can acknowledge it apart."""
+    from kiro_crew import dashboard_agentic
+    from kiro_crew.member_essential_context import member_context_identity
+
+    block = "[DASHBOARD]\nYour Dashboard tab shows template t v3."
+    monkeypatch.setattr(dashboard_agentic, "turn_block", lambda slug, member="", **_: block)
+    owner, _template = member_context_identity(env.member, member_is_id=True)
+    out: list[str] = []
+    section = env.builder._build_member_section(
+        owner, strict=True, include_briefing=include_briefing, briefing_out=out
+    )
+    (span,) = out
+    assert section.count(span) == 1 and span.endswith(block)
+    briefed = include_briefing and member_briefing_supported()
+    assert span.lstrip().startswith("[CURRENT ASSIGNMENT") is briefed
+    if not briefed:
+        assert span == "\n\n" + block
 
 
 # ── a warm re-send leaves out what the engine already holds ────────────────
@@ -225,17 +319,33 @@ async def test_a_cancelled_turn_keeps_earlier_receipts_only_where_history_surviv
 
 
 @pytest.mark.asyncio
-async def test_what_a_cancelled_turn_carried_is_still_sent_again():
+@pytest.mark.parametrize(
+    ("keeps", "events", "resent"),
+    [
+        # The harness keeps the answered prompt: what it carried is held.
+        (True, _CANCELLED, False),
+        # Cancelled before the model answered: nothing shows it was read.
+        (True, [AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)], True),
+        # The harness drops a cancelled turn.
+        (False, _CANCELLED, True),
+    ],
+)
+async def test_what_a_cancelled_turn_carried_is_sent_again_unless_the_history_kept_it(
+    keeps, events, resent
+):
     delivery, wire = EssentialDelivery(), _Recorder()
-    wire.events = _CANCELLED
-    await _drain(delivery, _bind(delivery, "[N]"), wire, cancel_keeps_history=lambda: True)
+    wire.events = events
+    await _drain(delivery, _bind(delivery, "[N]"), wire, cancel_keeps_history=lambda: keeps)
     wire.events = list(_DONE)
-    await _drain(delivery, _bind(delivery, "[N]"), wire, cancel_keeps_history=lambda: True)
-    assert wire.sent[1] == "before HEAD|[N]|REST after"
+    await _drain(delivery, _bind(delivery, "[N]"), wire, cancel_keeps_history=lambda: keeps)
+    assert ("HEAD" in wire.sent[1]) is resent
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend,resent", [(ACP_BACKEND_KAS, False), (ACP_BACKEND_KIRO, True)])
+@pytest.mark.parametrize(
+    "backend,resent",
+    [(ACP_BACKEND_KAS, False), (ACP_BACKEND_CLAUDE, False), (ACP_BACKEND_KIRO, True)],
+)
 async def test_a_cancel_resends_the_snapshot_only_where_history_may_not_survive(
     env, backend, resent
 ):

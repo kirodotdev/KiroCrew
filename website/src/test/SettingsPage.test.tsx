@@ -15,7 +15,10 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 // Stub the heavy panels — we are testing the tab roster, not panel internals.
-vi.mock('../pages/settings/OverviewPanel', () => ({ OverviewPanel: () => <div data-testid="overview-panel" /> }))
+// Kiro account is the first tab, so an address with no tab of its own lands there.
+vi.mock('../pages/developer/KiroAccountPanel', () => ({ KiroAccountPanel: () => <div data-testid="kiro-account-panel" /> }))
+vi.mock('../pages/settings/GeneralSettings', () => ({ GeneralSettings: () => <div data-testid="general-settings" /> }))
+vi.mock('../pages/settings/ImportPanel', () => ({ ImportPanel: () => null }))
 vi.mock('../pages/settings/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="memory-panel" /> }))
 vi.mock('../pages/settings/ChatPanel', () => ({ ChatPanel: () => <div data-testid="chat-panel" /> }))
 vi.mock('../pages/settings/DisplayPanel', () => ({ DisplayPanel: () => <div data-testid="display-panel" /> }))
@@ -79,13 +82,12 @@ if (!window.matchMedia) {
 }
 
 import SettingsPage from '../pages/SettingsPage'
-import { PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS, setPreviewFlag } from '../utils/previewFlags'
+import { PREVIEW_SESSION_ENVIRONMENTS, setPreviewFlag } from '../utils/previewFlags'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 
-// The Webhooks tab is preview-gated and the gate reads real localStorage, so a
+// The Session Environments tab is preview-gated and the gate reads real localStorage, so a
 // flag left set by one test would decide another test's roster.
 beforeEach(() => {
-  localStorage.removeItem(PREVIEW_WEBHOOKS)
   localStorage.removeItem(PREVIEW_SESSION_ENVIRONMENTS)
 })
 
@@ -107,11 +109,12 @@ function renderAt(route: string) {
 }
 
 describe('SettingsPage tabs', () => {
-  it('lists no Advanced tab, and its old address opens the first tab instead', () => {
+  it('lists no Advanced tab, and its old address opens the first tab instead', async () => {
     renderAt('/settings/advanced')
     expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
     expect(screen.queryByTestId('advanced-panel')).not.toBeInTheDocument()
-    expect(screen.getByTestId('overview-panel')).toBeInTheDocument()
+    // Lazy chunk: the first tab's panel arrives after its import resolves.
+    expect(await screen.findByTestId('kiro-account-panel', {}, { timeout: 5000 })).toBeInTheDocument()
   })
 
   it('gives Settings search no entry that opens the Advanced page', () => {
@@ -205,20 +208,10 @@ describe('SettingsPage tabs', () => {
     expect((await screen.findByTestId('browser-panel', {}, { timeout: 5000 })).parentElement!.className).toContain('pb-8')
   })
 
-  it('hides the Webhooks tab while its preview flag is off', () => {
-    // Inbound webhooks is preview-gated AND `hiddenFromNav`, so this tab is its
-    // only advertised home. The rail and palette apply the gate via
-    // `getAdvertisedSurfaces()`, which never sees a hiddenFromNav surface — so
-    // without the gate here an unreleased page would be listed for everyone.
-    localStorage.removeItem(PREVIEW_WEBHOOKS)
-    renderAt('/settings')
-    expect(screen.queryByText('Webhooks')).not.toBeInTheDocument()
-  })
-
-  it('lists the Webhooks tab once its preview flag is on', () => {
-    localStorage.setItem(PREVIEW_WEBHOOKS, '1')
-    renderAt('/settings')
-    expect(screen.getByText('Webhooks')).toBeInTheDocument()
+  it('lists the Webhooks tab and renders its panel, with no switch to turn on first', () => {
+    renderAt('/settings/webhooks')
+    expect(screen.getAllByText('Webhooks').length).toBeGreaterThan(0)
+    expect(screen.getByTestId('webhooks-panel')).toBeInTheDocument()
   })
 
   it('lists the Computer Use tab', () => {
@@ -274,10 +267,10 @@ describe('SettingsPage tabs', () => {
     expect(screen.getByTestId('loc').textContent).toBe('/settings/memory?store=team&focus=lessons')
   })
 
-  it('drops the memory store and focus when the rail picks Overview', () => {
+  it('drops the memory store and focus when the rail picks another tab', () => {
     renderAt('/settings/memory?store=team&focus=lessons')
-    fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
-    expect(screen.getByTestId('loc').textContent).toBe('/settings')
+    fireEvent.click(screen.getByRole('button', { name: 'General' }))
+    expect(screen.getByTestId('loc').textContent).toBe('/settings/general')
   })
 
   it('remaps legacy ?tab=wecom to the channels tab with wecom selected', async () => {

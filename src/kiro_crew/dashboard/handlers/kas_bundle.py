@@ -1,10 +1,13 @@
 """Dashboard handlers for Kiro Crew's own KAS engine bundle (Settings > Agent Harness).
 
-Two routes, both thin over :mod:`kiro_crew.agent_sdk.kas_bundle`:
+Two routes thin over :mod:`kiro_crew.agent_sdk.kas_bundle`, plus the owner's
+``POST /api/kas-bundle/kiro-cli-notice/dismiss``, which closes the one-time Kiro CLI
+removal notice the status reply carries (:mod:`kiro_crew.kiro_cli_removed_notice`):
 
 * ``GET /api/kas-bundle`` -- the pinned version, whether it is installed, whether
-  ``agent.kas_bundle`` is on, the state of an install this gateway is running, and
-  why this host cannot run the engine when it cannot.
+  ``agent.kas_bundle`` is on and whether the last KAS spawn ran on that choice, the
+  state of an install this gateway is running, and why this host cannot run the
+  engine when it cannot.
 * ``POST /api/kas-bundle/install`` -- install this release's pinned engine in the
   background. Owner-only and SEL-audited: it writes the gateway-owned ``engines``
   leaf and fetches ~55 MB, so a non-owner allowed user gets a coded 403.
@@ -29,8 +32,12 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import kiro_cli_removed_notice
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
-from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.handlers.source_providers import (
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -55,15 +62,11 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
     """Blocking (reads config and the engines directory); call off the loop."""
     from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.agent_sdk.kas_bundle import host_pin_version, pinned_version
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.config.loader_document import kas_bundle_declared
 
-    cfg = KiroCrewConfig.load().agent
-    saved = kas_bundle_declared()
-    # Unsaved, the choice is the engine the next KAS spawn really takes
-    # (``kas_route``: the build's preference, the sign-in, cooldowns and pins all
-    # decided), so the card never shows the engine chosen while chats run on kiro-cli.
-    on_engine = bool(cfg.kas_bundle) if saved else bool(kas_bundle.kas_route().bundle)
+    # Every KAS spawn runs Crew's own engine (``acp/kas_route.py``); a saved
+    # ``agent.kas_bundle`` is ignored, so there is no choice to report and no
+    # restart a choice could be waiting on.
+    last_route = kas_bundle.last_kas_route()
     installed = kas_bundle.installed_bundle()
     state = _install_state(app)
     # The gateway's one installer also runs installs a KAS spawn started; this
@@ -81,11 +84,13 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
     )
     error = (str(state.get("error") or "") or shared["error"]) if installed is None else ""
     return {
-        "enabled": bool(cfg.kas_bundle),
-        # The Settings engine choice: a saved ``agent.kas_bundle``, else the route the
-        # next KAS spawn takes. ``choice_saved`` says which.
-        "engine_choice": "engine" if on_engine else "kiro_cli",
-        "choice_saved": saved,
+        "enabled": True,
+        # The engine KAS runs on: always Crew's own. ``engine_only`` tells the card
+        # that Kiro CLI is not an engine KAS can run on, so it offers no switch.
+        "engine_choice": "engine",
+        "choice_saved": True,
+        "engine_only": True,
+        "restart_pending": False,
         "pinned_version": host_pin_version(),
         "runs_version": pinned_version(),
         "installed": (
@@ -111,7 +116,7 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
         # The route the last KAS spawn took (``acp/kas_route.py``), so the panel
         # can say when Crew's own engine was chosen because kiro-cli cannot run.
         # ``None`` before the first KAS spawn in this gateway.
-        "route": kas_bundle.last_kas_route(),
+        "route": last_route,
     }
 
 
@@ -119,8 +124,9 @@ def _chat_needs_sign_in() -> bool:
     """Whether a new chat would fail for lack of Kiro Crew's own sign-in.
 
     True only with KAS as the main harness and the next spawn on the bundle
-    route with no usable Crew sign-in. The gateway decides, so the dashboard
-    never guesses the route. Blocking; False when it cannot be worked out.
+    route with no usable Crew sign-in and no ``KIRO_API_KEY`` the engine signs in
+    with. The gateway decides, so the dashboard never guesses the route. Blocking;
+    False when it cannot be worked out.
     """
     from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -133,22 +139,52 @@ def _chat_needs_sign_in() -> bool:
     return kas and kas_bundle.bundle_route_lacks_sign_in()
 
 
-def _sign_in_moves_to_engine() -> bool:
-    """Whether signing in to Kiro Crew would move new chats onto its engine.
+def _reply_fields(
+    app: web.Application, *, owner: bool, host_owner: bool, notice_owner: bool = False
+) -> dict[str, Any]:
+    """Blocking: the whole reply, from one read of kiro-cli's sign-in store.
 
-    True with KAS as the main harness, kiro-cli signed in here, Kiro Crew not, and
-    a build that prefers the engine (``kas_route.crew_sign_in_moves_to_bundle``).
-    Blocking; False when it cannot be worked out.
+    Each sign-in question below reads that store, and each read writes a
+    synchronous SEL audit row; the dashboard polls this reply, so the questions
+    share one read (``lts_sign_in.one_kiro_cli_store_read``).
     """
-    from kiro_crew.agent_sdk import kas_bundle
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+    from kiro_crew.lts_sign_in import one_kiro_cli_store_read
 
-    try:
-        kas = KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
-    except Exception:  # noqa: BLE001 - unreadable config: no prompt
-        return False
-    return kas and kas_bundle.crew_sign_in_moves_to_bundle()
+    with one_kiro_cli_store_read():
+        payload = _status_payload(app)
+        # Owner gate: this is the Crew's state, which a teammate's Overview reads
+        # too. Signing in on it is the machine owner's
+        # (``kas_login._require_machine_owner``), so the dashboard offers a
+        # teammate no sign-in for it.
+        payload["chat_needs_sign_in"] = owner and _chat_needs_sign_in()
+        # Owner only as well: which sign-in this host's chats run on is the owner's
+        # to see. warn=False: the dashboard polls this.
+        signin = engine_sign_in(warn=False) if owner else None
+        payload["api_key_in_use"] = signin is not None and signin.kind == API_KEY
+        payload["api_key_ignored"] = signin is not None and signin.key_ignored
+        if host_owner:
+            # The Kiro account form's key line: saved in .env, first, its last
+            # characters. Never the key.
+            from kiro_crew.dashboard.handlers.kas_api_key import key_status
+
+            payload.update(key_status())
+        # No sign-in moves chats between engines: every KAS chat runs on Crew's own.
+        payload["sign_in_moves_to_engine"] = False
+    # Owner only: the one-time notice that this install's Kiro CLI setup now runs on
+    # Crew's own engine (kiro_cli_removed_notice). The machine owner only: a Shared
+    # Crew teammate the owner gate admits never sees it, and neither does a pane the
+    # relay forwards (notice_owner is False there).
+    payload["kiro_cli_removed_notice"] = notice_owner and kiro_cli_removed_notice.should_show()
+    from kiro_crew.agent_sdk.backends import FLOOR_DENIED_REFUSAL, floor_denied_by_policy
+
+    # A policy that denies every harness keeps KAS listed only as a placeholder
+    # whose spawn refuses: the onboarding tour must not call the agent ready. The
+    # refusal is the spawn's own sentence, shown verbatim. Set at boot; no IO.
+    denied = floor_denied_by_policy()
+    payload["policy_denies_every_harness"] = denied
+    payload["policy_refusal"] = FLOOR_DENIED_REFUSAL if denied else ""
+    return payload
 
 
 async def _reply_payload(request: web.Request) -> dict[str, Any]:
@@ -157,21 +193,49 @@ async def _reply_payload(request: web.Request) -> dict[str, Any]:
     The dashboard stores either reply in one cache entry: an install reply that
     left ``chat_needs_sign_in`` out would hide the chat's sign-in mid-flow.
     """
-    payload = await asyncio.to_thread(_status_payload, request.app)
-    # Owner only: signing in is an owner action (``kas_login._require_owner``),
-    # so a prompt to sign in is no use to anyone else.
-    owner = is_owner_dashboard_request(request)
-    payload["chat_needs_sign_in"] = owner and (await asyncio.to_thread(_chat_needs_sign_in))
-    payload["sign_in_moves_to_engine"] = (
-        owner
-        and not payload["chat_needs_sign_in"]
-        and (await asyncio.to_thread(_sign_in_moves_to_engine))
+    return await asyncio.to_thread(
+        _reply_fields,
+        request.app,
+        owner=is_owner_dashboard_request(request),
+        host_owner=is_host_owner_dashboard_request(request),
+        notice_owner=_notice_owner(request),
     )
-    return payload
+
+
+def _notice_owner(request: web.Request) -> bool:
+    """Whether *request* is the machine owner's own, for the Kiro CLI notice.
+
+    A pane the relay forwards presents the owner's credential for a capability
+    holder, so it neither sees the notice nor closes it for the owner."""
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    return not relayed_by_pane(request) and is_host_owner_dashboard_request(request)
 
 
 async def api_kas_bundle_status(request: web.Request) -> web.Response:
     return web.json_response(await _reply_payload(request))
+
+
+async def api_kiro_cli_removed_notice_dismiss(request: web.Request) -> web.Response:
+    """``POST /api/kas-bundle/kiro-cli-notice/dismiss``: close the notice for this install.
+
+    The machine owner only, like the notice itself: a Shared Crew teammate the
+    owner gate admits is refused too. Writes one marker in the data home, so the
+    notice stays closed in every browser.
+    """
+    if not _notice_owner(request):
+        return _owner_denial_response(
+            request, "Only the dashboard owner can close the Kiro CLI notice."
+        )
+    if not await asyncio.to_thread(kiro_cli_removed_notice.dismiss):
+        return web.json_response(
+            {
+                "error": "Could not save that the notice was read; see the gateway log.",
+                "code": "notice_dismiss_failed",
+            },
+            status=500,
+        )
+    return web.json_response({"kiro_cli_removed_notice": False})
 
 
 async def _audit(request: web.Request, outcome: str, error: str = "") -> None:

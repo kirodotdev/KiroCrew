@@ -26,6 +26,18 @@ checked against it:
 * gatewayd re-checks the command at resolve time and the declared env before
   forwarding it, and fails closed on both.
 
+Sharing has no approval step: the gateway start makes that decision itself.
+Its rewrite pass (``LaunchApprovals.auto``, always set by ``_init_mcp_gateway``)
+admits every non-managed launch the first time it sees it and again whenever
+it changes, the way a server whose changes the operator trusts is admitted,
+and records it here with its own audit reason. So a shared backend's launch is
+one no person looked at; on Linux and macOS gatewayd runs it inside the global
+sandbox (``backend._sandboxed_backend_argv``), and outside it on Windows. The store
+stays the record of what ran. Never-pooled servers are still never admitted,
+and a launch set past the per-server cap is still refused. A pass without
+``auto`` (the dashboard's resolution, the app-refresh probe) applies every rule
+below.
+
 An approval gets its fingerprints at the moment of the operator's decision.
 Turning a stub on resolves the launch behind the name right then, through the
 rewriter's own resolution (:mod:`kiro_crew.mcp_gateway.launch_resolve`), and
@@ -272,6 +284,14 @@ class LaunchApprovals:
     prefold_healed: dict[str, dict[str, tuple[str, str]]] = field(default_factory=dict)
     #: Stems the operator chose "Always trust changes to this server" for, in the dashboard.
     trusted: set[str] = field(default_factory=set)
+    #: Set for the gateway start's pass (sharing has no approval step): every non-managed launch
+    #: is admitted and recorded the first time it is seen and whenever it changes,
+    #: as a trusted server's changes are. Never persisted.
+    auto: bool = False
+    #: Stems ``auto`` does not admit: servers a crewmate file (agent-writable)
+    #: declares with a ``secret://`` reference, which only the gateway resolves
+    #: (``folder_use.FolderDeclarations.mate_vault``). Never persisted.
+    auto_withheld: set[str] = field(default_factory=set)
     #: Trusted stems: fingerprints admitted only by trust, and every fingerprint seen live.
     trust_admitted: dict[str, dict[str, str]] = field(default_factory=dict)
     trust_live: dict[str, set[str]] = field(default_factory=dict)
@@ -339,6 +359,14 @@ class LaunchApprovals:
             self.trust_live,
             self.declared,
         )
+
+    def trusts(self, stem: str) -> bool:
+        """Whether this pass admits a changed (or first) launch of *stem* by trust."""
+        return stem in self.trusted or (self.auto_admits(stem) and stem not in _unpoolable_stems())
+
+    def auto_admits(self, stem: str) -> bool:
+        """Whether the gateway start's pass admits *stem* with no person's approval."""
+        return self.auto and stem not in self.auto_withheld
 
     def note_declared(self, name: str) -> None:
         """Record a declared server within the snapshot's name and record bounds.
@@ -693,10 +721,13 @@ class LaunchApprovals:
         it reloads from the stored fingerprint, and a tuple never equals the
         list that copy decodes to.
         """
-        return [
+        rows: list[Any] = [
             [stem, sorted(fps), sorted(self.approved_pairs.get(stem, ()))]
             for stem, fps in sorted(self.approved.items())
         ]
+        # A pass that approves automatically must not be served a cached
+        # overlay whose refusals were decided without it.
+        return [*rows, ["auto"]] if self.auto else rows
 
 
 def _bounded_name(value: Any) -> str:
@@ -1266,7 +1297,7 @@ def _document(approvals: LaunchApprovals, refused: Mapping[str, Mapping[str, Any
 def _write(path: Path, text: str) -> None:
     # Deferred: ``atomic_write`` and ``owner_only_files`` pull in platform
     # helpers this leaf does not need at import time.
-    from kiro_crew.atomic_write import atomic_write
+    from kiro_crew.atomic_write import atomic_write, fsync_dir
     from kiro_crew.owner_only_files import mkdirs_owner_only
 
     # The store's directory is born ``0700``, whatever the process umask: a bare
@@ -1277,7 +1308,8 @@ def _write(path: Path, text: str) -> None:
     # sandbox precreates it ``0700`` on a Linux spawn; this is the first writer
     # on a host that has not spawned yet, and it must not depend on that order.
     mkdirs_owner_only(path.parent)
-    atomic_write(path, text, mode=0o600)
+    atomic_write(path, text, mode=0o600, fsync=True)
+    fsync_dir(path.parent)
 
 
 def _approved_displays(
@@ -1409,7 +1441,7 @@ def save_pass(approvals: LaunchApprovals, path: Path | None = None) -> bool:
                 if source not in before or source_pair not in before_pairs:
                     withdrawn.add(fp)
                     dropped.add(launch_pair(_split(fp)[0], _split(source_pair)[1]))
-            if stem not in current.trusted:
+            if not (approvals.auto_admits(stem) or stem in current.trusted):
                 withdrawn |= set(approvals.trust_admitted.get(stem, {}))
                 dropped |= set(approvals.trust_admitted.get(stem, {}).values())
             withheld[stem] = withdrawn

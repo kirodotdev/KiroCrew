@@ -34,6 +34,7 @@ import kiro_crew.executors as ex
 from kiro_crew import security
 from kiro_crew.subprocess_pool import SubprocessPoolUnavailable
 from kiro_crew.subprocess_pool.executor import proc_syscall
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
@@ -103,6 +104,25 @@ def test_the_discriminator_reads_a_running_thread_as_not_blocked() -> None:
     assert _REAL_BLOCKED_IN_FILESYSTEM(None) is True
     assert proc_syscall(2**31 - 1) is None
     assert _REAL_BLOCKED_IN_FILESYSTEM(proc_syscall(2**31 - 1)) is True
+
+
+def test_sampling_a_child_off_linux_opens_no_file(monkeypatch) -> None:
+    # The sample is taken on the caller's thread at the deadline, which can be the
+    # event loop.  Only Linux has /proc/<pid>/syscall; elsewhere the open can only
+    # fail, and on a host with slow file scanning that failing open is one more
+    # filesystem wait on the loop after the budget is already spent.
+    from kiro_crew.subprocess_pool import executor
+
+    opened: list[object] = []
+
+    def _no_open(path, *args, **kwargs):
+        opened.append(path)
+        raise OSError(errno.ENOENT, "no such file")
+
+    monkeypatch.setattr(executor.sys, "platform", "win32")
+    monkeypatch.setattr(executor, "open", _no_open, raising=False)
+    assert proc_syscall(os.getpid()) is None
+    assert opened == []
 
 
 def test_a_saturated_pool_refuses_without_charging_or_tracking(caplog, monkeypatch) -> None:
@@ -428,10 +448,8 @@ def test_an_in_s_filesystem_wait_is_sampled_stably_and_reads_as_blocked(
     assert not thread.is_alive(), "the FIFO blocker thread survived teardown"
 
 
-# ---------------------------------------------------------------------------
 # The wiring itself: the ``realpath`` runs in ``subprocess_pool``'s child, reached
 # from the calling thread, and every fault path fails closed.  kirodotdev/KiroCrew#10255.
-# ---------------------------------------------------------------------------
 
 
 def _hog_the_gil(stop: threading.Event) -> None:
@@ -446,11 +464,11 @@ def test_the_child_answers_identically_to_in_process_resolution(tmp_path) -> Non
     target = tmp_path / "real"
     target.mkdir()
     link = tmp_path / "alias"
-    link.symlink_to(target, target_is_directory=True)
+    make_dir_link(link, target)
     deep = tmp_path / "store" / "inner"
     deep.mkdir(parents=True)
     into_store = tmp_path / "into_store"
-    into_store.symlink_to(deep, target_is_directory=True)
+    make_dir_link(into_store, deep)
     candidates = [
         str(link / "id_rsa"),
         str(tmp_path / "missing"),
@@ -706,7 +724,7 @@ def test_outside_a_bounded_call_the_resolver_never_asks_the_pool(monkeypatch, tm
     monkeypatch.setattr(security.paths, "path_resolve_executor", _never)
     security._home_targets_cache.clear()
     link = tmp_path / "link"
-    link.symlink_to(tmp_path)
+    make_dir_link(link, tmp_path)
     try:
         assert security.paths._outside_bounded_call()
         assert security._resolved_spellings(str(link)) == security.paths._resolved_spellings_inline(
@@ -766,7 +784,7 @@ def test_the_in_process_fallback_is_still_bounded(monkeypatch) -> None:
             futures.append(future)
             return _RecordedFuture(future)
 
-    def _wedged(expanded: str) -> set[str]:
+    def _wedged(expanded: str, **_kwargs: bool) -> set[str]:
         release.wait(FALLBACK_TIMEOUT_SECS)
         return {expanded}
 

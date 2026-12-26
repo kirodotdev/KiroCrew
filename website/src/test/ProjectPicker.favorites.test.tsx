@@ -5,6 +5,7 @@ import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 const rect = (top: number, left: number, width = 80, height = 24): DOMRect => ({
   top, left, width, height,
@@ -68,7 +69,7 @@ describe('ProjectPicker favourites', () => {
 
   it('still leaves Recent reachable, with its rows', async () => {
     open()
-    fireEvent.mouseDown(await screen.findByText('Recent'))
+    pressMouse(await screen.findByText('Recent'))
     expect(await screen.findByRole('listbox', { name: 'Recent projects' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: /projA/ })).toBeInTheDocument()
   })
@@ -77,7 +78,7 @@ describe('ProjectPicker favourites', () => {
     const onSelect = vi.fn()
     const add = vi.spyOn(api, 'addFavoriteProject')
     open(onSelect)
-    fireEvent.mouseDown(await screen.findByRole('option', { name: /projB/ }))
+    pressMouse(await screen.findByRole('option', { name: /projB/ }))
     expect(onSelect).toHaveBeenCalledWith('/home/u/projB')
     expect(add).not.toHaveBeenCalled()
   })
@@ -89,9 +90,19 @@ describe('ProjectPicker favourites', () => {
     fireEvent.mouseDown(await screen.findByText('Recent'))
     const star = await screen.findByTestId('pp-recent-star-0')      // projA, not favourited
     expect(star).toHaveAttribute('aria-pressed', 'false')
-    fireEvent.mouseDown(star)
+    pressMouse(star)
     expect(add).toHaveBeenCalledWith('/home/u/projA')
     await waitFor(() => expect(screen.getByTestId('pp-recent-star-0')).toHaveAttribute('aria-pressed', 'true'))
+  })
+
+  it('stars a recent whose folder name ends in a space as that folder, not its sibling', async () => {
+    vi.mocked(api.recentProjects).mockResolvedValue({ dirs: ['/home/u/projA '] })
+    const add = vi.spyOn(api, 'addFavoriteProject')
+      .mockResolvedValue({ dirs: ['/home/u/projB', '/home/u/projA '] })
+    open()
+    fireEvent.mouseDown(await screen.findByText('Recent'))
+    pressMouse(await screen.findByTestId('pp-recent-star-0'))
+    expect(add).toHaveBeenCalledWith('/home/u/projA ')
   })
 
   it('shows an already-favourited recent as pressed, and un-stars it', async () => {
@@ -100,7 +111,7 @@ describe('ProjectPicker favourites', () => {
     fireEvent.mouseDown(await screen.findByText('Recent'))
     const star = await screen.findByTestId('pp-recent-star-1')      // projB, favourited
     expect(star).toHaveAttribute('aria-pressed', 'true')
-    fireEvent.mouseDown(star)
+    pressMouse(star)
     expect(remove).toHaveBeenCalledWith('/home/u/projB')
     await waitFor(() => expect(screen.getByTestId('pp-recent-star-1')).toHaveAttribute('aria-pressed', 'false'))
   })
@@ -108,7 +119,7 @@ describe('ProjectPicker favourites', () => {
   it('un-stars from the Favourites pane itself, dropping the row', async () => {
     vi.spyOn(api, 'removeFavoriteProject').mockResolvedValue({ dirs: [] })
     open()
-    fireEvent.mouseDown(await screen.findByTestId('pp-favorite-star-0'))
+    pressMouse(await screen.findByTestId('pp-favorite-star-0'))
     await waitFor(() => expect(screen.queryByRole('option', { name: /projB/ })).not.toBeInTheDocument())
     expect(screen.getByText(/No favorite projects yet/)).toBeInTheDocument()
   })
@@ -117,7 +128,7 @@ describe('ProjectPicker favourites', () => {
     const onSelect = vi.fn()
     vi.spyOn(api, 'removeFavoriteProject').mockResolvedValue({ dirs: [] })
     open(onSelect)
-    fireEvent.mouseDown(await screen.findByTestId('pp-favorite-star-0'))
+    pressMouse(await screen.findByTestId('pp-favorite-star-0'))
     await waitFor(() => expect(api.removeFavoriteProject).toHaveBeenCalled())
     expect(onSelect).not.toHaveBeenCalled()
   })
@@ -126,7 +137,7 @@ describe('ProjectPicker favourites', () => {
     const add = vi.spyOn(api, 'addFavoriteProject').mockResolvedValue({ dirs: ['/home/u'] })
     open()
     fireEvent.mouseDown(await screen.findByText('Browse'))
-    fireEvent.mouseDown(await screen.findByTestId('pp-browse-star'))
+    pressMouse(await screen.findByTestId('pp-browse-star'))
     expect(add).toHaveBeenCalledWith('/home/u')
   })
 
@@ -134,7 +145,7 @@ describe('ProjectPicker favourites', () => {
     vi.spyOn(api, 'addFavoriteProject').mockRejectedValue(new Error('Not a directory'))
     open()
     fireEvent.mouseDown(await screen.findByText('Recent'))
-    fireEvent.mouseDown(await screen.findByTestId('pp-recent-star-0'))
+    pressMouse(await screen.findByTestId('pp-recent-star-0'))
     expect(await screen.findByTestId('pp-favorite-write-error')).toHaveTextContent(/Not a directory/)
     // The list the server last gave is still on screen -- a refused write changed nothing.
     expect(screen.getByRole('option', { name: /projA/ })).toBeInTheDocument()
@@ -155,7 +166,7 @@ describe('ProjectPicker favourites', () => {
     // now holds against a late read (ProjectPicker.holdLandingTab.test.tsx), so reach the
     // favourites list by asking for it.
     await act(async () => { answerRead({ dirs: ['/home/u/projB'] }) })
-    fireEvent.mouseDown(screen.getByText('Favorites'))
+    pressMouse(screen.getByText('Favorites'))
     const favs = await screen.findByRole('listbox', { name: 'Favorite projects' })
     expect(within(favs).getByRole('option', { name: /projA/ })).toBeInTheDocument()
     expect(within(favs).queryByRole('option', { name: /projB/ })).toBeNull()
@@ -168,7 +179,7 @@ describe('ProjectPicker favourites', () => {
       <ProjectPicker open={true} onOpenChange={onOpenChange} anchorRect={rect(100, 50)} onSelect={vi.fn()} errorHandoff />,
     )
     fireEvent.mouseDown(await screen.findByText('Recent'))
-    fireEvent.mouseDown(await screen.findByTestId('pp-recent-star-0'))
+    pressMouse(await screen.findByTestId('pp-recent-star-0'))
     const notice = await screen.findByTestId('pp-favorite-write-error')
     fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
     // The popover closes itself so it does not float over the chat it hands to.
@@ -177,7 +188,7 @@ describe('ProjectPicker favourites', () => {
 
   it('keeps the Browse favourite toggle out of the Back / Select row', async () => {
     open()
-    fireEvent.mouseDown(await screen.findByText('Browse'))
+    pressMouse(await screen.findByText('Browse'))
     const star = await screen.findByTestId('pp-browse-star')
     const select = screen.getByRole('button', { name: 'Select' })
     expect(star.parentElement).not.toBe(select.parentElement)
@@ -190,7 +201,7 @@ describe('ProjectPicker favourites', () => {
     open()
     // A failed favourites read lands the picker on Recent (its list has rows), so the
     // notice is read on the Favourites pane the user goes to.
-    fireEvent.mouseDown(await screen.findByText('Favorites'))
+    pressMouse(await screen.findByText('Favorites'))
     expect(await screen.findByTestId('pp-favorites-error')).toBeInTheDocument()
     expect(screen.queryByText(/No favorite projects yet/)).not.toBeInTheDocument()
   })
@@ -214,7 +225,7 @@ describe('ProjectPicker favourites', () => {
   it('Alt+Enter on the Recent pane stars the highlighted row', async () => {
     const add = vi.spyOn(api, 'addFavoriteProject').mockResolvedValue({ dirs: ['/home/u/projA'] })
     open()
-    fireEvent.mouseDown(await screen.findByText('Recent'))
+    pressMouse(await screen.findByText('Recent'))
     await screen.findByRole('option', { name: /projA/ })
     fireEvent.keyDown(document, { key: 'Enter', altKey: true })
     expect(add).toHaveBeenCalledWith('/home/u/projA')
@@ -241,7 +252,7 @@ describe('ProjectPicker favourites', () => {
     fireEvent.mouseDown(star)
     await waitFor(() => expect(star).toHaveAttribute('aria-disabled', 'true'))
     fireEvent.mouseDown(star)
-    fireEvent.mouseDown(star)
+    pressMouse(star)
     expect(remove).toHaveBeenCalledTimes(1)
     release({ dirs: [] })
     await waitFor(() => expect(screen.getByText(/No favorite projects yet/)).toBeInTheDocument())
@@ -288,7 +299,7 @@ describe('ProjectPicker favourites', () => {
     fireEvent.mouseDown(screen.getByText('Recent'))
     fireEvent.mouseDown(await screen.findByTestId('pp-recent-star-0'))
     await waitFor(() => expect(api.addFavoriteProject).toHaveBeenCalled())
-    fireEvent.mouseDown(screen.getByText('Favorites'))
+    pressMouse(screen.getByText('Favorites'))
     expect(screen.queryByTestId('pp-favorites-error')).not.toBeInTheDocument()
     expect(await screen.findByRole('option', { name: /projA/ })).toBeInTheDocument()
   })

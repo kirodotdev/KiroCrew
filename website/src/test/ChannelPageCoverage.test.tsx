@@ -30,6 +30,7 @@ import userEvent from '@testing-library/user-event'
 import ChannelPage from '../pages/ChannelPage'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client')
 
@@ -105,6 +106,8 @@ async function openAgentsPanel(name = '1 agent') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(api.viewerOwnerOk).mockReset()
+  vi.mocked(api.viewerOwnerOnlyActions).mockReset()
   mockApi([channelOf()])
 })
 
@@ -188,7 +191,7 @@ describe('ChannelPage — message list', () => {
     await renderPage()
     await userEvent.click(screen.getByRole('button', { name: /Approve/ }))
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'approved', undefined))
+      .toHaveBeenCalledWith('ch1', 'a1', 'approved', undefined, undefined))
   })
 
   it('hides the per-command tiers on a non-shell approval card', async () => {
@@ -240,7 +243,7 @@ describe('ChannelPage — message list', () => {
     const cmdItem = items.find(b => b.textContent?.includes('rm -rf build'))!
     fireEvent.click(cmdItem)
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust_command', 'rm -rf build'))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust_command', 'rm -rf build', undefined))
   })
 
   it('forwards the trust_base pattern from the trust dropdown', async () => {
@@ -256,7 +259,7 @@ describe('ChannelPage — message list', () => {
     const baseItem = items.find(b => b.textContent?.includes('commands'))!
     fireEvent.click(baseItem)
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust_base', 'rm *'))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust_base', 'rm *', undefined))
   })
 
   it('restores the live card when a command trust decision is refused', async () => {
@@ -308,7 +311,7 @@ describe('ChannelPage — message list', () => {
     await renderPage()
     await userEvent.click(screen.getByRole('button', { name: 'Trust all tools in this channel — persists across restarts' }))
     await waitFor(() => expect(vi.mocked(api).channelApproveAgent)
-      .toHaveBeenCalledWith('ch1', 'a1', 'trust', undefined))
+      .toHaveBeenCalledWith('ch1', 'a1', 'trust', undefined, undefined))
     // Legacy cards must never send a command-scoped action.
     for (const call of vi.mocked(api).channelApproveAgent.mock.calls) {
       expect(['approved', 'rejected', 'trust']).toContain(call[2])
@@ -469,6 +472,51 @@ describe('ChannelPage — agents sidebar', () => {
     expect(screen.queryByText('all')).not.toBeInTheDocument()
   })
 
+  // The server's read carries only its newest 50 messages, so a refusal must
+  // take the member list from it and keep the transcript the page holds.
+  const growLiveTranscript = () => {
+    const live = Array.from({ length: 55 }, (_, i) => message({ id: `m${i}`, content: `Live note ${i}` }))
+    for (const m of live) wsEvent('channel_message', { channel_id: 'ch1', message: m })
+    vi.mocked(api).channelGet = vi.fn().mockResolvedValue(channelOf({ messages: live.slice(-50) }))
+  }
+
+  it('keeps the whole live transcript when a listen-mode change is refused', async () => {
+    vi.mocked(api).channelUpdateAgent = vi.fn().mockRejectedValue(new Error('nope'))
+    await renderPage()
+    growLiveTranscript()
+    await openAgentsPanel()
+    await userEvent.click(screen.getByText('mention'))
+    await userEvent.click(within(await screen.findByRole('menu')).getByText('all'))
+    await screen.findByTestId('channel-error')
+    expect(vi.mocked(api).channelGet).toHaveBeenCalledWith('ch1')
+    await waitFor(() => expect(screen.getByText('mention')).toBeInTheDocument())
+    for (let i = 0; i < 55; i++) expect(screen.getByText(`Live note ${i}`)).toBeInTheDocument()
+  })
+
+  it('keeps the whole live transcript when a dismiss is refused', async () => {
+    vi.mocked(api).channelDismissAgent = vi.fn().mockRejectedValue(new Error('nope'))
+    await renderPage()
+    growLiveTranscript()
+    await openAgentsPanel()
+    await userEvent.click(screen.getByTitle('Dismiss'))
+    await screen.findByTestId('channel-error')
+    expect(vi.mocked(api).channelGet).toHaveBeenCalledWith('ch1')
+    for (let i = 0; i < 55; i++) expect(screen.getByText(`Live note ${i}`)).toBeInTheDocument()
+  })
+
+  it("keeps the whole live transcript when one agent's context is cleared", async () => {
+    // A per-agent clear resets that agent's session; the shared history stays.
+    vi.mocked(api).channelClearContext = vi.fn().mockResolvedValue({ ok: true, cleared: ['Researcher'] })
+    await renderPage()
+    growLiveTranscript()
+    await openAgentsPanel()
+    await userEvent.click(screen.getByTitle('Clear context'))
+    await confirmAction('Clear context')
+    await waitFor(() => expect(vi.mocked(api).channelGet).toHaveBeenCalledWith('ch1'))
+    await screen.findByTestId('clear-context-done')
+    for (let i = 0; i < 55; i++) expect(screen.getByText(`Live note ${i}`)).toBeInTheDocument()
+  })
+
   it('closes the listen menu on Escape', async () => {
     await renderPage()
     await openAgentsPanel()
@@ -484,10 +532,10 @@ describe('ChannelPage — agents sidebar', () => {
     await userEvent.click(screen.getByText('mention'))
     const menu = await screen.findByRole('menu')
 
-    fireEvent.mouseDown(menu)
+    pressMouse(menu)
     expect(screen.getByRole('menu')).toBeInTheDocument()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
   })
 
@@ -497,7 +545,9 @@ describe('ChannelPage — agents sidebar', () => {
     await userEvent.click(screen.getByTitle('Dismiss'))
     await waitFor(() => expect(vi.mocked(api).channelDismissAgent)
       .toHaveBeenCalledWith('ch1', 'a1'))
-    await waitFor(() => expect(screen.getByTitle('Dismiss')).toBeInTheDocument())
+    // The row stays, listed as done, without the controls of a live seat.
+    await waitFor(() => expect(screen.getByText('done')).toBeInTheDocument())
+    expect(screen.queryByTitle('Dismiss')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Clear context')).not.toBeInTheDocument()
   })
 
@@ -781,6 +831,13 @@ describe('ChannelPage — New Channel dialog', () => {
 })
 
 describe('ChannelPage — close channel', () => {
+  it('is off for a teammate: closing a channel deletes its transcript', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['session.delete'])
+    await renderPage()
+    expect(await screen.findByTitle(i18nT('sharedCrew.owner_only'))).toBeDisabled()
+  })
+
   it('closes the channel on confirm and clears the selection', async () => {
     await renderPage()
     await userEvent.click(screen.getByTitle('Close channel'))
@@ -971,6 +1028,58 @@ describe('ChannelPage — socket events', () => {
     expect(screen.getByText('is working…')).toBeInTheDocument()
     wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a1' })
     await waitFor(() => expect(screen.queryByText('is working…')).not.toBeInTheDocument())
+  })
+
+  it('re-reads the channel when the orchestrator leaves, so the successor shows its new listen mode', async () => {
+    mockApi([channelOf({ members: {
+      a1: member({ role: 'Lead', is_orchestrator: true, listen_mode: 'all' }),
+      a2: member({ id: 'a2', role: 'Researcher', listen_mode: 'mention' }),
+    } })])
+    // The server hands the seat to a2 and switches it to listen to all messages.
+    const afterHandover = channelOf({
+      members: { a2: member({ id: 'a2', role: 'Researcher', is_orchestrator: true, listen_mode: 'all' }) },
+      departed: [{ id: 'a1', role: 'Lead', agent_name: 'kirocrew' }],
+    })
+    await renderPage()
+    await openAgentsPanel('2 agents')
+    expect(screen.getByText('mention')).toBeInTheDocument()
+    vi.mocked(api).channelGet = vi.fn().mockResolvedValue(afterHandover)
+    wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a1' })
+    await waitFor(() => expect(api.channelGet).toHaveBeenCalledWith('ch1'))
+    await waitFor(() => expect(screen.queryByText('mention')).not.toBeInTheDocument())
+    // The departed orchestrator stays listed as done, as a departed member does.
+    expect(screen.getByText('Lead')).toBeInTheDocument()
+    expect(screen.getByText('done')).toBeInTheDocument()
+  })
+
+  it('keeps the whole live transcript when the orchestrator leaves', async () => {
+    const lead = member({ role: 'Lead', is_orchestrator: true, listen_mode: 'all' })
+    mockApi([channelOf({ members: { a1: lead, a2: member({ id: 'a2', role: 'Researcher', listen_mode: 'mention' }) } })])
+    await renderPage()
+    const live = Array.from({ length: 55 }, (_, i) => message({ id: `m${i}`, content: `Live note ${i}` }))
+    for (const m of live) wsEvent('channel_message', { channel_id: 'ch1', message: m })
+    expect(screen.getByText('Live note 0')).toBeInTheDocument()
+    // The server's read carries only its newest 50 messages.
+    vi.mocked(api).channelGet = vi.fn().mockResolvedValue(channelOf({
+      members: { a2: member({ id: 'a2', role: 'Researcher', is_orchestrator: true, listen_mode: 'all' }) },
+      messages: live.slice(-50),
+    }))
+    await openAgentsPanel('2 agents')
+    wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a1' })
+    await waitFor(() => expect(screen.queryByText('mention')).not.toBeInTheDocument())
+    expect(screen.getByText('all')).toBeInTheDocument()
+    for (let i = 0; i < 55; i++) expect(screen.getByText(`Live note ${i}`)).toBeInTheDocument()
+  })
+
+  it('does not re-read the channel when a non-orchestrator member leaves', async () => {
+    mockApi([channelOf({ members: {
+      a1: member({ role: 'Lead', is_orchestrator: true, listen_mode: 'all' }),
+      a2: member({ id: 'a2', role: 'Researcher', listen_mode: 'mention' }),
+    } })])
+    await renderPage()
+    vi.mocked(api).channelGet = vi.fn()
+    wsEvent('channel_agent_left', { channel_id: 'ch1', agent_id: 'a2' })
+    expect(api.channelGet).not.toHaveBeenCalled()
   })
 
   it('empties the transcript on a shared channel_context_cleared', async () => {

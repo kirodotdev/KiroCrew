@@ -4,7 +4,8 @@ A code channel's board is refreshed by its workspace (``WorkspaceService``: a
 folder, a worktree, a Code tab, a context bar). A Conductor thread has none of
 those and needs none of the ``agents.*`` scopes they use, so this is the board
 alone: read the conductor's own ledger (:func:`..board.read`), fill each worker's
-PR and CI, publish the one message in the thread (:func:`..board.publish`).
+PR and CI, publish the one message in the thread (:func:`..board.publish`), which
+also keeps the thread's section of its channel's canvas (:mod:`.canvas`).
 
 The triggers are the package's own (:func:`..board.note_ledger_write`,
 :func:`..board.note_session_turn`); they reach :func:`schedule` through
@@ -125,6 +126,9 @@ async def _refresh(binding: Any) -> None:
         store().get_thread_binding, binding.channel_id, binding.anchor_ts
     )
     if current is None or current.ended_at:
+        from kiro_crew.slack.code_channels.board import canvas
+
+        await canvas.drop(current or binding)
         board_pkg.forget_channel(room)
         board_pkg.settle(room, unsent=False)
         return

@@ -1069,3 +1069,18 @@ def test_an_ssm_denial_keeps_its_whole_sentence():
     assert error.startswith("IAM denied ssm:StartSession for this target: ")
     assert "instance/i-0123456789abcdef0" in error
     assert error.endswith("because no identity-based policy allows the ssm:StartSession action")
+
+
+def test_a_long_ssm_denial_reaches_the_fold_uncut():
+    # The dashboard folds this text whole under a plain sentence; a long role and
+    # session name must not push either end of AWS's sentence out of it.
+    tunnel = _tunnel(transport="ssm", ssm_target="i-0123456789abcdef0")
+    denial = (
+        "aws: [ERROR]: An error occurred (AccessDeniedException) when calling the "
+        f"StartSession operation: User: arn:aws:sts::111122223333:assumed-role/{'r' * 64}/"
+        f"{'s' * 64} is not authorized to perform: ssm:StartSession on resource: "
+        f"arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0 {'p' * 200} END"
+    )
+    tunnel._stderr_buf = denial
+    error = tunnel._ssm_exit_error(255)
+    assert error == f"IAM denied ssm:StartSession for this target: {denial}"

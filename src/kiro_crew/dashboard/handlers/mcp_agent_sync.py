@@ -33,7 +33,7 @@ from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
     _kirocrew_entry_is_muted,
 )
-from kiro_crew.dashboard.handlers.mcp_config_files import _GLOBAL_MCP_JSON, _config_entry_for
+from kiro_crew.dashboard.handlers.mcp_config_files import _config_entry_for, _global_mcp_json
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
@@ -44,6 +44,7 @@ from kiro_crew.user_json import loads_mcp_config
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from contextlib import AbstractAsyncContextManager
+    from pathlib import Path
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
@@ -159,7 +160,7 @@ async def _builtin_server_refusal(name: str) -> web.Response | None:
     )
 
 
-def _app_owned_mcp_servers() -> dict[str, str]:
+def _app_owned_mcp_servers(held: list[Path] | None = None) -> dict[str, str]:
     """Mounted aliases in the agent spec mapped to their owning enabled app.
 
     The rule is :func:`_app_owned_mcp_server_apps`: an entry carrying the
@@ -171,7 +172,9 @@ def _app_owned_mcp_servers() -> dict[str, str]:
     reader (``_read_agent_spec``: sensitive-symlink screen, size cap, SEL denial
     event), never by raw bytes. Never raises: an unreadable or refused spec,
     registry or manifest claims nothing, so every route answers as it does without
-    this rule.
+    this rule. A spec another process held past the read retry (Windows) also claims
+    nothing here, and is appended to *held* when the caller passes a list, so a
+    refusal can tell "owns nothing" apart from "could not be read just now".
     """
     from kiro_crew.agent_discovery import _read_agent_spec
 
@@ -179,6 +182,7 @@ def _app_owned_mcp_servers() -> dict[str, str]:
         kiro_agents_dir_path() / AGENT_FILENAME,
         operation="mcp_app_owned_servers",
         source="dashboard",
+        held=held,
     )
     if cfg is None:
         return {}
@@ -197,8 +201,18 @@ async def _app_owned_server_refusal(name: str) -> web.Response | None:
     back and the row is listed again after the restart. Callers ask only for the
     remove direction; switching the server off is still accepted, because the store's
     ``disabled: true`` is what the rebuild honours. Removing the app removes its server.
+
+    A spec held by another process past the read retry is not read as owning nothing:
+    the removal is refused with ``503 mcp_config_busy`` before any write, whichever
+    server it names, and the client retries once the hold ends.
     """
-    owned = await asyncio.to_thread(_app_owned_mcp_servers)
+    held: list[Path] = []
+    owned = await asyncio.to_thread(_app_owned_mcp_servers, held=held)
+    if held:
+        logger.warning("mcp remove of %r: the agent spec stayed held after retries", name[:64])
+        return web.json_response(
+            {"error": "MCP config is busy; retry", "code": "mcp_config_busy"}, status=503
+        )
     # The removal canonicalizes a raw slash key to its alias and pops both
     # spellings, so the refusal asks about both names it would touch.
     app = owned.get(name) or owned.get(mcp_server_alias(name))
@@ -228,7 +242,8 @@ async def _app_owned_apply_refusal(changes: Iterable[Any]) -> web.Response | Non
 
     Taken for the whole request before the apply's Phase 1, like
     :func:`_builtin_apply_refusal`. Only an ``uninstall`` change counts: the Kiro
-    Crew switch and the tool overrides of an app's server keep working.
+    Crew switch and the tool overrides of an app's server keep working. A held spec
+    answers the busy 503 of :func:`_app_owned_server_refusal` for the whole batch.
     """
     for change in changes:
         if not isinstance(change, dict) or not change.get("uninstall"):
@@ -295,7 +310,7 @@ async def _builtin_stays_on(name: str) -> bool:
     )
 
 
-def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> None:
+def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> bool:
     """Serialize the kirocrew.json read-modify-write with bridges' app-MCP
     registration. Both do a FULL RMW of the same file; bridges holds `_mcp_lock`
     while this dashboard path held only the in-process `_get_config_lock` — a
@@ -308,7 +323,7 @@ def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> Non
     from kiro_crew.dashboard.handlers.agents import _installed_agent_config
 
     with _mcp_lock(target=_installed_agent_config()):
-        _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
+        return _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
 
 
 def _is_page_placeholder(name: str, spec: Any) -> bool:
@@ -329,8 +344,11 @@ def _is_page_placeholder(name: str, spec: Any) -> bool:
     )
 
 
-def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> None:
-    """Sync MCP server state to kirocrew.json mcpServers (not tools/allowedTools)."""
+def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:
+    """Sync MCP server state to kirocrew.json mcpServers (not tools/allowedTools).
+
+    Returns whether a remove dropped an entry from the spec.
+    """
     from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.dashboard.handlers.agents import (  # noqa: F811 circular: agents imports mcp
         _installed_agent_config,
@@ -342,7 +360,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         cfg = loads_mcp_config(read_bytes_with_retry(path).decode("utf-8"))
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         logger.warning("Cannot read agent config %s, skipping sync: %s", path, exc)
-        return
+        return False
 
     alias = mcp_server_alias(name)
     if enabled and not remove:
@@ -355,14 +373,14 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # hand-edited file: unreadable (permissions) or not UTF-8 (a legacy
         # code-page save) reads as no entry.
         try:
-            gdata = loads_mcp_config(_GLOBAL_MCP_JSON.read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             spec = None
         placeholder = _is_page_placeholder(name, spec)
         if alias not in mcp_servers:
             if not mcp_entry_installs_server(spec):  # a placeholder is nothing to copy
-                return
+                return False
             entry = {k: v for k, v in spec.items() if k != "disabled"}
             # Strip a governed `autoApprove`: a verb it keeps on the copied
             # entry is granted in `allowedTools` (the skill view on kiro-cli,
@@ -424,7 +442,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
                     stale[:] = kept
                     changed = True
         if not changed:
-            return
+            return False
         if not ungoverned:
             # Governed: the ref was mounted in `tools` but auto-approve was
             # WITHHELD from allowedTools (and any stale grant/autoApprove
@@ -471,9 +489,12 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # file cannot stand in: ``includeMcpJson`` is pinned false, so kiro-cli
         # never reads it.
         _mark_agent_entries_disabled(cfg, (alias, name))
+    dropped = False
     if remove:
-        cfg.get("mcpServers", {}).pop(alias, None)
-        cfg.get("mcpServers", {}).pop(name, None)
+        # Popped from the spec even when no source file names it: a server that left
+        # its source while the spec kept it is still one the remove button removes.
+        dropped = cfg.get("mcpServers", {}).pop(alias, None) is not None
+        dropped = cfg.get("mcpServers", {}).pop(name, None) is not None or dropped
     try:
         _atomic_json_write(path, cfg)
     except SharedAgentHomeRefused:
@@ -487,6 +508,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # kiro-cli still loads the old spec. Same reason the read raises.
         logger.warning("Cannot write agent config %s: %s", path, exc)
         raise
+    return dropped
 
 
 def _mark_agent_entries_disabled(cfg: dict, keys: tuple[str, ...]) -> bool:
@@ -545,7 +567,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         # Ensure all servers exist in kirocrew.json mcpServers
         mcp_servers = cfg.setdefault("mcpServers", {})
         try:
-            gdata = loads_mcp_config(_GLOBAL_MCP_JSON.read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):  # see the single path
             gdata = {}
         granted_refs: list[str] = []

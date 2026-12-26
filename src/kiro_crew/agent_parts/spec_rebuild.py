@@ -31,12 +31,14 @@ if TYPE_CHECKING:
         _MAIN_AGENT_NAME,
         AGENT_FILENAME,
         AmbiguousAgentSpecError,
+        CrewConfigUnreadable,
         ForkGovernanceUnresolved,
         _AgentSpecUnreadable,
         _atomic_json_write,
         _background_agent_model,
         _background_cc_model,
         _claim_propagated_model,
+        _config_settings_unknown,
         _decline_shared_agent_home,
         _first_main_spec_warning,
         _install_sibling_specs,
@@ -45,6 +47,7 @@ if TYPE_CHECKING:
         _main_spec_episode_revision,
         _main_spec_unreadable,
         _make_held_sibling_pass_due,
+        _model_kept_while_torn,
         _note_main_spec_readable,
         _read_existing_spec,
         _read_spec_capped,
@@ -61,6 +64,7 @@ if TYPE_CHECKING:
         default_spec_commit,
         fork_refresh,
         guide_platform,
+        heartbeat_tools,
         kiro_agents_dir_path,
         loads_user_json,
         logger,
@@ -485,9 +489,7 @@ def _reproject_holding_the_lock() -> None:
     """The body of :func:`reproject_for_ceiling_change`, run under ``_REPROJECT_LOCK``."""
     global _projected_ceiling_generation
     # The combined ceiling + profile token, read after re-statting the profiles directory.
-    governance_generation = _answer_generation_after_profile_poll
-
-    generation = governance_generation()
+    generation = _answer_generation_after_profile_poll()
     if _projected_ceiling_generation == generation and not _spec_hold_open():
         # A hold set after the baseline was seeded (the boot path's deferred
         # template pass) keeps an unchanged generation unprojected.
@@ -690,14 +692,21 @@ def rebuild_agent_config(
 
     # The bytes the base copy was parsed from, compared again under the spec lock.
     base_raw_out: list[bytes | None] = []
+    # Set when the base was copied aside as ``.damaged`` (it did not parse, or its
+    # refresh raised): a later edit to the file must then hold the write.
+    set_aside_out: list[bool] = []
     if not clean and path.exists():
         # Existing config — preserve user customizations, only refresh
         # security-critical and dynamic fields.
         try:
             config, fresh_install = _load_existing_config(
-                path, gated_off=gated_off, _raw_out=base_raw_out
+                path, gated_off=gated_off, _raw_out=base_raw_out, _set_aside_out=set_aside_out
             )
-        except _AgentSpecUnreadable as exc:
+        except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
+            # A config.json that cannot be read keeps the spec too: rebuilt without
+            # it, the spec would lose the user's hooks. The skip still re-filters the
+            # kept spec and runs the sibling and fork passes, so a tightened ceiling
+            # reaches what is on disk.
             return _skip_unreadable_main_spec(
                 path, exc, refresh_forks, clean=clean, wrote_out=_wrote_out, held_out=_held_out
             )
@@ -884,7 +893,7 @@ def rebuild_agent_config(
     # that interleave and is not the gate: when it cannot be taken (an on-loop
     # caller under contention) the re-check still runs and the write proceeds
     # unserialized, because refusing would leave a fresh install with no spec.
-    unreadable: _AgentSpecUnreadable | None = None
+    unreadable: _AgentSpecUnreadable | CrewConfigUnreadable | None = None
     with contextlib.ExitStack() as spec_lock:
         try:
             spec_lock.enter_context(agents_spec_lock(kiro_agents_dir_path()))
@@ -897,8 +906,13 @@ def rebuild_agent_config(
             if _held_out is not None:
                 _held_out.append(False)
             return declined if declined is not None else path
-        _carry_concurrent_spec_edits(path, config, base_raw_out[0] if base_raw_out else None)
         try:
+            _carry_concurrent_spec_edits(
+                path,
+                config,
+                base_raw_out[0] if base_raw_out else None,
+                set_aside=bool(set_aside_out),
+            )
             default_spec_commit.write_default_spec(
                 path,
                 config,
@@ -921,10 +935,11 @@ def rebuild_agent_config(
                 },
                 unused_own=mcp_sources.unused_own_entries(config, sources, mounted),
             )
-        except _AgentSpecUnreadable as exc:
+        except (_AgentSpecUnreadable, CrewConfigUnreadable) as exc:
             # The commit re-reads the spec inside its write lock
-            # (``mcp_aliases._durable_tool_aliases``); a failure there is the same
-            # unreadable file, found later, and nothing was written yet. The skip
+            # (``mcp_aliases._durable_tool_aliases``) and the crew config for an
+            # operator OAuth client; a failure there is the same unreadable file,
+            # found later, and nothing was written yet. The skip
             # runs once the agent-spec lock is released, because it still writes
             # the sibling specs.
             unreadable = exc
@@ -961,7 +976,9 @@ def rebuild_agent_config(
     return path
 
 
-def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | None) -> None:
+def _carry_concurrent_spec_edits(
+    path: Path, config: dict, base_raw: bytes | None, *, set_aside: bool = False
+) -> None:
     """Carry into *config* what another writer committed to *path* since the base read.
 
     The rebuild reads its base copy long before it takes ``agents_spec_lock``, so
@@ -973,7 +990,11 @@ def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | Non
     the rebuild derived itself, or one every rebuild derives afresh, stays as
     derived. A carried ``allowedTools`` goes through the ceiling pass again and a
     carried ``toolsSettings`` loses the retired ``deniedCommands`` /
-    ``autoAllowReadonly`` again, so carrying can never widen a grant.
+    ``autoAllowReadonly`` again, so carrying can never widen a grant. A base that did
+    not parse as an object or that this rebuild set aside (*set_aside*), with the file
+    changed since, raises
+    :class:`_AgentSpecUnreadable`: the rebuild holds instead of writing defaults over
+    a save that finished after the base was set aside.
     """
     if base_raw is None:
         return
@@ -985,10 +1006,19 @@ def _carry_concurrent_spec_edits(path: Path, config: dict, base_raw: bytes | Non
         return
     try:
         base = loads_user_json(base_raw.decode("utf-8"))
+    except ValueError:
+        base = None
+    if not isinstance(base, dict) or set_aside:
+        # The base was damaged or could not be refreshed, and was set aside, and the
+        # file changed since: a save or a fix that finished after the copy. Writing
+        # the repair now would replace it, so the rebuild holds and the next one
+        # starts from what is there.
+        raise _AgentSpecUnreadable(f"{path} changed while the rebuild set it aside")
+    try:
         fresh = loads_user_json(fresh_raw.decode("utf-8"))
     except ValueError:
         return
-    if not isinstance(base, dict) or not isinstance(fresh, dict):
+    if not isinstance(fresh, dict):
         return
     # Every rebuild derives these afresh (the PreToolUse hooks, the prompt URI, the
     # managed server commands, the mcp.json merge it pins off), so another writer's
@@ -1246,6 +1276,53 @@ def rebuild_agent_config_reporting(*, _held_out: list[bool] | None = None) -> tu
 install_agent = rebuild_agent_config
 
 
+def _set_aside_damaged_main_spec(
+    agent_file: Path, *, even_if_it_parses: bool = False, expected: bytes | None = None
+) -> Path | None:
+    """Copy a main spec that was read but does not parse to ``<file>.damaged``.
+
+    Returns the copy's path, or ``None`` when the spec parses or cannot be read
+    at all. *even_if_it_parses* copies a spec that parses too: the rebuild passes
+    it for a spec it cannot refresh (a wrongly typed field) before writing
+    anything over it. Every session start reads this one file, so a damaged copy failed
+    each of them until something else ran the rebuild, which already starts
+    such a file from defaults (:func:`_load_existing_config`). The copy keeps
+    what the user had; its name ends in ``.damaged``, which no agent scan reads.
+    An unreadable file (a permission, a lock) is left alone: its contents are
+    unknown, and the start reports the read error. So is a spec that is neither a
+    plain file inside the agents directory nor a symlink, and one the hardened,
+    size-capped reader refuses (for a symlink, a target on a sensitive path):
+    copying either out would launder a file the agent may not open into one it
+    can. A symlink (a dotfiles link) is copied from its target, which the rebuild
+    then leaves as it is: it replaces the link, not the file it points to.
+    *expected*, when given, is the bytes the caller read: a file whose bytes
+    differ from them (a swapped target) is left alone too.
+    """
+    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
+
+    if not agent_file.is_symlink() and not _spec_path_is_safe(agent_file, agent_file.parent):
+        return None
+    try:
+        raw = safe_read_file_bytes(str(agent_file))
+    except (OSError, FileTooLargeError):
+        return None
+    if raw is None or (expected is not None and raw != expected):
+        return None
+    try:
+        if not even_if_it_parses and isinstance(loads_user_json(raw.decode("utf-8")), dict):
+            return None
+    except ValueError:
+        pass
+    from kiro_crew.atomic_write import atomic_write
+
+    keep = agent_file.with_name(agent_file.name + ".damaged")
+    # Owner-only, as the spec itself is: a damaged spec can still hold a
+    # client secret or a credential header. Rewritten on every set-aside, so an
+    # older, looser copy is replaced too.
+    atomic_write(keep, raw, restrict_to_owner=True)
+    return keep
+
+
 def ensure_agent_materialized(agent: str | None) -> bool:
     """Self-heal: guarantee the managed default agent config exists on disk.
 
@@ -1269,7 +1346,11 @@ def ensure_agent_materialized(agent: str | None) -> bool:
     in this process wrote it (``_mcp_sources_read``) -- a server added to
     ``~/.kiro/settings/mcp.json`` by hand or by ``kiro-cli mcp add``, say.
     Nothing else re-runs the rebuild for either, so the server would stay out of
-    every session until a sync or a restart.
+    every session until a sync or a restart. It is rebuilt as well once a server an
+    ``hooks.auto_deny_tools`` rule withholds, which the last rebuild found with no
+    cached tool list, has one (``operator_deny_grants.newly_listed``): the rebuild
+    at boot runs before the first probe, and only then can the server's other
+    tools get their exact grants.
 
     Returns ``True`` when the managed default file is present (already, or after
     a regenerate); ``False`` when *agent* is non-managed or regeneration failed.
@@ -1283,6 +1364,7 @@ def ensure_agent_materialized(agent: str | None) -> bool:
         if agent_file.exists():
             from kiro_crew import mcp_dropped_servers
             from kiro_crew.env import expand_spec_args
+            from kiro_crew.platform import operator_deny_grants
 
             # The rebuild resolver's own expansion and search path, minus a
             # server's ``env.PATH``: a program found here the rebuild finds too,
@@ -1293,7 +1375,15 @@ def ensure_agent_materialized(agent: str | None) -> bool:
                 if shutil.which(expand_spec_args([rec["command"]])[0], path=mcp_search_path(""))
             ]
             last_read = _mcp_sources_read
-            if found:
+            damaged = _set_aside_damaged_main_spec(agent_file)
+            if damaged is not None:
+                logger.warning(
+                    "Managed agent config %s is not valid JSON; kept it as %s and "
+                    "rebuilding it before spawn",
+                    agent_file,
+                    damaged,
+                )
+            elif found:
                 logger.info(
                     "MCP server(s) %r dropped at the last rebuild now have their program; "
                     "rebuilding %s before spawn",
@@ -1308,6 +1398,12 @@ def ensure_agent_materialized(agent: str | None) -> bool:
                 logger.info(
                     "An MCP config file changed since the last rebuild; rebuilding %s "
                     "before spawn",
+                    agent_file,
+                )
+            elif operator_deny_grants.newly_listed():
+                logger.info(
+                    "A server an auto_deny_tools rule withholds now has a tool list; "
+                    "rebuilding %s before spawn so its other tools keep their grants",
                     agent_file,
                 )
             else:
@@ -1326,13 +1422,12 @@ def ensure_agent_materialized(agent: str | None) -> bool:
 
 
 def _install_aim_capabilities() -> None:
-    """Write a bare ``kirocrew-lite`` agent config.
+    """Write the bare ``kirocrew-lite`` config and the tool-less ``kirocrew-guest`` config.
 
-    Symbol preserved for callers (``rebuild_agent_config``).  The previous
-    AIM-package install path is omitted on public installs (AIM is an
-    internal package manager); the generic ``kirocrew-lite`` fallback
-    config — used by the claude_code provider for cheap background work — is
-    still written.
+    Called by :func:`_install_sibling_specs`. A public install has no AIM
+    package to install (AIM is an internal package manager), so only these two
+    are written: the cheap background agent (auto-titles, compaction) and the
+    agent a non-operator sender talks to.
     """
     service_agents._install_lite_agent_fallback()
     service_agents._install_guest_agent()
@@ -1341,9 +1436,9 @@ def _install_aim_capabilities() -> None:
 def _install_heartbeat_agent() -> None:
     """Generate and install the kirocrew-heartbeat agent config.
 
-    A dedicated agent for HeartbeatService.  Minimal MCP surface: the default
-    spec's ``kirocrew-core`` entry (learn/spawn list and status, artifact
-    reads, local_knowledge_search) plus the default-spec servers behind the
+    A dedicated agent for HeartbeatService.  Minimal MCP surface: the callable
+    reads of the default spec's ``kirocrew-core`` entry
+    (``heartbeat_tools.heartbeat_tool_refs``) plus the default-spec servers behind the
     edition's ``heartbeat_safe_tools()`` pins (none on a standalone install).  Tool approval is enforced gateway-side by
     ``_heartbeat_approval``'s read-only allowlist regardless; the per-agent MCP narrowing here
     keeps cold-start cost low and reduces the surface the gateway has to
@@ -1355,7 +1450,7 @@ def _install_heartbeat_agent() -> None:
     agents_dir = kiro_agents_dir_path()
     agents_dir.mkdir(parents=True, exist_ok=True)
     path = agents_dir / _HEARTBEAT_AGENT_FILENAME
-    model = _background_agent_model()
+    model = _model_kept_while_torn(path, _background_agent_model())
     # The read of the main spec and the write of the copy are one critical section under
     # both writer locks, in the order ``_install_worker_agent`` establishes: the agents
     # lock outermost, ``kirocrew.json``'s own writer lock innermost. Without it a copy
@@ -1365,8 +1460,10 @@ def _install_heartbeat_agent() -> None:
 
     with agents_spec_lock(agents_dir), _mcp_lock():
         _write_heartbeat_spec(path, agents_dir / AGENT_FILENAME, model)
-    # CC model for the heartbeat agent lives in the sidecar, not the kiro spec.
-    agent_state.set_cc_model("kirocrew-heartbeat", _background_cc_model())
+    # CC model for the heartbeat agent lives in the sidecar, not the kiro spec; it is
+    # left as it is while the settings are unknown, like the spec's model.
+    if not _config_settings_unknown():
+        agent_state.set_cc_model("kirocrew-heartbeat", _background_cc_model())
     logger.info("Installed heartbeat agent config: %s", path)
 
 
@@ -1376,7 +1473,7 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
     # resolved command + skill-paths match the main agent (write-denied
     # commands and security still come from bundled hooks). Strip the main
     # agent's ``--include-tools``/``--include-tool-tags``/``--exclude-tools``
-    # filters so all read tools surface to the heartbeat agent — security is
+    # filters so every read ``tools`` names below is served — security is
     # enforced gateway-side by ``_heartbeat_approval``'s read-only
     # allowlist, not by per-agent MCP filtering. Read through the
     # capped reader: a refused main spec degrades as absent, but with an
@@ -1413,7 +1510,7 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
         # Build from the servers actually resolved so we never reference a
         # tool namespace without a matching mcpServers entry — the
         # rebuild_agent_config flow may run before either main entry exists.
-        "tools": [f"@{name}" for name in mcp],
+        "tools": heartbeat_tools.heartbeat_tool_refs(mcp),
     }
 
     _atomic_json_write(path, config)
@@ -1422,8 +1519,8 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
 def sync_aim_packages() -> None:
     """No-op on public installs (AIM package manager absent).
 
-    Symbol preserved for callers (``rebuild_agent_config``).  AIM is an
-    internal agents/skills/plugins package manager; there is nothing
-    to sync across providers on a public install, so this returns immediately.
+    Called by :func:`_install_sibling_specs`. AIM is an internal
+    agents/skills/plugins package manager; there is nothing to sync across
+    providers on a public install, so this returns immediately.
     """
     return None

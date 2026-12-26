@@ -245,6 +245,19 @@ def _apply_security_headers(
     # exactly how an inexpressible entry (a bracketed IPv6 literal) reached a
     # header before and made engines drop the whole directive.
     frame_ancestors = frame_ancestors_value(extra_ancestors)
+    from kiro_crew.dashboard.token_auth_paths import is_pane_relay_bypass
+
+    # A pane-relay response (``/instance-pane/``, ``/instance-doc/``) sets its own
+    # policy and leaves ``frame-ancestors`` out on purpose: a frame nested in the
+    # relayed pane has the opaque pane as an ancestor, which ``'self'`` can never
+    # match, and the opaque sandbox plus the path capability are what protect it.
+    # Only a response whose handler already set a policy qualifies, so anything
+    # else under those prefixes keeps the default framing rule.
+    relay_owns_framing = (
+        request is not None
+        and is_pane_relay_bypass(request)
+        and "Content-Security-Policy" in resp.headers
+    )
     resp.headers.setdefault(
         "Content-Security-Policy",
         _BASE_CSP.format(
@@ -260,7 +273,7 @@ def _apply_security_headers(
     # every such handler at once: policies are enforced together, so the handler's
     # own directives still apply, and a browser that sees an enforced
     # ``frame-ancestors`` ignores X-Frame-Options.
-    if not any(
+    if not relay_owns_framing and not any(
         "frame-ancestors" in policy.lower()
         for policy in resp.headers.getall("Content-Security-Policy", ())
     ):
@@ -285,7 +298,7 @@ def _apply_security_headers(
     # URL cross-origin. HSTS (18 months) is inert over the default loopback HTTP
     # bind but protects HTTPS tunnel/desktop access, so it is set unconditionally
     # (browsers ignore it on plain HTTP).
-    if not extra_ancestors:
+    if not extra_ancestors and not relay_owns_framing:
         resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")

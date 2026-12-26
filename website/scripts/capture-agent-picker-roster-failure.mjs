@@ -1,7 +1,8 @@
 /**
- * Screenshot harness for the two agent pickers that still rendered a failed
- * roster fetch as an empty list (#7656) — the Task Runner compose panel and
- * Issue Radar's crew editor.
+ * Screenshot harness for the agent pickers that still rendered a failed
+ * roster fetch as an empty list (#7656): the Task Runner compose panel. The
+ * second, Issue Radar's crew editor, left with that app's page for its own
+ * repository.
  *
  * Same contract as capture-agent-roster-failure.mjs (the schedule form's
  * harness, #5990): `GET /api/agents` fails for the "failed" frames and is
@@ -23,7 +24,6 @@ import { join } from 'node:path'
 import { json } from './lib/boot-api.mjs'
 import { serveDist } from './lib/serve-dist.mjs'
 import { stubDashboardApi, logPageProblems } from './lib/stub-dashboard-api.mjs'
-import { makeExtra, seedState } from './lib/issue-radar-crews-fixtures.mjs'
 
 const OUT = process.argv[2] || '../temp-screenshots/agent-picker-roster-failure'
 const ERROR_COPY = "Couldn't load the agent list."
@@ -39,8 +39,6 @@ const AGENTS = [
 // Flipped between frames: the roster endpoint is broken first, healthy after.
 let rosterHealthy = false
 
-const crewsExtra = makeExtra(json)
-
 const { srv, base } = await serveDist()
 const browser = await chromium.launch()
 const failures = []
@@ -52,7 +50,7 @@ try {
     deviceScaleFactor: 1,
   })
 
-  async function newPage(seed) {
+  async function newPage() {
     const page = await context.newPage()
     logPageProblems(page)
     await stubDashboardApi(page, {
@@ -74,20 +72,15 @@ try {
           await json(route, { running: false, available: true, runs: [] })
           return true
         }
-        return crewsExtra(path, route)
+        return false
       },
     })
-    if (seed) {
-      await page.addInitScript((entries) => {
-        for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v)
-      }, seed)
-    }
     return page
   }
 
   // ── Surface 1: Task Runner compose panel (ProjectsPage) ──
   rosterHealthy = false
-  let page = await newPage()
+  const page = await newPage()
   await page.goto(base + '/projects', { waitUntil: 'domcontentloaded' })
   const trigger = page.getByLabel('Switch agent').first()
   await trigger.waitFor({ timeout: 15000 })
@@ -113,36 +106,6 @@ try {
   if (missing.length) failures.push(`compose Retry did not recover the roster; missing: ${missing.join(', ')}`)
   await page.screenshot({ path: join(OUT, 'projects-recovered.png') })
   console.log('wrote projects-recovered.png')
-  await page.close()
-
-  // ── Surface 2: Issue Radar crew editor ──
-  rosterHealthy = false
-  page = await newPage(seedState({ crewFilter: 'all' }))
-  await page.goto(base + '/issue-radar', { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="crew-create"]').first().waitFor({ state: 'visible', timeout: 20000 })
-  await page.locator('[data-testid="crew-create"]').first().click()
-  const dialog = page.getByTestId('crew-editor')
-  await dialog.waitFor({ state: 'visible', timeout: 10000 })
-
-  const agentField = dialog.getByTestId('crew-editor-agent')
-  await agentField.getByText(ERROR_COPY).waitFor({ timeout: 10000 })
-  await page.waitForTimeout(600)
-  await page.screenshot({ path: join(OUT, 'crew-editor-failed.png') })
-  console.log('wrote crew-editor-failed.png')
-
-  rosterHealthy = true
-  await agentField.getByText('Retry', { exact: true }).click()
-  // Recovery clears the error line; the roster now feeds the picker.
-  await agentField.getByText(ERROR_COPY).waitFor({ state: 'detached', timeout: 10000 })
-  await agentField.getByRole('combobox').click()
-  const crewOptions = page.getByRole('option')
-  await crewOptions.first().waitFor({ timeout: 10000 })
-  await page.waitForTimeout(600)
-  const crewOffered = await crewOptions.allTextContents()
-  const crewMissing = AGENTS.filter(a => !crewOffered.some(t => t.includes(a.name))).map(a => a.name)
-  if (crewMissing.length) failures.push(`crew editor Retry did not recover the roster; missing: ${crewMissing.join(', ')}`)
-  await page.screenshot({ path: join(OUT, 'crew-editor-recovered.png') })
-  console.log('wrote crew-editor-recovered.png')
   await page.close()
 
   await context.close()

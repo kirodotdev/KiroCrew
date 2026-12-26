@@ -19,6 +19,8 @@ if TYPE_CHECKING:
         MAX_DEFERRED_NOTE_CHARS,
         MAX_SOURCE_LABEL_LEN,
         MERGED_FROM_META_KEY,
+        OPTION_ACTION_META_KEY,
+        OPTION_ACTION_NOTE,
         SOURCE_LABEL_CTRL_RE,
         DashboardState,
         DeferredHoldFull,
@@ -146,7 +148,7 @@ def _flush_held_notes_if_idle(state: DashboardState, slot: _ChatSlot) -> None:
     if slot.running or (slot._queue and slot._queue[0].get("kind")):
         return
     try:
-        slot.flush_deferred_notes()
+        slot.flush_deferred_notes(markers_only=False)
     except Exception:
         # The flush puts the unwritten notes back, so the next flush delivers them.
         logger.warning("Slot %s: held notes wait for the next flush", slot.key, exc_info=True)
@@ -462,7 +464,12 @@ async def api_chat_slot_note(request: web.Request) -> web.Response:
                                       //   <=64 chars, no control chars; empty -> "note"
             "maxAge": 86400,          // optional seconds; omitted -> 24h default.
                                       //   Explicit null -> no expiry, as on /context.
-            "ephemeral": true         // optional, default true (passed to the context entry)
+            "ephemeral": true,        // optional, default true (passed to the context entry)
+            "optionAction": "note"    // optional; the only value. Marks the row as a
+                                      //   follow-up note chip's pick (meta.optionAction);
+                                      //   409 option_action_turn_running mid-turn,
+                                      //   409 option_action_stale unless the newest
+                                      //   reply offers this content as its note chip
         }
 
     A credential-shaped ``content`` never seats a context half: the context
@@ -528,6 +535,12 @@ async def api_chat_slot_note(request: web.Request) -> web.Response:
     )
     if bad is not None:
         return bad
+    option_action = body.get("optionAction")
+    if option_action is not None and option_action != OPTION_ACTION_NOTE:
+        return web.json_response(
+            {"error": 'optionAction must be "note" when given', "code": "invalid_option_action"},
+            status=400,
+        )
 
     # Default an empty, absent, or whitespace-only source to "note" so the drain
     # frame reads [Background context from "note"] rather than empty quotes.
@@ -569,6 +582,16 @@ async def api_chat_slot_note(request: web.Request) -> web.Response:
     stale = _reauthorize_after_await(state, slot, name, request_app, "note_post")
     if stale is not None:
         return stale
+    from kiro_crew.dashboard.slot_row_memo import note_offer_is_current
+
+    if option_action is not None and not note_offer_is_current(slot.messages, content):
+        return web.json_response(
+            {
+                "error": "the newest reply does not offer this note chip",
+                "code": "option_action_stale",
+            },
+            status=409,
+        )
 
     # circular import: session_control imports this package's modules at module level.
     from kiro_crew.dashboard.session_control import _has_channel_mirror
@@ -584,6 +607,7 @@ async def api_chat_slot_note(request: web.Request) -> web.Response:
         caller=request_app or request.get("user", "dashboard"),
         # An unreadable store counts as mirrored: the cost is a skipped half.
         context_withheld=_has_channel_mirror(state, slot),
+        option_action=option_action,
     )
 
 
@@ -599,6 +623,7 @@ async def write_slot_note(
     caller: str,
     admission: dict[str, object] | None = None,
     context_withheld: bool = False,
+    option_action: str | None = None,
 ) -> web.Response:
     """Deliver a validated note on a slot its caller was just authorized for, and answer.
 
@@ -608,7 +633,7 @@ async def write_slot_note(
     synchronously still holds when it lands. *admission* is the containment the
     caller was admitted under; it rides on the context half to the drain, which
     compares it. *context_withheld* writes the visible line alone (see
-    :func:`deliver_note`).
+    :func:`deliver_note`). *option_action* marks the row as a note chip's pick.
     """
     delivery = await deliver_note(
         state,
@@ -620,6 +645,7 @@ async def write_slot_note(
         ephemeral=ephemeral,
         admission=admission,
         context_withheld=context_withheld,
+        option_action=option_action,
     )
     if isinstance(delivery, web.Response):
         return delivery
@@ -686,6 +712,7 @@ async def deliver_note(
     on_context_full: Callable[[], web.Response] | None = None,
     admission: dict[str, object] | None = None,
     context_withheld: bool = False,
+    option_action: str | None = None,
 ) -> NoteDelivery | web.Response:
     """Write one validated note into *slot*: its visible row and its context half.
 
@@ -730,6 +757,11 @@ async def deliver_note(
     caller was admitted under; it rides on the context half to the drain.
     ``context_withheld`` writes the visible note alone, with context skipped: the
     note route sets it for a session linked or mirrored to a channel.
+    ``option_action`` (only :data:`OPTION_ACTION_NOTE`) stamps
+    ``meta.optionAction`` on the row, so the dashboard reads it as a note chip's
+    pick. Such a note is never held: while a turn runs it is a 409
+    ``option_action_turn_running``, because a held row lands below that turn's
+    newer reply and would read as the answer to it.
 
     Returns a :class:`NoteDelivery`, or the refusal as a finished response.
     """
@@ -742,6 +774,14 @@ async def deliver_note(
     # not leave its context half behind to reach the next turn anyway.
     deferred = slot.running
     held = deferred or durable
+    if option_action is not None and held:
+        return web.json_response(
+            {
+                "error": "a note chip cannot be answered while a turn is running",
+                "code": "option_action_turn_running",
+            },
+            status=409,
+        )
     if held and len(slot._deferred_notes) >= _MAX_DEFERRED_NOTES:
         return web.json_response(
             {
@@ -974,6 +1014,8 @@ async def deliver_note(
             row_meta["appLabel"] = display_source
         if merged_from is not None:
             row_meta[MERGED_FROM_META_KEY] = dict(merged_from)
+        if option_action == OPTION_ACTION_NOTE:
+            row_meta[OPTION_ACTION_META_KEY] = OPTION_ACTION_NOTE
         # A hold can outlive the turn it waited on: a restart restores it onto a
         # slot that is now idle. Deliver it first, so an older acknowledged note
         # never lands below this one and its context is queued ahead of this one.
@@ -986,6 +1028,12 @@ async def deliver_note(
             broadcast=True,
             meta=row_meta,
         )
+        if option_action == OPTION_ACTION_NOTE:
+            # The pick answers the reply's ask and writes no crew-log entry: tell a
+            # Bot page's waiting feed directly, as retiring a question does.
+            from kiro_crew.dashboard import crewmate_feed
+
+            crewmate_feed.question_retired(slot.key)
         # Visible row first, the same order the held flush keeps: a raise from
         # the append above fails the request with nothing seated, so the
         # context half is never queued without the row that gives it meaning.

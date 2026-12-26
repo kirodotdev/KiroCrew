@@ -264,7 +264,51 @@ def linger_warning_for_service_account() -> str | None:
     )
 
 
-def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
+def _unit_program(bin_path: str, uid: int | None) -> str:
+    """The program the unit starts for *bin_path*: the same launcher through the
+    stable link when *bin_path* is the installer venv's own launcher, else
+    *bin_path*.
+
+    The installer installs into its fixed venv and points the stable link
+    (``crew-venv-current``) at it; an in-app update installs the next version
+    beside it and repoints only the link. A unit naming the venv's own launcher
+    keeps starting the version the installer put there, so it names the launcher
+    through the link, as a unit installed from an update's tree already does.
+
+    *bin_path* is kept for ``KIROCREW_SERVICE_BIN``, when the stable name is not
+    a symlink to a tree of the layout that holds the launcher, and when the
+    userns profile will be attached but cannot follow the link
+    (:func:`apparmor.service_attachment` keeps the exact path): the program the
+    unit starts and the profile's attach point never part. *uid* is the service
+    account's; without it no profile is attached (``install_apparmor_profile``).
+    """
+    from kiro_crew.platform import wheel_engine
+    from kiro_crew.service import apparmor
+
+    if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
+        return bin_path
+    layout = wheel_engine.managed_venv_layout()
+    through = layout.stable_link / "bin" / "kirocrew"
+    try:
+        if (
+            os.path.realpath(bin_path) != os.path.realpath(layout.legacy / "bin" / "kirocrew")
+            or not layout.stable_link.is_symlink()
+            or not layout.is_managed_tree(layout.stable_link)
+            or not through.is_file()
+        ):
+            return bin_path
+    except (OSError, ValueError):
+        return bin_path
+    if uid is not None and apparmor.should_install()[0]:
+        resolved, _problem = apparmor.validate_exec_path(bin_path, expected_uid=uid)
+        if resolved is not None and apparmor.service_attachment(resolved, uid) == str(resolved):
+            return bin_path
+    return str(through)
+
+
+def render_unit(
+    *, user_scope: bool = False, headless: bool = False, bin_path: str | None = None
+) -> str:
     """Render the systemd unit file contents.
 
     Runs the gateway as the invoking user (``User=``, ``Group=``) so it reaches
@@ -284,8 +328,11 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
     manager serves no dashboard and binds loopback (``dashboard/headless.py``).
     The command line is the only place the mode is kept:
     :func:`kiro_crew.service.controller.installed_headless` reads it back.
+
+    ``bin_path`` is a :func:`kirocrew_bin` answer the caller already checked, so
+    the unit names that launcher rather than a second lookup's.
     """
-    bin_path = kirocrew_bin()
+    bin_path = bin_path or kirocrew_bin()
     user = _current_user()
     # Only the system unit carries Group=, and resolving it costs an `id -gn`
     # subprocess — skipped for the user scope both because the value is unused
@@ -302,9 +349,9 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
     # `--no-open` for the same reason as the launchd plist: a service starts on
     # boot and on every restart, and auto-opening a browser there is wrong. It is
     # simply less visible on a headless Linux box than on a desktop.
-    exec_start = f"{_sd_quote(service_exec_path(bin_path))} gateway --no-open" + (
-        " --headless" if headless else ""
-    )
+    uid = _current_uid(user) if user else None
+    program = _unit_program(service_exec_path(bin_path), uid)
+    exec_start = f"{_sd_quote(program)} gateway --no-open" + (" --headless" if headless else "")
     env_lines = f"Environment={_sd_quote(f'USER={user}')}\n" + "".join(
         f"Environment={_sd_quote(f'{key}={value}')}\n"
         for key, value in service_environment(home).items()
@@ -314,7 +361,6 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
     # pod command fails with "Failed to connect to bus: No medium found".
     # Kept out of service_environment(): /run/user/<uid> has no launchd
     # equivalent. A numeric uid, not `%U`: _sd_quote escapes `%` to `%%`.
-    uid = _current_uid(user) if user else None
     if uid is not None:
         env_lines += "".join(
             f"Environment={_sd_quote(f'{key}={value}')}\n"
@@ -349,11 +395,10 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
         + selinux_line
         + f"WorkingDirectory={home}\n"
         f"ExecStart={exec_start}\n"
-        # `always`, not `on-failure`: the stale-asset watchdog exits 0 when an
-        # update prunes the running install and relies on the supervisor to start
-        # a fresh process; `on-failure` never restarts an exit 0, so the gateway
-        # would stay down. `always` still honors an explicit `systemctl
-        # stop`/`disable`, and StartLimit* above caps a tight loop.
+        # `always`, not `on-failure`: systemd also starts the gateway again
+        # after an exit 0 it did not ask for (a SIGTERM from outside systemd,
+        # which the gateway ends with 0). `always` still honors an explicit
+        # `systemctl stop`/`disable`, and StartLimit* above caps a tight loop.
         "Restart=always\n"
         "RestartSec=10\n"
         # systemd 219 (<= 228) reads StartLimit* only from [Service]; the
@@ -366,7 +411,8 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
         # LIVE-holder lock refusal (kiro_crew.gateway_lock) does not clear on a
         # relaunch, so its exit code is terminal: the unit fails once with the
         # refusal in the journal. Every other exit (1 for a lock failure a retry
-        # may clear, the watchdog's and listener guard's relaunches) restarts.
+        # may clear; the listener guard's 69, the persistence watchdog's 72 and
+        # the bind refresh's 77, each asking for a relaunch) restarts.
         f"RestartPreventExitStatus={LIVE_HOLDER_EXIT_CODE}\n"
         f"TimeoutStopSec={TOTAL_SHUTDOWN_BUDGET_SECS}\n"
         # Operator-editable overrides. systemd applies EnvironmentFile= AFTER —
@@ -388,6 +434,11 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
         # multi-GB gateway cannot exit, or restart, until its core has streamed,
         # which can take that service's whole 5-minute cap.
         "LimitCORE=0\n"
+        # stdout and stderr go to the journal, where a line that starts with
+        # `<N>` sets its own priority (sd-daemon(3)). The gateway writes no such
+        # prefix itself, so one can only come from a logged value that holds a
+        # line break: every line is passed on as written.
+        "SyslogLevelPrefix=no\n"
         f"{env_lines}"
         "\n"
         "[Install]\n"

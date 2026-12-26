@@ -21,6 +21,7 @@ from kiro_crew.dashboard import chat_history_cached as chc
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.dashboard.handlers.sessions import message_query
 from kiro_crew.history import ConversationLog
+from kiro_crew.history_schema import metadata_now_iso
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -79,6 +80,20 @@ def _rewrite(log, rows: list[dict], key: str = KEY) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text("\n".join([head, *(json.dumps(r) for r in rows)]) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+    log._invalidate_cache(key)
+
+
+def _seed(log, rows: list[dict], key: str = KEY) -> None:
+    """Create the transcript holding *rows* in one write, with no rename.
+
+    A rename onto a file created a moment earlier is refused on Windows while
+    anything outside this process (an indexer, a scanner) still has it open; a
+    file that did not exist before this write has no such holder.
+    """
+    path = log._path(key)
+    head = {"_type": "metadata", "created_at": metadata_now_iso(), "last_consolidated": 0}
+    with path.open("x", encoding="utf-8") as handle:
+        handle.write("\n".join(json.dumps(r) for r in [head, *rows]) + "\n")
     log._invalidate_cache(key)
 
 
@@ -513,8 +528,7 @@ async def _built(client, log, query: str = "q=plum") -> dict:
 
 @pytest.mark.asyncio
 async def test_a_lone_surrogate_in_a_row_still_builds_and_is_found(log, monkeypatch):
-    log.append(KEY, "user", "placeholder")
-    _rewrite(
+    _seed(
         log,
         [
             {"role": "user", "content": "a plum \ud83d pie", "ts": "2026-11-01T10:00:00+00:00"},
@@ -553,6 +567,58 @@ async def test_a_cache_that_cannot_answer_falls_back_to_the_scan(log, monkeypatc
 
     assert [h["index"] for h in body["hits"]] == [2, 1, 0]
     assert counts["counts"][""] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_cached_answer_carries_the_scans_row_layout_and_none_when_a_write_lands(
+    log, monkeypatch
+):
+    monkeypatch.setattr(chc, "BUILD_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    _plums(log, 5)
+    _update(log)
+    search = {
+        "query": message_query("plum"),
+        "kind": "",
+        "since": None,
+        "until": None,
+        "before": None,
+        "limit": 3,
+    }
+    scan = shs.search_history(log, KEY, **search)
+    cached = await chc.cached_search(log, KEY, **search)
+    real = chc.search_cached
+
+    def then_written(*args, **kwargs):
+        reply = real(*args, **kwargs)
+        log.append(KEY, "user", "plum written while the cache answered")
+        return reply
+
+    monkeypatch.setattr(chc, "search_cached", then_written)
+    moved = await chc.cached_search(log, KEY, **search)
+
+    assert cached is not None and cached["complete"] is True
+    assert scan.get("row_layout") and cached.get("row_layout") == scan["row_layout"]
+    assert moved is None
+
+
+@pytest.mark.asyncio
+async def test_a_cached_count_read_still_answers_when_a_write_lands(log, monkeypatch):
+    monkeypatch.setattr(chc, "BUILD_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    _plums(log, 5)
+    _update(log)
+    real = chc.search_cached
+
+    def then_written(*args, **kwargs):
+        reply = real(*args, **kwargs)
+        log.append(KEY, "user", "plum written while the cache answered")
+        return reply
+
+    monkeypatch.setattr(chc, "search_cached", then_written)
+    counted = await chc.cached_search(
+        log, KEY, query=message_query("plum"), kind="", since=None, until=None, before=None, limit=0
+    )
+
+    assert counted is not None and counted["counts"][""] == 5
 
 
 def test_deleting_a_tab_predecessor_drops_the_caches_that_read_it(log):
@@ -824,7 +890,6 @@ def test_reopening_a_cache_does_not_write_it(log):
 
 
 def test_a_variant_switched_far_back_is_seen_on_the_next_search(log):
-    log.append(KEY, "user", "placeholder")
     rows = [
         {"role": "user", "content": "ask", "ts": "2026-11-01T10:00:00+00:00"},
         {
@@ -839,7 +904,7 @@ def test_a_variant_switched_far_back_is_seen_on_the_next_search(log):
             for i in range(csc.VERIFY_ROWS + 50)
         ),
     ]
-    _rewrite(log, rows)
+    _seed(log, rows)
     snap = _update(log)
     assert _counts(log, snap, "pear")[""] == 1
 

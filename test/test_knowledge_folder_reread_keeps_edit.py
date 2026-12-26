@@ -212,13 +212,13 @@ async def test_a_source_deduped_against_a_dropped_new_group_inherits_it(store, t
     finalize = store.delete_group_unless_edited
     new_ids: list[str] = []
 
-    def _b_scans_and_an_old_item_is_edited(old_stamps, new_item_ids, owner_source_id):
+    def _b_scans_and_an_old_item_is_edited(old_stamps, new_item_ids, owner_source_id, in_txn=None):
         # A's new chunks are written and its finalize has not run yet.
         new_ids.extend(new_item_ids)
         scan = b_watcher.scan_source(_source(store, b_id))
         asyncio.run_coroutine_threadsafe(scan, loop).result(timeout=60)
         store.update_item(old_ids[0], title="Kept title")
-        return finalize(old_stamps, new_item_ids, owner_source_id)
+        return finalize(old_stamps, new_item_ids, owner_source_id, in_txn=in_txn)
 
     store.delete_group_unless_edited = _b_scans_and_an_old_item_is_edited
     await a_watcher.scan_source(_source(store, a_id))
@@ -263,7 +263,7 @@ async def test_a_kept_group_is_not_collapsed_into_a_newer_copy_by_the_same_scan(
     finalize = store.delete_group_unless_edited
 
     def _b_indexes_a_newer_copy_and_an_old_item_is_edited(
-        old_stamps, new_item_ids, owner_source_id
+        old_stamps, new_item_ids, owner_source_id, in_txn=None
     ):
         # A's new chunks are written and its finalize has not run yet.
         b_doc.write_text("# Doc\n\nFIRST-VERSION text, copied.\n", encoding="utf-8")
@@ -271,7 +271,7 @@ async def test_a_kept_group_is_not_collapsed_into_a_newer_copy_by_the_same_scan(
         scan = b_watcher.scan_source(_source(store, b_id))
         asyncio.run_coroutine_threadsafe(scan, loop).result(timeout=60)
         store.update_item(old_ids[0], title="Kept title")
-        return finalize(old_stamps, new_item_ids, owner_source_id)
+        return finalize(old_stamps, new_item_ids, owner_source_id, in_txn=in_txn)
 
     store.delete_group_unless_edited = _b_indexes_a_newer_copy_and_an_old_item_is_edited
     await a_watcher.scan_source(_source(store, a_id))

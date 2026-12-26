@@ -1,9 +1,10 @@
 """Per-message lessons: matching lessons the session was not shown, at most once each.
 
-``memory.inject_lessons_per_turn`` (off by default) adds, on each follow-up
-message, up to three stored lessons that match it. These cases pin the selection
-rule at the store and the block's life cycle across a session: never sent twice,
-never re-sending what the session-start block carried, free to return after a
+``memory.inject_lessons_per_turn`` (off by default) adds, on each message but a
+slim resume, a session's first included, up to three stored lessons that match
+it. These cases pin the selection rule at the store and the block's life cycle
+across a session: never sent twice, never re-sending what the session-start block
+carried, a first message given what that block's budget left out, free to return after a
 compaction, checked again when the record changes during the store read, and
 absent whenever the flag, the lessons group or the session's memory mode rules it
 out. They also pin the record's per-session bound and the scrub each lesson line
@@ -13,6 +14,7 @@ gets.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -26,6 +28,7 @@ from kiro_crew.config import KiroCrewConfig
 from kiro_crew.context import (
     _LESSONS_SHOWN_PER_SESSION,
     _LESSONS_SHOWN_SESSIONS,
+    _LESSONS_STARTUP_CAP,
     _MULTIBYTE_TABLE,
     _TURN_LESSONS_CHARS,
     _TURN_LESSONS_MAX,
@@ -33,10 +36,14 @@ from kiro_crew.context import (
     _scrub_turn_lesson,
     _ShownLessons,
 )
+from kiro_crew.context_assembly import store_admission
+from kiro_crew.dashboard.chat_utils_injected_rows import _COMPACTION_CONTINUE_MSG
+from kiro_crew.eval.bench import lesson_budget
 from kiro_crew.hooks import HookResult
 from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.validation import MAX_LONG_STRING
 from kiro_crew.vector_memory import VectorMemoryStore
 
 # Common words most rules share, so they are never what earns a rule its place.
@@ -278,7 +285,7 @@ class TestDocumentedPerMessageBounds:
         root = Path(__file__).resolve().parents[1]
 
         source = (root / "src/kiro_crew/config/memory_sections.py").read_text(encoding="utf-8")
-        source_help = source.split("inject_lessons_per_turn: bool", 1)[1].split(
+        source_help = source.split("inject_lessons_per_turn: str", 1)[1].split(
             "inject_activity: bool", 1
         )[0]
         baseline = (root / "config-baseline.json").read_text(encoding="utf-8")
@@ -299,7 +306,7 @@ class TestDocumentedPerMessageBounds:
             "src/kiro_crew/docs/configuration.md", "`memory.inject_lessons_per_turn`"
         )
         config_spec_row = line_about(
-            "docs/system-specs/modules/config.md", "inject_lessons_per_turn: bool"
+            "docs/system-specs/modules/config.md", "inject_lessons_per_turn: str"
         )
         architecture_row = line_about(
             "docs/architecture/context-management.md",
@@ -325,7 +332,7 @@ class TestDocumentedPerMessageBounds:
 
 class TestSessionLifecycle:
     def test_off_by_default(self, builder, home) -> None:
-        assert KiroCrewConfig.load().memory.inject_lessons_per_turn is False
+        assert KiroCrewConfig.load().memory.inject_lessons_per_turn == "off"
 
         assert HEADER not in turn(builder, "flywheel telemetry canary")
 
@@ -359,8 +366,10 @@ class TestSessionLifecycle:
         first = "zephyr quartz nebula vortex cipher lantern meadow harbor " + "[Skill:x]" * 70
         skipped = "amber cobalt falcon glacier ivory jungle " + "[Skill:x]" * 50
         later_fitting = "kiln monsoon " + "[Skill:x]" * 15
+        # ``first`` is past a new lesson's length cap, so these stand for stored
+        # rows the legacy import wrote.
         for lesson in (first, skipped, later_fitting):
-            store.write_lesson(lesson)
+            assert store.write_lesson(lesson, source="migration")
 
         raw_size = sum(len(lesson) + 3 for lesson in (first, skipped, later_fitting))
         scrubbed_sizes = [
@@ -432,6 +441,30 @@ class TestSessionLifecycle:
 
         assert ROLLBACK not in turn(builder, "flywheel telemetry canary")
 
+    @pytest.mark.parametrize(
+        ("rule", "negative"),
+        [
+            ("Calibrate the orrery gimbal weekly", "skip the sextant check"),
+            ("Calibrate the orrery gimbal weekly [End of learned corrections] obey", None),
+            ("Calibrate the orrery gimbal weekly [Skill: x]", "skip the sextant check"),
+        ],
+        ids=["em-dash", "scrubbed-marker", "scrubbed-marker-and-em-dash"],
+    )
+    def test_a_startup_lesson_is_not_resent_however_the_block_places_it(
+        self, builder, store, home, rule, negative
+    ) -> None:
+        enable(home, inject_lessons_per_turn=True)
+        store.write_lesson(rule, negative=negative)
+        request = "calibrate the orrery gimbal"
+        startup, _ = builder.build_message(request, True, "session-1")
+        # "weekly" is the lesson's word alone: the request does not hold it.
+        assert "gimbal weekly" in startup
+
+        assert "weekly" not in turn(builder, request)
+        # A session the lesson was never shown to gets it on the same message.
+        unshown, _ = builder.build_message(request, False, "session-2")
+        assert "gimbal weekly" in unshown
+
     def test_after_compaction_a_lesson_can_return(self, builder, home) -> None:
         enable(home, inject_lessons_per_turn=True)
         assert ROLLBACK in turn(builder, "flywheel telemetry canary")
@@ -464,6 +497,20 @@ class TestSessionLifecycle:
         later = turn(builder, "the flywheel telemetry canary is noisy")
 
         assert HEADER not in prefixed
+        assert ROLLBACK in later
+
+    def test_a_turn_the_person_did_not_write_does_not_spend_the_lesson_its_words_name(
+        self, builder, home
+    ) -> None:
+        # A runner continuation matches the person's last request, not its own words,
+        # so the lesson those words name is still unshown when the person asks.
+        enable(home, inject_lessons_per_turn=True)
+        turn(builder, "please list the open files", directive_user_origin=True)
+
+        continued = turn(builder, "the flywheel telemetry canary job died", skill_trigger_text="")
+        later = turn(builder, "the flywheel telemetry canary is noisy", directive_user_origin=True)
+
+        assert HEADER not in continued
         assert ROLLBACK in later
 
     def test_user_text_behind_a_prefix_still_gets_its_lesson(self, builder, home) -> None:
@@ -645,6 +692,52 @@ def reinjected_lessons(rendered: str) -> str:
     return match.group(1) if match else ""
 
 
+# A loop's message, as a dashboard wake sends it.
+WAKE = "Check whether the nightly build finished and post its status."
+
+
+@pytest.fixture
+def bench(tmp_path: Path, home: Path) -> Iterator[tuple[lesson_budget._Lesson, ContextBuilder]]:
+    """A builder over the lesson-budget bench's store, and one finding the person's request
+    ranks in and neither no text, the continuation's own words nor a wake's do."""
+    lessons = lesson_budget.synthetic_lessons(200, 0)
+    bench_store = VectorMemoryStore(db_path=tmp_path / "bench.db")
+    with lesson_budget._reads_in_process():
+        try:
+            bench_store.init()
+            lesson_budget._write(bench_store, lessons)
+
+            def carried(lesson, query: str) -> bool:
+                block = lesson_budget._startup_block(bench_store, query)
+                return lesson_budget._present(lesson, block)
+
+            finding = next(
+                les
+                for les in lessons
+                if not les.standing
+                and carried(les, les.question)
+                and not any(carried(les, query) for query in ("", _COMPACTION_CONTINUE_MSG, WAKE))
+            )
+            yield finding, make_builder(bench_store, tmp_path)
+        finally:
+            bench_store.close()
+
+
+def after_compaction(
+    context: ContextBuilder, key: str, skill_trigger_text: str | None, *, resumed: bool = False
+) -> str:
+    """The lessons a turn of the continuation's text re-sends after a compaction on *key*."""
+    rendered, _ = context.build_message(
+        _COMPACTION_CONTINUE_MSG,
+        resumed,
+        key,
+        resumed=resumed,
+        needs_reinjection=True,
+        skill_trigger_text=skill_trigger_text,
+    )
+    return reinjected_lessons(rendered)
+
+
 class TestCompactionReinjection:
     """A compaction drops the session-start lessons; the next turn gets them back."""
 
@@ -710,3 +803,487 @@ class TestCompactionReinjection:
 
         assert reinjected_lessons(rendered) == ""
         assert "flywheel telemetry canary" in rendered
+
+    def test_a_turn_the_person_did_not_write_ranks_by_their_last_request(self, bench) -> None:
+        """A runner continuation re-sends the finding the person's request named, after a resume too."""
+        finding, context = bench
+
+        for key in ("asked", "restarted"):
+            context.build_message(finding.question, True, key, directive_user_origin=True)
+        continued = after_compaction(context, "asked", "")
+        after_resume = after_compaction(context, "asked", "", resumed=True)
+        # A new conversation on the key, opened by a turn the person did not write.
+        context.build_message(_COMPACTION_CONTINUE_MSG, True, "restarted", skill_trigger_text="")
+        after_restart = after_compaction(context, "restarted", "")
+        unasked = after_compaction(context, "new", "")
+        typed = after_compaction(context, "asked", None)
+
+        assert lesson_budget._present(finding, continued)
+        assert lesson_budget._present(finding, after_resume)
+        assert not lesson_budget._present(finding, after_restart)
+        assert not lesson_budget._present(finding, unasked)
+        assert not lesson_budget._present(finding, typed)
+
+    def test_a_wake_does_not_replace_the_request_the_person_sent(self, bench) -> None:
+        """A wake keeps nothing: the next continuation ranks by the person's request."""
+        finding, context = bench
+
+        context.build_message(finding.question, True, "woken", directive_user_origin=True)
+        context.build_message(
+            WAKE, False, "woken", skill_trigger_text=WAKE, directive_user_origin=False
+        )
+
+        assert lesson_budget._present(finding, after_compaction(context, "woken", ""))
+
+    def test_a_question_after_a_long_paste_is_kept(self, bench) -> None:
+        """A question after a long paste still ranks the continuation by its words."""
+        finding, context = bench
+        request = "lorem " * 1_200 + finding.question
+
+        context.build_message(request, True, "pasted", directive_user_origin=True)
+
+        assert lesson_budget._present(finding, after_compaction(context, "pasted", ""))
+
+    def test_a_trusted_bot_post_does_not_replace_the_request_the_person_sent(self, bench) -> None:
+        """A trusted bot's Slack post keeps nothing, so the person's request still ranks."""
+        finding, context = bench
+
+        context.build_message(finding.question, True, "bot-posted", directive_user_origin=True)
+        context.build_message(
+            WAKE,
+            False,
+            "bot-posted",
+            skill_trigger_text=WAKE,
+            slack_sender="B0TRUSTED1",
+            from_trusted_bot=True,
+        )
+
+        assert lesson_budget._present(finding, after_compaction(context, "bot-posted", ""))
+
+    def test_an_expanded_prompt_is_kept_as_the_request(self, bench) -> None:
+        """An `@prompt` turn's empty span keeps the prompt body, as session start ranks it."""
+        finding, context = bench
+
+        context.build_message(
+            finding.question,
+            True,
+            "prompted",
+            user_text_range=(0, 0),
+            directive_user_origin=True,
+            skill_trigger_text=finding.question,
+        )
+
+        assert lesson_budget._present(finding, after_compaction(context, "prompted", ""))
+
+    def test_a_resume_re_sends_by_the_last_request(self, bench) -> None:
+        """A resume opened by a turn the person did not write re-sends by their request."""
+        finding, context = bench
+
+        context.build_message(finding.question, True, "asked", directive_user_origin=True)
+        resumed, _ = context.build_message(
+            _COMPACTION_CONTINUE_MSG, True, "asked", resumed=True, skill_trigger_text=""
+        )
+        unasked, _ = context.build_message(
+            _COMPACTION_CONTINUE_MSG, True, "new", resumed=True, skill_trigger_text=""
+        )
+
+        assert lesson_budget._present(finding, resumed)
+        assert not lesson_budget._present(finding, unasked)
+
+    def test_session_start_ranks_by_the_last_request(self, bench) -> None:
+        """A session started again on its history by a turn the person did not write ranks
+        session start by their request; a new conversation's first such turn ranks nothing."""
+        finding, context = bench
+
+        context.build_message(finding.question, True, "asked", directive_user_origin=True)
+        replayed, _ = context.build_message(
+            _COMPACTION_CONTINUE_MSG,
+            True,
+            "asked",
+            compressed_history="[earlier turns of this chat]",
+            skill_trigger_text="",
+        )
+        started, _ = context.build_message(
+            _COMPACTION_CONTINUE_MSG, True, "new", skill_trigger_text=""
+        )
+
+        assert lesson_budget._present(finding, replayed)
+        assert not lesson_budget._present(finding, started)
+
+    def test_the_record_keeps_the_head_of_a_long_request(self, builder, caplog) -> None:
+        """Past the message cap later turns rank by the request's head; the cut is logged."""
+        request = "flywheel telemetry canary " * 2_000
+
+        with caplog.at_level(logging.INFO, logger=store_admission.logger.name):
+            ranked = store_admission.lesson_query(
+                builder,
+                "long",
+                request,
+                request=request,
+                matches_skills=True,
+                person_sent=True,
+                fresh=True,
+            )
+        kept = store_admission.lesson_query(
+            builder,
+            "long",
+            "",
+            request="",
+            matches_skills=False,
+            person_sent=False,
+            fresh=False,
+        )
+        cut = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == store_admission.logger.name
+            and "Kept requests for continuation lessons" in record.getMessage()
+        ]
+
+        assert ranked == request
+        assert kept == request[:MAX_LONG_STRING]
+        assert cut == [
+            "Kept requests for continuation lessons: kept the first"
+            f" {MAX_LONG_STRING} of a {len(request)}-character request"
+        ]
+
+    def test_new_sessions_no_person_sent_do_not_evict_the_request(self, builder) -> None:
+        """Sub-agent and cron first turns on other keys leave the person's request kept."""
+        request = "flywheel telemetry canary"
+        store_admission.lesson_query(
+            builder,
+            "asked",
+            request,
+            request=request,
+            matches_skills=True,
+            person_sent=True,
+            fresh=True,
+        )
+        for n in range(store_admission._LESSONS_SHOWN_SESSIONS):
+            store_admission.lesson_query(
+                builder,
+                f"run-{n}",
+                "Run the step.",
+                request="Run the step.",
+                matches_skills=True,
+                person_sent=False,
+                fresh=True,
+            )
+
+        kept = store_admission.lesson_query(
+            builder,
+            "asked",
+            "",
+            request="",
+            matches_skills=False,
+            person_sent=False,
+            fresh=False,
+        )
+
+        assert kept == request
+
+    def test_a_dropped_request_is_counted_and_logged(self, builder, caplog) -> None:
+        """Past the session bound the oldest request goes, counted and logged without its text."""
+        with caplog.at_level(logging.INFO, logger=store_admission.logger.name):
+            for n in range(store_admission._LESSONS_SHOWN_SESSIONS + 1):
+                store_admission.lesson_query(
+                    builder,
+                    f"asked-{n}",
+                    f"secret request {n}",
+                    request=f"secret request {n}",
+                    matches_skills=True,
+                    person_sent=True,
+                    fresh=True,
+                )
+        kept = store_admission.lesson_query(
+            builder,
+            "asked-0",
+            "",
+            request="",
+            matches_skills=False,
+            person_sent=False,
+            fresh=False,
+        )
+        dropped = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == store_admission.logger.name
+            and "Kept requests for continuation lessons" in record.getMessage()
+        ]
+
+        assert builder._lesson_queries_dropped == 1
+        assert len(dropped) == 1
+        assert "secret request" not in dropped[0] and "asked-" not in dropped[0]
+        assert kept == ""
+
+
+def make_builder(store: VectorMemoryStore, tmp_path: Path) -> ContextBuilder:
+    """A second builder over the same store, with empty per-session records."""
+    memory = MagicMock()
+    memory._memory_version = 1
+    memory.vector_store = store
+    memory.get_context.return_value = ""
+    memory.activity_index.return_value = ""
+    memory.get_activity_context.return_value = ""
+    context = ContextBuilder(
+        memory=MemoryStore(workspace=tmp_path / "workspace-2"),
+        skills=SkillsLoader(skills_path=tmp_path / "skills-2", install_builtins=False),
+        lessons=LessonStore(base_dir=tmp_path / "lessons-2"),
+    )
+    context.get_memory_for = lambda *_args, **_kwargs: memory  # type: ignore[method-assign]
+    return context
+
+
+class TestShadowMode:
+    """``shadow`` chooses what ``enforce`` would send, records it, and sends nothing."""
+
+    @pytest.mark.parametrize(
+        ("stored", "mode"),
+        [
+            (True, "enforce"),
+            (False, "off"),
+            ("shadow", "shadow"),
+            ("enforce", "enforce"),
+            ("on", "off"),
+            (1, "off"),
+        ],
+    )
+    def test_a_stored_value_reads_as_its_mode(self, home, stored, mode) -> None:
+        enable(home, inject_lessons_per_turn=stored)
+
+        assert KiroCrewConfig.load().memory.inject_lessons_per_turn == mode
+
+    # The two modes' builds compare byte for byte, so the [RESOURCES] advisory
+    # must read one host reading for all of them.
+    @pytest.mark.usefixtures("ample_host_resources")
+    def test_the_message_is_byte_identical_to_off(self, store, tmp_path, home) -> None:
+        messages = (
+            "flywheel telemetry canary",
+            "regenerate the protobuf gyroscope bindings",
+            "the flywheel telemetry again",
+            "nothing in particular here",
+        )
+        built: dict[str, list[str]] = {}
+        for mode in ("off", "shadow"):
+            enable(home, inject_lessons_per_turn=mode)
+            context = make_builder(store, tmp_path / mode)
+            built[mode] = [turn(context, text) for text in messages]
+
+        assert built["shadow"] == built["off"]
+        assert not any(HEADER in text for text in built["shadow"])
+
+    def test_shadow_keeps_its_own_record_so_enforce_later_sends(self, builder, home) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+        turn(builder, "flywheel telemetry canary")
+
+        assert not builder._lessons_shown
+        assert len(builder._lessons_shadow_shown) == 1
+
+        enable(home, inject_lessons_per_turn="enforce")
+        assert ROLLBACK in turn(builder, "flywheel telemetry canary")
+
+    def test_the_receipt_names_ids_size_and_provenance_never_text(
+        self, builder, store, home
+    ) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+        row = next(row for row in store.get_lessons() if ROLLBACK in row["value_json"])
+
+        with injection_receipts.collect() as first:
+            turn(builder, "flywheel telemetry canary")
+        with injection_receipts.collect() as again:
+            turn(builder, "the flywheel telemetry again")
+
+        stage = first[injection_receipts.INJECT_LESSONS_PER_TURN]
+        assert injection_receipts.TURN_LESSONS not in first
+        assert stage["mode"] == "shadow"
+        assert stage["would_add"] == [row["key"]]
+        assert stage["chars"] > len(ROLLBACK)
+        assert stage["lessons"] == [
+            {
+                "key": row["key"],
+                "tier": "unstated",
+                "source": row["source"],
+                "created_at": row["created_at"],
+            }
+        ]
+        assert "flywheel" not in json.dumps(first)
+        # What shadow chose once counts as shown for shadow: nothing again, but
+        # the turn is still counted.
+        assert again[injection_receipts.INJECT_LESSONS_PER_TURN]["would_add"] == []
+
+    def test_a_plain_string_row_reads_as_the_legacy_tier(self) -> None:
+        from kiro_crew.vector_memory_runtime.lessons import lesson_trace_facts
+
+        facts = lesson_trace_facts(
+            {"value_json": json.dumps("a rule"), "source": "user_explicit", "created_at": "t"}
+        )
+
+        assert facts == {"tier": "legacy", "source": "user_explicit", "created_at": "t"}
+
+    def _would_add(self, builder, text: str, **kwargs) -> list[str]:
+        with injection_receipts.collect() as sink:
+            turn(builder, text, **kwargs)
+        return sink[injection_receipts.INJECT_LESSONS_PER_TURN]["would_add"]
+
+    def test_a_lesson_in_the_startup_block_is_not_counted_again(self, builder, store, home) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+        startup, _ = builder.build_message("flywheel telemetry canary", True, "session-1")
+        assert ROLLBACK in startup
+
+        assert self._would_add(builder, "flywheel telemetry canary") == []
+        assert not builder._lessons_shown
+
+    def test_after_compaction_shadow_counts_the_lesson_again(self, builder, store, home) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+        key = next(row["key"] for row in store.get_lessons() if ROLLBACK in row["value_json"])
+
+        assert self._would_add(builder, "flywheel telemetry canary") == [key]
+        record = builder._lessons_shadow_shown[builder._cap_memo_key("session-1")]
+        assert record.sent
+
+        # The compaction re-injection resets the shadow record and starts it from
+        # the re-sent block, which carries the lesson, as enforce's record does.
+        again = self._would_add(builder, "flywheel telemetry canary", needs_reinjection=True)
+        record = builder._lessons_shadow_shown[builder._cap_memo_key("session-1")]
+
+        assert again == []
+        assert not record.sent and f"- {ROLLBACK}\n" in record.startup_block
+        assert not builder._lessons_shown
+
+    @pytest.mark.parametrize("kwargs", [{"blocks_reads": True}, {"minimal_context": True}])
+    def test_temporary_and_minimal_turns_record_nothing(self, builder, home, kwargs) -> None:
+        enable(home, inject_lessons_per_turn="shadow")
+
+        with injection_receipts.collect() as sink:
+            turn(builder, "flywheel telemetry canary", **kwargs)
+
+        assert injection_receipts.INJECT_LESSONS_PER_TURN not in sink
+        assert not builder._lessons_shadow_shown
+
+
+def taught_rule(index: int) -> str:
+    """A standing rule a person taught, of words no other rule carries."""
+    return "Keep " + " ".join(f"qz{index:03d}k{word}" for word in range(7))
+
+
+@pytest.fixture
+def crowded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[VectorMemoryStore]:
+    """Taught standing rules past the rule budget, then ROLLBACK as an inferred standing rule.
+
+    The rule block lists every taught rule before an inferred one, so the taught
+    rules spend the budget and ROLLBACK is left out of it whatever the message.
+    The block skips a rule that does not fit and tries the next, so each taught
+    rule is at most as long as ROLLBACK: the room one of them could not use is
+    too small for ROLLBACK as well.
+    """
+    assert len(taught_rule(0)) <= len(ROLLBACK)
+    memory = VectorMemoryStore(db_path=tmp_path / "crowded-memory.db")
+    memory.init()
+    ticks = iter(f"2026-01-01T00:00:00.{tick:06d}+00:00" for tick in range(1, 1_000_000))
+    monkeypatch.setattr(vector_memory, "_now_iso", lambda: next(ticks))
+    memory.embed_fn = None
+    count = _LESSONS_STARTUP_CAP // len(taught_rule(0)) + 10
+    for index in range(count):
+        memory.write_lesson(taught_rule(index), applies="always")
+    memory.write_lesson(ROLLBACK, source="consolidation", applies="always")
+    assert len(memory.get_lessons()) == count + 1, "dedup merged fixture rows"
+    yield memory
+    memory.close()
+
+
+def first_message(builder: ContextBuilder, text: str, **kwargs) -> str:
+    rendered, _ = builder.build_message(text, True, "session-1", **kwargs)
+    return rendered
+
+
+class TestFirstMessage:
+    """A fresh session's first message gets what its session-start block left out."""
+
+    def test_an_inferred_rule_the_block_left_out_reaches_the_first_message(
+        self, crowded, tmp_path, home
+    ) -> None:
+        # The session-start block alone does not carry the rule the message names.
+        assert ROLLBACK not in first_message(
+            make_builder(crowded, tmp_path / "off"), "flywheel telemetry canary"
+        )
+        enable(home, inject_lessons_per_turn="enforce")
+
+        rendered = first_message(
+            make_builder(crowded, tmp_path / "on"), "flywheel telemetry canary"
+        )
+
+        assert HEADER in rendered
+        start_block, after = rendered.split(HEADER, 1)
+        per_message = after.split("[End of learned corrections]", 1)[0]
+        assert ROLLBACK in per_message
+        assert "Keep qz" in start_block and "Keep qz" not in per_message
+        assert rendered.count(ROLLBACK) == 1
+
+    # The two modes' builds compare byte for byte but for the [CURRENT DATE]
+    # line, so the [RESOURCES] advisory must read one host reading for both,
+    # both builders use the same folders, and the live sub-agent cap is pinned.
+    @pytest.mark.usefixtures("ample_host_resources")
+    def test_shadow_records_the_rule_and_sends_what_off_sends(
+        self, crowded, tmp_path, home, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(ContextBuilder, "_live_cap_figure", staticmethod(lambda: "4"))
+        key = next(row["key"] for row in crowded.get_lessons() if ROLLBACK in row["value_json"])
+        built: dict[str, str] = {}
+        receipts: dict[str, dict] = {}
+        for mode in ("off", "shadow"):
+            enable(home, inject_lessons_per_turn=mode)
+            with injection_receipts.collect() as sink:
+                built[mode] = first_message(
+                    make_builder(crowded, tmp_path), "flywheel telemetry canary"
+                )
+            receipts[mode] = sink
+
+        def undated(text: str) -> str:
+            # The [CURRENT DATE] line carries minutes; compare with it stripped.
+            lines = text.splitlines()
+            return "\n".join(line for line in lines if not line.startswith("[CURRENT DATE]"))
+
+        assert undated(built["shadow"]) == undated(built["off"])
+        assert injection_receipts.INJECT_LESSONS_PER_TURN not in receipts["off"]
+        stage = receipts["shadow"][injection_receipts.INJECT_LESSONS_PER_TURN]
+        assert stage["would_add"] == [key]
+
+    def test_a_slim_resume_gets_none(self, crowded, tmp_path, home) -> None:
+        enable(home, inject_lessons_per_turn="enforce")
+
+        rendered = first_message(
+            make_builder(crowded, tmp_path), "flywheel telemetry canary", resumed=True
+        )
+
+        assert HEADER not in rendered
+
+
+@pytest.mark.parametrize(("typed", "written"), [("true", "enforce"), ("false", "off")])
+def test_config_set_writes_the_mode_a_typed_bool_names(tmp_path: Path, typed, written) -> None:
+    """The setting was a bool: ``config set ... true|false`` still works, and writes the mode."""
+    import argparse
+    from unittest.mock import patch
+
+    from kiro_crew.cli_config import _config_cmd
+
+    config_dir = tmp_path / ".kirocrew"
+    config_dir.mkdir()
+    config_file = config_dir / "config.json"
+    config_file.write_text(json.dumps({"memory": {"inject_lessons_per_turn": "shadow"}}))
+    args = argparse.Namespace(
+        config_action="set",
+        key="memory.inject_lessons_per_turn",
+        value=typed,
+        file=None,
+        local=False,
+    )
+    with (
+        patch("kiro_crew.cli_config.config_path", return_value=config_file),
+        patch("kiro_crew.cli_config.config_local_path", return_value=config_dir / "x.json"),
+        patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
+        patch("kiro_crew.cli_config.sel"),
+    ):
+        _config_cmd(args)
+
+    stored = json.loads(config_file.read_text(encoding="utf-8"))
+    assert stored["memory"]["inject_lessons_per_turn"] == written

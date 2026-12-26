@@ -20,6 +20,7 @@ const { api } = vi.hoisted(() => ({
     memoryRetired: vi.fn(),
     memoryBackups: vi.fn(),
     memoryCarve: vi.fn(),
+    memoryCopyJobsOutgoing: vi.fn(),
   },
 }))
 vi.mock('../api/client', () => ({ api }))
@@ -39,6 +40,8 @@ beforeEach(() => {
   api.memoryRetired.mockResolvedValue({ retired: [] })
   api.memoryBackups.mockResolvedValue({ backups: [] })
   api.memoryCarve.mockResolvedValue({ counts: {} })
+  // Global memory's page also lists the copies it sent: none here.
+  api.memoryCopyJobsOutgoing.mockResolvedValue({ store: 'default', targets: [] })
 })
 
 describe('MemoryTab lessons load error', () => {

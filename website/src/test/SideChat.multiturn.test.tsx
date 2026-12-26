@@ -150,7 +150,7 @@ describe('Side multi-turn conversation', () => {
     // claude adapter below the verified floor, whose side turn runs no tools.
     it.each([
       [true, false, "Read-only · Lookups work here, but changes don't. Use the main chat to take action."],
-      [false, false, "No lookups · This agent backend can't run lookups here, so answers come from the chat so far. Use the main chat to take action."],
+      [false, false, 'No lookups · This agent backend has no lookups here, and Side Chat answers from this chat only. Use the main chat to take action.'],
       [false, true, 'No lookups · Lookups need claude-agent-acp 0.84.0 or newer, the Claude Code adapter. Use the main chat to take action. To update, run: npm i -g @agentclientprotocol/claude-agent-acp'],
     ])('shows the footer for read_only_tools=%s, claude_adapter_outdated=%s', async (readOnlyTools, adapterOutdated, footer) => {
       const { api } = await import('../api/client')

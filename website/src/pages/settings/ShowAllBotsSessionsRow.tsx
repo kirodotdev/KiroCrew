@@ -1,8 +1,7 @@
 /**
- * Settings > Chat > Sessions: the **Show all bots in my Sessions** row --
- * `dashboard.show_bot_sessions_in_list`, the same switch that sits at the top of
- * every bot's Sessions list (`BotSessionListSwitches`), read and written through
- * the same hook so every copy shows one value.
+ * Settings > Chat > Sessions: the all-bots row -- `dashboard.show_bot_sessions_in_list`,
+ * the one place this switch lives. A bot's own switch at the top of its Sessions
+ * list (`BotSessionListSwitches`) reads the same hook, so it follows this value.
  */
 import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsToggle } from '../../components/settings'
@@ -15,6 +14,7 @@ export function ShowAllBotsSessionsRow() {
     <div>
       <SettingsToggle
         label={i18nT('pages.membersPage.bot_sessions_all_switch')}
+        hint={i18nT('pages.membersPage.bot_sessions_all_switch_desc')}
         configKey="dashboard.show_bot_sessions_in_list"
         checked={all.on}
         onChange={all.set}

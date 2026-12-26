@@ -251,3 +251,50 @@ describe('in-app navigation leave guard', () => {
     expect(screen.getByTestId('page').textContent).toBe('chat')
   })
 })
+
+describe('resuming a refused navigation', () => {
+  afterEach(() => { cleanup() })
+
+  /** Two guards on one page: the first refuses and keeps the resume it was
+   *  handed, the way a page raising its own async discard dialog does. */
+  function renderTwoGuards(second: () => boolean) {
+    const held: { resume?: () => void } = {}
+    const first = vi.fn((resume?: () => void) => { held.resume = resume; return false })
+    let ask: (resume?: () => void) => boolean = () => true
+    function Page() {
+      useRegisterNavigationLeaveGuard(first)
+      useRegisterNavigationLeaveGuard(second)
+      ask = useMayLeaveForNavigation()
+      return null
+    }
+    render(<NavigationLeaveGuardProvider><Page /></NavigationLeaveGuardProvider>)
+    return { held, first, ask: (resume?: () => void) => ask(resume) }
+  }
+
+  it('runs the resume once the refusing guard confirms, asking the other guards again', () => {
+    const second = vi.fn(() => true)
+    const { held, first, ask } = renderTwoGuards(second)
+    const resume = vi.fn()
+    expect(ask(resume)).toBe(false)
+    expect(second).not.toHaveBeenCalled()
+    held.resume?.()
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(second).toHaveBeenCalledTimes(1)
+    // The guard that resumed is not asked again about the draft it just dropped.
+    expect(first).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not run the resume when another guard still refuses', () => {
+    const { held, ask } = renderTwoGuards(() => false)
+    const resume = vi.fn()
+    ask(resume)
+    held.resume?.()
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it('hands a guard no resume when the exit passed none', () => {
+    const { held, ask } = renderTwoGuards(() => true)
+    ask()
+    expect(held.resume).toBeUndefined()
+  })
+})

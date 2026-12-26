@@ -194,6 +194,109 @@ class TestEngineDiscardsOAuth:
         assert features.engine_discards_oauth(version) is False
 
 
+class TestEngineShellLoadsNoProfile:
+    """The name-grant floor: engines measured to start their shell with -NoProfile."""
+
+    @pytest.mark.parametrize(
+        "version", ["0.66.33", "0.66.104", "0.66.117", "0.66.117-node22.23.4", "0.67.0"]
+    )
+    def test_the_floor_and_above_load_no_profile(self, version):
+        assert features.engine_shell_loads_no_profile(version) is True
+
+    @pytest.mark.parametrize("version", ["0.66.32", "0.65.200", "", None, "x", "garbage-1", 66])
+    def test_below_the_floor_or_unread_is_not_claimed(self, version):
+        assert features.engine_shell_loads_no_profile(version) is False
+
+
+def _shell_permission_event(backend: str, *, bundle: str = "", relay: str = "", server: str = ""):
+    """A shell request through the real session-handle builder, as KAS sends it
+    (from MCP server *server* when set, named as KAS names it on the frame)."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew.acp.session_handle import AcpSessionHandle
+    from kiro_crew.acp.types import JsonRpcMessage
+
+    rt = MagicMock()
+    rt.acp_backend = backend
+    rt.pid = None
+    rt._remote_workspace = None
+    rt.is_alive = MagicMock(return_value=True)
+    rt.send_notification = AsyncMock()
+    handle = AcpSessionHandle("s-1", asyncio.Queue(), rt)
+    handle.kas_bundle_engine_version = bundle
+    handle.kas_relay_engine_version = relay
+    update = {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call-1",
+        "title": "ls",
+        "kind": "execute",
+        "status": "pending",
+        "rawInput": {"command": "ls"},
+    }
+    if server:
+        update["_meta"] = {"kiro": {"serverName": server}}
+    handle._handle_update(
+        JsonRpcMessage(method="session/update", params={"sessionId": "s-1", "update": update})
+    )
+    event = handle._build_permission_event(
+        JsonRpcMessage(
+            id=1,
+            method="session/request_permission",
+            params={
+                "sessionId": "s-1",
+                "toolCall": {"toolCallId": "call-1", "title": "ls"},
+                "options": [{"optionId": "accept", "name": "Allow", "kind": "allow_once"}],
+                "_meta": {"kiro": {"toolId": "run_command", "command": "ls"}},
+            },
+        )
+    )
+    assert event is not None and event.is_shell and event.shell_command == "ls"
+    return event
+
+
+class TestShellLoadsNoProfileReachesTheEvent:
+    """Set in one place, the session handle's permission builder, for KAS only."""
+
+    @pytest.mark.parametrize(
+        "versions",
+        [{"bundle": "0.66.117-node22.23.4"}, {"bundle": "0.66.33"}],
+    )
+    def test_a_kas_handle_at_or_above_the_floor_marks_it(self, versions):
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+        event = _shell_permission_event(ACP_BACKEND_KAS, **versions)
+        assert event.shell_loads_no_profile is True
+
+    # A relay reading is no engine Crew runs, so it marks nothing.
+    @pytest.mark.parametrize(
+        "versions", [{}, {"bundle": "0.66.32"}, {"relay": "0.66.32"}, {"relay": "0.66.117"}]
+    )
+    def test_a_kas_handle_with_an_unread_or_older_engine_does_not(self, versions):
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+        assert _shell_permission_event(ACP_BACKEND_KAS, **versions).shell_loads_no_profile is False
+
+    def test_an_mcp_served_call_does_not(self):
+        # Only the engine's own shell was measured; an MCP server runs its own.
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+        event = _shell_permission_event(ACP_BACKEND_KAS, bundle="0.66.117", server="tools")
+        assert event.mcp_server_name == "tools"
+        assert event.shell_loads_no_profile is False
+
+    def test_another_backend_does_not_even_with_a_version_on_the_handle(self):
+        event = _shell_permission_event("kiro", bundle="0.66.117", relay="0.66.117")
+        assert event.shell_loads_no_profile is False
+
+    def test_the_provider_forwards_it(self):
+        from kiro_crew.acp.types import ACP_BACKEND_KAS
+        from kiro_crew.providers.acp_turns import _to_llm_event
+
+        event = _shell_permission_event(ACP_BACKEND_KAS, bundle="0.66.117")
+        assert _to_llm_event(event).shell_loads_no_profile is True
+
+
 class TestRegistryPointers:
     @staticmethod
     def _governed(monkeypatch) -> None:
@@ -318,8 +421,8 @@ class TestRuntimeSeam:
 
 class TestOAuthNotice:
     """The "sign-in will not work here" notice shows only where Crew KNOWS the
-    engine drops the block: its own bundle, or the engine kiro-cli's relay
-    unpacked, below 0.66.104. A relay whose engine version is unread shows nothing."""
+    engine drops the block: its own engine below 0.66.104. A kiro-cli relay
+    reading is never read, so it shows nothing."""
 
     @staticmethod
     def _discards(monkeypatch, bundle_engine_version: str, relay_engine: str = "") -> bool:
@@ -364,13 +467,8 @@ class TestOAuthNotice:
     def test_the_relay_gets_no_notice(self, monkeypatch):
         assert self._discards(monkeypatch, "") is False
 
-    def test_a_relay_on_an_older_engine_gets_the_notice(self, monkeypatch):
-        assert self._discards(monkeypatch, "", "0.66.91") is True
-
-    def test_a_relay_on_an_engine_that_keeps_oauth_gets_no_notice(self, monkeypatch):
-        assert self._discards(monkeypatch, "", "0.66.111") is False
-
-    def test_the_bundle_version_wins_over_the_relay_reading(self, monkeypatch):
+    def test_a_relay_reading_is_never_read(self, monkeypatch):
+        assert self._discards(monkeypatch, "", "0.66.91") is False
         assert self._discards(monkeypatch, "0.66.117", "0.66.91") is False
         assert self._discards(monkeypatch, "0.66.33", "0.66.111") is True
 
@@ -393,14 +491,13 @@ class TestBundleEngineVersionReachesTheHandle:
         harness.record_session_projection(handle, [], "")
         assert handle.kas_bundle_engine_version == ""
 
-    def test_the_relay_engine_version_is_recorded(self):
+    def test_no_relay_engine_version_is_recorded(self):
         from types import SimpleNamespace
 
         harness = KasHarness()
         handle = SimpleNamespace()
-        harness.relay_engine_version = "0.66.91"
         harness.record_session_projection(handle, [], "")
-        assert handle.kas_relay_engine_version == "0.66.91"
+        assert not hasattr(handle, "kas_relay_engine_version")
 
 
 class TestRecordSessionProjectionBindsSnapshot:

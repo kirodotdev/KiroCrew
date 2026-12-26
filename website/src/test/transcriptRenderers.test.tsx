@@ -34,8 +34,8 @@ import { signedInNow } from '../pages/developer/kiroSignInState'
 import { FEATURE_REQUEST_FORM_URL, FEATURE_REQUEST_ROW_META_KEY } from '../prompts/featureRequest'
 import { isWorkflowRunTool } from '../pages/chat/WorkflowRunCard'
 import { isSpawnRunTool } from '../pages/chat/SubagentRunCard'
-import { isWorkflowCompletionMessage } from '../pages/chat/WorkflowCompletionCard'
-import { isSubagentCompletionMessage } from '../pages/chat/subagentCompletion'
+import { isWorkflowCompletionMessage } from '../lib/workflowCompletion'
+import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
 import CrewmateMessage from '../pages/chat/CrewmateMessage'
 import { CARD_ROLE } from '../cards/ConversationCard'
@@ -570,6 +570,29 @@ describe('a session start that failed twice in a row swaps Resume for the restar
   })
 
 
+  it('hands the restart action to the newest install_removed row only when a restart can run', () => {
+    const onRestartGateway = () => Promise.resolve()
+    const opts = { ...recoverable, onRestartGateway }
+    const removed = (restart: number) =>
+      msg('error', { content: 'x', meta: { notice: 'install_removed', notice_args: { restart } } })
+    const can = [msg('user', { content: 'hi' }), removed(1)]
+    const card = render(can[1], opts, { index: 1, messages: can }) as ReactElement
+    expect(card.props.onRestartGateway).toBe(onRestartGateway)
+    expect(card.props.installRemovedRestart).toBe(true)
+    const cannot = [msg('user', { content: 'hi' }), removed(0)]
+    const quit = render(cannot[1], opts, { index: 1, messages: cannot }) as ReactElement
+    expect(quit.props.onRestartGateway).toBeUndefined()
+    expect(quit.props.installRemovedRestart).toBe(false)
+    // A second send after the first refusal: the newest of the two carries it.
+    const again = [msg('user', { content: 'hi' }), removed(1), msg('user', { content: 'hi' }), removed(1)]
+    const second = render(again[3], opts, { index: 3, messages: again }) as ReactElement
+    expect(second.props.installRemovedRestart).toBe(true)
+    expect(second.props.onRestartGateway).toBe(onRestartGateway)
+    const settled = [msg('user', { content: 'hi' }), removed(1), msg('assistant', { content: 'ok' })]
+    const older = render(settled[1], opts, { index: 1, messages: settled }) as ReactElement
+    expect(older.props.onRestartGateway).toBeUndefined()
+  })
+
   describe('sessionStartRepeatIsNewest — the composer stands down with the card', () => {
     it('is true exactly when the newest card withholds Resume', () => {
       expect(sessionStartRepeatIsNewest([msg('user', { content: 'hi' }), failed()])).toBe(false)
@@ -761,12 +784,84 @@ describe('a changed member agent file routes to Capabilities, never Resume', () 
   })
 })
 
+describe('a tool-limits refusal opens the bot\'s settings', () => {
+  const row = msg('error', {
+    content: 'capability_tool_limits_unsupported: x',
+    meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex' }, member: 'reviewer' },
+  })
+
+  it('opens the named bot on its Profile tab', () => {
+    const opened: Array<[string, string]> = []
+    const el = render(row, { slot: 's1', onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [row] }) as ReactElement
+    el.props.onOpenToolLimits()
+    expect(opened).toEqual([['reviewer', 'profile']])
+  })
+
+  it('opens Settings → Agent Harness for a row main wrote before `picked` and `member`', () => {
+    // The row main's turn_failures wrote: its own English text and `notice_args.setting` alone.
+    const mainEra = msg('error', {
+      content: "capability_tool_limits_unsupported: This Bot's saved capabilities turn off single tools on an MCP server. The backend its chats run on (Codex) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat.",
+      meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex' } },
+    })
+    const opened: Array<[string, string]> = []
+    const el = render(mainEra, { slot: 's1', onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [mainEra] }) as ReactElement
+    el.props.onOpenToolLimits()
+    expect(opened).toEqual([['', 'harness']])
+    expect(el.props.content).toBe(i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked', { setting: 'Codex' }))
+  })
+
+  it('opens Settings → Agent Harness for a row from before the notice token', () => {
+    // No `meta.notice` at all: the row is read from its English text alone.
+    const preToken = msg('error', {
+      content: "capability_tool_limits_unsupported: This Bot's saved capabilities turn off single tools on an MCP server. The backend its chats run on (Codex) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat.",
+    })
+    const opened: Array<[string, string]> = []
+    const el = render(preToken, { slot: 's1', onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [preToken] }) as ReactElement
+    el.props.onOpenToolLimits()
+    expect(opened).toEqual([['', 'harness']])
+    expect(el.props.content).toBe(i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked', { setting: 'Codex' }))
+  })
+
+  it('opens the bot\'s own settings for a row from before `member`, shown in that bot\'s chat', () => {
+    const errorCardOf = (e: ReactElement): ReactElement => (e.type === ErrorCard ? e : errorCardOf((e.props as { children: ReactElement }).children))
+    const preToken = msg('error', {
+      content: "capability_tool_limits_unsupported: This Bot's saved capabilities turn off single tools on an MCP server. The backend its chats run on (Codex) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat.",
+    })
+    const preMember = msg('error', {
+      content: 'capability_tool_limits_unsupported: x',
+      meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex' } },
+    })
+    for (const row of [preToken, preMember]) {
+      const opened: Array<[string, string]> = []
+      const el = errorCardOf(render(row, { slot: 's1', crewmate: { name: 'reviewer', label: 'Reviewer' }, onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [row] }) as ReactElement)
+      el.props.onOpenToolLimits()
+      expect(opened).toEqual([['reviewer', 'profile']])
+      expect(el.props.meta.member).toBe('reviewer')
+      expect(el.props.content).toBe(i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported', { setting: 'Codex' }))
+    }
+  })
+
+  it('opens Settings → Agent Harness for a chat that is not a bot\'s, where the host can navigate', () => {
+    const picked = msg('error', {
+      content: 'capability_tool_limits_unsupported: x',
+      meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex', picked: 1 } },
+    })
+    const opened: Array<[string, string]> = []
+    const el = render(picked, { slot: 's1', onOpenCapabilities: (name, fix) => { opened.push([name, fix]) } }, { index: 0, messages: [picked] }) as ReactElement
+    el.props.onOpenToolLimits()
+    expect(opened).toEqual([['', 'harness']])
+    // Embed and popout pass no opener: no button.
+    const bare = render(picked, { slot: 's1' }, { index: 0, messages: [picked] }) as ReactElement
+    expect(bare.props.onOpenToolLimits).toBeUndefined()
+  })
+})
+
 describe('a capability refusal as the newest state owns recovery', () => {
   for (const code of ['materialization_changed', 'parent_identity_changed', 'foreign_private_copy', 'project_identity_changed', 'private_template_shadowed']) {
     it(`${code}: the composer withholds Resume until a new turn opens`, () => {
       const row = msg('error', { content: `${code}: x`, meta: { code, member: 'reviewer' } })
       expect(newestErrorOwnsRecovery([msg('user'), row])).toBe(true)
-      expect(newestErrorOwnsRecovery([msg('user'), row, msg('assistant')])).toBe(false)
+      expect(newestErrorOwnsRecovery([msg('user'), row, msg('assistant', { content: 'ok' })])).toBe(false)
     })
   }
   it('leaves an ordinary error row to Resume', () => {
@@ -779,6 +874,27 @@ describe('the crewmate-editor fix needs a crewmate to open', () => {
     const row = msg('error', { content: 'foreign_private_copy: x', meta: { code: 'foreign_private_copy', member: '' } })
     const el = render(row, { slot: 's1', onOpenCapabilities: () => undefined }, { index: 0, messages: [row] }) as ReactElement
     expect(el.props.onOpenCapabilities).toBeUndefined()
+  })
+})
+
+describe('a shadowing project agent file opens from its card', () => {
+  const shadowed = (project: string) => msg('error', {
+    content: 'private_template_shadowed: x',
+    meta: { code: 'private_template_shadowed', member: 'reviewer', file: 'reviewer.json', project },
+  })
+
+  it('opens <project>/.kiro/agents/<file> in the side panel', () => {
+    const row = shadowed('/work/proj')
+    const opened: string[] = []
+    const el = render(row, { slot: 's1', onFileOpen: p => { opened.push(p) } }, { index: 0, messages: [row] }) as ReactElement
+    el.props.onOpenFile()
+    expect(opened).toEqual(['/work/proj/.kiro/agents/reviewer.json'])
+  })
+
+  it('offers nothing when the project is not an absolute path', () => {
+    const row = shadowed('proj')
+    const el = render(row, { slot: 's1', onFileOpen: () => undefined }, { index: 0, messages: [row] }) as ReactElement
+    expect(el.props.onOpenFile).toBeUndefined()
   })
 })
 
@@ -805,6 +921,35 @@ describe('each sibling capability refusal routes to its own fix, never Resume', 
       }
     })
   }
+})
+
+describe('the project switch is offered only on the newest unresolved project-changed row', () => {
+  const opts = { slot: 's1', onSwitchProject: () => undefined, onOpenProjectPicker: () => undefined }
+  const card = () => msg('error', { content: 'project_identity_changed: x', meta: { code: 'project_identity_changed', member: 'reviewer', project: '/work/p' } })
+
+  it('offers both fixes on the newest unresolved row', () => {
+    const row = card()
+    const messages = [msg('user'), row]
+    const el = render(row, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeTypeOf('function')
+    expect(el.props.onOpenProjectPicker).toBeTypeOf('function')
+  })
+
+  it('withholds them once a later turn answered past the row', () => {
+    const row = card()
+    const messages = [msg('user'), row, msg('user', { content: 'again' }), msg('assistant', { content: 'ok' })]
+    const el = render(row, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeUndefined()
+    expect(el.props.onOpenProjectPicker).toBeUndefined()
+  })
+
+  it('withholds them on an older row when a newer error row follows', () => {
+    const older = card()
+    const messages = [msg('user'), older, msg('user', { content: 'again' }), card()]
+    const el = render(older, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeUndefined()
+    expect(el.props.onOpenProjectPicker).toBeUndefined()
+  })
 })
 
 describe('rows the defaults already draw correctly are left to them', () => {
@@ -936,7 +1081,7 @@ describe('a turn that hit its time limit links to the setting', () => {
   })
 })
 
-describe('newestErrorOwnsRecovery -- one rule for the composer beneath the four remedy cards', () => {
+describe('newestErrorOwnsRecovery -- one rule for the composer beneath the remedy cards', () => {
   const user = () => msg('user', { content: 'hi' })
   const failed = () => msg('error', { content: 'Request session/new timed out after 90s', meta: { kind: 'session_start_failed' } })
   const resumed = () => msg('inject', { content: '[Continue -- requested by the user]', meta: { injectKind: 'recovery' } })
@@ -953,6 +1098,32 @@ describe('newestErrorOwnsRecovery -- one rule for the composer beneath the four 
   it.each(owners)('holds under %s, and lets go once a later turn opens', (_label, rows) => {
     expect(newestErrorOwnsRecovery(rows)).toBe(true)
     expect(newestErrorOwnsRecovery([...rows, msg('user', { content: 'again' })])).toBe(false)
+  })
+
+  // The text-less row a turn's file changes ride on, which lands after the turn's error row.
+  const fileChanges = () => msg('assistant', { content: '', meta: { file_changes: [{ path: 'notes.md' }] } })
+  const everyRemedyCard: Array<[string, ChatMessage[]]> = [
+    ...owners,
+    ['an image repair', [user(), msg('error', { content: 'Image too large.', meta: { kind: 'image_repair' } })]],
+    ['a capability refusal', [user(), msg('error', { content: 'Capabilities changed.', meta: { code: 'materialization_changed' } })]],
+    ['a host with no sandbox', [user(), msg('error', { content: 'No sandbox.', meta: { code: 'host_sandbox_unavailable' } })]],
+    ['a removed install', [user(), msg('error', { content: 'Restart Kiro Crew.', meta: { notice: 'install_removed' } })]],
+  ]
+
+  it.each(everyRemedyCard)('holds under %s with the row its file changes ride on below it', (_label, rows) => {
+    expect(newestErrorOwnsRecovery(rows)).toBe(true)
+    expect(newestErrorOwnsRecovery([...rows, fileChanges()])).toBe(true)
+    expect(newestErrorOwnsRecovery([...rows, fileChanges(), msg('assistant', { content: 'ok' })])).toBe(false)
+    // A later turn with no opener row (an agent-started one) that ran tools.
+    expect(newestErrorOwnsRecovery([...rows, msg('tool', { content: 'fs_write a.py' }), fileChanges()])).toBe(false)
+  })
+
+  it('holds under an image repair with a status notice between it and the row its file changes ride on', () => {
+    // The image repair card reads past status notices; one is no turn row either.
+    const notice = msg('assistant', { content: 'Task run finished.', meta: { kind: 'taskrunner_notice' } })
+    const repair = msg('error', { content: 'Image too large.', meta: { kind: 'image_repair' } })
+    expect(newestErrorOwnsRecovery([user(), repair, notice, fileChanges()])).toBe(true)
+    expect(newestErrorOwnsRecovery([user(), repair, fileChanges(), notice])).toBe(true)
   })
 
   it('does not hold for an error with no remedy of its own, such as a throttle, nor for no error', () => {

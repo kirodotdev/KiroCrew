@@ -32,7 +32,7 @@ export function UnrestoredTabsNotice() {
   const { count, dismiss, failed, unknowable } = useUnrestoredTabs()
   if (failed || unknowable) {
     return (
-      <div className="mx-4 mt-2 mb-0" data-testid="unrestored-tabs-read-failed">
+      <div className="mx-4 mt-2 mb-0 empty:hidden" data-testid="unrestored-tabs-read-failed">
         {/* Two ways to reach the same sentence, and both have to reach it. The read
             itself failed, or it succeeded and the answer is that the gateway could
             not read which tabs were open -- a restore that FINISHED with an
@@ -46,6 +46,8 @@ export function UnrestoredTabsNotice() {
             made the set unknowable is recorded. */}
         <ErrorNotice
           message={i18nT('pages.chatPage.could_not_check_restored_tabs')}
+          // An answered read whose answer is "unknown" is not the outage's.
+          read={failed}
           variant="block"
           askAgent
           testId="unrestored-tabs-read-error"

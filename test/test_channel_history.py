@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import pytest
@@ -388,9 +389,15 @@ class TestChannelHistoryContext:
 
     def test_context_builder_no_injection_without_history(self):
         """ContextBuilder works fine with no channel_history set."""
+        # ``default`` style: a follow-up then carries no reply-style reminder.
+        from kiro_crew.config.loader import config_path
         from kiro_crew.context import ContextBuilder
 
+        config_path().parent.mkdir(parents=True, exist_ok=True)
+        config_path().write_text('{"dashboard": {"verbosity": "default"}}', encoding="utf-8")
         builder = ContextBuilder()
         msg, _ = builder.build_message("hello", False, channel_id="C123")
 
-        assert msg.startswith("hello")
+        # The rules follow the date line at once: no channel text stands between them.
+        assert re.match(r"\[CURRENT DATE\] [^\n]+\n\n\[REPLY FORMAT RULES\]\n", msg)
+        assert msg.endswith("[CURRENT USER REQUEST -- respond to this]\nhello")

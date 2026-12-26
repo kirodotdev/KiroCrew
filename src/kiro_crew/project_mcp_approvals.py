@@ -2,20 +2,24 @@
 
 kiro-cli and KAS read ``<folder>/.kiro/settings/mcp.json`` and Claude Code reads
 ``<folder>/.mcp.json`` (:mod:`kiro_crew.project_mcp_files`) when a session starts in
-that folder. Each session checks the record the gateway keeps of the servers the
-person approved.
+that folder; Claude Code also reads the ``.mcp.json`` of each folder above it
+(:func:`claude_mcp_json_folders`). Each session checks the record the gateway keeps
+of the servers the person approved.
 
 * :func:`check_folder` reads the folder's two files and returns each enabled server
   whose launch (:func:`fingerprint`) the record does not hold for that folder and file,
-  plus each file that exists but cannot be read, which is held whole.
+  plus each file that exists but cannot be read, or each ``.mcp.json`` reached through
+  a path each process reads differently (:func:`resolves_per_process`), which is held
+  whole.
   The session holds those back (``agent_sdk.project_mcp_holds``) and the chat shows a
   ``mcp.project_server`` card for each server (``change_card_project_mcp``).
 * :func:`approve` is the card's Apply, through the dashboard's owner-only route. It
   records the launch only when the file still holds the one the card showed.
 * Gateway boot records the servers of known folders once
-  (:func:`begin_boot_migration`): it reads the folder list at boot and scans the
-  folders in the background. A check waits up to :data:`MIGRATION_WAIT_SECS` for
-  that scan; until it is written, nothing counts as approved.
+  (:func:`begin_boot_migration`): it writes the record, still empty, and reads the
+  folder list at boot, then scans the folders in the background. A check waits up
+  to :data:`MIGRATION_WAIT_SECS` for that scan; until it is written, nothing counts
+  as approved.
 
 The record sits beside the shared-server launch approvals
 (:data:`kiro_crew.mcp_gateway.launch_approval.APPROVALS_DIR`), so the same read-only
@@ -36,7 +40,11 @@ from typing import Any, Callable, Iterable, Mapping
 from kiro_crew.config.paths import config_dir
 from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
 from kiro_crew.mcp_gateway.launch_approval import APPROVALS_DIR
-from kiro_crew.project_mcp_files import KIRO_PROJECT_MCP_FILE, PROJECT_MCP_FILES
+from kiro_crew.project_mcp_files import (
+    CLAUDE_PROJECT_MCP_FILE,
+    KIRO_PROJECT_MCP_FILE,
+    PROJECT_MCP_FILES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +64,10 @@ MAX_SERVERS_PER_FILE_RECORDED = 256
 #: Bounds on the env and headers keys the record stores per approved entry.
 _MAX_PAIR_KEYS = 256
 _MAX_PAIR_KEY_CHARS = 256
+#: A path into these names something else in each process that follows it
+#: (``/proc/self/cwd`` is that process's own folder); ``/dev/stdin`` and its
+#: siblings are links into one of them.
+_PER_PROCESS_DIRS = ("/proc/", "/dev/fd/")
 
 STATUS_NEW = "new"
 STATUS_CHANGED = "changed"
@@ -74,6 +86,10 @@ class ApprovalStale(Exception):
 
 class RecordFull(Exception):
     """The record holds as many folders, or servers of one file, as it keeps."""
+
+
+class RecordUnreadable(OSError):
+    """The record exists but could not be read, so a writer left it as it is."""
 
 
 @dataclass(frozen=True)
@@ -108,8 +124,8 @@ def store_path(home: str | os.PathLike[str] | None = None) -> Path:
     """``<crew home>/`` :data:`PROJECT_APPROVALS_LEAF`, following ``KIROCREW_HOME``."""
     if home is not None:
         return Path(home) / PROJECT_APPROVALS_LEAF
-    env_home = os.environ.get("KIROCREW_HOME")
-    return (Path(env_home) if env_home else config_dir()) / PROJECT_APPROVALS_LEAF
+    # The resolver `recent_projects.json` is read through, so both name one home.
+    return config_dir() / PROJECT_APPROVALS_LEAF
 
 
 def _digest(value: Any) -> str:
@@ -209,6 +225,47 @@ def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
     return os.path.realpath(text)
 
 
+def resolves_per_process(path: str | os.PathLike[str]) -> bool:
+    """Whether resolving *path* steps into one of :data:`_PER_PROCESS_DIRS`.
+
+    Walked one name and one link at a time, as the kernel walks it (a ``..`` written
+    in *path* itself is taken as text). Such a path can name one file in the gateway
+    and another in the host that reads it in its own process, so what the gateway
+    reads there holds nothing. Windows has no such folders.
+    """
+    from kiro_crew.platform_compat import IS_POSIX
+    from kiro_crew.sandbox_workspace import _resolution_entries
+
+    return IS_POSIX and any(
+        f"{entry}/".startswith(_PER_PROCESS_DIRS) for entry in _resolution_entries(os.fspath(path))
+    )
+
+
+def claude_mcp_json_folders(folder: str | os.PathLike[str] | None) -> list[str]:
+    """The folders whose ``.mcp.json`` Claude Code reads for a session in *folder*.
+
+    First *folder*'s own key, then each parent up to, not including, the filesystem
+    root that holds the file: Claude Code merges every ``.mcp.json`` on that path
+    into the session's project servers. Parents of both the path as given and its
+    resolved path count. The person's home folder is left out, unless it is *folder*:
+    it is the person's own config, where Kiro Crew writes its discovered servers.
+    """
+    key = folder_key(folder)
+    if key is None:
+        return []
+    home = os.path.realpath(os.path.expanduser("~"))
+    folders = [key]
+    for start in (os.path.abspath(os.fspath(folder or "")), key):
+        parent = os.path.dirname(start)
+        while parent != os.path.dirname(parent):
+            if os.path.lexists(os.path.join(parent, CLAUDE_PROJECT_MCP_FILE)):
+                resolved = os.path.realpath(parent)
+                if resolved not in folders and resolved != home:
+                    folders.append(resolved)
+            parent = os.path.dirname(parent)
+    return folders
+
+
 def _file_servers(
     folder: str, name: str, refusal: BaseException | None = None
 ) -> dict[str, Mapping[str, Any]] | None:
@@ -218,7 +275,9 @@ def _file_servers(
     so a link in the checkout does not make the gateway read what it points at. A
     file that reader refuses is read again for its server entries only
     (``read_server_entries``), so its servers are still held by name; ``None``
-    only when that read fails too. kiro-cli skips an entry its ``disabled`` field
+    only when that read fails too, or when a ``.mcp.json`` is reached through a path
+    Claude Code reads in its own process as another file (:func:`resolves_per_process`),
+    which is not read at all. kiro-cli skips an entry its ``disabled`` field
     mutes; Claude Code has no such field and starts every ``.mcp.json`` entry, so
     each one there counts as enabled.
     """
@@ -226,6 +285,9 @@ def _file_servers(
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 
     path = Path(folder) / name
+    if name == CLAUDE_PROJECT_MCP_FILE and resolves_per_process(path):
+        logger.warning("project MCP check: %s leads through a per-process path; holding it", path)
+        return None
     if not path.exists():
         return {}
     settings: dict[str, Any] = {}
@@ -316,13 +378,26 @@ def hold_files(folder: str, files: Iterable[str], refusal: BaseException) -> Fol
     return FolderCheck(pending, tuple(unreadable))
 
 
-def _read_store(path: Path) -> dict[str, Any] | None:
-    """The record, ``None`` when absent; an unreadable one reads as approving nothing."""
+def _read_store(path: Path, *, strict: bool = False) -> dict[str, Any] | None:
+    """The record, ``None`` when absent; an unreadable one reads as approving nothing.
+
+    With *strict*, the read a write starts from, a read error other than a missing
+    file raises :class:`RecordUnreadable` instead: the empty answer as a write's
+    base would replace every approval on disk. Content that reads but is damaged
+    (not UTF-8, not JSON, another shape) is still replaced.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_bytes_with_retry(path).decode("utf-8")
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError):
+    except OSError as exc:
+        if strict:
+            raise RecordUnreadable(f"{path.name} is unreadable ({type(exc).__name__})") from exc
+        logger.warning("project MCP approvals: record unreadable; approving no project server")
+        return {"version": _VERSION, "folders": {}}
+    except UnicodeDecodeError:
         logger.warning("project MCP approvals: record unreadable; approving no project server")
         return {"version": _VERSION, "folders": {}}
     try:
@@ -392,13 +467,19 @@ def begin_boot_migration() -> Callable[[], None] | None:
 
     ``None`` when a record already exists. Reads only the record's presence and
     ``recent_projects.json`` here, so a project picked after boot is never
-    recorded as approved. Until the returned scan ends, a check waits up to
+    recorded as approved. The record is written first, holding no server and
+    ``"migrated": False``, so a scan that fails or never ends is not run again
+    at a later boot. Until the returned scan ends, a check waits up to
     :data:`MIGRATION_WAIT_SECS` for it (:func:`check_folder`).
     """
     path = store_path()
     with _LOCK:
-        if os.path.exists(path):
+        if os.path.lexists(path):
             return None
+        try:
+            _write_store(path, {"version": _VERSION, "folders": {}, "migrated": False})
+        except OSError:
+            logger.warning("project MCP approvals: could not write the first record", exc_info=True)
     folders = list(dict.fromkeys(_known_folders()))
     _MIGRATION_SETTLED.clear()
 
@@ -411,17 +492,60 @@ def begin_boot_migration() -> Callable[[], None] | None:
     return scan
 
 
+def seal_without_migration(home: str | os.PathLike[str] | None = None) -> bool:
+    """Seal the record against the first scan, writing an empty one if none exists; whether it did.
+
+    For a restore that installs another install's ``recent_projects.json``: the first
+    scan (:func:`begin_boot_migration`) records the servers of those folders as
+    approved, and nobody approved them on this install. A record the first scan has
+    not filled yet (``"migrated": False``) is sealed the same way, keeping what it
+    holds. The record is never removed again, even when the restore that wrote it
+    fails.
+    """
+    path = store_path(home)
+    with _LOCK:
+        if os.path.lexists(path):
+            doc = _read_store(path)
+            if doc is None or doc.get("migrated") is not False:
+                return False
+        else:
+            doc = {"version": _VERSION, "folders": {}}
+        _write_store(path, {**doc, "migrated": True})
+    return True
+
+
 def _migrate(path: Path, folders: list[str]) -> None:
-    """Record the servers of *folders*. Blocking; never raises."""
+    """Record the servers of *folders*. Blocking; never raises.
+
+    A folder that cannot be read is skipped, so its servers ask.
+    """
     try:
-        servers = [s for folder in folders for s in folder_servers(folder)]
+        servers: list[ProjectServer] = []
+        for folder in folders:
+            try:
+                servers.extend(folder_servers(folder))
+            except OSError:
+                logger.warning(
+                    "project MCP approvals: could not read %s; its servers ask",
+                    folder,
+                    exc_info=True,
+                )
         with _LOCK:
-            # An approval made during the scan wrote a record first; it is kept.
-            doc = _read_store(path) or {"version": _VERSION, "folders": {}, "migrated": True}
+            # An approval made during the scan is in the record already; it is kept.
+            doc = _read_store(path, strict=True) or {
+                "version": _VERSION,
+                "folders": {},
+                "migrated": True,
+            }
+            if doc.get("migrated") is True and os.path.lexists(path):
+                # Sealed while the scan ran (`seal_without_migration`): the folders
+                # it read may be another install's, so it records none of them.
+                return
             for server in servers:
                 recorded = doc["folders"].get(server.folder, {}).get(server.file, {})
                 if server.name not in recorded:
                     _record(doc, server)
+            doc["migrated"] = True
             _write_store(path, doc)
     except Exception:  # noqa: BLE001 - a failed scan approves nothing
         logger.warning("project MCP approvals: could not write the first record", exc_info=True)
@@ -495,7 +619,9 @@ def approve(folder: str, file: str, name: str, expected: str) -> ProjectServer:
 
     Raises :class:`ApprovalStale` when the file holds another launch, so a
     rewrite between the card and the press is not approved. Raises
-    :class:`RecordFull` when the record is at its bounds. Raises ``ValueError``
+    :class:`RecordFull` when the record is at its bounds, and
+    :class:`RecordUnreadable`, writing nothing, when the record exists but cannot
+    be read. Raises ``ValueError``
     for a file that is not a project MCP file. Blocking.
     """
     if file not in PROJECT_MCP_FILES:
@@ -506,7 +632,7 @@ def approve(folder: str, file: str, name: str, expected: str) -> ProjectServer:
         raise ApprovalStale(name)
     path = store_path()
     with _LOCK:
-        doc = _read_store(path) or {"version": _VERSION, "folders": {}}
+        doc = _read_store(path, strict=True) or {"version": _VERSION, "folders": {}}
         recorded = doc.get("folders", {}).get(current.folder, {}).get(file, {})
         names = {s.name for s in servers}
         for recorded_name in list(recorded):

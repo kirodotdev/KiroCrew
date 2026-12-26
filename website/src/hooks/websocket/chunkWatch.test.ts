@@ -2,7 +2,7 @@
  * The chunk-watch controller: which slots count as rendering a live stream,
  * and when `chunk_watch` is sent (on every open, then on each change only).
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import { catchupSlots, chunkWatchSlots, createChunkWatch, MAX_CHUNK_WATCH_SLOTS, type ChunkWatchSources } from './chunkWatch'
 
@@ -81,6 +81,23 @@ describe('chunk watch controller', () => {
     expect(sent.at(-1)?.slots).toEqual(['pane-1'])
     off()
     expect(sent.at(-1)?.slots).toEqual([])
+    watch.dispose()
+  })
+
+  it('does not walk the cache for an observer on another query', () => {
+    const qc = new QueryClient()
+    const sent: Array<{ slots: string[] }> = []
+    const watch = createChunkWatch(sources(qc), (payload) => { sent.push(payload as { slots: string[] }) })
+    watch.onOpen()
+    // A sidebar row holds a disabled observer on ['instances'] while mounted.
+    const row = new QueryObserver(qc, { queryKey: ['instances'], queryFn: () => 1, enabled: false })
+    const findAll = vi.spyOn(qc.getQueryCache(), 'findAll')
+    row.subscribe(() => {})()
+    qc.getQueryCache().remove(row.getCurrentQuery())
+    expect(findAll).not.toHaveBeenCalled()
+    mountPane(qc, 'pane-1')
+    expect(findAll).toHaveBeenCalled()
+    expect(sent.at(-1)?.slots).toEqual(['pane-1'])
     watch.dispose()
   })
 

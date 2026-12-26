@@ -9,7 +9,10 @@ instead of the record's workspace. The dashboard and the cron path
 the record's ``kiro_agent`` goes to kiro-cli as ``agent``, the name itself goes
 as ``crew_agent`` so ``prepare_runtime`` keeps the member identity it already
 resolved by name, and the session runs in the record's workspace directory.
-This module is that same collapse for the Slack chat turn.
+This module is that same collapse for the Slack chat turn. Its resolver
+(:class:`ChannelCrew`, :func:`resolve_channel_crew`, :func:`chat_runs_bot`) lives
+in ``kiro_crew.session_agent_selection``, where a Discord or Telegram turn that
+resumed a dashboard chat reads it too; it is imported here for the Slack callers.
 
 Only a name that IS a ``config.agents`` key is collapsed. Anything else -- a
 plain kiro agent mode such as ``kirocrew-lite`` -- returns ``None`` and the
@@ -23,71 +26,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
 from kiro_crew.agent_files import member_label
+from kiro_crew.session_agent_selection import (  # noqa: F401 - read by the Slack callers
+    ChannelCrew,
+    chat_runs_bot,
+    resolve_channel_crew,
+)
 from kiro_crew.slack.format import escape_mrkdwn
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class ChannelCrew:
-    """What a channel-bound Crew agent record starts a session with."""
-
-    #: The kiro-cli agent mode the record runs (``agents.<name>.kiro_agent``).
-    kiro_agent: str
-    #: The record's own name, passed as ``crew_agent`` so member identity holds.
-    crew_agent: str
-    #: The record's workspace directory, anchored by the one placement rule.
-    cwd: str
-
-    def allocation_kwargs(self) -> dict[str, Any]:
-        """The ``get_or_create`` keyword arguments this binding supplies."""
-        return {"agent": self.kiro_agent, "crew_agent": self.crew_agent, "cwd": self.cwd}
-
-
-def resolve_channel_crew(name: str | None) -> ChannelCrew | None:
-    """Resolve a channel's agent *name* to its Crew record's mode and workspace.
-
-    Blocking (a config read when no live snapshot exists): call it off the loop.
-    Returns ``None`` for an empty name, a name that is not a ``config.agents``
-    key, or any failure to read the record, so the caller keeps its current
-    behaviour rather than starting a session under a guess.
-    """
-    if not name:
-        return None
-    try:
-        from kiro_crew.config import KiroCrewConfig, live
-        from kiro_crew.config.loader import resolve_agent_bindings
-        from kiro_crew.config.loader_locations import usable_workspace_dir_from_entry
-
-        # The last APPLIED reload first, so a record created at runtime is seen
-        # without a gateway restart (the cron resolver reads the same way).
-        cfg = live.snapshot() or KiroCrewConfig.load()
-        record = (getattr(cfg, "agents", None) or {}).get(name)
-        if record is None:
-            return None
-        # validate_memory_files=False: only the mode is read here; the session's
-        # own execution-context resolution validates its store later.
-        bindings = resolve_agent_bindings(cfg, name, validate_memory_files=False)
-        kiro_agent = bindings.kiro_agent or ""
-        if not kiro_agent:
-            return None
-        # bindings.workspace_dir is the RAW configured value (the shipped default
-        # is the relative "workspace"); as a provider cwd that would resolve
-        # against the gateway process directory. workspace_dir_from_entry anchors
-        # a relative dir under the data home and an unmapped name to the base
-        # workspace directory, never another workspace's.
-        ws_entry = (getattr(cfg, "workspaces", None) or {}).get(record.workspace or "")
-        # A folder that is missing or sensitive falls back to the base workspace.
-        cwd = str(usable_workspace_dir_from_entry(ws_entry, record.workspace or ""))
-        return ChannelCrew(kiro_agent=kiro_agent, crew_agent=name, cwd=cwd)
-    except Exception:
-        logger.debug("slack channel agent %r: crew record not resolvable", name, exc_info=True)
-        return None
 
 
 def context_template(name: str | None, crew: ChannelCrew | None = None) -> str | None:
@@ -216,6 +166,7 @@ async def bind_bot_memory(
         pin_private_agent_store,
     )
     from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, UnknownMemoryStore
+    from kiro_crew.slack.handler import get_dashboard_state
 
     # The last APPLIED reload first, as ``resolve_channel_crew`` reads it.
     cfg = live.snapshot()
@@ -231,8 +182,12 @@ async def bind_bot_memory(
     bindings = await asyncio.to_thread(
         resolve_agent_bindings, cfg, bot, None, validate_memory_files=False, selection_kind="member"
     )
-    # The seam reads only ``sessions`` and ``conversation_log`` off the dashboard state.
+    # The seam reads ``sessions`` and ``conversation_log`` off the dashboard state, and
+    # rings the live dashboard's bell when it recreates the Bot's missing memory.
     state: Any = SimpleNamespace(sessions=sessions, conversation_log=conversation_log)
+    dashboard: Any = get_dashboard_state()
+    if dashboard is not None:
+        state.notify = dashboard.notify
     await pin_private_agent_store(state, session_key, bot, cfg)
     await _record_explicit_agent_selection(session_key, bot, bindings, config=cfg)
 

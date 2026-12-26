@@ -50,10 +50,17 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE
+from kiro_crew.messaging.approval_scan import (
+    _BACKTICK_PAIR_RE,
+    APPROVAL_INPUT_CHARS,
+    _has_hidden_chars,
+    bounded_scan,
+)
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.renderer import mcp_identity_line, new_approval_nonce, nonce_eq
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -69,6 +76,9 @@ logger = logging.getLogger(__name__)
 #: a denied tool the operator can retry, and the cost of it being too long is a
 #: torn-down turn.
 TEXT_APPROVAL_TIMEOUT_S = 300.0
+
+#: Longest a typed-reply wait sleeps before it reads its deadline again.
+_DEADLINE_RECHECK_S = 5.0
 
 #: Verdicts. Ordinals are what the operator types; the strings are internal.
 APPROVE = "approve"
@@ -107,6 +117,7 @@ RECEIPT_DENIED = "Denied."
 RECEIPT_TRUSTED = "Trusted for this session; later tools run without asking."
 RECEIPT_EXPIRED = "That approval request already timed out. Ask again if you still want it."
 TIMEOUT_NOTICE = "No answer in time, so I denied the tool."
+INPUT_HIDDEN = "Input hidden: it cannot be shown exactly as the tool gets it."
 
 
 @dataclass
@@ -141,19 +152,40 @@ class PendingApproval:
     #: that reads this can tell the driver WHY, so the model is told the prompt
     #: expired rather than that a human refused.
     expired: bool = False
+    #: The turn went on without the answer (:meth:`TextReplyApprovalDecider.note_went_on`).
+    #: The agent talks meanwhile and can ask something itself, so only the prompt's own
+    #: numbers answer it now: a "yes" is a message.
+    numbers_only: bool = False
+    #: When the window closes, on ``platform_compat.deadline_now()``: that clock
+    #: counts a host suspend, which the event loop's own timers do not, and the
+    #: prompt promises its reader five minutes of real time.
+    deadline: float = field(
+        default_factory=lambda: platform_compat.deadline_now() + TEXT_APPROVAL_TIMEOUT_S
+    )
+
+    def lapsed(self) -> bool:
+        """Whether the window has closed, even if :meth:`wait` has not woken to say so."""
+        return self.expired or platform_compat.deadline_now() >= self.deadline
 
     async def wait(self, timeout_s: float) -> str:
         """The typed verdict, or :data:`DENY` when the window closes.
 
+        *timeout_s* can only shorten the window the entry opened with.
+
         Deny-on-timeout and deny-on-cancellation are the same answer on
         purpose: a turn torn down mid-decision must not leave a tool approved.
         """
+        self.deadline = min(self.deadline, platform_compat.deadline_now() + timeout_s)
         try:
-            return await asyncio.wait_for(asyncio.shield(self.future), timeout_s)
-        except asyncio.TimeoutError:
-            self.expired = True
-            await self._announce_timeout()
-            return DENY
+            while not self.future.done():
+                remaining = self.deadline - platform_compat.deadline_now()
+                if remaining <= 0:
+                    self.expired = True
+                    await self._announce_timeout()
+                    return DENY
+                # Sliced, so a prompt that lapsed in a suspend closes soon after resume.
+                await asyncio.wait({self.future}, timeout=min(remaining, _DEADLINE_RECHECK_S))
+            return str(self.future.result())
         except asyncio.CancelledError:
             # Two different events raise this, and conflating them is wrong in
             # opposite directions. The REQUEST being abandoned is a denial. The
@@ -285,14 +317,20 @@ def pending_for(session_key: str, conversation_id: str = "") -> Optional[Pending
     whenever the caller knows where the reply arrived: several conversations can
     share one session key, and an answer typed in a chat that was never asked
     must not resolve another chat's tool.
+
+    A lapsed request is returned only when no live one is open, so it can earn a
+    late reply its expired receipt but never shadow the prompt on screen.
     """
+    lapsed: Optional[PendingApproval] = None
     for entry in _PENDING.values():
         if entry.session_key != session_key or entry.future.done():
             continue
         if conversation_id and entry.conversation_id and entry.conversation_id != conversation_id:
             continue
-        return entry
-    return None
+        if not entry.lapsed():
+            return entry
+        lapsed = lapsed or entry
+    return lapsed
 
 
 def pending_count() -> int:
@@ -323,6 +361,11 @@ def parse_approval_reply(text: str) -> str:
     return APPROVAL_WORDS.get(token, "")
 
 
+def answers_prompt(entry: PendingApproval, text: str) -> bool:
+    """Whether *text*, which reads as a verdict, answers *entry* rather than the agent."""
+    return not entry.numbers_only or text.strip().rstrip(".!") in APPROVAL_ORDINALS
+
+
 def deliver_verdict(
     session_key: str, verdict: str, conversation_id: str = "", *, sessions: Any = None
 ) -> str:
@@ -331,14 +374,15 @@ def deliver_verdict(
     Returns :data:`RECEIPT_EXPIRED` when nothing is open, which is the case
     that must never be silent: the operator typed "yes" believing they were
     approving something, and they need to know they were not. A request whose
-    window already closed counts as not open.
+    window already closed counts as not open, also when it closed while the host
+    slept and the waiter has not woken yet.
 
     Trust is granted HERE, strictly, before the request resolves, so the receipt
     names what was granted: with no *sessions* manager, or a grant refused or
     failed, this one tool is approved and the receipt says "Approved.".
     """
     entry = pending_for(session_key, conversation_id)
-    if entry is None or entry.expired:
+    if entry is None or entry.lapsed():
         return RECEIPT_EXPIRED
     if verdict == TRUST:
         verdict = _grant_session_trust(entry.session_key, sessions)
@@ -390,16 +434,17 @@ def abandon_approval(session_key: str, request_id: Any) -> None:
 
 
 def _screened(text: str) -> str:
-    """A tool title or purpose, screened for what the CHANNEL will show.
+    """A tool title, purpose or input, screened for what the CHANNEL will show.
 
-    Both are agent-authored: the model chooses the tool name and writes the
-    purpose, so either can carry a credential or an exfiltration URL, and this
+    All are agent-authored: the model chooses the tool name, writes the purpose
+    and the arguments, so any can carry a credential or an exfiltration URL, and this
     prompt puts them straight into a chat message. Screening happens HERE rather
     than being left to each caller because that is the whole reason this helper is
     in the shared layer: a channel adopting the typed-reply ladder inherits the
     guarantee instead of re-deriving it, and a caller that forgets leaks on a
     security prompt of all places. A channel that screens again at its own sink is
-    merely redundant, which costs a regex pass on two short strings.
+    merely redundant, which costs a regex pass on two short strings and a bounded
+    head of the input.
     """
     safe, _ = redact_for_display(text or "", _redact_all)
     return safe
@@ -412,17 +457,62 @@ def _redact_all(text: str) -> str:
     return out
 
 
+def approval_input_text(tool_input: str) -> str | None:
+    """A tool's arguments as a prompt shows them literally; ``""`` for no input.
+
+    *tool_input* (the request's own redacted input) is screened and cut to
+    ``APPROVAL_INPUT_CHARS``, its line breaks, indentation and runs of spaces kept.
+    A literal display reads as exactly what the tool gets, so the input is shown
+    only when the screen left it as the plain redactor does; when markup hid a key,
+    the screen emits the rendered form, which drops link targets and markup the
+    tool still gets. ``None`` then, and for a control or format character, such as
+    a bidi override, which would make the text read other than what the tool gets:
+    the caller shows :data:`INPUT_HIDDEN` instead.
+    """
+    if not tool_input.strip():
+        return ""
+    shown = bounded_scan(tool_input, _screened)
+    if shown != bounded_scan(tool_input, _redact_all):
+        return None
+    if len(shown) > APPROVAL_INPUT_CHARS:
+        shown = shown[: APPROVAL_INPUT_CHARS - 1].rstrip() + "…"
+    return None if _has_hidden_chars(shown) else shown
+
+
+def approval_input_lines(tool_input: str) -> str:
+    """The prompt's lines for a tool's arguments, as Markdown; ``""`` for no input."""
+    return approval_input_block(approval_input_text(tool_input))
+
+
+def approval_input_block(shown: str | None) -> str:
+    """*shown*, an :func:`approval_input_text` answer, as Markdown.
+
+    A code block, so its markup does not render, no backtick in it can close the
+    block and no ``<thinking>`` tag in it is removed as reasoning by a channel's
+    converter; :data:`INPUT_HIDDEN` for ``None``, ``""`` for ``""``.
+    """
+    if shown is None:
+        return INPUT_HIDDEN
+    if not shown:
+        return ""
+    # Zero-width spaces the approver cannot see: after a backtick that meets
+    # another, and after every "<", so no tag reads as a reasoning block.
+    shown = _BACKTICK_PAIR_RE.sub("`\u200b", shown).replace("<", "<\u200b")
+    return f"```\n{shown}\n```"
+
+
 def build_approval_prompt(
-    tool_title: str, tool_purpose: str = "", mcp_identity: tuple[str, str] = ("", "")
+    tool_title: str,
+    tool_purpose: str = "",
+    mcp_identity: tuple[str, str] = ("", ""),
+    input_lines: str = "",
 ) -> str:
-    """The numbered prompt text for one permission request.
+    """The numbered prompt text for one permission request, as Markdown.
 
     Names the tool, the MCP server and tool it runs as when *mcp_identity* (the
-    renderer's trusted ``prompt_mcp_identity``) names a server, and its stated
-    purpose. ``OutputEvent`` does carry the tool's redacted INPUT, but this prompt
-    does not show it yet, so it cannot show the command line -- a real limit on how
-    informed this consent is, and the reason :data:`APPROVAL_CHOICE_LABELS` offers
-    "Trust this session" rather than anything broader.
+    renderer's trusted ``prompt_mcp_identity``) names a server, its stated
+    purpose, and then *input_lines*, the tool's arguments as
+    :func:`approval_input_lines` (or the channel) writes them.
     """
     lines = [PROMPT_HEADER, ""]
     lines.append(f"Tool: {_screened(tool_title) or 'unknown'}")
@@ -431,6 +521,8 @@ def build_approval_prompt(
         lines.append(identity)
     if tool_purpose:
         lines.append(f"Purpose: {_screened(tool_purpose)}")
+    if input_lines:
+        lines.append(input_lines)
     lines.append("")
     for ordinal, label in enumerate(APPROVAL_CHOICE_LABELS, start=1):
         lines.append(f"{ordinal}. {label}")
@@ -447,6 +539,15 @@ class TextReplyApprovalDecider:
     ``TurnDriver`` at deny-by-default, which is the right answer for a sender
     who may chat but not authorize.
     """
+
+    #: An answer names no prompt, so ``late_cards`` shows one at a time.
+    typed_answers = True
+
+    def note_went_on(self, event: Any) -> None:
+        """The turn goes on while *event*'s prompt stays open."""
+        entry = claim_approval(self.session_key, getattr(event, "request_id", ""))
+        if entry is not None:
+            entry.numbers_only = True
 
     def __init__(
         self,
@@ -768,6 +869,9 @@ class SessionApprovalDecider:
     """
 
     __slots__ = ("_pending", "_session_key", "last_deny_cause")
+
+    #: An answer can be typed and then names no prompt, so ``late_cards`` shows one at a time.
+    typed_answers = True
 
     def __init__(self, pending: PendingApprovals, *, session_key: str) -> None:
         self._pending = pending

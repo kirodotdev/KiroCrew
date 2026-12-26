@@ -60,7 +60,7 @@ async def test_non_api_path_gets_html_403() -> None:
     resp = await mw(req, _ok_handler)
     assert resp.status == 403
     assert resp.content_type == "text/html"
-    assert b"Settings \xe2\x86\x92 Security \xe2\x86\x92 Sign in on mobile" in resp.body
+    assert b"<strong>Connect your phone</strong> in the left rail" in resp.body
     assert b"kirocrew token" in resp.body
 
 
@@ -281,6 +281,10 @@ def test_no_get_route_outside_shell_exclusions() -> None:
             # matches concrete /apps/{lower-name}/<sub-path> from the live router;
             # pattern-literal routes (with { placeholders) are always real handlers.
             or (p.startswith("/apps/") and (ta._APPS_SPA_EXCLUDED_RE.match(p) or "{" in p))
+            # The guide link route answers only with the shell itself or a
+            # redirect to a route from packaged data (``guide_link.go_page``),
+            # so the shell bypass can serve it nothing that is not public.
+            or p == "/go/{kind}/{target}"
         )
 
     offenders = [p for p in get_paths if not shell_safe(p)]

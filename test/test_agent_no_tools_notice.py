@@ -141,7 +141,7 @@ def test_default_crew_servers_suppress_the_no_tools_notice(
     monkeypatch.setattr("kiro_crew.acp.default_crew_servers._registry_mode", lambda: False)
     monkeypatch.setattr(
         "kiro_crew.agent.managed_mcp_spec_entry",
-        lambda server: {"command": "test-mcp", "args": [server]},
+        lambda server, **_kw: {"command": "test-mcp", "args": [server]},
     )
     _agent(home, "blank", tools=[""])
     key = "dashboard_chat-default-tools"

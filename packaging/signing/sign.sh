@@ -103,8 +103,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
   log "Stripped ad-hoc signatures from ${STRIPPED} nested Mach-O binaries"
 fi
 
-# Copy entitlements
+# Copy entitlements: the app's, and the nested Ask app's empty set
+# (generate-manifest.py names each per entry).
 cp "$SCRIPT_DIR/Entitlements.entitlements" "$PACKAGE_DIR/SIGNING_METADATA/Entitlements.entitlements"
+cp "$SCRIPT_DIR/AskApp.entitlements" "$PACKAGE_DIR/SIGNING_METADATA/AskApp.entitlements"
 
 # ── 2. Upload ───────────────────────────────────────────────────────────────
 # upload_input <dir> <key>: pack the app and SIGNING_METADATA under <dir> into
@@ -161,6 +163,8 @@ fi
 
 # shellcheck source=cdsigner-submit.sh
 source "$SCRIPT_DIR/cdsigner-submit.sh"
+# shellcheck source=verify-nested-apps.sh
+source "$SCRIPT_DIR/verify-nested-apps.sh"
 
 # ── 4. Poll for completion ──────────────────────────────────────────────────
 # wait_for_sign_task <sign-task-id>: returns when the task succeeded, exits 4
@@ -169,8 +173,8 @@ wait_for_sign_task() {
   local task_id="$1"
   log "Polling for completion (timeout: 45 min)..."
 
-  # Sized for a GB-scale payload: the mac zip carries the bundled kiro-cli on top
-  # of the two backend trees, and the signing service's turnaround grows with the
+  # Sized for a GB-scale payload: the mac zip carries the bundled KAS engine on
+  # top of the two backend trees, and the signing service's turnaround grows with the
   # payload. The sign job's timeout-minutes in sign-and-notarize.yml leaves room
   # for the upload ahead of one poll. The parts path polls twice in sequence and
   # can pass that timeout on a slow service (docs/build/signing-runbook.md).
@@ -344,9 +348,15 @@ if [ "$(uname -s)" = "Darwin" ]; then
       echo "WARNING: codesign verification failed" >&2
       exit 6
     }
+    # --deep does not reach Contents/Applications: the nested app on its own.
+    verify_nested_apps "$VERIFY_APP" && log "codesign (nested apps): VALID, no entitlements" || {
+      echo "ERROR: a nested app's signature is not what the release ships" >&2
+      exit 6
+    }
     spctl --assess --type execute "$VERIFY_APP" && log "spctl: ACCEPTED" || {
       echo "WARNING: spctl assessment failed (notarization may not be stapled)" >&2
     }
+    assess_nested_apps "$VERIFY_APP"
   fi
 fi
 

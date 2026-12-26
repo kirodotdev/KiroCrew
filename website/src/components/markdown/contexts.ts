@@ -1,5 +1,6 @@
 import type React from 'react'
 import { createContext } from 'react'
+import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
 
 /**
  * The React contexts the markdown pipeline's modules share.
@@ -8,7 +9,8 @@ import { createContext } from 'react'
  * the renderer in their providers and the element overrides consume them. Each
  * is created exactly once, here, so a provider and the component reading it can
  * never hold two different objects. `ChatProjectDirCtx` is provided by the chat
- * transcript hosts, which import it from here. The other four carry the renderer root's
+ * transcript hosts, and `PeerContentCtx` by the Channels page's crew rooms
+ * (`CrewRooms`), which import them from here. The other four carry the renderer root's
  * (and `MdAnchor`'s) state down to overrides that react-markdown instantiates
  * deep inside its own tree, where no prop can reach. The one context kept out of
  * this module, `MediaApprovedCtx`, is private to `remoteMedia.tsx`: its provider
@@ -32,6 +34,16 @@ export const BasePathCtx = createContext<string | null>(null)
 export const ChatProjectDirCtx = createContext<string | null>(null)
 
 /**
+ * Whether the chat a transcript belongs to is confirmed to run on this computer
+ * (`useSlotRunsHere`). A path in a chat that runs in a session environment names
+ * a file on that machine, so a menu row that opens the same path on this one
+ * would open another copy. A transcript root provides it (`useChatRunsHere`);
+ * `false` (the default) is the safe answer for a surface that has not said, so
+ * such a surface offers no local editor row.
+ */
+export const ChatRunsHereCtx = createContext<boolean>(false)
+
+/**
  * When true, markdown images render as small previews (a compact thumbnail the
  * user can still click to open the full-size lightbox) instead of the default
  * large inline size. User-message ("sent prompt") rendering turns this on so
@@ -43,8 +55,10 @@ export const CompactImagesCtx = createContext<boolean>(false)
 /**
  * When true, every fenced code block in the subtree renders copy-only (the
  * plain CodeBlock), as the `readOnlyCode` prop does for one renderer. For a
- * transcript whose code is another machine's (a crew window): Edit and Run in
- * terminal would act on THIS machine. Default false.
+ * transcript whose code is another machine's (a crew window): Run in terminal
+ * would act on THIS machine. And for a user's own message
+ * (`renderUserContent`): the message's own edit is Edit & resend.
+ * Default false.
  */
 export const ReadOnlyCodeCtx = createContext<boolean>(false)
 
@@ -57,6 +71,14 @@ export const ReadOnlyCodeCtx = createContext<boolean>(false)
  * Default false.
  */
 export const QuotedContentCtx = createContext<boolean>(false)
+
+/**
+ * When true, the subtree is another machine's text (a connected crew's room
+ * message): `MarkdownRenderer` draws it through `PeerMarkdown`'s allowed list,
+ * so nothing in it reads from or acts on THIS machine.
+ * Default false.
+ */
+export const PeerContentCtx = createContext<boolean>(false)
 
 /**
  * A per-message token appended to local image URLs.
@@ -202,6 +224,9 @@ export type SessionActions = {
    *  (see `sessionKeyFromShort`). Absent on surfaces that render markdown with no
    *  message identity, and there NO short name resolves — the full key still does. */
   writtenAtEpoch?: number
+  /** Chat message text: offer a plain click on a chat link to a routed app page's
+   *  `useClaimChatLinks` claim before the session switcher opens it. */
+  claimChatLinks?: boolean
 }
 export const SessionActionCtx = createContext<SessionActions>({})
 
@@ -215,7 +240,8 @@ export const SessionActionCtx = createContext<SessionActions>({})
  * and raises nothing itself: a failed read keeps the chip live, and only the
  * reader's click on it shows `ClosedSessionNotice` at that spot. `open` resumes it,
  * the same way the sidebar's Older-sessions row does. Both absent (every host but
- * the chat page) keeps today's rule: only an open session chips.
+ * the chat page and a Bot's thread on the Bots page) keeps today's rule: only an
+ * open session chips.
  *
  * Provided ONCE by the page, like `SidebarFolderCtx`, so every renderer under
  * it offers the same chip without each re-plumbing it. Only consulted while the
@@ -224,8 +250,9 @@ export const SessionActionCtx = createContext<SessionActions>({})
 export type ClosedSessionActions = {
   lookup?: (key: string) => Promise<{ key: string; title: string } | null>
   /** Resumes the session after checking again that it still exists, and says
-   *  so itself when it cannot. `gone` tells the chip to drop. */
-  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed'>
+   *  so itself when it cannot. `gone` tells the chip to drop; `superseded`
+   *  (a later pick owns the pane) ends the click quietly. */
+  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed' | 'superseded'>
 }
 export const ClosedSessionCtx = createContext<ClosedSessionActions>({})
 
@@ -269,8 +296,16 @@ export const ParagraphNoticeSlotCtx = createContext<HTMLElement | null>(null)
 /**
  * The jump a sent message's `>` quote offers back to the reply it quotes.
  * Called with the quote's markdown source; returns the jump, or null when no
- * reply holds those words. Provided only by a sent message on the main chat
- * (`UserMessage`), so a quote everywhere else gets no jump control.
+ * reply holds those words. Provided only by a sent message (`UserMessage`)
+ * whose host offers the jump, so a quote everywhere else gets no jump control.
  */
 export type QuoteJumpFor = (quoted: string) => (() => void) | null
 export const QuoteJumpCtx = createContext<QuoteJumpFor | null>(null)
+
+/**
+ * The gateway host's platform (`useGatewayPlatform`), which words the path
+ * chip's reveal hint. Read once per markdown block (`MarkdownBlock`) and handed
+ * down, so a message full of code spans holds one query observer, not one per
+ * span. `'other'` (the generic wording) outside a block.
+ */
+export const GatewayPlatformCtx = createContext<GatewayPlatform>('other')

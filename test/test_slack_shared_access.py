@@ -26,6 +26,7 @@ from kiro_crew.config.sections_slack import SlackConfig, is_slack_user_id, share
 from kiro_crew.messaging import session_trust
 from kiro_crew.slack import handler, interactions, shared_access, thread_trust
 from kiro_crew.slack.handler import _pending_approvals, _PendingApproval, handle_interaction
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 OWNER = "UOWNER0001"
 FRIEND = "UFRIEND001"
@@ -298,6 +299,18 @@ async def test_without_verify_a_malformed_or_owner_id_is_still_refused(_gateway)
         verdict = await shared_access.check(None, user_id, owner_id=OWNER, verify=False)
         assert not verdict.ok and verdict.reason == reason, user_id
     assert _gateway.calls == []
+
+
+@pytest.mark.asyncio
+async def test_only_the_leading_u_or_w_may_differ_from_the_owners_id() -> None:
+    # One member under Slack's two prefixes: only the first letter differs.
+    assert shared_access.is_owner_id("W01AU23", "U01AU23")
+    assert shared_access.is_owner_id("U01AU23", "W01AU23")
+    # A U or W further in names another member, who is listed like anyone else.
+    for user_id, owner_id in (("U01AW23", "U01AU23"), ("W01AU23", "W01AW23")):
+        assert not shared_access.is_owner_id(user_id, owner_id), user_id
+        verdict = await shared_access.lookup(None, user_id, owner_id=owner_id, verify=False)
+        assert verdict.ok and verdict.reason == shared_access.REASON_LISTED, user_id
 
 
 @pytest.mark.asyncio
@@ -749,12 +762,19 @@ async def test_a_linked_prompt_answered_during_the_trust_check_grants_nothing(
 
     def answered_while_checked(slot_key: str, thread_ts: str, **_who: str) -> bool:
         if not slot_key:
-            # Queue the dashboard's answer on the loop before to_thread completes.
-            # The turn and card stay registered while only the prompt is settled.
-            if outcome == "cancelled":
-                loop.call_soon_threadsafe(fut.cancel)
-            else:
-                loop.call_soon_threadsafe(fut.set_result, outcome)
+            # Settle the prompt on the loop, as the dashboard's answer would, and
+            # wait for it, so it lands before to_thread completes. A bare
+            # call_soon_threadsafe is not enough: from Python 3.14, wrap_future
+            # sets an already-finished result inline, so the await can resume
+            # before a callback queued here runs. The turn and card stay
+            # registered while only the prompt is settled.
+            async def _answer() -> None:
+                if outcome == "cancelled":
+                    fut.cancel()
+                else:
+                    fut.set_result(outcome)
+
+            asyncio.run_coroutine_threadsafe(_answer(), loop).result(timeout=FALLBACK_TIMEOUT_SECS)
         return False
 
     _floor_monkeypatch.setattr(
@@ -1152,7 +1172,11 @@ async def test_owner_commands_stay_the_owners(command: str) -> None:
     assert await _route_bang_command(
         command, slack, None, "D1", "t1", "m1", "s1", FRIEND, None  # type: ignore[arg-type]
     )
-    assert slack.post_message.await_args.args[1] == "⛔ Owner-only command."
+    # What a shared user may type, and no slash command: they cannot run one.
+    assert slack.post_message.await_args.args[1] == (
+        "⛔ Only the owner can use that. You can use `!bot`, `!trust`, `!title`, `!compact`, "
+        "`!stop`, `!conductor` and `!channel agent <Bot>`."
+    )
 
 
 @pytest.mark.asyncio
@@ -1378,7 +1402,7 @@ def _linked_thread_turn(text: str, user_id: str) -> SimpleNamespace:
     names = (
         "sessions thread_ts msg_ts context_builder cron_service conversation_log "
         "subagent_manager task_runner channel_agent target_slot_name route_pinned "
-        "asker_key spool_text user_meta action_context"
+        "asker_key spool_text user_meta action_context team_id"
     ).split()
     return SimpleNamespace(
         slack=SimpleNamespace(post_message=AsyncMock()),
@@ -1571,7 +1595,10 @@ async def test_a_shared_users_kill_now_keeps_the_threads_queue(
 
     await _confirmed_friend()
     stop_turn = AsyncMock(return_value="hard")
-    orch = SimpleNamespace(slack=SimpleNamespace(), sessions=SimpleNamespace(stop_turn=stop_turn))
+    sessions = SimpleNamespace(
+        stop_turn=stop_turn, detach_queue=lambda _key: (), restore_queue=lambda _key, _q: None
+    )
+    orch = SimpleNamespace(slack=SimpleNamespace(), sessions=sessions)
     _floor_monkeypatch.setattr(interactions, "_orch", orch)
     _floor_monkeypatch.setattr(interactions, "sel", lambda: MagicMock())
     payload = {
@@ -1659,11 +1686,13 @@ async def test_a_shared_users_revision_is_judged_on_their_feedback(
 
     await _confirmed_friend()
     ran = AsyncMock()
-    sessions = SimpleNamespace(get_session_for_thread=lambda ts: None)
+    sessions = SimpleNamespace(get_session_for_thread=lambda ts: None, dequeue=lambda key: None)
     orch = SimpleNamespace(
         slack=SimpleNamespace(post_message=AsyncMock(), post_ephemeral=AsyncMock()),
         sessions=sessions,
         _handler_tasks=set(),
+        _session_tasks={},
+        _pending_queue={},
         _approval_mode=None,
         _cfg=SimpleNamespace(agent=SimpleNamespace(approval_mode="interactive")),
         ctx_builder=None,

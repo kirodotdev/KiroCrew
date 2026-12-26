@@ -105,6 +105,18 @@ def _load_spec(member: str) -> tuple[Any, dict]:
     spec = _read_spec_capped(path)
     if not isinstance(spec, dict):
         raise CapabilityError("invalid_spec")
+    if "systemPrompt" in spec:
+        # kiro-cli's other spelling of ``prompt``, which the Bot's worker reads
+        # (``prompt`` wins). The rows show and edit that one value, so a saved
+        # edit or Remove writes it as ``prompt`` and leaves no second copy behind.
+        # A value that is not text is left as written, as the rows read it before.
+        from kiro_crew.agent_sdk import agent_specs
+
+        prompt = agent_specs.spec_prompt(spec)
+        if prompt is None or isinstance(prompt, str):
+            del spec["systemPrompt"]
+            if prompt is not None:
+                spec["prompt"] = prompt
     return path, spec
 
 
@@ -131,7 +143,7 @@ def _drop_listed_skills(spec: dict, operations: list[dict]) -> dict:
     }
     if not names or not isinstance(spec.get("skills"), list):
         return spec
-    kept = [v for v in spec["skills"] if v not in names]
+    kept = [v for v in spec["skills"] if not (isinstance(v, str) and v in names)]
     if kept:
         spec["skills"] = kept
     else:
@@ -295,18 +307,18 @@ def _base_approvals() -> dict[str, set[str]]:
     }
 
 
-def _revoked(path: Any) -> set[str]:
-    """The approvals revoked on this crewmate's file; none when unreadable. Blocking."""
+def _revoked(member: str) -> set[str]:
+    """The approvals revoked on crewmate *member*'s file; none when unreadable. Blocking."""
     from kiro_crew import mate_approval_revocations as revocations
 
     try:
-        return set(revocations.revoked(path.stem))
+        return set(revocations.revoked(member))
     except revocations.RevocationsUnreadable:
         return set()
 
 
 def _approval_rows(
-    path: Any, rows: dict[str, dict], base: dict[str, set[str]] | None = None
+    member: str, rows: dict[str, dict], base: dict[str, set[str]] | None = None
 ) -> dict[str, dict[str, bool]]:
     """Each approval the worker carries or had, and whether it is on. Blocking.
 
@@ -314,7 +326,7 @@ def _approval_rows(
     so the owner can switch a base grant off and turn a revoked one back on.
     """
     base = _base_approvals() if base is None else base
-    revoked = _revoked(path)
+    revoked = _revoked(member)
     out: dict[str, dict[str, bool]] = {}
     for section in _APPROVAL_SECTIONS:
         state = dict.fromkeys(rows[section], True)
@@ -341,7 +353,7 @@ def _approval_server(ref: str) -> str | None:
     return ref[1:].split("/", 1)[0] if ref.startswith("@") else None
 
 
-def _base_toggles(path: Any, body: Any) -> tuple[list[str], list[str]]:
+def _base_toggles(member: str, body: Any) -> tuple[list[str], list[str]]:
     """``(base approvals *body* switches off, revoked ones it turns on)``. Blocking.
 
     A base approval is not a file row, so it moves only in the revocation record.
@@ -349,7 +361,7 @@ def _base_toggles(path: Any, body: Any) -> tuple[list[str], list[str]]:
     from kiro_crew.agent_capabilities import validate_request
 
     base = _base_approvals()
-    revoked = _revoked(path)
+    revoked = _revoked(member)
     off: list[str] = []
     on: list[str] = []
     commit = isinstance(body, dict) and "preview_token" in body
@@ -428,7 +440,7 @@ def get(member: str, catalog: dict[str, str]) -> dict:
 
     path, spec = _load_spec(member)
     rows = _rows(spec, catalog)
-    output = _view_rows(rows, _approval_rows(path, rows), _listed_skills(spec))
+    output = _view_rows(rows, _approval_rows(member, rows), _listed_skills(spec))
     return safe_view(
         {
             "schema_version": 1,
@@ -539,16 +551,17 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
         skill_path = _path or mate_config_path(member)
         skill_uris = dict.fromkeys([*catalog.values(), *_strs(spec.get("resources"))])
         # Every Remove check below re-derives the granted skills of a candidate
-        # spec, so the catalog is expanded once and each resource's grant is
-        # memoised. A grant is a union over resources: each glob and its
-        # canonical spelling match independently, so ``granted(rs)`` is the
-        # union of ``granted([r])``.
+        # spec, so the catalog is expanded once, each catalog path is resolved
+        # once and each resource's grant is memoised. A grant is a union over
+        # resources: each glob and its canonical spelling match independently,
+        # so ``granted(rs)`` is the union of ``granted([r])``.
         skill_paths = [
             (uri, path)
             for uri in skill_uris
             if (path := expand_skill_uri(uri, skill_path, project_dir=project))
         ]
         canonical_cache: dict[tuple[str, str], str] = {}
+        resolved_paths: dict[str, str] = {}
         granted_by: dict[str, frozenset[str]] = {}
 
         def _granted_by(resource: str) -> frozenset[str]:
@@ -569,7 +582,7 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
                     keys.update(
                         _skill_key(uri)
                         for uri, path in skill_paths
-                        if _matches_any(path, globs)
+                        if _matches_any(path, globs, resolved_paths)
                         or (
                             aliased
                             and _alias_matches(Path(path), globs, [skills_dir()], roots=alias_roots)
@@ -695,9 +708,7 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
         from kiro_crew.mate_worker_kit import _worker_base_or_none, slot_directions
 
         try:
-            directions = slot_directions(
-                file_spec, _worker_base_or_none(), _path.stem if _path else member
-            )
+            directions = slot_directions(file_spec, _worker_base_or_none(), member)
         except Exception:  # noqa: BLE001 - a summary is display only
             logger.debug("Bot directions unreadable; no directions row", exc_info=True)
     if directions:
@@ -722,30 +733,45 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
 
 def _edit(
     member: str, body: Any, catalog: dict[str, str], *, commit: bool = False
-) -> tuple[dict, dict, str]:
-    """Shared read-apply-materialize for preview and put. Returns (old, new, path-str)."""
+) -> tuple[dict, dict, dict | None]:
+    """Shared read-apply-materialize for preview and put.
+
+    Returns the tidied file before and after, and the file to write: ``None`` when
+    it would hold what this read found, so a hand edit made meanwhile stays.
+    """
     from kiro_crew.agent_capabilities import CapabilityError, _materialize, _rows, validate_request
 
     request = validate_request(body, commit=commit, sections=(*SECTIONS, TOOLS_SETTINGS))
+    from kiro_crew.agent_capabilities_write_back import read_as_written, write_back
+    from kiro_crew.platform.governance import sanitize_agent_config_governance
+
     path, spec = _load_spec(member)
     if request["revision"] != _revision(spec):
         raise CapabilityError("stale_revision")
     rows = _rows(spec, catalog)
     operations = [op for op in request["operations"] if op["section"] != TOOLS_SETTINGS]
+    # What tidying alone does to the file, which a save must not write back.
+    before = _materialize(spec, rows, catalog)
+    before["name"] = member
     _apply_operations(rows, operations, catalog)
     new_spec = _drop_listed_skills(_materialize(spec, rows, catalog), operations)
     _drop_tools_settings(new_spec, request["operations"])
     new_spec["name"] = member
-    return spec, new_spec, str(path)
+    sanitize_agent_config_governance(new_spec)
+    raw = read_as_written(path)
+    written = write_back(raw, before, new_spec)
+    written["name"] = member
+    # A new prompt must not leave kiro-cli's other spelling to win over it.
+    if before.get("prompt") != new_spec.get("prompt"):
+        written.pop("systemPrompt", None)
+    return spec, new_spec, None if _digest(written) == _digest(raw) else written
 
 
 def preview(member: str, body: Any, catalog: dict[str, str]) -> dict:
     """Preview a mate edit: the resulting view, with a per-row impact diff."""
     from kiro_crew.agent_capabilities import _rows, safe_view
-    from kiro_crew.platform.governance import sanitize_agent_config_governance
 
     old_spec, new_spec, _ = _edit(member, body, catalog)
-    sanitize_agent_config_governance(new_spec)
     view = get(member, catalog)
     # Overlay the view onto the PROPOSED spec so the pane shows the edit result.
     proposed_rows = _rows(new_spec, catalog)
@@ -799,9 +825,8 @@ def preview(member: str, body: Any, catalog: dict[str, str]) -> dict:
         if tool not in kept_settings
     ]
     # A base approval switched off or on moves no file row but is an impact.
-    path, _ = _load_spec(member)
-    base_off, base_on = _base_toggles(path, body)
-    approvals = _approval_rows(path, proposed_rows)
+    base_off, base_on = _base_toggles(member, body)
+    approvals = _approval_rows(member, proposed_rows)
     for section in _APPROVAL_SECTIONS:
         for ref in base_off:
             if ref in approvals[section] and ref not in proposed_rows[section]:
@@ -846,32 +871,50 @@ def put(member: str, body: Any, catalog: dict[str, str]) -> dict:
     never sees a half-written file.
     """
     from kiro_crew.agent import agents_spec_lock
-    from kiro_crew.platform.governance import sanitize_agent_config_governance
 
     root = mate_agents_dir()
     with agents_spec_lock(root):
         path, spec = _load_spec(member)
-        _, new_spec, _ = _edit(member, body, catalog, commit=True)
-        sanitize_agent_config_governance(new_spec)
+        _, new_spec, written = _edit(member, body, catalog, commit=True)
         # The worker base wins for an approval it grants itself, so a removed one
         # is recorded where the worker merge takes it back out. Revocations land
-        # first and re-grants only after the file, so a failed write only narrows.
+        # first and re-grants only after the file. A failed write takes back the ones
+        # this save added.
+        # A file the reader would refuse is refused before either is recorded.
         from kiro_crew import mate_approval_revocations as revocations
         from kiro_crew.agent_capabilities import _rows
+        from kiro_crew.agent_capabilities_fields import file_bytes, require_readable_size
 
         removed, added = revocations.changed_approvals(
             _rows(spec, catalog), _rows(new_spec, catalog)
         )
-        base_off, base_on = _base_toggles(path, body)
+        base_off, base_on = _base_toggles(member, body)
         regrants = list(dict.fromkeys([*added, *base_on]))
-        revocations.record(path.stem, list(dict.fromkeys([*removed, *base_off])), [])
-        if _digest(new_spec) == _digest(spec):
+        data = b""
+        if written is not None:
+            data = file_bytes(written)
+            require_readable_size(written, data)
+        revoking = list(dict.fromkeys([*removed, *base_off]))
+        held = set(revocations.revoked(member)) if revoking else set()
+        fresh = [r for r in revoking if r not in held]
+        revocations.record(member, revoking, [])
+        if written is None:
             # Nothing to write (a no-op edit, governance stripped the delta, or
             # only a base approval moved, which lives in the record).
-            revocations.record(path.stem, [], regrants)
+            revocations.record(member, [], regrants)
             return get(member, catalog)
-        atomic_write(path, json.dumps(new_spec, indent=2) + "\n", restrict_to_owner=True)
-        revocations.record(path.stem, [], regrants)
+        try:
+            atomic_write(path, data, restrict_to_owner=True)
+        except BaseException:
+            # The old file still holds these approvals, so the record goes back
+            # to what it was before this save. Only the ones this save added
+            # leave it. If that fails too, the record stays narrower: more asks.
+            try:
+                revocations.record(member, [], fresh)
+            except Exception:  # noqa: BLE001 - the write's own error is the one raised
+                logger.warning("Bot %r: revocations kept after a failed write", member)
+            raise
+        revocations.record(member, [], regrants)
     try:
         from kiro_crew.sel import sel
 

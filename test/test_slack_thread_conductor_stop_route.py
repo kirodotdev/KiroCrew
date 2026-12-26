@@ -1,9 +1,10 @@
-"""The owner's `!stop` in a live Conductor thread passes the inbound activation drops.
+"""The owner's, or the thread's opener's, `!stop` in a live Conductor thread passes
+the inbound activation drops.
 
 A thread can start in a channel whose activation is review or off, or in mention mode
-where an unmentioned message is dropped. Stop only removes work, so the owner's pure
-``!stop`` in such a thread must reach the thread's Stop gate. Anyone else's message,
-and any other text from the owner, is dropped as before.
+where an unmentioned message is dropped. Stop only removes work, so the owner's or the
+opener's pure ``!stop`` in such a thread must reach the thread's Stop gate. Anyone
+else's message, and any other text from them, is dropped as before.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from kiro_crew.slack.code_channels.store import ROOM_PRIVATE, Binding, CodeChann
 
 CHANNEL = "G0PRIVATE01"
 ANCHOR = "200.000002"
+OPENER = "U_OPENER"
 
 
 @pytest.fixture
@@ -42,6 +44,7 @@ def thread_store(tmp_path):
             anchor_ts=ANCHOR,
             thread=True,
             room=ROOM_PRIVATE,
+            opener=OPENER,
         )
     )
     set_store(store)
@@ -49,7 +52,14 @@ def thread_store(tmp_path):
     set_store(None)
 
 
-async def _route(activation: str, *, user: str, text: str, switch_on: bool = True) -> AsyncMock:
+async def _route(
+    activation: str,
+    *,
+    user: str,
+    text: str,
+    switch_on: bool = True,
+    confirmed: tuple[str, ...] = (OPENER, "U_OTHERSHARED"),
+) -> AsyncMock:
     orch = _make_orch(channels={CHANNEL: ChannelConfig(activation=activation)})
     gate = AsyncMock(return_value=routing.DROP)
     event = _event(channel=CHANNEL, user=user, text=text, thread_ts=ANCHOR, ts="200.000009")
@@ -61,6 +71,10 @@ async def _route(activation: str, *, user: str, text: str, switch_on: bool = Tru
         patch(
             "kiro_crew.slack.code_channels.thread_runtime.thread_conductor_on",
             lambda _cfg: switch_on,
+        ),
+        patch(
+            "kiro_crew.slack.shared_access.still_confirmed",
+            lambda cfg, u, owner: owner or u in confirmed,
         ),
         patch("kiro_crew.slack.events.handle_message", new_callable=AsyncMock),
     ):
@@ -108,3 +122,24 @@ async def test_a_stop_addressed_to_someone_else_is_not_a_stop(
 async def test_a_stop_that_mentions_this_bot_is_a_stop(thread_store, activation: str) -> None:
     gate = await _route(activation, user="U_OWNER", text="<@U0BOT> !stop")
     gate.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("activation", [ACTIVATION_OFF, ACTIVATION_REVIEW, ACTIVATION_MENTION])
+async def test_the_openers_stop_reaches_the_thread_gate(thread_store, activation: str) -> None:
+    gate = await _route(activation, user=OPENER, text="!stop")
+    gate.assert_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("activation", [ACTIVATION_OFF, ACTIVATION_MENTION])
+async def test_another_shared_users_or_a_removed_openers_stop_is_still_dropped(
+    thread_store, activation: str
+) -> None:
+    for user, text, confirmed in (
+        ("U_OTHERSHARED", "!stop", (OPENER, "U_OTHERSHARED")),
+        (OPENER, "!stop", ("U_OTHERSHARED",)),  # taken off the list
+        (OPENER, "hello", (OPENER,)),
+    ):
+        gate = await _route(activation, user=user, text=text, confirmed=confirmed)
+        gate.assert_not_awaited()

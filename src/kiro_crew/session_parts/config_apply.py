@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
 from kiro_crew.cold_start_sizing import cached_cold_start_concurrency, configure_runtime_spawn_width
 from kiro_crew.config import live
 from kiro_crew.config.loader import published_autocompact_pct
@@ -67,6 +68,8 @@ _FACTORY_CONFIG_PATHS: tuple[str, ...] = (
     "agent.member_acp_backend",
     # A warm process carries the environment it was spawned with.
     "agent.env",
+    # Codex is told at spawn whether it may run commands in Crew's sandbox alone.
+    "agent.codex_external_sandbox",
     # The warm pool's agent is `session.pool_agent or agent.default_agent`, and
     # WarmPoolState.agent is captured once, so the default is a factory input.
     "agent.default_agent",
@@ -117,7 +120,12 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
             # The shared background runtime is a long-lived process with the
             # environment it was spawned with; the factory rebuild above does
             # not reach it, so free its slot for one that reads the new map.
-            await self._background_runtime.retire_for_agent_env_change()
+            await self._background_runtime.retire_for_spawn_change("agent.env changed")
+        elif change.touched("agent.codex_external_sandbox"):
+            # Codex is told of it at spawn too; other backends never read it.
+            await self._background_runtime.retire_for_spawn_change(
+                "agent.codex_external_sandbox changed", backend=ACP_BACKEND_CODEX
+            )
     else:
         async with self._lock:
             self._cfg = change.new
@@ -127,9 +135,11 @@ async def _on_config_change(self: SessionManager, change: ConfigChange) -> None:
         compaction = self.__dict__.get("_compaction")
         if compaction is not None:
             compaction.idle.cancel_all()
-    if change.touched("watchdog", "agent.chat_turn_timeout_secs") or any(
-        path.rsplit(".", 1)[-1].startswith("watchdog_") for path in change.under("agents")
-    ):
+    # Every config input ``_load_watchdog_settings`` reads: the windows, the
+    # ceiling that clamps them, the interactive policy and the crew overrides.
+    if change.touched(
+        "watchdog", "agent.chat_turn_timeout_secs", "agent.interactive_command_policy"
+    ) or any(path.rsplit(".", 1)[-1].startswith("watchdog_") for path in change.under("agents")):
         await self._rebind_live_watchdogs(change.new)
 
 

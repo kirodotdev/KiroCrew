@@ -5,8 +5,11 @@ Raised only by the bot itself (``propose_memory_changes`` on ``kirocrew-mate``,
 ``propose_change``: the gateway fills ``member`` and ``store`` from the calling bot's
 own thread, so a card can only ever name that bot's own memory store.
 
-One card carries a batch of changes, each a fact or an experience (an episode) by id,
-with ``delete`` or ``edit`` and the bot's one-line reason. The user may untick rows
+One card carries a batch of changes, each a fact, an experience (an episode) or a
+lesson (a directive) by id, with ``delete`` or ``edit`` and the bot's one-line reason.
+A lesson's id is its memory key (``lesson.<hash>``), the id the memory page selects it
+by, and a lesson edit replaces only its rule, keeping the rest of its stored value
+(category, scope, tier), as that page's lesson editor does. The user may untick rows
 before Apply; ``skip`` holds the indices of the unticked rows and is the card's only
 editable field, so a re-preview can drop a row but never change what a row does.
 
@@ -36,9 +39,11 @@ ACTION_DELETE = "delete"
 ACTION_EDIT = "edit"
 ACTIONS = (ACTION_DELETE, ACTION_EDIT)
 
-#: The record kinds a bot may change here: its facts and its experiences. Lessons
-#: (``directive``) have their own tools (``learn_update`` / ``learn_remove``).
-MEMORY_KINDS = ("fact", "episode")
+#: A lesson, as the memory page's routes name its kind.
+LESSON = "directive"
+
+#: The record kinds a bot may change here: its facts, its experiences and its lessons.
+MEMORY_KINDS = ("fact", "episode", LESSON)
 
 #: The most changes one card carries: a card the user reads row by row.
 MAX_CHANGES = 20
@@ -103,7 +108,7 @@ def _clean_change(raw: Any, at: int) -> dict[str, Any]:
     _only(raw, {"kind", "id", "action", "text", "value", "reason"}, where)
     kind, record_id, action = raw.get("kind"), raw.get("id"), raw.get("action")
     if kind not in MEMORY_KINDS:
-        raise _fail("invalid_param", f"{where}: 'kind' must be fact or episode")
+        raise _fail("invalid_param", f"{where}: 'kind' must be fact, episode or directive")
     if not isinstance(record_id, str) or not 1 <= len(record_id) <= ID_MAX:
         raise _fail("invalid_param", f"{where}: 'id' must be the id memory_list gave")
     if action not in ACTIONS:
@@ -121,11 +126,17 @@ def _clean_change(raw: Any, at: int) -> dict[str, Any]:
         if "text" in raw or "value" in raw:
             raise _fail("invalid_param", f"{where}: a delete takes no text or value")
         return out
-    if kind == "episode":
+    if kind in ("episode", LESSON):
         text = raw.get("text")
-        if "value" in raw or not isinstance(text, str) or not 10 <= len(text.strip()) <= TEXT_MAX:
+        shortest = 10 if kind == "episode" else 1
+        if (
+            "value" in raw
+            or not isinstance(text, str)
+            or not shortest <= len(text.strip()) <= TEXT_MAX
+        ):
+            what = "an experience" if kind == "episode" else "a lesson"
             raise _fail(
-                "invalid_param", f"{where}: an experience edit takes 'text' of 10-{TEXT_MAX} chars"
+                "invalid_param", f"{where}: {what} edit takes 'text' of {shortest}-{TEXT_MAX} chars"
             )
         out["text"] = text.strip()
     else:
@@ -174,11 +185,26 @@ def _shown(record: dict[str, Any]) -> str:
 
 
 def _after_text(change: dict[str, Any]) -> str:
-    if change["kind"] == "episode":
+    if "text" in change:
         return str(change["text"])
     from kiro_crew.change_card_catalog_plans import _plain
 
     return _plain(change["value"])
+
+
+def edit_operation(change: dict[str, Any], stored: Any = None) -> dict[str, Any]:
+    """The memory editor's ``set`` for one edit row, as the memory page sends it.
+
+    *stored* is a lesson's stored value, a legacy string already split into its mapping
+    (``member_memory_records._stored``): a lesson mapping keeps every field but its rule.
+    """
+    if change["kind"] == "episode":
+        return {"type": "set", "text": change["text"]}
+    if change["kind"] == LESSON:
+        if isinstance(stored, dict) and "rule" in stored:
+            return {"type": "set", "value": {**stored, "rule": change["text"]}}
+        return {"type": "set", "value": change["text"]}
+    return {"type": "set", "value": change["value"]}
 
 
 def _group_steps(store: str, items: list[dict[str, Any]], operation: dict[str, Any], at: int):
@@ -203,7 +229,8 @@ def build_preview(
     *label* is the bot's name as the dashboard shows it.
 
     *snapshot* is ``{"store", "records": {kind:id -> {revision, shown}}}`` as the
-    reader took it. A change whose record is not there refuses the card: the bot
+    reader took it; a lesson's record also carries its stored ``value`` and ``kept``,
+    what its edit keeps besides the rule, shown after the new rule too. A change whose record is not there refuses the card: the bot
     lists its memory again and proposes what is still true.
     """
     from kiro_crew.change_card_catalog_kinds import _fail
@@ -235,7 +262,7 @@ def build_preview(
             "included": at not in skip,
         }
         if change["action"] == ACTION_EDIT:
-            row["after"] = _after_text(change)
+            row["after"] = _after_text(change) + str(rec.get("kept") or "")
         rows.append(row)
         if at in skip:
             continue
@@ -243,15 +270,13 @@ def build_preview(
         if change["action"] == ACTION_DELETE:
             deletes.append(item)
         else:
-            edits.append((item, change))
+            edits.append((item, edit_operation(change, rec.get("value"))))
     if not deletes and not edits:
         raise _fail("no_change", "every row is unticked; decline the card instead")
     # Edits first: deletes have no Undo, so an edit refused at apply time must stop
     # the plan before any delete has run.
     apply: list[dict[str, Any]] = []
-    for item, change in edits:
-        field = "text" if change["kind"] == "episode" else "value"
-        operation = {"type": "set", field: change[field]}
+    for item, operation in edits:
         apply += _group_steps(p["store"], [item], operation, len(apply))
     if deletes:
         apply += _group_steps(p["store"], deletes, {"type": "forget"}, len(apply))

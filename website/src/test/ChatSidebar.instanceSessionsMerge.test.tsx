@@ -10,7 +10,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { requestSlotReveal } from '../store/chatSlice'
 import { ThemeProvider } from '../hooks/useTheme'
@@ -114,6 +115,7 @@ import ChatSidebar from '../pages/ChatSidebar'
 import { closeCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
+import { attachReport, consumeChatHandoff, installSoftNavigate, recordError } from '../utils/errorReport'
 import type { ChatSlot, ChatHistoryItem } from '../types'
 import type { RootState } from '../store'
 
@@ -136,6 +138,7 @@ function renderSidebar({
   onOpenPeerSession,
   warmInstances = false,
   initialPath,
+  probe,
 }: {
   onOpenPeerSession?: (instanceId: string, key: string) => void
   activeSlot?: string
@@ -159,6 +162,8 @@ function renderSidebar({
   onOpenSlotInNewTab?: (key: string, opts?: { background?: boolean }) => void
   /** Router location, for the top-level /embed/* layouts that mount no top bar. */
   initialPath?: string
+  /** Rendered beside the sidebar, in the same tree and commit. */
+  probe?: ReactNode
 } = {}) {
   // LIVE slots carry the ISO ladder, same as a remote row — that is what lets the
   // two interleave. The remote row's last activity sits between these two.
@@ -224,6 +229,7 @@ function renderSidebar({
               onOpenSlotInNewTab={onOpenSlotInNewTab}
               onOpenPeerSession={onOpenPeerSession}
             />
+            {probe}
           </MemoryRouter>
         </ThemeProvider>
       </Provider>
@@ -353,9 +359,9 @@ describe('ChatSidebar – remote crew sessions in the live list', () => {
     const notice = await screen.findByTestId('instance-sessions-error')
     expect(notice.textContent).toMatch(/unavailable/i)
     expect(notice.textContent).toContain('astro')
-    // The peer's OWN error text survives beside the name. It is what `ErrorNotice`
-    // matches against the error journal to recover the endpoint, HTTP status and
-    // backend `code`, so flattening it to "unavailable" is what makes a
+    // The peer's OWN error text survives beside the name, and the report pinned to
+    // that error rides beside it to the agent hand-off with the endpoint, HTTP
+    // status and backend `code`. Flattening it to "unavailable" is what makes a
     // diagnosable failure unactionable.
     expect(notice.textContent).toContain('peer unreachable')
     // Through the shared error surface, not a hand-rolled warn box: `role="alert"`
@@ -366,6 +372,32 @@ describe('ChatSidebar – remote crew sessions in the live list', () => {
     // The old markup was a `bg-warn-subtle` div, which is the styling this lane's
     // blocking rule exists to remove — assert it did not come back.
     expect(container.querySelector('.bg-warn-subtle')).toBeNull()
+  })
+
+  it('hands the agent the failed poll\'s own request and code, not an older entry with its message', async () => {
+    localStorage.setItem(PREVIEW_INSTANCE_SESSIONS, '1')
+    installSoftNavigate(() => {})
+    const message = 'instance is not connected'
+    // A crew window's read journaled the same text from another route earlier.
+    recordError({
+      source: 'api', message, status: 503, code: 'proxy_peer_not_connected',
+      endpoint: '/api/instances/inst-a/proxy/api/chat/slots',
+    })
+    // The poll's routine refusal is not journaled; the client pins its report to the error.
+    instanceChatSlotsMock.mockRejectedValue(attachReport(new ApiError(503, message, '{}'), {
+      id: 'slots-refusal', at: 0, route: '/', source: 'api', message, status: 503,
+      code: 'proxy_peer_not_connected', endpoint: '/api/instances/inst-a/chat-slots',
+    }))
+    renderSidebar()
+
+    // The instances query, then the crew's chat-slots query it enables: bounded so
+    // a loaded runner fails on the chain, not on the default deadline.
+    const notice = await screen.findByTestId('instance-sessions-error', {}, { timeout: 5_000 })
+    fireEvent.click(within(notice).getByRole('button', { name: /ask the agent/i }))
+    const prompt = consumeChatHandoff()
+    expect(prompt).toContain('- Request: /api/instances/inst-a/chat-slots -> HTTP 503')
+    expect(prompt).toContain('- Code: proxy_peer_not_connected')
+    expect(prompt).not.toContain('/proxy/api/chat/slots')
   })
 
   it('reports a failing INSTANCE LIST rather than quietly showing a short list', async () => {
@@ -787,7 +819,26 @@ describe('ChatSidebar – remote crew sessions in the live list', () => {
     expect(screen.queryByTestId('remote-crew-names-error')).toBeNull()
   })
 
-  it('reports an owner-only 403 in an embedded pane, since only instances_disabled is routine', async () => {
+  it('stays quiet in an embedded pane on an owner_only refusal, as the top bar does', async () => {
+    vi.mocked(isEmbeddedPane).mockReturnValue(true)
+    listInstancesMock.mockRejectedValue(new ApiError(
+      403, 'owner authorization required',
+      JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    ))
+    // Nothing on screen differs while the read is out, so a second reader of the
+    // key says when the refusal has landed; it renders in the sidebar's commit.
+    function ListStatus() {
+      const { status } = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances() })
+      return <output data-testid="list-status">{status}</output>
+    }
+    const { container } = renderSidebar({ localNewerRemoteExecutor: 'inst-a', probe: <ListStatus /> })
+
+    await waitFor(() => expect(screen.getByTestId('list-status')).toHaveTextContent('error'))
+    expect(chipOfRemoteExecutedRow(container)).toHaveTextContent('inst-a')
+    expect(screen.queryByTestId('remote-crew-names-error')).toBeNull()
+  })
+
+  it('reports a codeless 403 in an embedded pane, since only instances_disabled and owner_only are routine', async () => {
     vi.mocked(isEmbeddedPane).mockReturnValue(true)
     listInstancesMock.mockRejectedValue(new ApiError(
       403, 'non-owner identity rejected',

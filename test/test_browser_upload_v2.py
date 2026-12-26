@@ -282,6 +282,7 @@ class _Cdp:
     hit_frame = "TOP"
     hits: list[str] = []
     landed = 2
+    scrolled = [0, 0]
     drop_frame = "TOP"
 
     def cdp(self, method: str, **params: Any) -> Any:
@@ -293,6 +294,8 @@ class _Cdp:
         if method == "DOM.resolveNode":
             return {"object": {"objectId": "OBJ"}}
         if method == "Runtime.evaluate":
+            if params["expression"] == helper_worker._VIEW_JS:
+                return {"result": {"value": [*self.scrolled, 800, 600]}}
             return {"result": {"subtype": "node", "objectId": "OBJ"}}
         if method == "DOM.getNodeForLocation" and self.hits:
             return {"backendNodeId": 5, "frameId": self.hits.pop(0)}
@@ -470,6 +473,67 @@ def test_the_drop_helper_drops_files_without_pressing() -> None:
     assert "Input.dispatchMouseEvent" not in [m for m, _ in cdp.sent]
 
 
+def test_the_drop_check_adds_how_far_the_page_is_scrolled() -> None:
+    # The hit test counts from the top of the document, the drop from the view.
+    cdp = _Cdp([])
+    cdp.scrolled = [10, 800]
+    assert helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"]) == {"ok": True}
+    hits = [(p["x"], p["y"]) for m, p in cdp.sent if m == "DOM.getNodeForLocation"]
+    drops = [(p["x"], p["y"]) for m, p in cdp.sent if m == "Input.dispatchDragEvent"]
+    assert (set(hits), set(drops)) == ({(13, 804)}, {(3, 4)})
+
+
+def test_a_point_is_asked_again_when_the_page_scrolled_under_the_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(helper_worker, "_POLL_S", 0.0)
+
+    class Scrolls(_Cdp):
+        """A smooth scroll: each look at the view finds it further down, up to *rest*."""
+
+        rest = 30
+
+        def cdp(self, method: str, **params: Any) -> Any:
+            out = super().cdp(method, **params)
+            if method == "Runtime.evaluate":
+                self.scrolled = [0, min(self.scrolled[1] + 10, self.rest)]
+            return out
+
+    cdp = Scrolls([])
+    frame, *_rest = helper_worker._hit(cdp, None, "TOP", 3, 4)
+    hits = [p["y"] for m, p in cdp.sent if m == "DOM.getNodeForLocation"]
+    assert frame == "TOP" and hits[-1] == 34 and len(hits) > 1
+    # One that never rests is not judged at all.
+    cdp = Scrolls([])
+    cdp.rest = 10**6
+    assert helper_worker._hit(cdp, None, "TOP", 3, 4)[0] == ""
+
+
+def test_a_point_is_asked_again_while_nothing_is_drawn_there_yet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(helper_worker, "_POLL_S", 0.0)
+
+    class Late(_Cdp):
+        misses = 0
+
+        def cdp(self, method: str, **params: Any) -> Any:
+            if method == "DOM.getNodeForLocation" and self.misses:
+                self.misses -= 1
+                raise RuntimeError("No node found at given location")
+            return super().cdp(method, **params)
+
+    cdp = Late([])
+    cdp.misses = helper_worker._HIT_TRIES - 1
+    assert helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"]) == {"ok": True}
+    # Never drawn: nothing is dropped.
+    cdp = Late([])
+    cdp.misses = helper_worker._HIT_TRIES
+    out = helper_worker._local_drop_files(cdp, 3, 4, ["/s/a"])
+    assert out == {"ok": False, "code": "frame_refused"}
+    assert "Input.dispatchDragEvent" not in [m for m, _ in cdp.sent]
+
+
 @pytest.mark.parametrize(
     ("tag", "frame"),
     [("IFRAME", "TOP"), ("FRAME", "TOP"), ("OBJECT", "TOP"), ("EMBED", "TOP"), ("DIV", "SAME")],
@@ -556,9 +620,9 @@ def test_with_no_card_the_strict_hidden_folders_are_refused(
         "safe_copy_file_nolink",
         lambda src, *a, **k: copied.append(src) or real_copy(src, *a, **k),
     )
-    ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
-    )
+    # The route sets ``upload_strict`` for every upload with no card (an act grant,
+    # trust or YOLO); it is the one flag this fence reads.
+    ctx = dataclasses.replace(fake.ctx(), upload_dir=fake.tmp / "uploads", upload_strict=True)
     for path in (str(gh / "hosts.yml"), str(gh), str(gh / "*.yml")):
         out = asyncio.run(ops.run_op("upload", {"ref": "e4", "path": path, "via": "drop"}, ctx))
         # Named before any copy, by the folder rule, not by the copy's own fence: the
@@ -626,6 +690,26 @@ def test_the_strict_check_ignores_case() -> None:
     assert upload._strict_hidden(os.path.join(home, ".config", "GH", "hosts.yml"))
     assert upload._strict_hidden(os.path.join(home, ".Kube", "config"))
     assert not upload._strict_hidden(os.path.join(home, "Pictures", "a.png"))
+
+
+def test_with_no_card_gh_and_gcloud_windows_folders_go_to_the_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    appdata = home / "AppData" / "Roaming"
+    hidden = [appdata / "GitHub CLI" / "hosts.yml", appdata / "GCLOUD" / "credentials.db"]
+    note = home / "Documents" / "note.txt"
+    for file in (*hidden, note):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"fixture")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    for path in hidden:
+        with pytest.raises(upload._PathRefused) as refused:
+            upload._check_path(str(path), strict=True)
+        assert refused.value.code == upload.NEEDS_CARD, path
+    assert upload._check_path(str(note), strict=True) == str(note)
 
 
 def test_a_parent_swapped_for_a_link_after_the_walk_is_refused_at_the_copy(
@@ -751,7 +835,10 @@ def test_with_no_card_the_tab_is_read_again_right_before_the_files_go(
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     fake.helpers["current_tab"] = {"url": "https://elsewhere.test/"}
     ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
+        fake.ctx(),
+        upload_dir=fake.tmp / "uploads",
+        upload_grant_host="example.com",
+        upload_strict=True,
     )
     args = {"ref": "e4", "path": str(_tree(tmp_path) / "a.png"), "via": "drop"}
     out = asyncio.run(ops.run_op("upload", args, ctx))
@@ -801,7 +888,10 @@ def test_with_no_card_the_kernel_views_go_to_the_card(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_grant_host="example.com"
+        fake.ctx(),
+        upload_dir=fake.tmp / "uploads",
+        upload_grant_host="example.com",
+        upload_strict=True,
     )
     for path in ("/proc/self/environ", "/proc/[0-9]*/environ"):
         args = {"ref": "e4", "path": path, "via": "drop"}

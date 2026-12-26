@@ -18,9 +18,16 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.migration import MIGRATE_SHARED_ACCESS_VERIFY, shared_access_verify_due
 
 
-def _load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: dict, local: dict | None = None):
+def _load(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    data: dict,
+    local: dict | None = None,
+    *,
+    mark: str = "",
+):
     cfgp = tmp_path / "config.json"
-    cfgp.write_text(json.dumps(data), encoding="utf-8")
+    cfgp.write_text(mark + json.dumps(data), encoding="utf-8")
     localp = tmp_path / "config.local.json"
     if local is not None:
         localp.write_text(json.dumps(local), encoding="utf-8")
@@ -41,6 +48,21 @@ def test_an_enabled_config_without_the_key_is_migrated_to_true(tmp_path, monkeyp
     assert cfg.slack.shared_access.verify_with_slack is True
     assert stored["verify_with_slack"] is True
     assert stored["enabled"] is True and stored["user_ids"] == ["U0ADA00001"]
+
+
+def test_a_config_saved_with_a_byte_order_mark_is_migrated_as_the_unmarked_one(
+    tmp_path, monkeypatch
+) -> None:
+    # The base-document check reads config.json through the same reader as every
+    # other reader of it, so one leading mark changes nothing.
+    plain_dir, marked_dir = tmp_path / "plain", tmp_path / "marked"
+    plain_dir.mkdir()
+    marked_dir.mkdir()
+    plain_cfg, plain_stored = _load(plain_dir, monkeypatch, _shared(enabled=True))
+    cfg, stored = _load(marked_dir, monkeypatch, _shared(enabled=True), mark=chr(0xFEFF))
+    assert cfg.slack.shared_access.verify_with_slack is True
+    assert stored == plain_stored and stored["verify_with_slack"] is True
+    assert cfg.slack.shared_access == plain_cfg.slack.shared_access
 
 
 def test_the_migration_runs_once_and_a_later_false_is_kept(tmp_path, monkeypatch) -> None:

@@ -116,3 +116,11 @@ class TestBackfillContextWindow:
         stats.context_window_tokens = 1000
         stats.backfill_context_window(math.nan, "some-model")
         assert stats.context_used_tokens == 0
+
+    def test_ergo_percentage_gets_the_registry_window(self):
+        # KAS sends a context percentage but no token counts. The model card's
+        # 1M window is what turns the percentage into the popover's numbers.
+        stats = AcpPromptStats()
+        stats.backfill_context_window(10.0, "amazon-ergo")
+        assert stats.context_window_tokens == 1_000_000
+        assert stats.context_used_tokens == 100_000

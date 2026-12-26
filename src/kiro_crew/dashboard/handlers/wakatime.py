@@ -23,12 +23,13 @@ import io
 import json
 import logging
 import secrets
-import time
 import urllib.parse
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+from kiro_crew import platform_compat
 
 if TYPE_CHECKING:
     from kiro_crew.wakatime.client import WakaTimeClient
@@ -111,9 +112,9 @@ def _rejected_read_error(client: Any) -> web.Response:
 # so the exchange stores it with the tokens and refresh reuses the stored one.
 _OAUTH_CALLBACK_PATH = "/api/wakatime/oauth/callback"
 
-# The dashboard route that mounts the WakaTime panel (Settings > Overview,
+# The dashboard route that mounts the WakaTime panel (Settings > Usage,
 # ``?view=wakatime``). The callback returns here so the result is shown.
-_WAKATIME_PANEL_PATH = "/settings/overview"
+_WAKATIME_PANEL_PATH = "/settings/usage"
 
 
 def _forwarded_host(request: web.Request) -> str:
@@ -214,7 +215,7 @@ _OAUTH_STATE_TTL_SECS = 600
 _OAUTH_STATE_MAX = 16
 
 # States this gateway issued at authorize and not yet used, keyed by value and
-# mapped to their monotonic expiry. The callback accepts only a state found
+# mapped to their deadline-clock expiry. The callback accepts only a state found
 # here, and removes it on first use, so a state planted in the browser by
 # anything other than this gateway's authorize step never completes, and a
 # used state cannot be replayed. One process holds them: the gateway is one
@@ -223,7 +224,7 @@ _pending_oauth_states: dict[str, float] = {}
 
 
 def _remember_oauth_state(state: str) -> None:
-    now = time.monotonic()
+    now = platform_compat.deadline_now()
     for key, expiry in list(_pending_oauth_states.items()):
         if expiry <= now:
             del _pending_oauth_states[key]
@@ -236,7 +237,7 @@ def _remember_oauth_state(state: str) -> None:
 def _consume_oauth_state(state: str) -> bool:
     """Remove ``state`` and return True if this gateway issued it and it is live."""
     expiry = _pending_oauth_states.pop(state, None)
-    return expiry is not None and expiry > time.monotonic()
+    return expiry is not None and expiry > platform_compat.deadline_now()
 
 
 async def api_wakatime_oauth_authorize(request: web.Request) -> web.Response:
@@ -343,10 +344,19 @@ async def api_wakatime_oauth_callback(request: web.Request) -> web.Response:
     # enough: a page on another port of the same host can plant one. Constant-
     # time compare on the cookie: the state is a CSRF token, so a timing side
     # channel on the check is the kind of leak this parameter exists to prevent.
+    # Compared as bytes: ``compare_digest`` raises on a non-ASCII str, and a bad
+    # cookie byte arrives as a lone surrogate, so both map through surrogatepass.
     issued = bool(state) and _consume_oauth_state(state)
     # _oauth_redirect_uri loads config from disk; keep it off the event loop.
     redirect_uri = await asyncio.to_thread(_oauth_redirect_uri, request)
-    if not code or not issued or not expected or not secrets.compare_digest(state, expected):
+    if (
+        not code
+        or not issued
+        or not expected
+        or not secrets.compare_digest(
+            state.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass")
+        )
+    ):
         raise _oauth_redirect_back(redirect_uri, ok=False, code="state_mismatch")
 
     # Hold the token-mutation lock across exchange+store so a refresh running

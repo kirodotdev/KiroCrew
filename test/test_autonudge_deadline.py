@@ -215,6 +215,8 @@ async def test_restart_resumes_persisted_countdown(tmp_path):
         dict(raw["loops"][0], id="deadbeef", slot_key="chat-2-456", next_due_ts=time.time() - 99)
     )
     (tmp_path / "autonudge.json").write_text(json.dumps(raw), encoding="utf-8")
+    # No digest record, so the next start adopts the rewritten rows.
+    svc1._store.row_digests_path.unlink()
 
     svc2 = AutoNudgeService(base_dir=tmp_path)
     delays = _capture_arm_delays(svc2)
@@ -248,6 +250,8 @@ async def test_loops_overdue_at_boot_queue_in_order_for_the_boot_pacer(tmp_path)
         dict(first, id="d4", slot_key="chat-4-4", next_due_ts=1.0),
     ]
     (tmp_path / "autonudge.json").write_text(json.dumps(raw), encoding="utf-8")
+    # No digest record, so the next start adopts the rewritten rows.
+    svc1._store.row_digests_path.unlink()
 
     svc2 = AutoNudgeService(base_dir=tmp_path)
     delays = _capture_arm_delays(svc2)

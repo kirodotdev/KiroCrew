@@ -1877,6 +1877,8 @@ async def test_session_monitor_read_names_a_gated_loops_watched_subject(
     assert reading["watch"] == {
         "kind": "github_pull_request",
         "target": "https://github.com/acme/widgets/pull/7",
+        "outcome": None,
+        "stopped_reason": "",
     }
 
 

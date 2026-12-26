@@ -7,6 +7,8 @@ import { RELAY_PANE_WARM_CAP, relayPaneBridge, relayPaneRect, useRelayTabs, type
 import { openRelayCrewTab } from '../hooks/useRelayViewerCrews'
 import { NavItem } from '../shell/nav/navRow'
 import { localCovered, relayPaneOpened, setActiveId } from '../store/instancesSlice'
+import { setAgentSwitchNotice } from '../store/chatSlice'
+import { i18nT } from '../i18n/t'
 
 const RECT = { x: 236, y: 42, width: 700, height: 500 }
 
@@ -154,6 +156,30 @@ describe('relay Crew panes in the main window', () => {
     await waitFor(() => expect(api.setPaneOverlay).toHaveBeenLastCalledWith('r1', true))
     sheet.remove()
     await waitFor(() => expect(api.setPaneOverlay).toHaveBeenLastCalledWith('r1', false))
+  })
+
+  it('while the full screen hint is up the pane starts below it, and takes all of <main> again once it goes', async () => {
+    mountMain()
+    const { api } = installBridge()
+    const store = storeWith(['r1'], 'r1')
+    renderWithProviders(<RelayCrewPaneHost />, { store })
+    const viewport = { width: window.innerWidth, height: window.innerHeight }
+    await waitFor(() => expect(api.setPaneBounds).toHaveBeenLastCalledWith('r1', RECT, viewport))
+    // The page's notice banner, 14px below <main>'s top and 48px tall.
+    const banner = document.createElement('div')
+    banner.setAttribute('data-testid', 'agent-switch-notice')
+    Object.defineProperties(banner, { offsetTop: { value: RECT.y + 14 }, offsetHeight: { value: 48 } })
+    document.body.appendChild(banner)
+    onTestFinished(() => banner.remove())
+    act(() => { store.dispatch(setAgentSwitchNotice(i18nT('app.fullscreen_exit_hint'))) })
+    const top = RECT.y + 14 + 48 + 14
+    await waitFor(() => expect(api.setPaneBounds).toHaveBeenLastCalledWith('r1', { ...RECT, y: top, height: RECT.y + RECT.height - top }, viewport))
+    act(() => { store.dispatch(setAgentSwitchNotice(null)) })
+    await waitFor(() => expect(api.setPaneBounds).toHaveBeenLastCalledWith('r1', RECT, viewport))
+    // Any other notice is about the local page, which the pane covers, so the pane stays put.
+    const calls = api.setPaneBounds.mock.calls.length
+    act(() => { store.dispatch(setAgentSwitchNotice('Switched to the reviewer')) })
+    expect(api.setPaneBounds).toHaveBeenCalledTimes(calls)
   })
 
   it('the local top bar takes the mode of the relay Crew in front, unsaved, and drops it on Local (row 69)', async () => {

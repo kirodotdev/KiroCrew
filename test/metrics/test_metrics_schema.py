@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import gc
 import inspect
 from typing import Any, Dict
 
@@ -34,6 +35,11 @@ import pytest
 from kiro_crew.metrics import feature_usage, provider
 from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_SCOPE
 from kiro_crew.metrics.product_metrics import PRODUCT_METRICS
+
+# On one worker: two tests here parse source trees and grow a worker by up to 120 MiB,
+# which the worker keeps for the rest of the run (testing-conventions.md,
+# "Writing a test that is cheap on memory", rule 6).
+pytestmark = pytest.mark.xdist_group(name="memory_once_test_metrics_schema")
 
 
 @pytest.fixture(scope="module")
@@ -151,6 +157,32 @@ def test_dropping_a_closed_value_in_code_fails_naming_the_metric(manifest, monke
     only = {"metrics": [r for r in manifest["metrics"] if r["name"] == name]}
     problems = schema.check_code(only, rows)
     assert any(name in p and "'source'" in p and '"catalog"' in p for p in problems), problems
+
+
+def test_building_rows_keeps_no_parsed_tree_alive(monkeypatch):
+    """A tree the scan parsed is garbage once ``build_rows`` returns. A kept tree lives
+    for the rest of the xdist worker, and every later full collection walks it."""
+    real_parse = ast.parse
+    parsed = []
+
+    def marked_parse(*args: Any, **kwargs: Any) -> ast.AST:
+        tree = real_parse(*args, **kwargs)
+        tree.parsed_by_the_schema_scan = True
+        parsed.append(1)
+        return tree
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ast, "parse", marked_parse)
+        schema.build_rows([feature_usage.TIPS_FEEDBACK])
+    gc.collect()
+
+    kept = sum(
+        1
+        for obj in gc.get_objects()
+        if isinstance(obj, ast.Module) and getattr(obj, "parsed_by_the_schema_scan", False)
+    )
+    assert parsed, "build_rows parsed nothing, so this check saw no tree"
+    assert kept == 0, f"{kept} of {len(parsed)} trees build_rows parsed are still alive"
 
 
 def test_renaming_a_metric_in_code_fails_both_ways(manifest, code_rows):

@@ -57,16 +57,13 @@ describe('bulk-delete confirmation token', () => {
     }
   })
 
-  it('keeps the instruction sentence separate from the "Type" column header', () => {
-    // English "Type" is a noun in the table header and an imperative verb in
-    // the confirmation. One shared key forced translators to pick one meaning,
-    // and es/pt both picked the noun ("Tipo delete para confirmar"), which is
-    // not an instruction. The instruction is its own whole-sentence key.
+  it('keeps the instruction as its own whole-sentence key', () => {
+    // English "Type" is both a noun and an imperative verb. A key shared with
+    // a "Type" noun forced translators to pick one meaning, and es/pt picked
+    // the noun ("Tipo delete para confirmar"), which is not an instruction.
     for (const { code } of AUTHORED) {
       expect(FLAT[code]['pages.schedulePage.type_token_to_confirm'],
         `${code} is missing the instruction`).toBeTruthy()
-      expect(FLAT[code]['pages.schedulePage.type'],
-        `${code} is missing the column header`).toBeTruthy()
     }
   })
 
@@ -92,10 +89,6 @@ describe('destructive confirmations are translated', () => {
     'pages.schedulePage.bulk_delete_removes_jobs_and_history_other',
     'pages.schedulePage.delete_n_scheduled_jobs_title_one',
     'pages.schedulePage.delete_n_scheduled_jobs_title_other',
-    // Auto-Improvement's commit confirmation: it pushes to a real branch and a published
-    // commit cannot be recalled, so an operator reading it in English they do not speak is
-    // being asked to authorize an irreversible remote change they cannot evaluate.
-    'autoImprovement.commitConfirm',
   ]
 
   for (const { code } of NON_DEFAULT) {
@@ -126,24 +119,14 @@ describe('destructive confirmations are translated', () => {
  * sweep already reads does not belong here.
  */
 export const QUOTED_OPERAND_CONFIRM_KEYS = [
-  'apps.mdNotebook.row.deleteTitle', // already quoted; pin + fr NNBSP fix #5725
   'apps.mochi.reset.title', // quoted by #4677
   'apps.mochi.reset.desc', // #4676
-  // The code-execution grant's title AND body. #5725 quoted only the title, which left
-  // the scope sentence one line under it reading as prose about every app (#6016).
+  // The code-execution grant's title and failure lines (#5725, #6016).
   'components.appstore.trustAppModal.failed', // bare {{app}} #6016
   'components.appstore.trustAppModal.failed_generic', // bare {{app}} #6016
-  'components.appstore.trustAppModal.intro', // bare {{app}} #6016
-  'components.appstore.trustAppModal.on_cancel', // bare {{app}} #6016
-  'components.appstore.trustAppModal.scope', // bare {{app}} #6016
   'components.appstore.trustAppModal.title', // bare {{app}} on the code-execution grant #5725
   'pages.appsPage.uninstall_app_title', // app-name operand of the Library and App detail uninstall confirmations, quoted per locale
   'components.artifactFolderDeleteDialog.delete_folder', // already quoted; pin #5725
-  'pages.devFleetPage.keeps_name_the_live_target_and_discards_the_stag', // cancel-branch body, bare {{name}}/{{staged}} #5725
-  'pages.devFleetPage.keeps_this_checkout_the_live_target_and_discards', // cancel-branch body, bare {{staged}} #5725
-  'pages.devFleetPage.make_name_live', // ASCII quotes → locale pair #5725
-  'pages.devFleetPage.rebase_name', // ASCII quotes → locale pair #5725
-  'pages.devFleetPage.remove_name', // ASCII quotes → locale pair #5725
   'pages.schedulePage.delete_named_job', // ASCII quotes → locale pair #5725
 ]
 
@@ -187,6 +170,11 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
     'the {{name}} operand is the display name of the person who started the chat, the '
     + 'subject at the head of its own sentence ("{{name}} started this chat."), in a '
     + 'reason line whose confirm names no object: the chat being closed is never interpolated',
+  'hooks.useSessionActions.close_confirm.reason_jobs_one':
+    'the {{jobs}} operand is a list of job names that close_confirm.job_name has each put in '
+    + 'this locale\'s quotes, so wrapping it again would quote the whole list',
+  'hooks.useSessionActions.close_confirm.reason_jobs_other':
+    'the same list of quoted job names as close_confirm.reason_jobs_one',
   'settings.advanced.reset_confirm':
     'the {{value}} operand is the setting\'s current value, printed after its own '
     + '"Current:" label at the end of the line, so the label already marks where it starts '
@@ -216,20 +204,11 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
   'pages.schedulePage.late_save_unconfirmed':
     'not a confirmation prompt: a non-interactive notice that a save sent from the closed '
     + 'job dialog was never confirmed; it offers no destructive action',
-  'apps.awsControl.console.library_remove_confirm_slug':
-    'the {{folder}} operand is an S3 key prefix rendered inside a <folder> tag as a '
-    + 'monospace <code> chip, so the tag already delimits it and glyph quotes would '
-    + 'double-decorate a path whose own slashes are the delimiter a reader checks',
   'apps.mochi.approval.inline_ask':
     'the {{tool}} operand renders as a styled <code> chip via renderAroundTool, '
     + 'so glyph quotes would double-decorate it (#5725)',
   'pages.kiroCrewAgentsPage.delete_crew_named_confirm':
     'kind word "crew" sits next to the operand (#4657)',
-  'apps.awsControl.console.backup_restore_foreign_confirm':
-    'the {{install}} operand is the first 8 hex characters of an install id this app '
-    + 'mints itself (uuid4, never user-supplied text), and it already sits inside '
-    + 'parentheses after the words "another install" -- so the risk glyph quotes exist '
-    + 'to close, a crafted operand blending into the sentence, cannot arise here (#9554)',
   'pages.overview.workflowLibrary.remove_confirm_name':
     'the {{slug}} operand is the ref /workflow reaches the workflow by, its slash-command '
     + 'slug or else its id, both written by the workflow library itself (lowercase letters, '

@@ -1,7 +1,7 @@
 """HTTP routes behind a bot's own memory tools on ``kirocrew-mate``.
 
 * ``POST /api/member/self/memory/list`` (``memory_list``): one page of the calling
-  bot's own facts or experiences, with ids, dates, when recall last used an
+  bot's own facts, experiences or lessons, with ids, dates, when recall last used an
   experience, and confidence or importance. A read, admitted on any turn in the
   bot's own dashboard thread, like ``goal_read``.
 * ``propose_memory_changes`` goes through ``POST /api/member/self/propose``
@@ -124,4 +124,10 @@ async def api_member_self_memory_list(request: web.Request) -> web.Response:
     except (OSError, sqlite3.Error):
         return _deny(503, "store_unavailable", "this bot's memory store is unavailable")
     _audit(sk, OP_MEMORY_LIST, "ok", str(len(result["entries"])))
-    return web.json_response({"ok": True, **result})
+    # KAS saves a tool result at or past its cut to a file and shows the model only
+    # its first and last 500 characters, so a caller on KAS is told that engine's
+    # smaller bound, and the MCP tool fits the page to it.
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    budget = kas_read_budget(getattr(request.app["state"], "sessions", None), sk)
+    return web.json_response({"ok": True, **result, **budget})

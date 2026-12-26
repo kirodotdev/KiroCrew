@@ -14,6 +14,10 @@
  * a waiting mint whose approval URL is a placeholder.
  *
  *   ?theme=dark|light
+ *   ?scene=errors   failed servers in a card too narrow for the table's columns
+ *   ?scene=failing  two failing servers with cached tools: one whose probe just
+ *                   ran, and one the latest pass skipped
+ *   ?width=480      the page's width in pixels
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -40,7 +44,22 @@ const row = (name: string, extra: Record<string, unknown>) => ({
   ...extra,
 })
 
-const SERVERS = [
+const errorScene = params.get('scene') === 'errors'
+const failed = (name: string, extra: Record<string, unknown>) =>
+  row(name, { authChallenge: false, ownerSignIn: false, kirocrewManaged: true, ...extra })
+const failing = (name: string, lastError: string, extra: Record<string, unknown>) =>
+  row(name, { authChallenge: false, probeFailures: 3, probeFailing: true, lastError, lastFailedAt: Date.now() / 1000 - 120, ...extra })
+
+const SERVERS = errorScene ? [
+  failed('local-notes', { status: 'error', url: 'http://localhost:8801/mcp', error: 'Cannot connect to host localhost:8801 ssl:default [Connect call failed]' }),
+  failed('slow-search', { status: 'error', error: 'timeout' }),
+  failed('team-docs', { status: 'error', error: 'HTTP 401', authChallenge: true, ownerSignIn: true }),
+  failed('build-tools', { status: 'unknown', lastError: 'command not found: build-tools', lastFailedAt: Date.now() / 1000 - 120, lastErrorHint: 'command_not_found' }),
+  failed('temp-files', { status: 'ok', tools: ['read'], tempRefusals: [{ key: 'TMPDIR', path: '/data/run/custom-tmp', cause: 'sealed' }, { key: 'TMP', path: '/data/run/t', cause: 'check-failed' }] }),
+] : params.get('scene') === 'failing' ? [
+  failing('probed-server', 'Connect call failed', { status: 'error', error: 'Connect call failed', tools: ['a', 'b', 'c'] }),
+  failing('skipped-server', 'timeout', { status: 'outdated', error: '', lastErrorHint: 'timeout', tools: ['a', 'b', 'c', 'd'] }),
+] : [
   row('docs-internal', { authGrantPresent: false }),
   row('wiki-internal', { authGrantPresent: true }),
   row('tickets-internal', { status: 'error', error: 'HTTP 401' }),
@@ -65,7 +84,7 @@ initI18n('en')
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
 createRoot(document.getElementById('root')!).render(
-  <div data-capture-root className="bg-bg text-text p-5" style={{ width: 1180 }}>
+  <div data-capture-root className="bg-bg text-text p-5" style={{ width: Number(params.get('width')) || (errorScene ? 900 : 1180) }}>
     <MemoryRouter>
       <QueryClientProvider client={qc}>
         <McpTab />

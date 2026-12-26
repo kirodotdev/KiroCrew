@@ -354,7 +354,17 @@ def worker_deny_records(value: Any) -> tuple[dict[str, Any] | str, ...]:
 def unjudged_denies_for_command(
     entries: tuple[dict[str, Any] | str, ...], command: str | None
 ) -> tuple[str, ...]:
-    """Worker denies without a definite no-match, using structured classification."""
+    """Worker denies without a definite no-match, using structured classification.
+
+    The shared judge reads each command of a plain chain, whole or up to a word
+    end, and the whole line, so an entry whose text holds an ungrantable character
+    as regex syntax (a grouped alternation's ``|``, a ``$`` assertion, a named
+    group: ``Pattern.syntax_ungrantable``) can still name a leading piece of the
+    line that it reads neither way (``^tool push(\\s|$)`` names ``tool push origin``
+    by ``tool push ``, ``(fetch|grab) [a-z]+ .*run`` names ``fetch x | run; ls``
+    by ``fetch x | run``). Such a conditional entry also holds the command
+    unless the whole of it and every leading piece are a definite no-match
+    (``allowed_commands.denied_text_match``)."""
     from kiro_crew.acp.kas_spec_denies import deny_entry_text
     from kiro_crew.platform.spec_denied_gate import shell_denies_match
 
@@ -364,6 +374,28 @@ def unjudged_denies_for_command(
         if not isinstance(item, dict)
         or not item["conditional"]
         or shell_denies_match((item["entry"],), command) is not False
+        or _may_name_whole(item["entry"], command)
+    )
+
+
+def _may_name_whole(entry: Any, command: str | None) -> bool:
+    """Whether *entry*, holding an ungrantable character as regex syntax, may name
+    *command* as a whole or by a leading piece: an unknown answer (a spent match
+    budget, an ASCII read against a non-ASCII command) counts as naming it."""
+    from kiro_crew import platform_compat
+    from kiro_crew.platform import allowed_commands
+    from kiro_crew.platform.spec_denied_gate import deny_readings
+
+    pattern = allowed_commands.parse_deny(entry)
+    if pattern is None or not pattern.syntax_ungrantable:
+        return False
+    budget = allowed_commands.match_budget()
+    return any(
+        allowed_commands.denied_text_match(
+            (entry,), reading, budget=budget, fold_first_word=platform_compat.IS_WINDOWS
+        )
+        is not False
+        for reading in deny_readings(command)
     )
 
 
@@ -386,8 +418,13 @@ def split_deny_notices(keys: list[str]) -> tuple[list[str], list[str], list[str]
     return judged, unjudged, plain
 
 
-def deny_sentences(agent: str, judged: list[str], unjudged: list[str], worker: bool) -> list[str]:
+def deny_sentences(
+    agent: str, judged: list[str], unjudged: list[str], worker: bool, shell_refused: bool = False
+) -> list[str]:
     """The session-start notice's sentences for rendered deny records.
+
+    With *shell_refused* (the agent's own rules refuse every shell command) the
+    gate-only sentence does not go on to say what such a command does.
 
     *judged* are gate-only entries; *unjudged* are ones nothing checks, passed
     only for a Bot's *worker* (``kirocrew-mate-worker``, the agent the KAS
@@ -407,13 +444,31 @@ def deny_sentences(agent: str, judged: list[str], unjudged: list[str], worker: b
         out.append(
             f"Agent {agent} sets {' and '.join(judged)}, which this backend does not "
             "receive. Kiro Crew's own approval gate refuses a plain command they name, "
-            "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
-            "other command, such as one with $(...), a backtick, a redirect, a newline, "
-            "a trailing &, a tab, a ( ) group, or a quote, # or [[ in a chain, so "
-            + (
-                "this Bot's worker refuses such a command unless it is read-only."
-                if worker
-                else "such a command runs without a refusal."
-            )
+            "and each command of a plain chain (&&, ||, ;, |), with a plain redirect "
+            "(> out.log, 2>&1) taken off when the command holds no quote, backslash, # "
+            "or non-ASCII character, and any command line they match whole."
+            + ("" if shell_refused else _unsplit_sentence(worker))
         )
     return out
+
+
+def _unsplit_sentence(worker: bool) -> str:
+    """What :func:`deny_sentences` says becomes of a command the gate does not
+    refuse by those rules: a Bot's *worker* refuses one the gate cannot split
+    unless it is read-only, and an ordinary session runs what they do not match."""
+    from kiro_crew.platform.allowed_commands import MAX_COMMAND_LENGTH
+
+    if worker:
+        return (
+            " It cannot split any other command, such as one with $(...), a backtick, "
+            "any other redirect, a newline, a trailing &, a tab, a ( ) group, or a "
+            "chain holding a quote, a backslash, a non-ASCII character, PowerShell's "
+            "--%, # or [[, so this Bot's worker refuses such a command, and any "
+            "command with a redirect, unless it is read-only."
+        )
+    return (
+        " Any other command runs without a refusal, such as one inside $(...), a "
+        "backtick or a ( ) group under an entry that does not start with .*, one with "
+        "a non-ASCII character under an entry using \\b, \\w, \\s, \\d or (?i), one "
+        f"over {MAX_COMMAND_LENGTH:,} characters, or one too costly to check."
+    )

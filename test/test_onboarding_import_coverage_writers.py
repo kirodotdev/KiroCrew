@@ -73,14 +73,16 @@ class _StubLessonStore:
     def __init__(self, rules: list[str] | None = None, *, loadable: bool = True) -> None:
         self._rules = [SimpleNamespace(rule=rule) for rule in (rules or [])]
         self.saved: list[Any] = []
+        self.new_lesson_flags: list[bool] = []
         if not loadable:
             self.load_all = None  # type: ignore[assignment]
 
     def load_all(self) -> list[Any]:
         return list(self._rules)
 
-    def save(self, lesson: Any) -> None:
+    def save(self, lesson: Any, *, new_lesson: bool = True) -> None:
         self.saved.append(lesson)
+        self.new_lesson_flags.append(new_lesson)
 
 
 class TestLoadJsonDict:
@@ -406,7 +408,8 @@ class TestSkillWriter:
         def boom(*_args: Any, **_kwargs: Any) -> None:
             raise OSError("locked")
 
-        monkeypatch.setattr(api.os, "replace", boom)
+        # The move-aside is the first folder publish an overwrite makes.
+        monkeypatch.setattr(onboarding_apply.platform_compat, "publish_dir_noreplace", boom)
 
         assert onboarding_apply._write_skill(
             item, tmp_path, strategy=api.STRATEGY_OVERWRITE
@@ -758,6 +761,8 @@ class TestInstructionWriter:
 
         assert api._write_instruction(item, store).status == "imported"
         assert len(store.saved) == 1
+        # The import keeps its own paragraph limit, not the new-lesson cap.
+        assert store.new_lesson_flags == [False]
 
 
 class TestMemoryWriter:

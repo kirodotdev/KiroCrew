@@ -382,9 +382,10 @@ def test_overflow_retains_navigation_and_latest_user(rig, tmp_path):
     memory.write_projects("# Paymentquartz\nTask detail")
     from kiro_crew.learn import Lesson
 
-    lessons.save(
-        Lesson(ts="2026-09-19", rule="Always retain safe behavior. " * 1500, category="knowledge")
-    )
+    # Many rules, each under the lesson length cap, together past the rule budget.
+    for i in range(100):
+        rule = f"Always retain safe behavior {i}. " * 14
+        lessons.save(Lesson(ts="2026-09-19", rule=rule, category="knowledge"))
     log = ConversationLog(base_dir=tmp_path / "log")
     log.append("dashboard:synthetic", "user", "PREVIOUS_USER_REQUEST")
     log.append("dashboard:synthetic", "assistant", "long answer " * 3000)
@@ -480,13 +481,13 @@ def test_skill_search_reads_project_bodies_only_under_the_body_cap(rig, tmp_path
     assert skills.load_skill("huge", project) is None
 
     reads: list[tuple[str, int | None]] = []
-    real_load = skills.load_skill
+    real_load = skills.load_selected_skill
 
-    def spy(key, project_dir=None, *args, **kwargs):
+    def spy(key, *args, **kwargs):
         reads.append((key, kwargs.get("max_bytes")))
-        return real_load(key, project_dir, *args, **kwargs)
+        return real_load(key, *args, **kwargs)
 
-    monkeypatch.setattr(skills, "load_skill", spy)
+    monkeypatch.setattr(skills, "load_selected_skill", spy)
     names = {m["name"] for m in skills.search_skills("quartzmill", project_dir=project)}
     context, _ = builder.build_message("quartzmill", True, project=str(project))
 
@@ -603,6 +604,7 @@ def test_a_conversation_reset_keeps_its_own_turns_out_of_the_fresh_context(rig):
     builder.conversation_log = SimpleNamespace(
         recent=lambda *args, **kwargs: [],
         read_messages=lambda *args, **kwargs: [],
+        read_newest_first=lambda _key, consume, **_kw: consume(iter([])),
         recent_with_provenance=lambda *args, **kwargs: [
             {
                 "source_thread": "this-thread",

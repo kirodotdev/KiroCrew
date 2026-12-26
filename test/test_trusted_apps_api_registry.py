@@ -25,7 +25,7 @@ from kiro_crew.dashboard.handlers.security import build_trusted_apps_snapshot
 
 _REG_ONLY = "registry-only-app"
 _REG_ONLY_REPO_ALIAS = "https://example.test/display/registry-only-app"
-_REG_ONLY_CLONE_TARGET = "https://clone.example.test/Owner/registry-only-app"
+_REG_ONLY_CLONE_TARGET = "https://clone.example.test/Owner/registry-only-app.git"
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def seeded_registry(monkeypatch: pytest.MonkeyPatch):
             {
                 "name": _REG_ONLY,
                 "repo": _REG_ONLY_REPO_ALIAS,
-                "gitUrl": f"{_REG_ONLY_CLONE_TARGET}.git",
+                "gitUrl": _REG_ONLY_CLONE_TARGET,
                 "branch": "main",
             }
         ],
@@ -90,6 +90,36 @@ async def test_grant_accepts_a_registry_name_that_is_not_installed(
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_the_server_stamped_proof_for_a_git_row_is_accepted(
+    home: Path, mock_sel, seeded_registry: str
+):
+    import kiro_crew.apps.registry as registry
+
+    (row,) = registry._apply_trust_fields([{"name": _REG_ONLY, "gitUrl": _REG_ONLY_CLONE_TARGET}])
+    async with _client() as client:
+        resp = await client.post(
+            f"/api/security/trusted-apps/{_REG_ONLY}",
+            json={"repository": row["trustRepository"]},
+        )
+        assert resp.status == 200, await resp.text()
+    assert _stored(home)["apps_trusted_repositories"] == {_REG_ONLY: _REG_ONLY_CLONE_TARGET}
+
+
+@pytest.mark.asyncio
+async def test_consent_for_the_other_git_suffix_spelling_is_refused(
+    home: Path, mock_sel, seeded_registry: str
+):
+    async with _client() as client:
+        resp = await client.post(
+            f"/api/security/trusted-apps/{_REG_ONLY}",
+            json={"repository": _REG_ONLY_CLONE_TARGET.removesuffix(".git")},
+        )
+        assert resp.status == 409
+        assert (await resp.json())["code"] == "app_trust_repository_mismatch"
+    assert _stored(home).get("apps_trusted_repositories", {}) == {}
 
 
 @pytest.mark.asyncio
@@ -161,10 +191,10 @@ async def test_legacy_registry_install_binds_grant_to_current_repository(
     meta.sourceUrl = ""
     _write_installed(_APP, meta)
 
-    current_repository = "https://clone.example.test/Owner/current-app"
+    current_repository = "https://clone.example.test/Owner/current-app.git"
     monkeypatch.setattr(
         "kiro_crew.apps.registry.get_registry_app",
-        lambda name: {"name": name, "gitUrl": f"{current_repository}.git"},
+        lambda name: {"name": name, "gitUrl": current_repository},
     )
 
     async with _client() as client:

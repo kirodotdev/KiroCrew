@@ -8,12 +8,19 @@ held while the crewmate's thread is busy and delivered once after.
 from __future__ import annotations
 
 import asyncio
+import threading
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
 from kiro_crew.dashboard import mate_thread_wakes as wakes
+from kiro_crew.dashboard import mate_user_actions, mate_welcome
+
+#: Kept before the ``dispatched`` fixture stubs it, for the test that runs the real one.
+_REAL_HIDDEN_TURN_LANGUAGE = mate_welcome.hidden_turn_language
 
 
 @pytest.fixture(autouse=True)
@@ -74,12 +81,23 @@ class _State:
 def dispatched(monkeypatch):
     calls: list[tuple[str, str]] = []
 
-    def dispatch(state, slot, prompt, *, human_seen, heartbeat=False, actor="gateway"):
+    def dispatch(
+        state,
+        slot,
+        prompt,
+        *,
+        human_seen,
+        heartbeat=False,
+        actor="gateway",
+        sound_automation=None,
+    ):
         calls.append((slot.key, prompt))
 
     monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", dispatch)
     # The Dashboard line has its own tests below; the wake path is pinned without it.
     monkeypatch.setattr(wakes, "page_line", lambda slug: "", raising=False)
+    # No configured language unless a test names one (``_language``).
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda *a: "")
     return calls
 
 
@@ -502,7 +520,15 @@ def test_every_top_level_turn_end_reaches_the_wake_path(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reply", ["", " \n ", "\n\n[STEERING steer-4a2f: noted the steer.]"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "",
+        " \n ",
+        "\n\n[STEERING steer-4a2f: noted the steer.]",
+        "\n\n[STEERING steer-4a2f: opened [PR #7](https://github.com/o/r/pull/7) for it]",
+    ],
+)
 async def test_a_quiet_worker_end_reports_nothing(dispatched, reply):
     """A loop cycle that ended on ``nothing_to_do`` with no text, or with only a
     steer ack, costs the crewmate no turn."""
@@ -576,6 +602,7 @@ async def test_a_held_report_keeps_only_the_excerpt_it_shows(dispatched):
                 "title": "title of chat-worker-1",
                 "reply": long_reply,
                 "turns": 1,
+                "link": "/members?member=atlas&session=chat-worker-1",
             }
         ],
         "atlas",
@@ -592,6 +619,199 @@ async def test_a_held_report_keeps_only_the_excerpt_it_shows(dispatched):
     turn.set_result(None)
     await _settle(state)
     assert dispatched == [("member-atlas", expected)]
+
+
+@pytest.mark.asyncio
+async def test_a_worker_report_gives_the_link_that_opens_its_session_beside_the_thread(
+    dispatched,
+):
+    """The Bot is handed its Members page link to the session, both parts quoted."""
+    mate = _Slot("member-atlas", mode=members_mod.DM_SLOT_MODE, agent="Atlas Bot")
+    worker = _Slot("chat:worker 1", agent="kirocrew-mate-worker", created_by=mate.key)
+    worker._lineage_minted = True
+    state = _State(mate, worker)
+
+    wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
+    await _settle(state)
+
+    [(key, prompt)] = dispatched
+    link = "/members?member=Atlas%20Bot&session=chat%3Aworker%201"
+    assert key == "member-atlas"
+    assert f"When you name this session to the user, link it with {link}," in prompt
+    assert parse_qs(urlsplit(link).query) == {"member": ["Atlas Bot"], "session": ["chat:worker 1"]}
+
+
+def _mirror(state: _State, *mirrored: str) -> _State:
+    """*state*, with each session key in *mirrored* mirrored to a Discord DM."""
+    from kiro_crew.messaging.link import ChannelLink
+
+    links = {key: ChannelLink(channel_type="discord", channel_id="dm-1") for key in mirrored}
+    state.sessions = SimpleNamespace(get_mirror_link=links.get, final_drain_started=False)
+    return state
+
+
+def _dashboard_url(monkeypatch, url: str) -> None:
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.dashboard.url = url
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls, *a, **k: cfg))
+
+
+@pytest.mark.asyncio
+async def test_a_mirrored_thread_gets_the_session_link_over_the_dashboard_url(
+    dispatched, monkeypatch
+):
+    """The reply also reaches the Discord DM, where only a full link opens the dashboard."""
+    _dashboard_url(monkeypatch, "https://crew.example.test:8443/")
+    mate, worker = _crewmate(), _worker()
+    # The mirror is stored under the thread's session key, as `!bot` and Slack store it.
+    state = _mirror(_State(mate, worker), "dashboard:member-atlas")
+
+    wakes.note_turn_end(state, worker, "Done.")
+    await _settle(state)
+
+    [(_key, prompt)] = dispatched
+    link = "https://crew.example.test:8443/members?member=atlas&session=chat-worker-1"
+    assert f"When you name this session to the user, link it with {link}," in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_mirrored_thread_with_no_dashboard_url_gets_no_session_link(
+    dispatched, monkeypatch
+):
+    """A dashboard path would open nothing in the DM, so the session is named by its key."""
+    _dashboard_url(monkeypatch, "")
+    mate, worker = _crewmate(), _worker()
+    # The mirror is stored under the thread's session key, as `!bot` and Slack store it.
+    state = _mirror(_State(mate, worker), "dashboard:member-atlas")
+
+    wakes.note_turn_end(state, worker, "Done.")
+    await _settle(state)
+
+    [(_key, prompt)] = dispatched
+    assert "(chat-worker-1)" in prompt
+    assert "link it with" not in prompt and "/members?" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_disconnected_mirror_leaves_the_thread_the_session_path(dispatched, monkeypatch):
+    """A disconnect keeps the DM's binding but sends it no reply: the reply is read in the
+    dashboard only, so the report keeps the path even with no dashboard URL to put it over."""
+    _dashboard_url(monkeypatch, "")
+    mate, worker = _crewmate(), _worker()
+    state = _mirror(_State(mate, worker), "dashboard:member-atlas")
+    paused = {"dashboard:member-atlas"}
+    state.sessions.is_mirror_paused = lambda key, origin=False: key in paused and not origin
+
+    wakes.note_turn_end(state, worker, "Done.")
+    await _settle(state)
+
+    [(_key, prompt)] = dispatched
+    link = "/members?member=atlas&session=chat-worker-1"
+    assert f"When you name this session to the user, link it with {link}," in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_disconnected_mirror_beside_a_live_slack_thread_still_gets_the_dashboard_url(
+    dispatched, monkeypatch
+):
+    """The Slack thread is delivered to apart from the paused Discord DM, so it still
+    takes the reply, where only a full link opens the dashboard."""
+    _dashboard_url(monkeypatch, "https://crew.example.test:8443/")
+    mate, worker = _crewmate(), _worker()
+    state = _mirror(_State(mate, worker), "dashboard:member-atlas")
+    paused = {"dashboard:member-atlas"}
+    state.sessions.is_mirror_paused = lambda key, origin=False: key in paused and not origin
+    threads = {"dashboard:member-atlas": ("1700000000.000100", "C123")}
+    state.sessions.get_slack_link = lambda key: threads.get(key, (None, None))
+
+    wakes.note_turn_end(state, worker, "Done.")
+    await _settle(state)
+
+    [(_key, prompt)] = dispatched
+    link = "https://crew.example.test:8443/members?member=atlas&session=chat-worker-1"
+    assert f"When you name this session to the user, link it with {link}," in prompt
+
+
+@pytest.mark.asyncio
+async def test_an_unmirrored_thread_gets_the_session_path_whatever_the_dashboard_url(
+    dispatched, monkeypatch
+):
+    """The dashboard opens a path in place; a bare ``host:port`` origin it may not."""
+    _dashboard_url(monkeypatch, "crew.example.test:8443")
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    wakes.note_turn_end(state, worker, "Done.")
+    await _settle(state)
+
+    [(_key, prompt)] = dispatched
+    link = "/members?member=atlas&session=chat-worker-1"
+    assert f"When you name this session to the user, link it with {link}," in prompt
+    assert "http://crew.example.test" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_arrives_during_the_origin_read_still_gets_its_sign_in_line(
+    dispatched, monkeypatch
+):
+    """The origin is read before the batch's lines are built, so no report skips them."""
+    _sign_in_setup(monkeypatch)
+    mate, worker = _crewmate(), _worker()
+    second = _Slot("chat-worker-2", agent="kirocrew-mate-worker", created_by=mate.key)
+    second._lineage_minted = True
+    state = _mirror(_State(mate, worker, second), "dashboard:member-atlas")
+    calls = []
+
+    def reports_meanwhile():
+        calls.append(None)
+        if len(calls) == 1:
+            wakes._record_report(
+                state,
+                mate.key,
+                second.key,
+                second.display_title,
+                "Blocked on notion.",
+                dict(_WAITING),
+            )
+        return "https://crew.example.test:8443"
+
+    from kiro_crew.dashboard import urls
+
+    monkeypatch.setattr(urls, "configured_link_origin", reports_meanwhile)
+    wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
+    await _settle(state)
+
+    [(_key, prompt)] = dispatched
+    assert "Fixed; 3/3 suites pass." in prompt and "Blocked on notion." in prompt
+    assert _SIGN_IN in prompt
+    assert wakes._sign_in_told(state)[mate.key] == {"notion"}
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_disconnected_during_the_origin_read_leaves_the_thread_the_session_path(
+    dispatched, monkeypatch
+):
+    """A disconnect during the reads leaves the reply to the dashboard, so it keeps the path."""
+    mate, worker = _crewmate(), _worker()
+    state = _mirror(_State(mate, worker), "dashboard:member-atlas")
+
+    def disconnects_meanwhile():
+        state.sessions.is_mirror_paused = (
+            lambda key, origin=False: key == "dashboard:member-atlas" and not origin
+        )
+        return ""
+
+    from kiro_crew.dashboard import urls
+
+    monkeypatch.setattr(urls, "configured_link_origin", disconnects_meanwhile)
+    wakes.note_turn_end(state, worker, "Done.")
+    await _settle(state)
+
+    [(_key, prompt)] = dispatched
+    link = "/members?member=atlas&session=chat-worker-1"
+    assert f"When you name this session to the user, link it with {link}," in prompt
 
 
 @pytest.mark.asyncio
@@ -900,11 +1120,11 @@ def test_no_page_line_without_page_tools_or_fields(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_wake_a_worker_report_starts_carries_the_page_line(monkeypatch):
-    calls: list[str] = []
+    calls: list[tuple[str, bool]] = []
     seen: list[str] = []
 
-    def dispatch(state, slot, prompt, *, human_seen, heartbeat=False):
-        calls.append(prompt)
+    def dispatch(state, slot, prompt, *, human_seen, sound_automation=None, **_kwargs):
+        calls.append((prompt, sound_automation))
 
     def line(slug: str) -> str:
         seen.append(slug)
@@ -918,7 +1138,66 @@ async def test_the_wake_a_worker_report_starts_carries_the_page_line(monkeypatch
     wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
     await _settle(state)
     assert seen == ["atlas"]
-    assert len(calls) == 1 and calls[0].endswith("\n\nPAGE LINE")
+    assert len(calls) == 1
+    assert calls[0][0].endswith("\n\nPAGE LINE")
+    assert calls[0][1] is True
+
+
+class _Provider:
+    def __init__(self, mounted):
+        self.member_dispatch_mounted = mounted
+
+
+class _Sessions:
+    final_drain_started = False
+
+    def __init__(self, mounted):
+        self._provider = _Provider(mounted)
+
+    def get_provider(self, _key):
+        return self._provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ledger, mounted, configured, sent",
+    [
+        (True, True, False, True),
+        (True, None, True, True),
+        (False, True, True, False),
+        # The live session withheld the dispatch mount: the patrol rule is not taught.
+        (True, False, True, False),
+        (True, None, False, False),
+    ],
+)
+async def test_a_ledger_bots_worker_report_sends_it_to_its_whole_board(
+    monkeypatch, ledger, mounted, configured, sent
+):
+    from kiro_crew import member_mate_tools
+    from kiro_crew.dashboard import goal_reminder
+
+    calls: list[str] = []
+
+    def dispatch(state, slot, prompt, *, human_seen, sound_automation=None, **_kwargs):
+        calls.append(prompt)
+
+    monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", dispatch)
+    monkeypatch.setattr(wakes, "page_line", lambda slug: "PAGE LINE", raising=False)
+    monkeypatch.setattr(member_mate_tools, "member_has_ledger_tools", lambda _m: ledger)
+    monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: configured)
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+    state.sessions = _Sessions(mounted)
+
+    wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
+    await _settle(state)
+    assert len(calls) == 1
+    board = crewmate_prompts.text("worker_report.board")
+    if sent:
+        assert calls[0].endswith(f"\n\n{board}\n\nPAGE LINE")
+    else:
+        assert board not in calls[0]
+        assert calls[0].endswith("\n\nPAGE LINE")
 
 
 @pytest.mark.asyncio
@@ -944,3 +1223,212 @@ async def test_a_thread_closed_during_the_page_read_gets_no_wake(dispatched, mon
     await _settle(state)
     assert dispatched == []
     assert list(wakes._pending(state)[mate.key]) == [worker.key]
+
+
+def _language(monkeypatch, tag: str) -> list[int]:
+    """Configure *tag* as the hidden-turn language; the thread idents that read it."""
+    readers: list[int] = []
+
+    def read(*_args: str) -> str:
+        readers.append(threading.get_ident())
+        return tag
+
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", read)
+    return readers
+
+
+def _unwrapped_report(state: _State, mate: _Slot) -> str:
+    """The report prompt the flush builds for what *mate* holds now, before any language swap."""
+    held = list(wakes._pending(state)[mate.key].values())
+    return wakes.report_prompt(held, mate.agent, worker_spec=None, sign_ins={})
+
+
+def _named(prompt: str, tag: str) -> str:
+    """*prompt* with its language sentence naming *tag*, as a goal check-in's does."""
+    line = crewmate_prompts.fill("hidden_turn.language_thread_or_tag", language=tag)
+    assert mate_welcome.LANGUAGE_DEFAULT in prompt
+    return prompt.replace(mate_welcome.LANGUAGE_DEFAULT, line, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["", "ja", "pt-BR"])
+async def test_a_worker_report_names_the_configured_language(dispatched, monkeypatch, tag):
+    readers = _language(monkeypatch, tag)
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
+    expected = _unwrapped_report(state, mate)
+    await _settle(state)
+
+    ((_, prompt),) = dispatched
+    assert prompt == (_named(expected, tag) if tag else expected)
+    assert readers and threading.get_ident() not in readers
+
+
+@pytest.mark.asyncio
+async def test_a_worker_report_names_the_threads_stored_language_under_auto(
+    dispatched, monkeypatch
+):
+    # The real reader, under an Auto config with no UI language: the thread's own
+    # judged language replaces "else English" (kiro_crew.reply_language).
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", _REAL_HIDDEN_TURN_LANGUAGE)
+    auto = SimpleNamespace(dashboard=SimpleNamespace(preferred_language="", language=""))
+    monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: auto)
+    mate, worker = _crewmate(), _worker()
+    mate.reply_language = "zh"
+    state = _State(mate, worker)
+
+    wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
+    expected = _unwrapped_report(state, mate)
+    await _settle(state)
+
+    ((_, prompt),) = dispatched
+    assert prompt == _named(expected, "zh")
+
+
+@pytest.mark.asyncio
+async def test_several_reports_flushed_together_name_the_language_once(dispatched, monkeypatch):
+    _language(monkeypatch, "ja")
+    mate, first, second = _crewmate(), _worker(), _worker()
+    second.key = "chat-worker-2"
+    turn = asyncio.get_running_loop().create_future()
+    mate.task = turn
+    state = _State(mate, first, second)
+
+    wakes.note_turn_end(state, first, "first finding")
+    wakes.note_turn_end(state, second, "second finding")
+    expected = _unwrapped_report(state, mate)
+    turn.set_result(None)
+    await _settle(state)
+
+    ((_, prompt),) = dispatched
+    assert prompt == _named(expected, "ja")
+    assert "first finding" in prompt and "second finding" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["", "ja"])
+async def test_a_user_action_and_a_report_in_one_flush_both_name_the_language(
+    dispatched, monkeypatch, tag
+):
+    readers = _language(monkeypatch, tag)
+    mate, worker = _crewmate(), _worker()
+    turn = asyncio.get_running_loop().create_future()
+    mate.task = turn
+    state = _State(mate, worker)
+
+    assert wakes.queue_user_action(state, mate.key, "- applied")
+    wakes.note_turn_end(state, worker, "finding")
+    action = mate_user_actions.prompt(["- applied"])
+    report = _unwrapped_report(state, mate)
+    turn.set_result(None)
+    await _settle(state)
+
+    assert [p for _, p in dispatched] == (
+        [_named(action, tag), _named(report, tag)] if tag else [action, report]
+    )
+    assert readers and threading.get_ident() not in readers
+
+
+def _hold_upgrade(state: _State, mate: _Slot) -> str:
+    from kiro_crew import mate_upgrade_notice as notice
+
+    wakes._notices(state).add(mate.key)
+    wakes._notice_prompts(state)[mate.key] = notice.notice_prompt()
+    return notice.notice_prompt()
+
+
+def _hold_kept(prompt_of):
+    def hold(state: _State, mate: _Slot) -> str:
+        wakes._kept_notices(state)[mate.key] = prompt_of()
+        return prompt_of()
+
+    return hold
+
+
+def _hold_rebind(state: _State, mate: _Slot) -> str:
+    wakes.offer_rebind_notice(state, mate, "new-agent", "old-agent")
+    return wakes._rebind_notices(state)[mate.key]
+
+
+def _notice_kinds() -> dict[str, object]:
+    """Each notice the flush delivers, by the catalog text it opens on."""
+    from kiro_crew import mate_upgrade_notice as notice
+
+    return {
+        "upgrade_notice": _hold_upgrade,
+        "upgrade_notice_kept": _hold_kept(lambda: notice.kept_notice_prompt("its file was edited")),
+        "upgrade_notice_held": _hold_kept(lambda: notice.policy_notice_prompt("x", fresh=True)),
+        "upgrade_notice_policy": _hold_kept(lambda: notice.policy_notice_prompt("x")),
+        "rebind_notice": _hold_rebind,
+    }
+
+
+def test_each_notice_kind_driven_here_carries_the_language_sentence():
+    """Each kind below names a catalog text that does carry the sentence the flush swaps."""
+    for key in _notice_kinds():
+        assert mate_welcome.LANGUAGE_DEFAULT in crewmate_prompts.text(key), key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["", "ja"])
+@pytest.mark.parametrize("kind", sorted(_notice_kinds()))
+async def test_each_notice_the_flush_delivers_names_the_language(
+    dispatched, monkeypatch, kind, tag
+):
+    readers = _language(monkeypatch, tag)
+    mate = _crewmate()
+    state = _State(mate)
+
+    expected = _notice_kinds()[kind](state, mate)
+    wakes.schedule_flush(state, mate.key)
+    await _settle(state)
+
+    assert [p for _, p in dispatched] == [_named(expected, tag) if tag else expected]
+    assert readers and threading.get_ident() not in readers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["closing", "replaced"])
+@pytest.mark.parametrize("held", ["report", "rebind_notice"])
+async def test_a_thread_closed_during_the_language_read_gets_no_wake(
+    dispatched, monkeypatch, how, held
+):
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    def close_during_read(*_args: str) -> str:
+        if how == "closing":
+            mate.is_closing = True
+        else:
+            state._slots[mate.key] = _crewmate()
+        return "ja"
+
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", close_during_read)
+    if held == "report":
+        wakes.note_turn_end(state, worker, "finding")
+    else:
+        _hold_rebind(state, mate)
+    await _settle(state)
+    assert dispatched == []
+    if held == "report":
+        assert list(wakes._pending(state)[mate.key]) == [worker.key]
+    else:
+        assert mate.key in wakes._rebind_notices(state)
+
+
+@pytest.mark.asyncio
+async def test_a_busy_thread_reads_the_language_only_once_it_is_idle(dispatched, monkeypatch):
+    readers = _language(monkeypatch, "ja")
+    mate, worker = _crewmate(), _worker()
+    turn = asyncio.get_running_loop().create_future()
+    mate.task = turn
+    state = _State(mate, worker)
+
+    wakes.note_turn_end(state, worker, "finding")
+    await asyncio.sleep(0)  # flake-ok: a single loop step, not a timing barrier
+    assert readers == []
+    turn.set_result(None)
+    await _settle(state)
+    assert len(readers) == 1 and len(dispatched) == 1

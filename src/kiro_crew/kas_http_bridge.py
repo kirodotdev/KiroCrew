@@ -248,6 +248,9 @@ class Bridge:
     #: Whether a request the server answered 404 for is sent again once a new
     #: session is started (:meth:`_post`); the session is started either way.
     resends_after_renewal = True
+    #: The ``time.monotonic()`` reading at which no request may still be read, for a
+    #: caller that stops waiting then; ``None`` leaves each read its own timeout.
+    answer_by: float | None = None
 
     def __init__(
         self,
@@ -322,8 +325,11 @@ class Bridge:
                 {"jsonrpc": "2.0", "id": rid, "error": {"code": _BRIDGE_ERROR, "message": message}}
             )
 
-    def _http_error_reason(self, exc: urllib.error.HTTPError) -> str:
-        """The reason an HTTP error answer is reported with; never a header value."""
+    def _http_error_reason(self, exc: urllib.error.HTTPError, sent: bytes | None = None) -> str:
+        """The reason an HTTP error answer is reported with; never a header value.
+
+        *sent* is the request body the error answered, for a subclass that reads it.
+        """
         hint = " (check its headers)" if exc.code in (401, 403) else ""
         if exc.code in (301, 302, 303, 307, 308):
             hint = " (a redirect, which the bridge does not follow)"
@@ -338,10 +344,14 @@ class Bridge:
 
     def _open(self, request: urllib.request.Request, *, timeout: float = _READ_TIMEOUT_SECS) -> Any:
         """The server's answer to *request*; :class:`_NoAnswer` says why there is none."""
+        if self.answer_by is not None:
+            # Not 0, which would make the socket non-blocking.
+            timeout = min(timeout, max(self.answer_by - time.monotonic(), 0.01))
         try:
             return self._opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
-            reason = self._http_error_reason(exc)
+            sent = request.data if isinstance(request.data, bytes) else None
+            reason = self._http_error_reason(exc, sent)
             exc.close()
             raise _NoAnswer(reason, exc.code) from None
         except http.client.HTTPException as exc:
@@ -469,7 +479,7 @@ class Bridge:
                 if resp.status in (202, 204):
                     return
                 if resp.headers.get_content_type() == "text/event-stream":
-                    for _event, data in _sse_events(resp):
+                    for _event, data in _sse_events(resp, deadline=self.answer_by):
                         answered += self._relay_body(data)
                 else:
                     answered += self._relay_body(resp.read())
@@ -592,7 +602,7 @@ class _LegacySse:
         except _NoAnswer as exc:
             bridge._fail(ids, exc.reason)
             return None
-        events = _sse_events(stream)
+        events = _sse_events(stream, deadline=bridge.answer_by)
         post_url = None
         reason = "ended its event stream without saying where to send messages"
         try:

@@ -73,4 +73,14 @@ def add_text_to_line(line: bytes) -> bytes:
     result = with_structured_text(msg.get("result"))
     if result is None:
         return line
-    return json.dumps({**msg, "result": result}, separators=(",", ":")).encode("utf-8") + b"\n"
+    out = {**msg, "result": result}
+    try:
+        # In UTF-8, as the text block is: an ASCII escape costs a non-ASCII
+        # character six bytes in both copies, and the spill step that runs next
+        # measures this line, so escapes alone could push it past the threshold.
+        encoded = json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except UnicodeEncodeError:
+        # A lone surrogate, which no UTF-8 encode accepts: ASCII escapes, as
+        # every other line the gateway writes (backend_caller_scope).
+        encoded = json.dumps(out, separators=(",", ":")).encode("utf-8")
+    return encoded + b"\n"

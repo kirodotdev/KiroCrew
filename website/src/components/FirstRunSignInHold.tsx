@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 import { api, type KasBundleStatus } from '../api/client'
 import type { KiroPrerequisiteStatus } from '../api/client/onboarding'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { reportOnboardingStep, type OnboardingStartAction } from '../lib/onboardingTelemetry'
 import FirstRunHarnessSetup from './FirstRunHarnessSetup'
 import KasLoginGate from './KasLoginGate'
 
@@ -70,7 +72,9 @@ export function builtInEngineOn(bundle: KasBundleStatus): boolean {
  * "Set up later". With it off, the full-screen Kiro sign-in with a Skip, only
  * while the gateway says a new chat needs it (`chat_needs_sign_in`: KAS is the
  * main harness, its next spawn takes the bundle route, no usable sign-in is
- * stored, the caller is the owner).
+ * stored, the caller passes the owner gate). A Shared Crew teammate
+ * (`useViewerIsNotOwner`) is held behind neither, since only the Crew's owner
+ * may sign the Crew in; a teammate answer that lands while held admits.
  *
  * The bundle status is read only on a `resolved` admission (the status
  * answered, the agent known), and only an answer fetched from then on counts:
@@ -97,6 +101,7 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
   children: ReactNode
 }) {
   const { asking, admit } = hold
+  const { notOwner } = useViewerIsNotOwner()
   // A "yes" stands until an admission, so a refetch on focus cannot drop the hold.
   const needed = useRef<'' | 'setup' | 'sign-in'>('')
   const reading = asking && resolved && !needed.current
@@ -110,18 +115,33 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
   })
   const answered = reading && bundle.fetchStatus === 'idle' && !bundle.isPending
   if (answered && bundle.isSuccess) {
-    // Only someone who may do setup (the owner) gets the harness step; anyone else
-    // falls through to the sign-in branch, which answers false for non-owners.
+    // Only someone who may do setup gets the harness step, anyone else the sign-in.
+    // A teammate passes either (`through`); known here, it skips the sign-in read.
     if (builtInEngineOn(bundle.data) && status?.setup_allowed === true) needed.current = 'setup'
-    else if (bundle.data.chat_needs_sign_in === true) needed.current = 'sign-in'
+    else if (bundle.data.chat_needs_sign_in === true && !notOwner) needed.current = 'sign-in'
   }
   const held = asking && needed.current !== ''
   const signIn = useKasLoginStatus({ enabled: held && needed.current === 'sign-in' })
-  const through = !held || (needed.current === 'sign-in'
+  const through = !held || notOwner || (needed.current === 'sign-in'
     && (signIn.data?.authenticated === true || (signIn.isError && !signIn.data)))
+  // How the person got past the first page, counted once per page load: the
+  // first way past it is the answer ("Start chatting" after a saved pick is not
+  // a second one). An admission the person did not choose reports nothing.
+  const reported = useRef(false)
+  const answer = useCallback((action: OnboardingStartAction) => {
+    if (reported.current) return
+    reported.current = true
+    reportOnboardingStep({ step: 'start', action })
+  }, [])
+  // Only a sign-in made on this screen is an answer: a status that was never
+  // seen signed out here is a stored sign-in, which no one chose on this page.
+  const sawSignedOut = useRef(false)
+  if (held && signIn.data?.authenticated === false) sawSignedOut.current = true
+  const signedInHere = held && through && signIn.data?.authenticated === true && sawSignedOut.current
   useEffect(() => {
+    if (signedInHere) answer('sign_in')
     if ((answered && !held) || (held && through)) admit()
-  }, [answered, held, through, admit])
+  }, [answered, held, through, signedInHere, answer, admit])
   const waiting = undecided || (reading && !answered)
   const early = useQuery<KasBundleStatus>({
     queryKey: EARLY_BUNDLE_QUERY_KEY,
@@ -149,8 +169,8 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
         <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
       </HeldContext.Provider>
       {through ? null : needed.current === 'setup'
-        ? <FirstRunHarnessSetup status={status} onDone={admit} />
-        : <KasLoginGate onSkip={admit} />}
+        ? <FirstRunHarnessSetup status={status} onDone={admit} onAnswer={answer} />
+        : <KasLoginGate onSkip={() => { answer('skip'); admit() }} />}
     </>
   )
 }

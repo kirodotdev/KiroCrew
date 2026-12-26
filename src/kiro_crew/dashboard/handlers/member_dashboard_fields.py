@@ -185,6 +185,7 @@ class LivePage:
         layout_version: int = 0,
         redact: Callable[[Any], Any] | None = None,
         locale: object = "",
+        read_panel: Callable[[], Mapping[str, Any] | None] | None = None,
     ) -> None:
         from kiro_crew.dashboard_feed import DashboardFeed
 
@@ -204,10 +205,10 @@ class LivePage:
         #: would describe the same read in a different language from the first paint,
         #: and `dashboard_frame.page_locale` would answer English for all of them.
         self._locale = locale
-        #: The ``dashboard_stale_fields`` preview, read once by :meth:`arm` (which runs
-        #: off the loop): `_payload` runs on the fold worker, which does no I/O, so it
-        #: never reads config itself. A toggle reaches an open page when it is re-armed.
-        self._stale_preview = False
+        #: ``dashboard_agentic.stale_fields_enabled``, read once by :meth:`arm` (which
+        #: runs off the loop): `_payload` runs on the fold worker, which does no I/O, so
+        #: it never reads it itself.
+        self._stale_on = False
         # REENTRANT, because the read below runs INSIDE this lock and `_resolve_trees`
         # takes it again for the tree cache. A plain lock would deadlock there, and
         # reading outside the lock is what let a stale snapshot win -- see `_full_read`.
@@ -233,6 +234,10 @@ class LivePage:
             fold for fold in self._manifest.folds if fold in _tree_fold_names()
         )
         self._feed = DashboardFeed(slot, session_unit, on_change=self._on_fold)
+        #: Reads the crewmate's OWN panel record for a model with a ``panel`` field.
+        #: FILE I/O, so it runs where the tree read runs (arm and refetch), never on the
+        #: fold worker. Without it a ``panel`` field reads the empty record: missing.
+        self._read_panel = read_panel
 
     # -- arming ------------------------------------------------------------- #
 
@@ -250,7 +255,7 @@ class LivePage:
         from kiro_crew import dashboard_agentic
 
         # Before the subscribe, so no frame is built ahead of it.
-        self._stale_preview = dashboard_agentic.stale_fields_enabled()
+        self._stale_on = dashboard_agentic.stale_fields_enabled()
         unavailable = [
             fold
             for fold in self._feed.subscribe(self._manifest, bool(self._agentic))
@@ -265,6 +270,7 @@ class LivePage:
         # before any frame exists to take it.
         self._feed.wait_for_primes()
         self._read_trees()
+        self._read_panel_record()
         if unavailable:
             # REPORTED, never raised: one unsubscribable fold must not deny the page the
             # others, and the fields it feeds read as missing and unresolved -- which
@@ -315,6 +321,28 @@ class LivePage:
                 )
         with self._lock:
             self._trees = values
+
+    def _read_panel_record(self) -> None:
+        """Hand the feed the crewmate's own panel record. FILE I/O -- never on the folder.
+
+        The record ``member_dashboard.read_fields`` hands its feed, so the tab and the
+        turn block resolve a ``panel`` field against one record. A failed read leaves
+        the empty record, so the field reads as never published.
+        """
+        # shortcut: read at arm and refetch only, so a publish reaches an open tab at its
+        # next refetch (the fallback GET bounds it). A push needs the fold worker to pick
+        # the owner's record from the fold value, by the panel read route's rule.
+        from kiro_crew.crew_log.entry_types import PANEL_FOLD_NAME
+
+        if self._read_panel is None or PANEL_FOLD_NAME not in self._manifest.folds:
+            return
+        try:
+            record = self._read_panel()
+        except Exception:
+            logger.info("dashboard %s: the panel record could not be read", self.slug)
+            record = None
+        with self._lock:
+            self._feed.panel_record = record
 
     def _values(self) -> tuple[dict[str, Any], Any]:
         """Every subscribed field's current value, redacted, and the read beside it.
@@ -383,12 +411,12 @@ class LivePage:
             missing=sorted(getattr(read, "missing", ()) or ()),
             written_at={name: str(self._redact(at)) for name, at in written_at.items()},
             locale=self._locale,
-            # Preview `dashboard_stale_fields` only; `None` leaves the key out. Sent on
-            # every frame, patch or full, as `written_at` is: it describes the read whole.
-            # No I/O: the preview was read when this page was built.
+            # Never in an LTS build; `None` leaves the key out. Sent on every frame,
+            # patch or full, as `written_at` is: it describes the read whole. No I/O:
+            # the gate was read when this page was built.
             stale_after=(
                 dashboard_agentic.stale_after_map(self._manifest, written_at)
-                if self._stale_preview
+                if self._stale_on
                 else None
             ),
         )
@@ -467,6 +495,7 @@ class LivePage:
         """
         with self._lock:
             self._read_trees()
+            self._read_panel_record()
             return self._full_read()
 
     def first_frame(self) -> dict[str, Any]:
@@ -522,6 +551,22 @@ class LivePage:
             self._send(frame)
         except Exception:  # pragma: no cover - a failed send must not cost the folder
             logger.debug("dashboard %s: the frame after %s could not be sent", self.slug, fold)
+
+
+def owned_panel_reader(slot: str, slug: str, member: str) -> Callable[[], Mapping[str, Any] | None]:
+    """A reader of *member*'s own panel record on *slot*, as ``read_fields`` picks it.
+
+    The panel read route's own rule (``owned_panel_record``), called unchanged, so a
+    package page's ``panel`` field shows what the turn block is told it shows.
+    """
+
+    def read() -> Mapping[str, Any] | None:
+        from kiro_crew import agent_panel
+        from kiro_crew.dashboard.handlers.agent_panel import owned_panel_record
+
+        return owned_panel_record(slot, slug, agent_panel.crew_key(member)) if member else None
+
+    return read
 
 
 def render_package_page(
@@ -785,6 +830,9 @@ def _run_package_page(
                 # the one Settings persists (``dashboard.language``); the save check
                 # keeps the default it always had.
                 locale=_persisted_locale() if real is not None else "",
+                # A snapshot reads the Bot's own panel record, as its tab does; the
+                # save check keeps the empty record it always had.
+                read_panel=owned_panel_reader(slot, slug, crew) if real is not None else None,
             )
             try:
                 return page.arm()

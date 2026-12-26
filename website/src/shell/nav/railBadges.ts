@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useAppSelector } from '../../store'
 import { api } from '../../api/client'
 import { cronJobsQuery } from '../../api/cronJobsQuery'
 import { appNotificationBadges, mergeAppBadges } from '../../appNotificationBadges'
@@ -12,7 +11,12 @@ import { useMcpShareRefusedCount } from '../../pages/overview/mcpShareRefusedQue
 // store data layer into the eager App chunk. Accepted: the bundle-size gate
 // still passes, and a second raw fetcher under the same query key would win
 // React Query's one-queryFn-per-key registration and poison the cache shape.
-import { countUpdatables, registryQueryFn, type UpdatableInstalledRow } from '../../pages/apps/useAppsData'
+import { buildUpdateMap, countUpdatables, registryQueryFn } from '../../pages/apps/useAppsData'
+import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
+import type { InstalledApp } from '../../components/appstore/types'
+import { appRailStatuses } from './appRailStatus'
+import { useShownNotes } from '../../components/notifications/useShownNotes'
+import { useSmartNotificationKept } from '../../utils/smartNotification'
 
 /** Pending task-gate approvals, for the Projects row's badge. */
 export function useGlobalApprovalCount(): number {
@@ -33,8 +37,9 @@ export function useGlobalApprovalCount(): number {
 /**
  * Every count and state mark the rail's rows carry: app badges pushed through
  * `mc:app:badge`, the global-approvals count on Projects, the pending app-update
- * count on Discover, notification-derived badges for installed apps, and the
- * run state of an app's own cron jobs.
+ * count on Discover, notification-derived badges for installed apps, the run
+ * state of an app's own cron jobs, and each installed app's update and
+ * attention marks.
  */
 export function useRailBadges(approvalCount: number) {
   const queryClient = useQueryClient()
@@ -86,10 +91,18 @@ export function useRailBadges(approvalCount: number) {
   )
   const installedSnapshot = useSyncExternalStore(
     subscribeQueryCache,
-    () => queryClient.getQueryData<UpdatableInstalledRow[]>(['apps']),
+    () => queryClient.getQueryData<InstalledApp[]>(['apps']),
   )
   const appUpdatesCount = useMemo(
     () => countUpdatables(registryBadgeData?.apps, installedSnapshot),
+    [registryBadgeData, installedSnapshot],
+  )
+  // Each installed app's own marks: the update arrow (the Library tile's
+  // `isUpdatable` rule, so a `gateway` lifecycle only, from the same registry
+  // read as the count above) and the attention mark.
+  // Same two payloads, so the rail adds no request.
+  const railAppStatus = useMemo(
+    () => appRailStatuses(buildUpdateMap(registryBadgeData?.apps ?? []), installedSnapshot),
     [registryBadgeData, installedSnapshot],
   )
   // Merged only into the badge map the two Discover rows read — NOT into the
@@ -121,10 +134,11 @@ export function useRailBadges(approvalCount: number) {
   // keys its fallback on the BARE navId for an unprefixed row, so a host row
   // such as `schedule` indexes the same map an app name would -- an app could
   // otherwise put attention on host chrome by choosing its own name.
-  const notificationItems = useAppSelector(s => s.notifications.items)
+  const notificationItems = useShownNotes()
+  const smartOn = useSmartNotificationKept()
   const railAppBadges = useMemo(
-    () => mergeAppBadges(appBadges, appNotificationBadges(notificationItems)),
-    [appBadges, notificationItems],
+    () => mergeAppBadges(appBadges, appNotificationBadges(notificationItems, smartOn)),
+    [appBadges, notificationItems, smartOn],
   )
 
   // Rail RUN STATE for installed apps, derived from the app's own cron jobs.
@@ -166,5 +180,13 @@ export function useRailBadges(approvalCount: number) {
     const timer = setTimeout(() => setRunStateClockMs(Date.now()), due)
     return () => clearTimeout(timer)
   }, [cronJobsForRail, runStateClockMs])
-  return { appBadges, discoverBadges, railAppBadges, railAppRunStates }
+  // Enabled apps with permissions waiting for approval, by name, for the mark on
+  // their rail row (`hasPermissionsWaiting`, the detail page's own test). Read
+  // from the same `['apps']` rows as the updates count above, which (like
+  // `countUpdatables`) reads a cache entry that is not a list as no rows.
+  const railAppPermissionsWaiting = useMemo(
+    () => new Set((Array.isArray(installedSnapshot) ? installedSnapshot : []).filter(a => a.enabled && !a.unavailable && hasPermissionsWaiting(a)).map(a => a.name)),
+    [installedSnapshot],
+  )
+  return { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus }
 }

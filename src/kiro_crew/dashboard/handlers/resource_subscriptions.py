@@ -202,8 +202,10 @@ def _require_internal(request: web.Request, operation: str) -> Optional[web.Resp
     return web.json_response({"error": "forbidden", "code": "internal_secret_required"}, status=403)
 
 
-async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[web.Response]]:
-    """The vetted calling session, or the refusal to return.
+async def _caller(
+    request: web.Request, operation: str, thing: str = "resource subscriptions"
+) -> tuple[str, Optional[web.Response]]:
+    """The vetted calling session, or the refusal to return. *thing* names what it asks for.
 
     ``_recognize_session`` audits the recognition as allowed, so each refusal it
     lets through here is audited as denied with its reason, as
@@ -221,7 +223,7 @@ async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[w
         return "", refusal
     if sk == "dashboard:ui":
         _audit(sk, operation, "denied", "dashboard_ui")
-        return "", _refused(REFUSED_IDENTITY, "a subscription belongs to a session, not the UI")
+        return "", _refused(REFUSED_IDENTITY, f"{thing} belong to a session, not the UI")
     # A bare X-Session-Key is the caller's own word, and any holder of the
     # internal secret can name another session's key. Attestation reads key
     # files, so it runs off the event loop.
@@ -230,9 +232,7 @@ async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[w
         return "", _refused(REFUSED_IDENTITY, "this session could not be verified")
     if _is_restricted_session(state, request):
         _audit(sk, operation, "denied", "restricted_session")
-        return "", _refused(
-            REFUSED_IDENTITY, "resource subscriptions are not available in this session mode"
-        )
+        return "", _refused(REFUSED_IDENTITY, f"{thing} are not available in this session mode")
     return sk, None
 
 
@@ -314,9 +314,11 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         return _still_starting(sk, operation)
     from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
-    # A surfaced tab is not enough: wake delivery and every closure check key
-    # on a ``dashboard:`` session, so any other key would never be delivered
-    # to or retired once its tab went away.
+    # Subscriptions are accepted only for ``dashboard:`` sessions. A Task Runner
+    # result chat's close does not retire its ``taskrunner:`` records yet
+    # (``session_closure_recorded`` accepts ``dashboard:`` keys only), so
+    # admitting it would leave a persisted holder behind; a channel or cron key
+    # has no wake tab and is refused too.
     if not sk.startswith("dashboard:") or not dashboard_slot_key(sk):
         _audit(sk, operation, "denied", f"server={server} refused={REFUSED_NO_DASHBOARD_SLOT}")
         return _refused(

@@ -5,7 +5,9 @@ when approving it, read from the grant the verified credential names
 (:data:`crew_api_scopes.CREDENTIAL_KEY`). Nothing in the request chooses the grant,
 and no row of any other Bot is built, so an app cannot learn from this route which
 other Bots exist: a name its grant holds that no Bot has today is left out, and an
-``after`` cursor is compared only with the ids the caller itself can list.
+``after`` cursor is compared only with the ids the caller itself can list. A cursor that
+names a Bot the owner took away, one that never existed or one the caller was not given
+gets one and the same 400, and the caller starts again from the first page.
 
 Which Bots those are is decided in one place, ``LocalAuthorization.bots_in_range``:
 the Bot must still hold the member id it held when the owner gave it. A Bot made
@@ -34,9 +36,10 @@ from aiohttp import web
 
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
+from kiro_crew import running_bot_turns
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
-from kiro_crew.dashboard import local_authorization, running_bot_turns
+from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
@@ -89,7 +92,9 @@ def _page(ids: list[str], after: str | None, limit: int) -> tuple[list[str], boo
     start = 0
     if after is not None:
         if after not in ids:
-            raise _Invalid("after is not an id of this list")
+            raise _Invalid(
+                "after is not an id of this list; read the list again from the first page"
+            )
         start = ids.index(after) + 1
     return ids[start : start + limit], len(ids) > start + limit
 
@@ -99,6 +104,23 @@ def _bot_identities(cfg: KiroCrewConfig) -> dict[str, str | None]:
     if cfg.degraded_sections & {DEGRADED_WHOLE_CONFIG, "agents"}:
         raise _Unavailable("the Bot roster is degraded")
     return local_authorization.bot_identities(cfg)
+
+
+def _names(now_is: dict[str, str | None], grant_id: str | None) -> list[str]:
+    if grant_id is None:
+        return list(now_is)
+    # The grant's own order, so the order says nothing of any other Bot. A grant
+    # revoked or run out between token auth's check and this read has no Bot.
+    return local_authorization.gateway_local_authorization().bots_in_range(grant_id, now_is)
+
+
+def bot_names(cfg: KiroCrewConfig, grant_id: str | None) -> list[str]:
+    """The Bot names a caller may use: the ones this module's list gives that caller.
+
+    *grant_id* is the verified app credential's grant, or ``None`` for the machine
+    owner.
+    """
+    return _names(_bot_identities(cfg), grant_id)
 
 
 def _row(cfg: KiroCrewConfig, name: str, member_id: str | None) -> tuple[dict[str, Any], str, str]:
@@ -129,18 +151,28 @@ def _read(
     File IO.
 
     *grant_id* is the verified app credential's grant, or ``None`` for the machine
-    owner. Only the Bots on the page are read from disk.
+    owner. Only the Bots on the page are read from disk. A Bot the owner takes from the
+    grant while the files are read leaves the list, and the page is made again from the
+    Bots that stay: the answer, a refused cursor included, is that of a list that never
+    held it.
     """
     cfg = KiroCrewConfig.load()
     now_is = _bot_identities(cfg)
-    if grant_id is None:
-        ids = list(now_is)
-    else:
-        # The grant's own order, so the order says nothing of any other Bot. A grant
-        # revoked or run out between token auth's check and this read has no Bot.
-        ids = local_authorization.gateway_local_authorization().bots_in_range(grant_id, now_is)
-    page, has_more = _page(ids, after, limit)
-    return [_row(cfg, name, now_is.get(name)) for name in page], has_more
+    ids = _names(now_is, grant_id)
+    page, more = _page(ids, after, limit)
+    rows: dict[str, tuple[dict[str, Any], str, str]] = {}
+    while True:
+        for name in page:
+            if name not in rows:
+                rows[name] = _row(cfg, name, now_is.get(name))
+        if grant_id is not None:
+            left = set(bot_names(KiroCrewConfig.load(), grant_id))
+            ids = [name for name in ids if name in left]
+        read = page
+        page, more = _page(ids, after, limit)
+        # *ids* only shrinks, so this ends.
+        if page == read:
+            return [rows[name] for name in page], more
 
 
 async def _list_bots(request: web.Request) -> web.Response:
@@ -171,12 +203,11 @@ async def _list_bots(request: web.Request) -> web.Response:
     # installed apps' list reads it, and a turn noted under this Bot's member id
     # (``running_bot_turns``): a dashboard turn (a chat, a ``POST /v1/responses`` or
     # ``/v1/chat/completions`` turn, a task review), a scheduled run of one agent,
-    # a webhook turn that runs the registered agent.
-    # shortcut: a channel turn reads idle, since it picks its agent by name and
-    # holds no member id known to be the one it runs as. So does a helper that
-    # carries the Bot's member id (a subagent, a workflow or task step, a Bot's
-    # worker session outside its own schedule), an agent sequence, and a webhook
-    # request that names another agent.
+    # a webhook turn that runs the registered agent, a channel turn noted by
+    # ``begin_channel``.
+    # shortcut: a helper that carries the Bot's member id reads idle (a subagent,
+    # a workflow or task step, a Bot's worker session outside its own schedule),
+    # and so do an agent sequence and a webhook request that names another agent.
     slots = state._slots if state is not None else {}
     running = running_bot_turns.running_member_ids()
     data: list[dict[str, Any]] = []

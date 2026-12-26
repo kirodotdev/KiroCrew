@@ -19,7 +19,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.slack.code_channels.store import StoreUnavailable, store
 
@@ -33,12 +33,17 @@ NOT_STOPPED = frozenset({"not running", "compacting"})
 _ENDED = frozenset({"not running"})
 
 
+class _HelperStop(NamedTuple):
+    slot_key: str
+    stop_info: str
+
+
 @dataclass
 class Tally:
     """What one Stop stopped: the channel's own session's answer, then the rest."""
 
     own: str = "idle"  # the channel session's stop info ("idle" when it was not running)
-    helpers: list[tuple[str, str]] = field(default_factory=list)  # (slot key, stop info)
+    helpers: list[_HelperStop] = field(default_factory=list)
     subagents: int = 0
     #: Helpers whose stop was refused (``ok: False``), raised or was cancelled: not stopped.
     refused: set[str] = field(default_factory=set)
@@ -140,7 +145,7 @@ async def _stop_one(
     except Exception:
         logger.warning("code channel stop: helper %s not stopped", key, exc_info=True)
     finally:
-        tally.helpers.append((key, info))
+        tally.helpers.append(_HelperStop(key, info))
     return result
 
 
@@ -294,7 +299,7 @@ async def stop_channel(
     slot = routing.bound_slot(state, binding) if binding is not None else None
     if thread and slot is not None:
         # First, before any await: the stopped turn dispatches nothing more.
-        fence_thread_dispatch(slot)
+        fence_thread_dispatch(slot, sender_id)
     conductor = binding.session_key if binding is not None else ""
     # Read before the first await: a turn the channel's session starts during the
     # sweep (the person's next message) began after the press and is not stopped.
@@ -345,7 +350,7 @@ async def stop_channel(
     return info
 
 
-def fence_thread_dispatch(slot: Any) -> None:
+def fence_thread_dispatch(slot: Any, sender_id: str) -> None:
     """Refuse any further dispatch from a stopped Conductor thread's current turn.
 
     A code channel's Stop does this through its channel-wide stop fence, which the
@@ -356,13 +361,14 @@ def fence_thread_dispatch(slot: Any) -> None:
     the turn runner resets at the turn's end), so the exemption refuses every
     ``session_create`` and ``send`` the unwinding turn still makes: a stopped worker
     is not started again from it, and no new worker is born after the Stop's sweeps.
-    The recorded Slack authors are left as they are. The owner's next message in the
-    thread lifts the mark; a new dashboard turn is not narrowed.
+    The recorded Slack authors are left as they are. The next message in the thread
+    from the owner, or from *sender_id* when the exemption put them on record, lifts
+    the mark; a new dashboard turn is not narrowed.
     """
     from kiro_crew.dashboard.session_control_parts import code_channel_exemption as cce
 
     slot._turn_channel_narrowed = True
-    cce.fence_stopped_turn(slot)
+    cce.fence_stopped_turn(slot, sender_id)
 
 
 async def _stop_channel_session(

@@ -13,12 +13,15 @@
  * records), the base sweep measured the skeleton (44), and the difference was
  * charged to a diff with no rendering changes in it.
  *
- * So the capture waits for two conditions instead of a clock, and both have to
+ * So the capture waits for three conditions instead of a clock, and all have to
  * hold at the same time before a sample counts as quiet:
  *
  *   - NOTHING IN FLIGHT. A post-mount fetch that has not answered yet is exactly
  *     the skeleton case, and no amount of DOM stillness distinguishes it from a
  *     finished page.
+ *   - NOTHING STILL LOADING. A lazy route or panel compiles and renders its
+ *     chunk with nothing in flight and no DOM change, under its empty `<main>` or
+ *     Suspense skeleton, for longer than the quiet window on a loaded machine.
  *   - THE DOM HOLDS STILL. The response has to be rendered, not merely received.
  *     Measured as text volume plus node count, which is locale-agnostic on
  *     purpose: the same predicate has to work under the pseudolocale and under
@@ -69,13 +72,12 @@ export function sameRender(a, b) {
 }
 
 /**
- * A sample is quiet when the page owes nothing to the network. `inflight` is a
- * started-minus-settled difference, so a straggler from the previously captured
- * surface can drive it negative; treat that as idle rather than as a request that
- * has yet to be made.
+ * A sample is quiet when the page owes nothing to the network and shows no
+ * loading state. `inflight` counts the capture page's open requests; `loading`
+ * is the page's own report of an empty `<main>` or a visible skeleton.
  */
 export function sampleIsQuiet(sample) {
-  return Boolean(sample) && sample.inflight <= 0
+  return Boolean(sample) && sample.inflight === 0 && !sample.loading
 }
 
 /**

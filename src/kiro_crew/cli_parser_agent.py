@@ -18,11 +18,14 @@ import argparse
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
-from kiro_crew.cli_arg_types import non_negative_int, positive_int
+from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
+from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
+from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_MAX,
     _AUTO_PAUSE_THRESHOLD,
+    ON_TAB_CLOSE_VALUES,
 )
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES
 
@@ -43,9 +46,17 @@ _ALERT_AFTER_HELP = (
     f"default {_ALERT_AFTER_DEFAULT}). The dashboard bell still records every failure; "
     "policy denials and the run that auto-pauses the job always alert"
 )
+_ON_TAB_CLOSE_HELP = (
+    "What the job's chat tab shows when a run reopens it after you closed it: "
+    "'resume' (a new job's default) brings its history back, 'fresh' opens it empty"
+)
+_HEADER_HELP = (
+    "Caption each result post in Slack or a chat channel starts with, posted as typed "
+    "in place of '⏰ *Cron: <name>*' and followed by a blank line. Failure messages, "
+    "reminders and the dashboard notification keep their own"
+)
 
-# Helper for commands with examples
-_fmt = argparse.RawDescriptionHelpFormatter
+_examples_formatter = argparse.RawDescriptionHelpFormatter
 
 
 def register_chat_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) -> None:
@@ -57,8 +68,11 @@ Examples:
   kirocrew chat                      # Interactive mode
   kirocrew chat -m 'check my CRs'    # Single message
   git diff | kirocrew chat -m -      # Single message read from stdin
+  kirocrew chat -m 'hi' --json       # Its result as one JSON line, for scripts
   kirocrew chat --model claude-opus  # Use specific model
   kirocrew chat --continue           # Reopen your last chat in this directory
+  kirocrew chat --resume ID          # Reopen the chat --list shows with this id
+  kirocrew chat --continue --or-new  # Continue, or start a new chat when there is none
   kirocrew chat --list               # Recent terminal chats, newest first
 
 Tool permission prompt (same keys as kiro-cli chat):
@@ -66,7 +80,7 @@ Tool permission prompt (same keys as kiro-cli chat):
   n  deny (default; anything else also denies)
   o  deny and type a reply to the agent instead
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         parents=[_jail_opts],
     )
     chat_parser.add_argument(
@@ -94,7 +108,22 @@ Tool permission prompt (same keys as kiro-cli chat):
         dest="continue_chat",
         action="store_true",
         help="Reopen the newest terminal chat started in this directory with the same --agent, "
-        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored",
+        "on KAS. Exits 1, starting no new chat, when it cannot be restored "
+        "(unless --or-new)",
+    )
+    earlier.add_argument(
+        "--resume",
+        metavar="ID",
+        help="Reopen the terminal chat --list shows with this id, from any directory, as "
+        "--continue does (same --agent, KAS or Kiro CLI, exits 1 when it cannot be restored "
+        "unless --or-new)",
+    )
+    chat_parser.add_argument(
+        "--or-new",
+        dest="or_new",
+        action="store_true",
+        help="With --continue or --resume: when the chat cannot be reopened, say why and "
+        "start a new chat instead of exiting 1",
     )
     # --headless (rfc-builtin-eval.md §12): one unattended run on the local gateway.
     headless = chat_parser.add_argument_group("headless run (kirocrew chat --headless)")
@@ -139,6 +168,17 @@ Tool permission prompt (same keys as kiro-cli chat):
     )
     headless.add_argument("--cwd", metavar="DIR", help="Project directory for the chat (absolute)")
     headless.add_argument(
+        "--folder",
+        metavar="ID_OR_PATH",
+        help="Sidebar folder to file the new chat in: a folder id or a '/'-separated path "
+        "of folders that exist. An unknown folder ends the run before the chat opens",
+    )
+    headless.add_argument(
+        "--title",
+        metavar="TEXT",
+        help="Title of the new chat (default: headless <UTC time>)",
+    )
+    headless.add_argument(
         "--timeout",
         type=float,
         default=None,
@@ -146,10 +186,32 @@ Tool permission prompt (same keys as kiro-cli chat):
         help="Wall-clock cap (exit 4); default 6 hours, 0 turns it off",
     )
     headless.add_argument(
-        "--budget", type=float, default=0, metavar="CREDITS", help="Kiro credit cap (exit 5)"
+        "--budget", type=float, default=None, metavar="CREDITS", help="Kiro credit cap (exit 5)"
     )
     headless.add_argument(
-        "--json", action="store_true", help="Print the run's result as one JSON object"
+        "--json", action="store_true", help="Print the result as one JSON object (also with -m)"
+    )
+    headless.add_argument(
+        "--keep-open",
+        dest="keep_open",
+        action="store_true",
+        help="On a done run, stop the chat's automation but leave it open, so a later "
+        "--continue-slot run can send it the next turn",
+    )
+    headless.add_argument(
+        "--detach",
+        action="store_true",
+        help="Start the run, wait until its first turn has started, print the chat and exit 0. "
+        "The run then belongs to the gateway, like a chat opened in the dashboard: nothing "
+        "stops it when the CLI exits, and you stop it from the dashboard. Takes no "
+        "--until-done, --idle-grace, --timeout, --budget, --keep-open or --continue-slot",
+    )
+    headless.add_argument(
+        "--continue-slot",
+        dest="continue_slot",
+        metavar="KEY",
+        help="Send the seed as the next turn of this open chat (the slot an earlier "
+        "--keep-open run printed) instead of opening a new one",
     )
 
 
@@ -163,7 +225,7 @@ Examples:
   kirocrew models --json           # The same list for scripts
   kirocrew models claude-sonnet    # Is this name valid? Exit 1 with the closest if not
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     models_parser.add_argument("name", nargs="?", default=None, help="A model name to check")
     models_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
@@ -190,7 +252,7 @@ Examples:
   kirocrew cron remove <job-id>
   kirocrew cron history <job-id> --status error
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     cron_sub = cron_parser.add_subparsers(dest="cron_action")
     cron_list = cron_sub.add_parser("list", help="List cron jobs")
@@ -200,6 +262,7 @@ Examples:
         help='Only list jobs in this existing Schedule-page folder, by name or id; "-" '
         "or --folder= lists jobs in no folder.",
     )
+    cron_list.add_argument("--json", action="store_true", help="Machine-readable output")
     cron_add = cron_sub.add_parser(
         "add",
         help="Add a cron job",
@@ -218,7 +281,7 @@ Examples:
   kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60
   kirocrew cron add "reminder" "call the vet" --at "tomorrow 9am"
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     cron_add.add_argument("name", help="Job name")
     cron_add.add_argument(
@@ -227,7 +290,9 @@ Examples:
         "for a --command job it is recorded but not used.",
     )
     cron_add_schedule = cron_add.add_mutually_exclusive_group()
-    cron_add_schedule.add_argument("--every", type=int, help="Interval in seconds")
+    cron_add_schedule.add_argument(
+        "--every", type=interval_secs, help="Interval in seconds, or with a unit: 90s, 30m, 1h, 1d"
+    )
     cron_add_schedule.add_argument(
         "--cron", dest="cron_expr", help='Cron expression (e.g. "0 9 * * MON-FRI")'
     )
@@ -349,9 +414,37 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar",
     )
     cron_add.add_argument(
+        "--strict-schedule",
+        dest="strict_schedule",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Fire at the exact scheduled time, with none of the jitter that spreads "
+        "hourly and daily jobs (default off)",
+    )
+    cron_add.add_argument(
+        "--on-tab-close",
+        dest="on_tab_close",
+        choices=ON_TAB_CLOSE_VALUES,
+        default=None,
+        help=_ON_TAB_CLOSE_HELP,
+    )
+    cron_add.add_argument(
         "--silent",
         action="store_true",
         help="Suppress auto-delivery; agent controls notifications",
+    )
+    cron_add_header = cron_add.add_mutually_exclusive_group()
+    cron_add_header.add_argument(
+        "--header",
+        default=None,
+        metavar="TEXT",
+        help=_HEADER_HELP + "; an empty TEXT keeps the default",
+    )
+    cron_add_header.add_argument(
+        "--no-header",
+        dest="no_header",
+        action="store_true",
+        help="Post the job's results with no caption line",
     )
     cron_add.add_argument(
         "--folder",
@@ -372,9 +465,13 @@ Examples:
     cron_add.add_argument(
         "--approval-mode",
         dest="approval_mode",
-        choices=["auto"],
+        # Every accepted spelling, plus approve_for_me so the store refuses it by code.
+        choices=list(job_modes.SCHEMA_VALUES),
         default="",
-        help='Tool approval mode ("auto" to auto-approve all tools)',
+        help="Tool approval mode, as in a chat: normal (the default: read-only commands "
+        "run, other calls ask), trust_reads (also Kiro Crew's own read-only tools run), "
+        "trust (every tool runs; alias auto). "
+        "approve_for_me is refused for a job",
     )
     cron_add.add_argument(
         "--managed-by",
@@ -390,7 +487,12 @@ Examples:
     cron_update.add_argument("job_id", help="Job ID to update")
     cron_update.add_argument("--name", help="New job name")
     cron_update.add_argument("--message", help="New message")
-    cron_update.add_argument("--every", type=int, dest="every_secs", help="New interval in seconds")
+    cron_update.add_argument(
+        "--every",
+        type=interval_secs,
+        dest="every_secs",
+        help="New interval in seconds, or with a unit: 90s, 30m, 1h, 1d",
+    )
     cron_update.add_argument(
         "--timeout-secs",
         type=int,
@@ -432,9 +534,10 @@ Examples:
     cron_update.add_argument(
         "--approval-mode",
         dest="approval_mode",
-        choices=["auto", "default"],
+        choices=list(job_modes.SCHEMA_VALUES),
         default=None,
-        help='Tool approval mode ("auto" to auto-approve, "default" to reset)',
+        help="Tool approval mode, as in a chat: normal (alias default), trust_reads, "
+        "trust (alias auto). approve_for_me is refused for a job",
     )
     cron_update.add_argument(
         "--folder",
@@ -477,11 +580,48 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar, or show them again",
     )
     cron_update.add_argument(
+        "--strict-schedule",
+        dest="strict_schedule",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Fire at the exact scheduled time with no jitter, or let jitter spread it again",
+    )
+    cron_update.add_argument(
+        "--on-tab-close",
+        dest="on_tab_close",
+        choices=ON_TAB_CLOSE_VALUES,
+        default=None,
+        help=_ON_TAB_CLOSE_HELP,
+    )
+    cron_update.add_argument(
         "--silent",
         dest="silent",
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Suppress auto-delivery (the agent controls notifications), or deliver again",
+    )
+    # argparse reads ``--s`` and ``--no-s`` as abbreviations of --silent and
+    # --no-silent; --strict-schedule shares that prefix, so both are spelled out
+    # here to keep that meaning.
+    cron_update.add_argument(
+        "--s",
+        dest="silent",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    cron_update_header = cron_update.add_mutually_exclusive_group()
+    cron_update_header.add_argument(
+        "--header",
+        default=None,
+        metavar="TEXT",
+        help=_HEADER_HELP + "; --header= goes back to the default caption",
+    )
+    cron_update_header.add_argument(
+        "--no-header",
+        dest="no_header",
+        action="store_true",
+        help="Post the job's results with no caption line",
     )
     cron_rm = cron_sub.add_parser("remove", help="Remove a cron job")
     cron_rm_target = cron_rm.add_mutually_exclusive_group(required=True)
@@ -516,9 +656,10 @@ Examples:
     )
     cron_history.add_argument(
         "--status",
-        choices=("success", "failure", "timeout", "cancelled", "error"),
+        choices=("success", "failure", "timeout", "cancelled", "held", "error"),
         default=None,
-        help="Keep only runs with this status; 'error' keeps every run that did not succeed",
+        help="Keep only runs with this status; 'held' is a run that waits for your usage "
+        "limit, and 'error' keeps every run that did not succeed",
     )
     cron_history.add_argument(
         "--run",
@@ -570,7 +711,7 @@ Examples:
   kirocrew resource-subs list
   kirocrew resource-subs remove rsub_0123456789abcdef
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     actions = parser.add_subparsers(dest="resource_subs_action")
     actions.add_parser("list", help="List every session's MCP resource subscriptions")
@@ -591,7 +732,7 @@ Examples:
   kirocrew spawn run --model MODEL_ID 'task'    # Run on model MODEL_ID
   kirocrew spawn list                           # Show subagents that no session started
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     spawn_sub = spawn_parser.add_subparsers(dest="spawn_action")
     spawn_run = spawn_sub.add_parser("run", help="Spawn a subagent")
@@ -641,7 +782,7 @@ Examples:
   kirocrew run TASK.md --no-test        # Skip test verification
   kirocrew run TASK.md --timeout 3600   # 1 hour timeout
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         parents=[_jail_opts],
     )
     run_parser.add_argument("spec", help="Path to the spec/task file (e.g. TASK.md)")
@@ -721,7 +862,7 @@ Examples:
 Computer use is OFF by default and is enabled only from the dashboard
 (Settings -> Computer Use). An agent cannot enable it.
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     computer_parser.add_argument(
         "computer_args",
@@ -740,7 +881,7 @@ Examples:
   kirocrew learn add 'use snake_case for variables' --category tool
   kirocrew learn remove 'snake_case'
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     learn_sub = learn_parser.add_subparsers(dest="learn_action")
     learn_add = learn_sub.add_parser("add", help="Save a lesson")
@@ -778,6 +919,35 @@ Examples:
     )
 
 
+def register_skills_parser(sub: _Commands) -> None:
+    skills_parser = cli_help.add_command(
+        sub,
+        "skills",
+        epilog="""
+Examples:
+  kirocrew skills list
+  kirocrew skills list --all --json
+  kirocrew skills show candidate-slug
+""",
+        formatter_class=_examples_formatter,
+    )
+    skills_sub = skills_parser.add_subparsers(dest="skills_action")
+    skills_list = skills_sub.add_parser("list", help="List pending or live skills")
+    skills_scope = skills_list.add_mutually_exclusive_group()
+    skills_scope.add_argument("--live", action="store_true", help="List live skills")
+    skills_scope.add_argument("--all", action="store_true", help="List pending and live skills")
+    skills_list.add_argument("--json", action="store_true", help="Print JSON")
+    skills_show = skills_sub.add_parser("show", help="Show a pending candidate")
+    skills_show.add_argument("slug", help="Pending candidate slug")
+
+
+def _save_kind(value: str) -> str:
+    """``artifact save --kind``: refuse ``image`` with the way to keep a picture."""
+    if value == "image":
+        raise argparse.ArgumentTypeError(IMAGE_NEEDS_PICTURE)
+    return value
+
+
 def register_artifact_parser(sub: _Commands) -> None:
     art_parser = cli_help.add_command(
         sub,
@@ -797,7 +967,7 @@ Examples:
   kirocrew artifact versions cr-queue
   kirocrew artifact delete cr-queue
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     art_sub = art_parser.add_subparsers(dest="artifact_action")
 
@@ -851,7 +1021,8 @@ Examples:
     )
     art_save.add_argument(
         "--kind",
-        choices=["widget", "html", "markdown", "svg", "json", "text", "image"],
+        type=_save_kind,
+        choices=["widget", "html", "markdown", "svg", "json", "text"],
         default=None,
         help="Artifact kind (default: inferred from content / file extension)",
     )
@@ -878,9 +1049,18 @@ Examples:
 def register_memory_parser(sub: _Commands) -> None:
     mem_parser = cli_help.add_command(sub, "memory")
     mem_sub = mem_parser.add_subparsers(dest="mem_action")
-    mem_sub.add_parser("list", help="Show semantic memory entries")
+    mem_list = mem_sub.add_parser("list", help="Show semantic memory entries")
+    mem_list.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
     mem_search = mem_sub.add_parser("search", help="Search memory (vector + markdown layers)")
     mem_search.add_argument("query", help="Search query text")
+    # The markdown layer is the default store's only, so a named store searches its rows.
+    mem_search.add_argument(
+        "--store",
+        default=None,
+        help="Store to search (default: the default store); a named store has no history layer",
+    )
     mem_search.add_argument(
         "--layer",
         choices=["vector", "history", "all"],
@@ -910,7 +1090,10 @@ def register_memory_parser(sub: _Commands) -> None:
         "--since",
         help="History only: include days on or after DATE (YYYY-MM-DD)",
     )
-    mem_sub.add_parser("stats", help="Show memory statistics")
+    mem_stats = mem_sub.add_parser("stats", help="Show memory statistics")
+    mem_stats.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
     mem_sub.add_parser("audit", help="Scan memory for suspicious content")
     mem_export = mem_sub.add_parser("export", help="Export one memory store's rows to JSON")
     mem_export.add_argument("--output", "-o", help="Output file (default: stdout)")
@@ -930,6 +1113,7 @@ def register_memory_parser(sub: _Commands) -> None:
     mem_backup.add_argument(
         "--keep", type=positive_int, default=None, help="How many backups to keep per store"
     )
+    mem_backup.add_argument("--store", default=None, help="Back up only this store")
     mem_backups = mem_sub.add_parser("backups", help="List memory backups, newest first")
     mem_backups.add_argument("--store", default=None, help="Only this store")
     mem_restore = mem_sub.add_parser("restore", help="Restore a memory store from a backup")
@@ -1018,14 +1202,23 @@ def register_memory_parser(sub: _Commands) -> None:
     )
     mem_forget = mem_sub.add_parser(
         "forget",
-        help="Delete one semantic memory key after you confirm it (owner only; "
-        "needs a terminal and the running gateway; not on native Windows)",
-        description="Delete one semantic memory key after you confirm it. Owner only: "
-        "it needs an interactive terminal and the running gateway, and it is not "
-        "available on native Windows, which has no dashboard Unix socket. There, "
-        "delete the key from the dashboard Memory page.",
+        help="Delete one semantic memory key, or every key a file lists, after you "
+        "confirm (owner only; needs a terminal and the running gateway; not on native Windows)",
+        description="Delete one semantic memory key, or every key a file lists, after you "
+        "confirm. Owner only: it needs an interactive terminal and the running gateway, "
+        "and it is not available on native Windows, which has no dashboard Unix socket. "
+        "There, delete the key from the dashboard Memory page.",
     )
-    mem_forget.add_argument("key", help="Semantic memory key to forget")
+    forget_target = mem_forget.add_mutually_exclusive_group(required=True)
+    forget_target.add_argument("key", nargs="?", help="Semantic memory key to forget")
+    forget_target.add_argument(
+        "--file",
+        dest="key_file",
+        default=None,
+        metavar="PATH",
+        help="File with one key per line (pref.* and lesson.* alike); shown once, "
+        "confirmed once by typing how many there are",
+    )
     mem_forget.add_argument(
         "--superseded-by",
         dest="superseded_by",
@@ -1033,7 +1226,13 @@ def register_memory_parser(sub: _Commands) -> None:
         help="Live key that replaces this one; recorded on the tombstone",
     )
     mem_import = mem_sub.add_parser("import", help="Import memory from JSON file")
-    mem_import.add_argument("file", help="Path to JSON file (export format)")
+    mem_import.add_argument(
+        "file",
+        help=(
+            "Path to a JSON file written by `kirocrew memory export`: an object with "
+            "'semantic' and/or 'episodic' lists"
+        ),
+    )
     mem_import.add_argument(
         "--store", default=None, help="Store to import into (default: the default store)"
     )
@@ -1061,6 +1260,36 @@ def register_memory_parser(sub: _Commands) -> None:
         "--store", default=None, help="Store to read (default: the default store)"
     )
     dream_list.add_argument("--json", action="store_true", help="Print JSON")
+    dream_label = dream_sub.add_parser(
+        "label",
+        help="Mark a sample of proposals agree or disagree, and show precision per kind",
+        description="Draws up to --per-kind open proposals of each kind that carry no "
+        "label yet and asks agree or disagree for each. Labels go to a file under the "
+        "data home, never into the store, and the shadow report shows precision per kind.",
+    )
+    dream_label.add_argument(
+        "--store", default=None, help="Store to read (default: the default store)"
+    )
+    dream_label.add_argument(
+        "--per-kind", type=int, default=10, help="Most proposals drawn per kind (default 10)"
+    )
+    dream_label.add_argument("--kind", default=None, help="Only this proposal kind")
+    dream_label.add_argument("--seed", type=int, default=0, help="Draw seed (default 0)")
+    label_mode = dream_label.add_mutually_exclusive_group()
+    label_mode.add_argument(
+        "--list", action="store_true", help="Print the draw with ids and ask nothing"
+    )
+    label_mode.add_argument(
+        "--mark",
+        nargs=2,
+        action="append",
+        metavar=("ID", "VERDICT"),
+        help="Store VERDICT (agree or disagree) for proposal ID; repeatable",
+    )
+    label_mode.add_argument(
+        "--report", action="store_true", help="Print precision per kind and ask nothing"
+    )
+    dream_label.add_argument("--json", action="store_true", help="Print JSON")
     mem_shadow = mem_sub.add_parser(
         "shadow",
         help="Report what each shadow memory stage would change (read-only)",
@@ -1076,11 +1305,12 @@ def register_memory_parser(sub: _Commands) -> None:
         "--stage",
         default=None,
         choices=[
-            "lesson_origin_gate",
             "lesson_tier_policy",
-            "fact_origin_gate",
-            "member_lesson_dedup",
+            "pref_kind_routing",
             "dream",
+            "inject_lessons_per_turn",
+            "lesson_triggers",
+            "lesson_topic_index",
         ],
         help="Only this stage, with its counts by day",
     )
@@ -1091,6 +1321,13 @@ def register_memory_parser(sub: _Commands) -> None:
         "--store", default=None, help="Store to read (default: the default store)"
     )
     shadow_report.add_argument("--json", action="store_true", help="Print JSON")
+    mem_shown = mem_sub.add_parser("shown", help="Report which lessons recorded prompts carried")
+    mem_shown.add_argument("--since", default=None, help="Start no earlier than YYYY-MM-DD or <n>d")
+    mem_shown.add_argument("--store", default=None, help="Store to read (default: default store)")
+    mem_shown.add_argument(
+        "--limit", type=positive_int, default=20, help="Never-shown lessons to list (default 20)"
+    )
+    mem_shown.add_argument("--json", action="store_true", help="Print JSON")
 
 
 def register_agent_parser(sub: _Commands) -> None:
@@ -1133,6 +1370,14 @@ def register_agent_parser(sub: _Commands) -> None:
             "the template's pinned model, then agent.model"
         ),
     )
+    agent_create.add_argument(
+        "--backend",
+        default=None,
+        help=(
+            "Agent harness the agent's own chat and its workers run on (kas, claude, "
+            "codex, ...); omitted, it inherits the harness Settings names for crew agents"
+        ),
+    )
     agent_update = agent_sub.add_parser("update", help="Update a Kiro Crew agent")
     agent_update.add_argument("name", help="Agent name to update")
     agent_update.add_argument("--kiro-agent", help="New kiro agent name")
@@ -1150,6 +1395,13 @@ def register_agent_parser(sub: _Commands) -> None:
         help=(
             "New default model for the agent's sessions; --model= or 'auto' clears the pin "
             "so it follows the template's pinned model, then agent.model"
+        ),
+    )
+    agent_update.add_argument(
+        "--backend",
+        help=(
+            "New agent harness for the agent's own chat and its workers; --backend= clears "
+            "the pin so it inherits the harness Settings names for crew agents"
         ),
     )
     agent_delete = agent_sub.add_parser("delete", help="Delete a Kiro Crew agent")
@@ -1209,10 +1461,11 @@ def register_trace_parser(sub: _Commands) -> None:
         "trace",
         epilog="""
 Examples:
+  kirocrew trace list --limit 5
   kirocrew trace show 3f2a9c1e5b7d4a6c8e0f1a2b3c4d5e6f
   kirocrew trace show <session key>
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     trace_sub = trace_parser.add_subparsers(dest="trace_action", required=True)
     trace_show = trace_sub.add_parser(
@@ -1227,6 +1480,19 @@ Examples:
     trace_show.add_argument(
         "key", help="A turn id, a session key or id, an ACP session id or a trace id"
     )
+    trace_list = trace_sub.add_parser(
+        "list",
+        help="List recent traces, newest first",
+        description=(
+            "Read the same span files as trace show and print one row per trace: its "
+            "start, duration, span count, trace id and root span name, with ! when a "
+            "span failed. Reads files only."
+        ),
+    )
+    trace_list.add_argument(
+        "--limit", type=positive_int, default=20, help="How many to list (default: 20)"
+    )
+    trace_list.add_argument("--json", action="store_true", help="Print the rows as JSON")
 
 
 def register_workspace_parser(sub: _Commands) -> None:
@@ -1275,8 +1541,11 @@ Examples:
   kirocrew app disable oncall-watchtower
   kirocrew app info oncall-watchtower
   kirocrew app uninstall oncall-watchtower
+
+The app.json keys (permissions, their consent, contributes.*):
+  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     app_sub = app_parser.add_subparsers(dest="app_action")
     app_install = app_sub.add_parser(
@@ -1398,7 +1667,18 @@ Examples:
     )
     app_startup.add_argument("name", help="App name")
     app_startup.add_argument("--revoke", action="store_true", help="Withdraw the approval")
-    app_init = app_sub.add_parser("init", help="Scaffold a new app")
+    app_init = app_sub.add_parser(
+        "init",
+        help="Scaffold a new app",
+        # Raw, so argparse does not wrap a URL at its hyphen.
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Extension points (contributes) and permissions in app.json:\n"
+            "  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md\n"
+            "App Kit docs:\n"
+            "  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md"
+        ),
+    )
     app_init.add_argument("name", help="App name (kebab-case)")
     app_init.add_argument("--dir", default=".", help="Output directory (default: current)")
     app_init.add_argument("--backend", action="store_true", help="Include backend stub")

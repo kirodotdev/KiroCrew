@@ -76,7 +76,7 @@ Crew's browser is an internal feature:
   requested URL before it posts to `/api/browser/op`.
 - `src/kiro_crew/dashboard/handlers/browser_ops.py` `api_browser_op` is the
   gateway door for every Bot operation. It owns the on/off switch check, the
-  takeover hold, the gateway-wide lock, the per-session tab binding, and the
+  takeover hold, the chat window's lock (`windows.window_lock`), the per-session tab binding, and the
   per-caller checks of `caller_checked_call` and `_GatedRelay`.
 - The live view runs over `browser_live` events to the owner's websocket, with
   the owner-only routes in `dashboard/routes/browser_live.py`. The front end is
@@ -174,7 +174,7 @@ The review of the first draft of this design found that `ctx.browser` calling
 | Gate | Where it lives on main |
 |---|---|
 | URL check on the requested address | only in the shim, `mcp_tools/browser.py`. `OpContext.url_allowed` defaults to allow-all (`browser_harness/ops.py`), and the gateway checks only the address the page landed on. A call that builds its own `OpContext` has no URL gate, and a request to an internal address is sent before the landing check can refuse it |
-| turn opening and replay recording, the takeover `hold`, the gateway-wide lock, a second on/off check after the lock, the fence shared with takeover | `api_browser_op` |
+| turn opening and replay recording, the takeover `hold`, the chat window's lock (`windows.window_lock`), a second on/off check after the lock, the fence shared with takeover | `api_browser_op` |
 | binding the supervisor to this session's own tab | `_bind_target` |
 | per-caller on/off checks for helpers and in-frame operations | `caller_checked_call`, `_GatedRelay` |
 
@@ -454,6 +454,25 @@ grant RFC also raises it by one. The rule between the two RFCs is unchanged: whi
 merges first takes the next number. An app reads the level to learn whether the host
 has a capability, so it must not be announced before it is real.
 
+**Accepted 2026-12-13 by a maintainer in
+[#51546](https://github.com/kirodotdev/KiroCrew/pull/51546).** These sentences replace
+"goes up by one, to the next free number" and "whichever merges first takes the next
+number" above:
+
+> A pull request that raises the level adds the same file in two folders,
+> `src/kiro_crew/apps/sdk_levels/<N>.txt` for the gateway and
+> `website/src/app-sdk/levels/<N>.txt` for the dashboard, where N is the level it claims,
+> and edits no shared line. The file holds two lines: the
+> pull request or issue it belongs to, and one line on what the level gives an app.
+> `APP_SDK_LEVEL`, in the gateway and in the dashboard, is the highest N, and a test fails
+> unless the two folders hold the same files and the numbers run from 91 to the highest with
+> none missing, so a host at
+> level N has every level up to N. Once a level file is on main it is never removed or
+> renamed; a pull request may rename its own file before it merges. Two
+> pull requests that claim different numbers do not conflict: the higher one stays red until
+> the lower one merges. Two that claim the same number conflict on that file, and the one
+> that merges second renames it in both folders to the next free number.
+
 **Relation to #38333.** #38333 (merged) lets an app's own agent use Crew's
 `browser` tool without a card per step, on the sites the owner approved in
 `permissions.browserSites`. It also gives the app page a `useBrowserMedia` hook
@@ -593,7 +612,7 @@ How the two differ:
 | Gates shared | Preview, app enabled and trusted, the URL gate, the op lock, the takeover fence | The same |
 
 Recipes reuse the gates of section 2 rather than adding their own: the run
-takes `browser_ops._OP_LOCK` and `LiveHub.op_fence`, judges the page against the
+takes its chat window's lock (`windows.window_lock`) and `LiveHub.op_fence`, judges the page against the
 session's sites before and after each click, and blanks a page off the list. A
 recipe never starts the browser and never runs while the person holds the tab.
 

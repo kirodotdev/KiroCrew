@@ -118,13 +118,12 @@ async def api_stt_status(request: web.Request) -> web.Response:
         # context defaults ask for `use_gpu` and are granted it on a CPU-only wheel,
         # so the request is not evidence. See `kiro_crew.stt.capabilities`.
         #
-        # Skipped entirely for a non-local provider. Reading it dlopens the native
-        # library, and on macOS that first call runs `ggml_metal_device_init` --
-        # measured at +31.8 MB resident and a Metal residency set held for the process
-        # lifetime, plus a one-off 6.4 s `ggml_metal_library_init` on a cold library
-        # cache. A user who dictates through cloud Transcribe, or who has voice off,
-        # paid all of that for opening Settings once, to learn about an acceleration
-        # that governs a provider they are not using.
+        # Skipped entirely for a non-local provider. Reading it runs the preflight
+        # child, which dlopens the native library, and on macOS that first call runs
+        # `ggml_metal_device_init` plus a one-off 6.4 s `ggml_metal_library_init` on
+        # a cold library cache. A user who dictates through cloud Transcribe, or who
+        # has voice off, would pay that for opening Settings once, to learn about an
+        # acceleration that governs a provider they are not using.
         local = cfg.stt.enabled and cfg.stt.provider == PROVIDER_LOCAL
         backend = stt_engine.WhisperEngine.capabilities() if local else None
         threads = stt_engine.thread_count(cfg.stt.threads) if local else 0
@@ -191,7 +190,7 @@ async def api_stt_status(request: web.Request) -> web.Response:
             # "voice input is slow" answerable -- a 1.6 GB model spends seconds in
             # its digest check before the recogniser is even asked to run, and one
             # total could not tell the two apart.
-            "timings": stt_telemetry.recorder().snapshot(),
+            "timings": stt_telemetry.recorder().snapshot(model.name),
             "download": dict(stt_models.store().status),
             # The decoder every compressed input goes through, and what can be
             # done about it. `source` names WHICH of the three the transcode path
@@ -430,11 +429,15 @@ async def api_stt_prewarm(request: web.Request) -> web.Response:
             {"ok": True, "skipped": "provider_not_local"},
             status=202,
         )
+    # The bounds too, as the boot warm and a session pass them: a warm that builds the
+    # singleton first would otherwise hold the model under the defaults, not the settings.
     _spawn_stt_background(
         stt.prewarm(
             model_name=cfg.stt.model,
             language=_whisper_language(cfg.stt.language_code),
             threads=cfg.stt.threads,
+            idle_evict_secs=cfg.stt.idle_evict_secs,
+            timeout_secs=cfg.stt.timeout_secs,
         )
     )
     return web.json_response({"ok": True}, status=202)

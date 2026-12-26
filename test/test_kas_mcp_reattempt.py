@@ -22,8 +22,9 @@ from named_cases_helpers import named_cases
 from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp.mcp_reattempt import MAX_ATTEMPTS, is_recoverable_auth_failure
+from kiro_crew.acp.mcp_session_report import BUCKET_CAP, NAME_CAP
 from kiro_crew.acp.runtime import AcpRuntime
-from kiro_crew.acp.session_handle import BUCKET_CAP, AcpSessionHandle
+from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_KAS_MCP_STATUS, JsonRpcMessage
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -54,6 +55,10 @@ _START_TIMED_OUT = "MCP server 'aws' connection timed out after 20000ms"
         "AccessDeniedException: Invalid token",
         "status code 403",
         "HTTP 403: Forbidden",
+        "credentials.json not found",
+        "credentials are missing",
+        "error: credentials: not found",
+        "credentials not found in native keychain",
     ],
 )
 def test_a_credential_failure_is_recoverable(message):
@@ -85,6 +90,13 @@ def test_a_credential_failure_is_recoverable(message):
             [
                 "loaded credentials from profile default; server exited with code 1",
                 "ModuleNotFoundError: No module named 'credentials_helper'",
+                # A hyphen right after the word makes it part of a program name: a
+                # missing credential helper is a start failure, not a missing credential.
+                "sh: 1: vault-credentials-helper: not found",
+                "spawn vault-credentials-helper: command not found",
+                "/bin/sh: git-credential-manager: command not found",
+                'error getting credentials - err: exec: "docker-credential-desktop": '
+                "executable file not found in $PATH",
                 "using credential_process from config, then spawn uvx ENOENT",
                 "credentials ok; Connection closed",
                 "ModuleNotFoundError: authentication module not found",
@@ -122,6 +134,10 @@ def _handle(begun: list, accept: bool = True) -> AcpSessionHandle:
     handle._mcp_reattempt_waiting = set()
     handle._mcp_reattempt_counts = {}
     handle._mcp_reattempt_dropped = set()
+    handle._mcp_reattempt_phase = {}
+    handle._mcp_sign_in_kept_apart = set()
+    handle._mcp_pre_registered = frozenset()
+    handle._mcp_seen_starting = set()
     handle._mcp_sign_in_probes = {}
     handle._mcp_sign_in_probed = set()
     handle._mcp_sign_in_spent = set()
@@ -192,11 +208,65 @@ def test_a_refused_start_spends_no_attempt():
 
 
 def test_a_non_credential_failure_is_never_re_attempted():
+    # The engine lists a server it starts for this session ``connecting`` first.
     begun: list = []
     handle = _handle(begun)
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
     handle._note_mcp_sign_in_status(_status(_failed(error="spawn uvx ENOENT")), offer=False)
     handle._reattempt_failed_mcp_servers()
     assert begun == [] and handle._mcp_reattempt_waiting == set()
+
+
+def test_a_missing_credential_helper_program_is_never_re_attempted():
+    begun: list = []
+    handle = _handle(begun)
+    error = "sh: 1: vault-credentials-helper: not found"
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status(_failed(error=error)), offer=False)
+    for _ in range(MAX_ATTEMPTS):
+        handle._reattempt_failed_mcp_servers()
+    assert begun == [] and handle._mcp_reattempt_waiting == set()
+
+
+def test_a_failure_kept_from_another_session_is_re_attempted():
+    """A server whose first entry in this session is already ``failed`` is re-attempted.
+
+    KAS keeps one binding per identical declaration and never starts a failed one
+    again, and a launcher entry is the same declaration in every chat of its agent
+    (``kas_env_launch.SHARED_SESSION``). So one failed start on a shared engine
+    reaches every later chat as ``failed`` before this session ever saw it
+    ``connecting`` (measured on the bundled 0.66.117 engine): nothing started it
+    for this session, and its launch may start now.
+    """
+    begun: list = []
+    handle = _handle(begun)
+    handle._note_mcp_sign_in_status(
+        _status(_failed(error="Connection closed"), {"name": "ok", "status": "connected"}),
+        offer=False,
+    )
+    assert handle._mcp_reattempt_waiting == {"aws"}
+    handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")]
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+    assert handle._mcp_sign_in_completed == {"aws"}
+
+
+def test_a_kept_failure_past_a_full_set_of_names_seen_starting_is_counted_and_logged(caplog):
+    begun: list = []
+    handle = _handle(begun)
+    started = [{"name": f"s{i}", "status": "connected"} for i in range(BUCKET_CAP)]
+    handle._note_mcp_sign_in_status(_status(*started), offer=False)
+    with caplog.at_level("WARNING", logger="kiro_crew.acp.session_handle"):
+        for _ in range(2):
+            handle._note_mcp_sign_in_status(
+                _status(*started, _failed(error="Connection closed")), offer=False
+            )
+    assert handle._mcp_reattempt_waiting == set()
+    assert handle._mcp_sign_in_dropped == 1
+    warnings = [r for r in caplog.records if "skipped 1 status entry" in r.getMessage()]
+    assert len(warnings) == 1
 
 
 def test_an_oauth_failure_goes_to_the_sign_in_not_the_re_attempt():
@@ -496,3 +566,41 @@ def test_a_kiro_cli_session_names_a_credential_failure_for_a_new_session():
 
 def test_a_kas_runtime_reattempts():
     assert _runtime().reattempts_mcp_servers is True
+
+
+@pytest.mark.parametrize(
+    ("entry", "kept"),
+    [
+        pytest.param({"clientId": "c1"}, True, id="top-level"),
+        pytest.param({"oauth": {"clientId": "c1"}}, True, id="oauth-block"),
+        pytest.param({"clientId": "", "oauth": {"clientId": "c1"}}, True, id="empty-beside-block"),
+        pytest.param({"clientId": "  ", "oauth": {}}, False, id="blank"),
+        pytest.param({"url": "https://notes.example.edu/mcp"}, False, id="none"),
+    ],
+)
+def test_a_server_whose_entry_names_a_client_id_is_pre_registered(entry, kept):
+    from kiro_crew.acp.mcp_reattempt import mcp_pre_registered
+
+    wire = [{"name": "notes", "type": "http", **entry}]
+    expected = frozenset({"notes"}) if kept else frozenset()
+    assert mcp_pre_registered({"mcpServers": {"notes": entry}}, [], {"notes"}) == expected
+    assert mcp_pre_registered(None, wire, {"notes"}) == expected
+
+
+def test_the_pre_registered_names_keep_the_roster_bounds():
+    """Only a name ``mcp_network_urls`` admitted is kept: no other can be probed or taken."""
+    entry = {"type": "http", "oauth": {"clientId": "c1"}}
+    long_name = "n" * (NAME_CAP + 1)
+    names = [*(f"notes-{index}" for index in range(BUCKET_CAP + 1)), long_name]
+    wire = [
+        {"name": name, "url": f"https://{index}.example.edu/mcp", **entry}
+        for index, name in enumerate(names)
+    ]
+    handle = bare_session_handle()
+    handle.record_mcp_launches(None, wire)
+
+    assert handle._mcp_pre_registered <= handle._mcp_network_servers
+    assert len(handle._mcp_pre_registered) <= BUCKET_CAP
+    assert long_name not in handle._mcp_pre_registered
+    # Every admitted one names a client id, so every one is still kept.
+    assert handle._mcp_pre_registered == handle._mcp_network_servers

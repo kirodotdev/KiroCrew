@@ -54,6 +54,11 @@ INTERRUPT_GRACE_SECS = INSTALLER_TIMEOUT_TERM_GRACE_SECS + 15.0
 #: Longest of the child's output kept for the log and the error.
 _OUTPUT_TAIL_CHARS = 1500
 
+#: How long the installer helper must stay running before this process exits.
+#: The helper waits for this process to exit, so a helper gone by then has failed
+#: to start, and nothing else would start the gateway again.
+HELPER_CONFIRM_SECS = 2.0
+
 #: Set by the desktop app on the gateway it spawns.
 DESKTOP_HOSTED_ENV = "KIROCREW_DESKTOP_GATEWAY"
 
@@ -89,12 +94,14 @@ async def _record_failure_best_effort(error: str) -> None:
         logger.warning("Could not record the update failure; starting anyway", exc_info=True)
 
 
-def _forget_desktop_hand_off() -> None:
-    """Drop the hand-off record and the helper's result once the update runs."""
+def _forget_desktop_hand_off(version: str) -> None:
+    """Drop the hand-off record, the helper's result and the installer of *version*
+    once that update runs."""
     from kiro_crew.platform import desktop_installer_update as desktop
 
     update_next_start.clear_applying()
     desktop.clear_result()
+    desktop.drop_staged_installer(version)
 
 
 async def _hand_off_desktop_install(state: update_next_start.NextStartState, running: str) -> bool:
@@ -103,7 +110,8 @@ async def _hand_off_desktop_install(state: update_next_start.NextStartState, run
     The installer replaces the files this process runs from, which Windows keeps
     locked while it runs, so the gateway cannot install it itself: a detached
     helper waits for this process to exit, verifies the file again, installs it
-    and starts the gateway again with the same arguments. A refusal here, or a
+    and starts the gateway again with the same arguments. A refusal here (a
+    helper gone within ``HELPER_CONFIRM_SECS`` included), or a
     failure the helper recorded on an earlier start, ends the arm with the error
     and the gateway starts on the version it has. Returns ``False`` in those
     cases; a hand-off does not return.
@@ -139,6 +147,7 @@ async def _hand_off_desktop_install(state: update_next_start.NextStartState, run
             f"{state.attempts} starts; run `kirocrew update`."
         )
         return False
+    helper: int | None = None
     try:
         await asyncio.to_thread(update_next_start.note_boot_attempt)
         # The download binds nothing and can take minutes: a restart waiter reads
@@ -158,8 +167,21 @@ async def _hand_off_desktop_install(state: update_next_start.NextStartState, run
         helper = await asyncio.to_thread(
             lambda: desktop.hand_off(prepared, wait_pids=(os.getpid(),), restart=True)
         )
+        await asyncio.sleep(HELPER_CONFIRM_SECS)
+        if not await asyncio.to_thread(platform_compat.pid_exists, helper):
+            # Reported here, so its start record must not also end a later arm.
+            await asyncio.to_thread(desktop.clear_result)
+            raise RuntimeError(
+                f"The installer helper (pid {helper}) exited before it installed "
+                f"{state.armed_version}; run `kirocrew update`."
+            )
     except asyncio.CancelledError:
-        await asyncio.to_thread(update_next_start.clear_applying)
+        if helper is not None and await asyncio.to_thread(platform_compat.pid_exists, helper):
+            # The helper is running: it installs and starts the gateway once this
+            # process exits, so a restart waiter must still see the hand-off.
+            await asyncio.to_thread(update_next_start.mark_handed_off, helper)
+        else:
+            await asyncio.to_thread(update_next_start.clear_applying)
         raise
     except Exception as exc:
         logger.error("Desktop update %s refused: %s", state.armed_version, exc)
@@ -258,6 +280,16 @@ def _reexec(launcher: str | None, exe: str | None) -> None:
         platform_compat.reexec_launcher(launcher, sys.argv[1:])
     else:
         platform_compat.reexec_python_module("kiro_crew", sys.argv[1:], executable=exe)
+
+
+def _settle_channel_move_best_effort() -> None:
+    """Settle the channel move record; a record left in place only costs a host approval."""
+    try:
+        from kiro_crew.platform import update_channel_move
+
+        update_channel_move.settle_followed()
+    except Exception:
+        logger.warning("Could not settle the channel move record", exc_info=True)
 
 
 async def apply_armed_update_at_boot() -> bool:
@@ -389,7 +421,7 @@ async def _apply_armed_update_at_boot() -> bool:
         )
         await _clear_arm_best_effort()
         if headless_desktop:
-            await asyncio.to_thread(_forget_desktop_hand_off)
+            await asyncio.to_thread(_forget_desktop_hand_off, state.armed_version)
         return False
     if headless_desktop:
         return await _hand_off_desktop_install(state, running)
@@ -436,6 +468,11 @@ async def _apply_armed_update_at_boot() -> bool:
         # Cleared BEFORE the exec: a restart that lands on this version again must
         # not apply again, for ever.
         await asyncio.to_thread(update_next_start.finish)
+        if moved:
+            # The boot apply installs the followed channel's release, so the
+            # install now came from that channel: settle the channel move record
+            # the one-click update reads (`platform.update_channel_move`).
+            await asyncio.to_thread(_settle_channel_move_best_effort)
         if not moved and not git_ahead:
             logger.info("Update applied, and this install already runs it")
             return False
@@ -447,6 +484,14 @@ async def _apply_armed_update_at_boot() -> bool:
                 )
             )
             return False
+        # The exec runs no atexit handler, so the queued gateway.log lines, the
+        # apply's output among them, are written first; the listener keeps
+        # running for the error below if the exec fails. Looked up, not imported:
+        # the apply may have removed the install tree this image imports from,
+        # and only the CLI starts that listener.
+        cli_module = sys.modules.get("kiro_crew.cli")
+        if cli_module is not None:
+            await cli_module.flush_log_queue_before_exec()
         try:
             _reexec(launcher, exe)
         except OSError as exc:

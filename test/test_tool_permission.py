@@ -953,7 +953,7 @@ class _Client:
         self.supports_refusal_steer = steer != "unsupported"
         self.parked = asyncio.Event()
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.log.append(("steer", message))
         if self._steer == "raise":
             raise RuntimeError("pipe closed")
@@ -1156,8 +1156,8 @@ class _Watch:
         self.log.append(("opened", ask.event.title))
         return "token"
 
-    def closed(self, token: object, decision: str, by: str) -> None:
-        self.log.append(("closed", token, decision, by))
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
+        self.log.append(("closed", token, decision, by, cause))
 
 
 @pytest.mark.asyncio
@@ -1186,7 +1186,7 @@ async def test_the_callback_is_resolved_before_the_watch_opens_and_its_answer_cl
         ("resolve",),
         ("opened", "Run: ls -la"),
         ("approve", "Run: ls -la"),
-        ("closed", "token", decision, ""),
+        ("closed", "token", decision, "", ""),
     ]
     assert answer == Answer(approved=approved)
 
@@ -1206,7 +1206,7 @@ async def test_an_approver_error_is_a_rejection_only_when_the_policy_says_so():
         on_error=lambda: log.append(("on_error",)),
     )
     assert await tolerant.ask(Ask(_event(), None, "k")) == Answer(approved=False)
-    assert log[1:] == [("on_error",), ("closed", "token", "rejected", "host")]
+    assert log[1:] == [("on_error",), ("closed", "token", "rejected", "host", "")]
 
     log.clear()
     strict = CallbackResponder(lambda: broken, attended=lambda: True, name="cb", watch=_Watch(log))
@@ -1215,7 +1215,7 @@ async def test_an_approver_error_is_a_rejection_only_when_the_policy_says_so():
     with pytest.raises(RuntimeError):
         await settle(Ask(_event(), wire, "k"), policy)
     assert wire.answers() == [], "the request is left to the caller's teardown"
-    assert ("closed", "token", "rejected", "host") in log
+    assert ("closed", "token", "rejected", "host", "") in log
 
 
 @pytest.mark.asyncio
@@ -1238,7 +1238,7 @@ async def test_a_cancelled_wait_closes_as_a_host_decline_and_leaves_the_wire_alo
     settling.cancel()
     with pytest.raises(asyncio.CancelledError):
         await settling
-    assert log[-1] == ("closed", "token", "rejected", "host")
+    assert log[-1] == ("closed", "token", "rejected", "host", "")
     assert wire.answers() == []
 
 
@@ -1737,7 +1737,7 @@ async def test_the_task_runner_ladder_honours_the_runs_trust_only_while_it_is_li
     calls: list = []
     override = SimpleNamespace(
         is_scope_active=lambda scope: calls.append(("active", scope)) or active,
-        renew_scoped=lambda scope, source: calls.append(("renew", scope, source)),
+        renew_scoped=lambda scope, source: calls.append(("renew", scope, source)) or MagicMock(),
         deactivate_scope=lambda scope: calls.append(("deactivate", scope)),
     )
     api: list = []
@@ -1811,6 +1811,7 @@ async def test_each_ladder_gives_its_spec_hooks_the_callers_identity(monkeypatch
             "subagent_id": "a1",
             "parent_session_key": "dashboard:chat-1",
             "agent_role": None,
+            "session_key": "subagent:a1",
         }
     else:
         policy, _run, _log = _taskrunner_ladder(spec=spec)
@@ -1819,8 +1820,7 @@ async def test_each_ladder_gives_its_spec_hooks_the_callers_identity(monkeypatch
         monkeypatch.setattr(task_executor, "get_global_hook_store", lambda: store)
         identity = {"parent_session_key": "k", "agent_role": "kirocrew"}
     event = _event(mcp_server_name="srv", harness_tool_id="h1")
-    refusal = await policy.floors[0].refuse(Ask(event, RecordingWire([]), "k"))
-    assert refusal is None
+    assert await policy.floors[0].refuse(Ask(event, RecordingWire([]), "k")) is None
     assert seen == [
         (
             store,
@@ -1862,7 +1862,7 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
     fails here, so a stage added to a builder cannot slip past the enumeration.
     """
     refusals = {policy.otherwise.rung}
-    approvals: set[str] = set()
+    approvals: set[str] = {"deny_override"} if policy.deny_pass is not None else set()  # YOLO pass
     if policy.child.enforced:
         assert policy.child.unattended is not None
         refusals.add(policy.child.unattended.rung)
@@ -1889,8 +1889,8 @@ async def _ladder_rungs(policy: Policy, ask: Ask) -> tuple[set[str], set[str]]:
         responders.append(policy.child.responder)
     for responder in responders:
         assert responder.attended, f"responder {responder.name!r} is not attached"
-        # A yes is approved under its name, a no refused under it, an unanswered one as expired.
-        refusals |= {responder.name, "approval_expired"}
+        # A no is refused under its name; an unanswered prompt as expired, or as left open.
+        refusals |= {responder.name, "approval_expired", "approval_deferred"}
         approvals.add(responder.name)
     return refusals, approvals
 
@@ -1905,8 +1905,7 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
         consult=_alternating_gate(),
     )
     refusals, approvals = await _ladder_rungs(policy, Ask(_event(), RecordingWire([]), "k"))
-    # The run bails at its own limits.
-    refusals |= set(get_args(tool_permission.BailReason))
+    refusals |= set(get_args(tool_permission.BailReason))  # the run bails at its own limits
     assert refusals == set(tool_permission._SUBAGENT_REFUSALS)
     assert approvals == set(tool_permission._SUBAGENT_APPROVALS)
 
@@ -1914,7 +1913,7 @@ async def test_every_rung_the_subagent_ladder_can_settle_on_has_its_row():
 @pytest.mark.asyncio
 async def test_every_rung_the_task_runner_ladder_can_settle_on_has_its_row(monkeypatch):
     override = SimpleNamespace(
-        is_scope_active=lambda scope: True, renew_scoped=lambda scope, source: None
+        is_scope_active=lambda scope: True, renew_scoped=lambda scope, source: MagicMock()
     )
     monkeypatch.setattr(task_executor, "safety_override", lambda: override)
     policy, _run, _log = _taskrunner_ladder(

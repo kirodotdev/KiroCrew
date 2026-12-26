@@ -19,10 +19,10 @@ const PAD_X = 2
 const HOLD_LINE = String.fromCharCode(0x200b)
 
 /** How a text box's text is set. The box draws it and the measure reads it, so both must agree. */
-export function textBoxType(s: Pick<Shape, 'kind' | 'fontSize' | 'bold'>): CSSProperties {
+export function textBoxType(s: Pick<Shape, 'kind' | 'fontSize' | 'bold' | 'italic'>): CSSProperties {
   return {
     fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: LINE_HEIGHT, padding: `${PAD_Y}px ${PAD_X}px`,
-    fontWeight: s.bold ? 700 : 500,
+    fontWeight: s.bold ? 700 : 500, fontStyle: s.italic ? 'italic' : 'normal',
   }
 }
 
@@ -47,7 +47,7 @@ function measure(probe: HTMLElement | null, s: Shape): number | null {
   if (!probe) return null
   const type = textBoxType(s)
   Object.assign(probe.style, {
-    fontSize: `${type.fontSize}px`, lineHeight: String(type.lineHeight), padding: type.padding, fontWeight: String(type.fontWeight), width: `${s.w}px`,
+    fontSize: `${type.fontSize}px`, lineHeight: String(type.lineHeight), padding: type.padding, fontWeight: String(type.fontWeight), fontStyle: String(type.fontStyle), width: `${s.w}px`,
   })
   // A trailing newline ends a line the typist is about to fill, and an empty box
   // still holds one line: a zero-width space keeps that line in the measure.
@@ -65,7 +65,7 @@ function sameButHeight(a: Shape, b: Shape): boolean {
   return true
 }
 
-const keyOf = (s: Shape) => `${s.w}|${s.fontSize ?? ''}|${s.bold ? 1 : 0}|${s.text}`
+const keyOf = (s: Shape) => `${s.w}|${s.fontSize ?? ''}|${s.bold ? 1 : 0}|${s.italic ? 1 : 0}|${s.text}`
 
 /**
  * The canvas as the editor shows it, every text box at its measured height, and

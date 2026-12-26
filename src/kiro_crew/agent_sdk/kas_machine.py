@@ -1,7 +1,6 @@
 """KAS machine mode: Crew's own engine reads a host-issued token file itself.
 
-``agent.kas_auth`` says who gives the engine on Crew's own bundle
-(``agent.kas_bundle``) its credential:
+``agent.kas_auth`` says who gives Crew's own engine its credential:
 
 - ``acp-callback``, the default: the engine asks Crew over ACP and Crew answers
   from its own sign-in.
@@ -18,8 +17,7 @@ Machine mode is honoured only while the ``crew_client`` feature preview is on
 It has no default service and no default token file. A missing or non-https
 endpoint or a missing region refuses the spawn (``machine_cell_missing``) instead of
 letting the engine choose its own default host, and an unset or unusable token path
-refuses it too (``machine_token_missing``). It runs on ``agent.kas_bundle`` only,
-because kiro-cli's relay has no machine mode (``machine_route_not_bundle``).
+refuses it too (``machine_token_missing``).
 
 The settings a spawn ran under travel on its spawn plan to the runtime
 (``SpawnPlan.machine_auth`` -> ``AcpRuntime._kas_machine_auth``), so a live session
@@ -28,6 +26,7 @@ is judged by the token file its process reads, not by the current configuration.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -46,13 +45,6 @@ CREW_CLIENT_PREVIEW = "crew_client"
 
 MACHINE_CELL_MISSING = "machine_cell_missing"
 MACHINE_TOKEN_MISSING = "machine_token_missing"
-MACHINE_ROUTE_NOT_BUNDLE = "machine_route_not_bundle"
-
-#: Why a machine-mode spawn is refused off ``agent.kas_bundle``.
-RELAY_REFUSAL = (
-    f"{MACHINE_ROUTE_NOT_BUNDLE}: machine mode runs only on Kiro Crew's own engine "
-    "bundle; set agent.kas_bundle to true"
-)
 
 #: The engine's own classes for a refused machine credential, as its errors name
 #: them (``data.errorType``, or the text).
@@ -178,20 +170,29 @@ def _fence_from(agent: Any, previews_on: bool) -> str:
 
 
 def _fence_from_file() -> str:
-    """:func:`_fence_from` over ``config.json`` read as JSON, never through the loader
-    (which can write the file). Reused while the file's stat is unchanged."""
+    """:func:`_fence_from` over ``config.json`` and ``config.local.json`` read as JSON,
+    as the loader reads each file (``read_merged_config_files``), never through the
+    loader itself. Reused while either file's stat is unchanged.
+
+    Each file reads through ``read_endorsed_config_text``: where the sandbox seals the
+    pair, a file edited, deleted or made unreadable on its name reads as its
+    gateway-endorsed copy, so a hook child or MCP server fences what the loader would.
+    Outside a sandbox that read may adopt a known writer's file, writing the endorsed
+    copy and an audit record, never ``config.json`` itself; off the event loop with
+    no cached verdict, ``enforcement_active`` probes once per process. Off an
+    enforcement host it is the plain read. A changed copy behind an unchanged file
+    keeps the last fence until either file's stat changes.
+    """
     global _fence_config
     from types import SimpleNamespace
 
     from kiro_crew.config.loader_locations import (
         config_local_path,
         config_path,
-        read_config_text,
+        read_merged_config_files,
     )
-    from kiro_crew.config.resolution import _deep_merge
     from kiro_crew.edition_locks import feature_previews
 
-    # config.local.json overlays config.json, as the loader merges them.
     paths = (config_path(), config_local_path())
     stats: list[tuple[str, int, int]] = []
     for path in paths:
@@ -205,13 +206,11 @@ def _fence_from_file() -> str:
     cached = _fence_config
     if cached is not None and cached[0] == key:
         return cached[1]
-    data: dict[str, Any] = {}
     try:
-        for path, (_, mtime, _) in zip(paths, stats):
-            if mtime >= 0:
-                doc = json.loads(read_config_text(path))
-                data = _deep_merge(data, doc) if isinstance(doc, dict) else data
-    except (OSError, ValueError):
+        # config.local.json overlays config.json, as the loader merges them; a file
+        # with neither a copy nor a name contributes nothing.
+        data = read_merged_config_files(*paths, strict=True)
+    except (OSError, ValueError, RecursionError):
         # A file mid-edit or malformed keeps the last fence read: only a config that
         # reads cleanly with machine mode off lifts it.
         logger.debug("KAS machine mode: config unreadable; keeping the last fence")
@@ -284,10 +283,28 @@ def check_spawnable(machine: MachineAuth) -> None:
     """Raise the refusal a machine-mode spawn meets, if any. Blocking (stats a file)."""
     check_cell(machine)
     if not token_file_present(machine.token_path):
+        # The refusal text reaches HTTP callers (a 503 body), so it names the
+        # setting; the host's own log names the path, once per path.
+        key = hashlib.sha256(machine.token_path.encode("utf-8", "surrogatepass")).digest()[:16]
+        if key not in _MISSING_TOKEN_LOGGED:
+            # Only the last path is remembered: a changed setting is a new warning,
+            # and nothing grows with the paths the setting has named.
+            _MISSING_TOKEN_LOGGED.clear()
+            _MISSING_TOKEN_LOGGED.add(key)
+            logger.warning(
+                "machine mode: no readable, non-empty machine token file at %r",
+                machine.token_path or "<unset>",
+            )
         raise MachineAuthRefused(
             MACHINE_TOKEN_MISSING,
-            f"no readable, non-empty machine token file at {machine.token_path or '<unset>'}",
+            "no readable, non-empty machine token file at the path agent.kas_token_path "
+            + ("names" if machine.token_path else "should name (it is unset)"),
         )
+
+
+#: A digest of the last token path whose missing file was logged (one at most): a
+#: readiness poll checks every turn, and one warning per path says all there is.
+_MISSING_TOKEN_LOGGED: set[bytes] = set()
 
 
 def spawn_refusal(machine: MachineAuth) -> str:
@@ -379,7 +396,8 @@ def raise_turn_error(
     try:
         _raise_acp_error(error, available_models, backend=backend)
     except AcpError as err:
-        if not runs_machine_auth(runtime):
+        # A KAS model-gateway error is the gateway's, never the machine token's.
+        if not runs_machine_auth(runtime) or err.kas_gateway_error:
             raise
         frame = error if isinstance(error, dict) else {}
         raw = f"{frame.get('data', '')} {frame.get('message', '')}"
@@ -393,15 +411,6 @@ def raise_turn_error(
         refused.raw_detail = raw_error_detail(error)
         # No cause chain: the sign-in tags on *err* must not reach any reader.
         raise refused from None
-
-
-def spawn_selects_bundle() -> bool:
-    """``agent.kas_bundle`` through the reader ``KasHarness.resolve_spawn`` uses
-    (``acp/harness/kas.py`` ``_bundle_route_selected``), for callers outside the ACP
-    layer, so the turn gate and the spawn cannot drift. Blocking; may raise."""
-    from kiro_crew.acp.harness.kas import _bundle_route_selected
-
-    return _bundle_route_selected()
 
 
 def person_vault_fenced() -> bool:

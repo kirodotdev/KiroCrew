@@ -18,6 +18,7 @@ import { sharedCrewKeys } from '../../../hooks/sharedCrew/sharedCrewSocket'
 import { useSessionWork, useSharedCrewCapabilities, useSharedCrewCapacity } from '../../../hooks/sharedCrew/useSharedCrew'
 import { i18nT } from '../../../i18n/t'
 import { queuedReason } from './overloadCopy'
+import { useOwnMessage } from './MessageByline'
 
 const STARTED: ReadonlySet<string> = new Set(['admitted', 'running', 'cancelling', 'reconciling'])
 const ENDED: ReadonlySet<string> = new Set(['completed', 'failed', 'expired', 'rejected', 'unknown_outcome'])
@@ -31,7 +32,8 @@ export function queuedChatTurn(items: readonly AcceptedWork[]): AcceptedWork | n
   return null
 }
 
-export function QueuedSendLabel({ slotKey }: { slotKey: string }) {
+export function QueuedSendLabel({ slotKey, meta }: { slotKey: string; meta?: Record<string, unknown> }) {
+  const own = useOwnMessage(meta)
   // SessionCollabStrip owns capability failures. This label is mounted only on
   // the newest queued-send bubble and owns the work and capacity read failures.
   const { capabilities } = useSharedCrewCapabilities()
@@ -76,11 +78,11 @@ export function QueuedSendLabel({ slotKey }: { slotKey: string }) {
       setBusy(false)
     }
   }
-  const why = queuedReason(item.reason, capacity.data)
+  const why = queuedReason(item.reason, capacity.data, own)
   return (
     <div className="flex flex-col items-end gap-0.5 mb-1 pr-1 min-w-0" data-testid="queued-send" data-work-id={item.work_id}>
       <div className="inline-flex items-center gap-1.5 text-[12px] leading-5 font-medium text-muted">
-        <span role="status" className="inline-flex items-center gap-1" title={why}>
+        <span role="status" className="inline-flex items-center gap-1">
           <Clock size={12} className="shrink-0" aria-hidden="true" /> {i18nT('sharedCrew.queued_send')}
         </span>
         <Btn
@@ -92,6 +94,8 @@ export function QueuedSendLabel({ slotKey }: { slotKey: string }) {
           {i18nT('sharedCrew.cancel_work')}
         </Btn>
       </div>
+      {/* What the send waits behind, with the live running count: it waits as long as the chat stays open. */}
+      {why && <p className="text-[12px] leading-4 text-muted text-right break-words" data-testid="queued-send-why">{why}</p>}
       {readErrors}
       <ErrorNotice message={error} variant="inline" askAgent testId="queued-send-cancel-error" />
     </div>

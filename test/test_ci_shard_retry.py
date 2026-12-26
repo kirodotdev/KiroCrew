@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import coverage
 import pytest
 
 from kiro_crew.platform_compat_kill import stdlib_run_killing_tree_on_timeout
@@ -91,6 +92,14 @@ GROUPED_PARAMS = (
     "def test_x(p):\n"
     "    assert p == 'a'\n"
 )
+# `first` runs only in the first session, `retried` only on test_flaky's retry.
+MEASURED = "def first():\n    return 1\n\n\ndef retried():\n    return 2\n"
+MEASURED_TESTS = (
+    "import mod\n"
+    + FLAKY
+    + "    assert mod.retried() == 2\n"
+    + "def test_fine():\n    assert mod.first() == 1\n"
+)
 # Fails in the first session and is not collected by the retry pass.
 ONLY_FIRST_SESSION = (
     "import os\n"
@@ -100,6 +109,17 @@ ONLY_FIRST_SESSION = (
 )
 # Ends its xdist worker: a crash, which no test phase reports.
 CRASHES_WORKER = "import os\ndef test_crash():\n    os._exit(1)\n"
+# Fails on its xdist worker, then passes its retry only once that worker has ended.
+OUTLIVES_ITS_WORKER = (
+    "import os\nfrom pathlib import Path\n"
+    "from kiro_crew.platform_compat import pid_exists\n"
+    "def test_after_the_workers():\n"
+    "    worker = Path(__file__).with_name('worker-pid')\n"
+    "    if not worker.exists():\n"
+    "        worker.write_text(str(os.getpid()))\n"
+    "        raise AssertionError('first try only')\n"
+    "    assert not pid_exists(int(worker.read_text())), 'its worker still runs'\n"
+)
 # Fails its call once, then passes it while its teardown fails on the retry pass.
 TEARDOWN_FAILS_ON_RETRY = (
     "import os\nimport pytest\n"
@@ -126,6 +146,14 @@ ROOT_GUARD = (
     "    print(int(session.exitstatus))\n"
 )
 SHA = "a" * 40
+# The file a scenario's list of changed paths is written to.
+CHANGED = "changed-files.txt"
+
+
+def changed(*paths: str) -> str:
+    """The list as the workflow step writes it: the marker, then one path per line."""
+    return "".join(line + "\n" for line in (RETRY.CHANGED_MARKER, *paths))
+
 
 # name -> (files, pytest arguments, extra environment, opted in)
 SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
@@ -194,6 +222,12 @@ SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
     "terminator": ({"test_a.py": FLAKY + PASSING}, ["--"], {}, True),
     "setup_error": ({"test_a.py": SETUP_ONCE}, [], {}, True),
     "not_rerun": ({"test_a.py": FLAKY + ONLY_FIRST_SESSION}, [], {}, True),
+    "xdist_workers_ended": (
+        {"test_a.py": OUTLIVES_ITS_WORKER},
+        ["-p", "xdist", "-n", "2"],
+        {},
+        True,
+    ),
     "worker_crash": (
         {"test_a.py": FLAKY, "test_b.py": CRASHES_WORKER},
         ["-p", "xdist", "-n", "2"],
@@ -223,6 +257,124 @@ SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
         {"PYTEST_ADDOPTS": "--junit-xml report.xml"},
         True,
     ),
+    # Measured as a Linux shard measures: xdist, a coverage source, no report,
+    # and parallel data files, which pytest-cov erases when a run starts. Test
+    # contexts are added: the retry records them only with no distribution mode.
+    "coverage": (
+        {
+            ".coveragerc": "[run]\nparallel = true\n",
+            "mod.py": MEASURED,
+            "test_a.py": MEASURED_TESTS,
+        },
+        [
+            *("-p", "xdist", "-n", "2", "--dist", "loadgroup"),
+            *("-p", "pytest_cov", "--cov=.", "--cov-report=", "--cov-context=test"),
+        ],
+        {},
+        True,
+    ),
+    # CHANGED is the list of paths the pull request changed.
+    "own_file": ({"test_a.py": FLAKY + PASSING, CHANGED: changed("test_a.py")}, [], {}, True),
+    "other_file": (
+        {
+            "test_a.py": FLAKY,
+            "test_b.py": PASSING,
+            CHANGED: changed("test_b.py", "src/pkg/mod.py", "scripts/tool.py", "test/data.json"),
+        },
+        [],
+        {},
+        True,
+    ),
+    "own_and_other": (
+        {"test_a.py": FLAKY, "test_b.py": FLAKY, CHANGED: changed("test_b.py")},
+        [],
+        {},
+        True,
+    ),
+    # The list spells the path with backslashes and a leading `./`, with CRLF ends.
+    "own_file_other_spelling": (
+        {
+            "sub/test_a.py": FLAKY,
+            CHANGED: RETRY.CHANGED_MARKER + "\r\n.\\sub\\test_a.py\r\n",
+        },
+        [],
+        {},
+        True,
+    ),
+    "own_file_parametrized": (
+        {"test_a.py": GROUPED_PARAMS, CHANGED: changed("", "test_a.py")},
+        ["-p", "xdist", "-n", "2", "--dist", "loadgroup"],
+        {},
+        True,
+    ),
+    # A whole-suite session, as a test-only pull request gets when a path it
+    # changed forces the full Windows suite: the changed test is one file of many.
+    "full_suite_own_file": (
+        {
+            "test/test_keep.py": PASSING,
+            "test/test_more.py": PASSING,
+            "test/test_windows_thing.py": FLAKY,
+            CHANGED: changed("test/test_windows_thing.py"),
+        },
+        [],
+        {},
+        True,
+    ),
+    # The same when the pull request changed more test files than a leaf run takes.
+    "full_suite_many_changed": (
+        {
+            "test/test_keep.py": PASSING,
+            "test/test_a.py": FLAKY,
+            CHANGED: changed(*(f"test/test_changed_{n}.py" for n in range(45)), "test/test_a.py"),
+        },
+        [],
+        {},
+        True,
+    ),
+    # A changed test that is not `test_*.py` directly under `test/`.
+    "nested_own_file": (
+        {"test/sub/test_nested.py": FLAKY, CHANGED: changed("test/sub/test_nested.py")},
+        [],
+        {},
+        True,
+    ),
+    "conftest_above": (
+        {"test/sub/test_a.py": FLAKY, CHANGED: changed("test/conftest.py")},
+        [],
+        {},
+        True,
+    ),
+    "conftest_at_root": (
+        {"test/sub/test_a.py": FLAKY, CHANGED: changed("conftest.py")},
+        [],
+        {},
+        True,
+    ),
+    "conftest_elsewhere": (
+        {
+            "test/sub/test_a.py": FLAKY,
+            CHANGED: changed("test/other/conftest.py", "src/conftest.py"),
+        },
+        [],
+        {},
+        True,
+    ),
+    "helper_changed": (
+        {"test/sub/test_a.py": FLAKY, CHANGED: changed("test/shared/fixtures_for_x.py")},
+        [],
+        {},
+        True,
+    ),
+    # A file that holds no marker: never written, or cut short at its start.
+    "changed_no_marker": ({"test_a.py": FLAKY, CHANGED: ""}, [], {}, True),
+    "changed_marker_missing": ({"test_a.py": FLAKY, CHANGED: "test_b.py\n"}, [], {}, True),
+    "changed_unset": ({"test_a.py": FLAKY}, [], {RETRY.ENV_CHANGED: ""}, True),
+    "changed_unreadable": (
+        {"test_a.py": FLAKY},
+        [],
+        {RETRY.ENV_CHANGED: "missing/changed.txt"},
+        True,
+    ),
 }
 
 # One inner session plus its retry pass measured 1.9 s here, the xdist one 3.5 s,
@@ -243,7 +395,11 @@ def write(root: Path, name: str, content: str) -> None:
 
 
 def run_scenario(
-    root: Path, args: list[str], env_extra: dict[str, str], opt_in: bool
+    root: Path,
+    args: list[str],
+    env_extra: dict[str, str],
+    opt_in: bool,
+    paths: tuple[str, ...] = (".",),
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     for name in list(env):
@@ -258,6 +414,7 @@ def run_scenario(
     if opt_in:
         env[RETRY.ENV_ON] = "1"
         env[RETRY.ENV_EVENT] = "pull_request"
+        env[RETRY.ENV_CHANGED] = str(root / CHANGED)
     env.update(env_extra)
     # On the command line, unless the scenario's own $PYTEST_ADDOPTS loads it.
     in_env = RETRY.names_plugin(shlex.split(env_extra.get("PYTEST_ADDOPTS", "")))
@@ -266,7 +423,7 @@ def run_scenario(
         # A timeout kills the whole tree, the plugin's retry child included.
         return stdlib_run_killing_tree_on_timeout(
             [sys.executable, "-B", "-m", "pytest", *load, "-p", "no:cacheprovider"]
-            + ["-q", *args, "."],
+            + ["-q", *args, *paths],
             cwd=root,
             env=env,
             capture_output=True,
@@ -283,6 +440,12 @@ def run_scenario(
 Runs = dict[str, tuple[subprocess.CompletedProcess[str], list[dict[str, Any]], Path]]
 
 
+def outcomes(record: list[dict[str, Any]]) -> dict[str, str]:
+    """``{node id: outcome}`` of a record: every retried test, and how its retry ended."""
+    assert len({row["nodeid"] for row in record}) == len(record)
+    return {row["nodeid"]: row["outcome"] for row in record}
+
+
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory: pytest.TempPathFactory) -> Runs:
     """Every scenario's inner session, record and tree, run one after another."""
@@ -290,7 +453,8 @@ def runs(tmp_path_factory: pytest.TempPathFactory) -> Runs:
     for name, (files, args, env_extra, opt_in) in SCENARIOS.items():
         root = tmp_path_factory.mktemp(name)
         write(root, "pytest.ini", "[pytest]\n")
-        for file_name, content in files.items():
+        # Unless the scenario says otherwise, the pull request changed nothing here.
+        for file_name, content in {CHANGED: changed(), **files}.items():
             write(root, file_name, content)
         done = run_scenario(root, args, env_extra, opt_in)
         results[name] = (done, RETRY.read_record(root / "record.jsonl"), root)
@@ -299,20 +463,30 @@ def runs(tmp_path_factory: pytest.TempPathFactory) -> Runs:
 
 def test_a_test_that_fails_twice_stays_red_and_is_not_recorded(runs: Runs) -> None:
     done, record, _ = runs["broken"]
+    # Retried, failed again: in the record with that outcome, never as a flaky pass.
+    assert record == [
+        {
+            "nodeid": "test_a.py::test_broken",
+            "first_failure": "ValueError: always",
+            "outcome": RETRY.FAILED_AGAIN,
+            "shard": None,
+            "head_sha": None,
+        }
+    ]
+    assert "0 flaky test(s) passed on retry, 1 failed again, recorded in " in done.stdout
     assert done.returncode == 1, done.stdout
     assert "retrying 1 failed test(s) once" in done.stdout
-    assert "0 flaky test(s) passed on retry" in done.stdout
-    assert record == []
 
 
 def test_a_flaky_pass_turns_green_and_is_recorded(runs: Runs) -> None:
     done, record, _ = runs["flaky"]
     assert done.returncode == 0, done.stdout
-    assert "1 flaky test(s) passed on retry, recorded in " in done.stdout
+    assert "1 flaky test(s) passed on retry, 0 failed again, recorded in " in done.stdout
     assert record == [
         {
             "nodeid": "test_a.py::test_flaky",
             "first_failure": "AssertionError: first try only",
+            "outcome": RETRY.PASSED_ON_RETRY,
             "shard": "3",
             "head_sha": SHA,
         }
@@ -324,7 +498,221 @@ def test_one_flaky_and_one_broken_test_keep_the_job_red_and_record_the_flaky(
 ) -> None:
     done, record, _ = runs["flaky_and_broken"]
     assert done.returncode == 1, done.stdout
-    assert [row["nodeid"] for row in record] == ["test_a.py::test_flaky"]
+    assert outcomes(record) == {
+        "test_a.py::test_flaky": RETRY.PASSED_ON_RETRY,
+        "test_a.py::test_broken": RETRY.FAILED_AGAIN,
+    }
+    assert "1 flaky test(s) passed on retry, 1 failed again, recorded in " in done.stdout
+
+
+def test_a_failed_test_in_a_file_the_pull_request_changed_is_not_retried(runs: Runs) -> None:
+    done, record, _ = runs["own_file"]
+    assert done.returncode == 1, done.stdout
+    assert (
+        "a failed test is in, or is set up by, a file this pull request changed "
+        "(test_a.py); no retry"
+    ) in done.stdout
+    assert "retrying" not in done.stdout
+    assert record == []
+
+
+def test_a_change_to_other_files_leaves_the_retry_on(runs: Runs) -> None:
+    done, record, _ = runs["other_file"]
+    assert done.returncode == 0, done.stdout
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
+
+
+def test_one_changed_file_among_the_failures_stops_the_whole_retry(runs: Runs) -> None:
+    done, record, _ = runs["own_and_other"]
+    assert done.returncode == 1, done.stdout
+    assert "(test_b.py); no retry" in done.stdout
+    assert "retrying" not in done.stdout
+    assert record == []
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("full_suite_own_file", "test/test_windows_thing.py"),
+        ("full_suite_many_changed", "test/test_a.py"),
+        ("nested_own_file", "test/sub/test_nested.py"),
+    ],
+)
+def test_a_changed_test_is_not_retried_in_a_whole_suite_session(
+    runs: Runs, name: str, path: str
+) -> None:
+    done, record, _ = runs[name]
+    assert done.returncode == 1, done.stdout
+    assert f"({path}); no retry" in done.stdout
+    assert "retrying" not in done.stdout
+    assert record == []
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("conftest_above", "test/conftest.py"),
+        ("conftest_at_root", "conftest.py"),
+        ("helper_changed", "test/shared/fixtures_for_x.py"),
+        # The test's own file, however the list or the id spells it.
+        ("own_file_other_spelling", "sub/test_a.py"),
+        ("own_file_parametrized", "test_a.py"),
+    ],
+)
+def test_a_changed_file_or_its_setup_stops_the_retry(runs: Runs, name: str, path: str) -> None:
+    done, record, _ = runs[name]
+    assert done.returncode == 1, done.stdout
+    assert f"({path}); no retry" in done.stdout
+    assert record == []
+
+
+def test_a_conftest_in_another_folder_leaves_the_retry_on(runs: Runs) -> None:
+    done, record, _ = runs["conftest_elsewhere"]
+    assert done.returncode == 0, done.stdout
+    assert outcomes(record) == {"test/sub/test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
+
+
+@pytest.mark.parametrize(
+    ("test_path", "paths", "hit"),
+    [
+        ("test/test_a.py", ["test/test_a.py"], "test/test_a.py"),
+        ("test/test_a.py", ["test/test_b.py", "src/kiro_crew/mod.py"], None),
+        ("test/sub/test_a.py", ["test/sub/conftest.py"], "test/sub/conftest.py"),
+        ("test/sub/deep/test_a.py", ["test/sub/conftest.py"], "test/sub/conftest.py"),
+        ("test/sub/test_a.py", ["conftest.py"], "conftest.py"),
+        ("test/sub/test_a.py", ["test/subway/conftest.py"], None),
+        ("test/subway/test_a.py", ["test/sub/conftest.py"], None),
+        ("test/test_a.py", ["test/sub/conftest.py"], None),
+        ("test/test_a.py", ["test/helpers.py"], "test/helpers.py"),
+        ("src/pkg/tests/test_a.py", ["test/sub/fixtures.py"], "test/sub/fixtures.py"),
+        ("test/test_a.py", ["test/sub/thing_test.py"], None),
+        ("test/test_a.py", ["test/data.json", "test/notes.md", "tests_extra/helpers.py"], None),
+        ("test/test_a.py", ["scripts/test_helpers.py", "src/pkg/helpers.py"], None),
+    ],
+)
+def test_what_makes_a_test_the_pull_requests_own(
+    test_path: str, paths: list[str], hit: str | None
+) -> None:
+    assert RETRY.changed_for(test_path, frozenset(paths)) == hit
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["changed_unset", "changed_unreadable", "changed_no_marker", "changed_marker_missing"],
+)
+def test_no_list_of_changed_files_retries_nothing(runs: Runs, name: str) -> None:
+    done, record, _ = runs[name]
+    assert done.returncode == 1, done.stdout
+    assert "the files this pull request changed are not known; no retry" in done.stdout
+    assert "retrying" not in done.stdout
+    assert record == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows name cannot hold a quote")
+def test_the_list_of_changed_files_reads_a_name_git_quotes(tmp_path: Path) -> None:
+    """The workflow's list, made by git, quotes a name with a quote or a control
+    character even with core.quotepath off; the list names the real file."""
+    repo = tmp_path / "repo"
+    names = ['test/test_say"hi".py', "test/test_tab\there.py", "test/test_caf\u00e9.py"]
+    run = {"cwd": repo, "check": True, "capture_output": True, "text": True, "encoding": "utf-8"}
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+    subprocess.run(
+        ["git", "commit", "-q", "--allow-empty", "-m", "base"], **run, timeout=FALLBACK_TIMEOUT_SECS
+    )
+    (repo / "test").mkdir()
+    for name in names:
+        (repo / name).write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+    subprocess.run(["git", "commit", "-q", "-m", "tests"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+    # The workflow step's own command.
+    listing = subprocess.run(
+        ["git", "-c", "core.quotepath=off", "diff", "--no-renames", "--name-only"]
+        + ["HEAD^1", "HEAD"],
+        **run,
+    ).stdout
+    listed = tmp_path / "changed.txt"
+    listed.write_text(RETRY.CHANGED_MARKER + "\n" + listing, encoding="utf-8")
+
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(listed)}) == set(names)
+
+
+#: A listed line, what ``git_names.unquote`` answers for it (stripped), and the path
+#: the changed list then holds. A spelling git never writes is kept as listed.
+_LISTED_SPELLINGS = [
+    ("plain", "test/test_a.py", "test/test_a.py", "test/test_a.py"),
+    ("padded", "  test/test_a.py  ", "test/test_a.py", "test/test_a.py"),
+    ("letter-escape", '"test/tab\\there.py"', "test/tab\there.py", "test/tab\there.py"),
+    ("octal-utf8", '"test/caf\\303\\251.py"', "test/caf\u00e9.py", "test/caf\u00e9.py"),
+    ("quoted-padded", '  "test/say\\"hi\\".py"  ', 'test/say"hi".py', 'test/say"hi".py'),
+    ("bad-escape", '"test/bad\\q.py"', ValueError, '"test/bad/q.py"'),
+    ("truncated-octal", '"test/x\\30"', ValueError, '"test/x/30"'),
+    ("octal-out-of-range", '"test/x\\400.py"', ValueError, '"test/x/400.py"'),
+    ("trailing-backslash", '"test/x\\"', ValueError, '"test/x/"'),
+    ("non-utf8-octet", '"test/\\377name.py"', "test/\ufffdname.py", "test/\ufffdname.py"),
+    ("lone-quote", '"', '"', '"'),
+    ("open-quote-only", '"test/a.py', '"test/a.py', '"test/a.py'),
+]
+
+
+@pytest.mark.parametrize(
+    ("line", "decoded", "listed"),
+    [case[1:] for case in _LISTED_SPELLINGS],
+    ids=[case[0] for case in _LISTED_SPELLINGS],
+)
+def test_each_listed_spelling_is_read_by_the_one_git_unquote(
+    tmp_path: Path, line: str, decoded: Any, listed: str
+) -> None:
+    """The retry reads names through ``git_names.unquote``; a spelling that function
+    refuses stays one listed path, so the rest of the list still counts."""
+    from scripts import git_names
+
+    if decoded is ValueError:
+        with pytest.raises(ValueError):
+            git_names.unquote(line.strip())
+    else:
+        assert git_names.unquote(line.strip()) == decoded
+    changed_list = tmp_path / "changed.txt"
+    changed_list.write_text(f"{changed()}{line}\ntest/test_other.py\n", encoding="utf-8")
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(changed_list)}) == {
+        listed,
+        "test/test_other.py",
+    }
+
+
+def test_the_list_of_changed_files_is_read_one_path_per_line(tmp_path: Path) -> None:
+    listed = tmp_path / "changed.txt"
+    known = {RETRY.ENV_CHANGED: str(listed)}
+    listed.write_text(
+        RETRY.CHANGED_MARKER + "\r\ntest/test_a.py\r\n\n  .\\test\\sub\\test_b.py  \n./src/x.py\n",
+        encoding="utf-8",
+    )
+    assert RETRY.changed_files(known) == {"test/test_a.py", "test/sub/test_b.py", "src/x.py"}
+    # The marker alone: the step ran, and the pull request changed nothing.
+    listed.write_text(changed(), encoding="utf-8")
+    assert RETRY.changed_files(known) == frozenset()
+    # No marker on the first line: the list is not known, whatever else it holds.
+    for text in ("", "\n", "test/test_a.py\n", "test/test_a.py\n" + RETRY.CHANGED_MARKER + "\n"):
+        listed.write_text(text, encoding="utf-8")
+        assert RETRY.changed_files(known) is None, text
+    assert RETRY.changed_files({}) is None
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: ""}) is None
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(tmp_path / "none.txt")}) is None
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(tmp_path)}) is None
+
+
+@pytest.mark.parametrize(
+    ("nodeid", "path"),
+    [
+        ("test/test_a.py::test_x", "test/test_a.py"),
+        ("test/test_a.py::TestK::test_x[a::b]", "test/test_a.py"),
+        ("test/test_a.py::test_x[a]@group", "test/test_a.py"),
+        ("test\\sub\\test_a.py::test_x", "test/sub/test_a.py"),
+        ("./test/test_a.py::test_x", "test/test_a.py"),
+    ],
+)
+def test_a_node_id_names_its_file(nodeid: str, path: str) -> None:
+    assert RETRY.file_of(nodeid) == path
 
 
 def test_more_than_five_failures_retry_nothing(runs: Runs) -> None:
@@ -346,29 +734,30 @@ def test_no_opt_in_or_another_event_retries_nothing(runs: Runs, name: str) -> No
 def test_an_xdist_shard_retries_a_grouped_test_by_its_plain_id(runs: Runs) -> None:
     done, record, _ = runs["xdist"]
     assert done.returncode == 0, done.stdout
-    assert [row["nodeid"] for row in record] == ["test_a.py::test_flaky"]
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
 
 
 def test_any_xdist_group_name_is_retried(runs: Runs) -> None:
     done, record, _ = runs["xdist_odd_groups"]
     assert done.returncode == 0, done.stdout
-    assert sorted(row["nodeid"] for row in record) == [
-        f"test_{name}.py::test_flaky" for name in "abc"
-    ]
+    assert outcomes(record) == {
+        f"test_{name}.py::test_flaky": RETRY.PASSED_ON_RETRY for name in "abc"
+    }
 
 
 def test_a_grouped_failure_retries_itself_not_a_shorter_id(runs: Runs) -> None:
     done, record, _ = runs["xdist_prefix_ids"]
     assert done.returncode == 1, done.stdout
     assert "retrying 1 failed test(s) once" in done.stdout
-    assert record == []
+    # It failed again, and is recorded under the plain id the serial pass ran.
+    assert outcomes(record) == {"test_a.py::test_x[a]@b]": RETRY.FAILED_AGAIN}
 
 
 @pytest.mark.parametrize("name", ["ini_positional", "env_positional"])
 def test_a_selection_in_addopts_retries_only_the_failed_test(runs: Runs, name: str) -> None:
     done, record, root = runs[name]
     assert done.returncode == 0, done.stdout
-    assert [row["nodeid"] for row in record] == ["test_a.py::test_flaky"]
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
     # test_counted passed in the first session: the retry pass deselected it.
     assert (root / "runs-test_b").read_text(encoding="utf-8") == "x"
 
@@ -380,7 +769,7 @@ def test_a_flaky_pass_turns_green_however_the_shard_was_invoked(runs: Runs, name
     done, record, _ = runs[name]
     assert done.returncode == 0, done.stdout
     assert "shard-retry: retrying 1 failed test(s) once." in done.stdout
-    assert [row["nodeid"] for row in record] == ["test_a.py::test_flaky"]
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
 
 
 def test_a_setup_error_is_retried(runs: Runs) -> None:
@@ -402,22 +791,33 @@ def test_a_retry_pass_that_exits_non_zero_keeps_the_job_red(runs: Runs) -> None:
     done, record, _ = runs["retry_exits_nonzero"]
     assert done.returncode == 1, done.stdout
     assert "the retry pass did not exit 0; job stays red" in done.stdout
-    assert [row["nodeid"] for row in record] == ["test_a.py::test_flaky"]
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
 
 
 def test_a_guard_that_fails_a_clean_run_still_fails_it_after_a_green_retry(runs: Runs) -> None:
     done, record, _ = runs["guard_after_retry"]
     assert done.returncode == 1, done.stdout
-    assert [row["nodeid"] for row in record] == ["test_a.py::test_flaky"]
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
 
 
 def test_a_failure_the_retry_pass_did_not_rerun_keeps_the_job_red(runs: Runs) -> None:
     # Two tests failed; the retry pass collected one, ran it green and exited 0.
     done, record, _ = runs["not_rerun"]
     assert "shard-retry: retrying 2 failed test(s) once." in done.stdout
-    assert "1 flaky test(s) passed on retry" in done.stdout
+    assert "1 flaky test(s) passed on retry, 1 failed again, recorded in " in done.stdout
     assert done.returncode == 1, done.stdout
-    assert [row["nodeid"] for row in record] == ["test_a.py::test_flaky"]
+    # The one the pass never ran did not pass a retry: it is recorded as failed again.
+    assert outcomes(record) == {
+        "test_a.py::test_flaky": RETRY.PASSED_ON_RETRY,
+        "test_a.py::test_only_first": RETRY.FAILED_AGAIN,
+    }
+
+
+def test_an_xdist_retry_starts_once_the_workers_have_ended(runs: Runs) -> None:
+    # A worker still running holds its collection beside the pass's own.
+    done, record, _ = runs["xdist_workers_ended"]
+    assert done.returncode == 0, done.stdout
+    assert outcomes(record) == {"test_a.py::test_after_the_workers": RETRY.PASSED_ON_RETRY}
 
 
 def test_a_crashed_worker_retries_nothing(runs: Runs) -> None:
@@ -432,7 +832,7 @@ def test_a_test_whose_teardown_fails_on_the_retry_is_not_a_flaky_pass(runs: Runs
     done, record, _ = runs["teardown_fails_on_retry"]
     assert "shard-retry: retrying 1 failed test(s) once." in done.stdout
     assert done.returncode == 1, done.stdout
-    assert record == []
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.FAILED_AGAIN}
 
 
 def test_the_root_conftest_guard_reads_the_status_a_green_retry_left(tmp_path: Path) -> None:
@@ -452,6 +852,73 @@ def test_the_root_conftest_guard_reads_the_status_a_green_retry_left(tmp_path: P
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.split() == ["1", "1", "2"]
+
+
+@pytest.mark.parametrize("how", ["timeout", "no results file", "results of another shape"])
+def test_a_retry_pass_that_fails_to_report_passes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], how: str
+) -> None:
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if how == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        if how == "results of another shape":
+            Path(kwargs["env"][RETRY.ENV_RESULTS]).write_text('{"passed": ["x"]}', "utf-8")
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(RETRY.subprocess, "run", run)
+    manager = SimpleNamespace(hasplugin=lambda name: False, get_plugin=lambda name: None)
+    config = SimpleNamespace(
+        invocation_params=SimpleNamespace(args=("-q",), dir=tmp_path),
+        pluginmanager=manager,
+        getini=lambda name: [],
+        rootpath=tmp_path,
+        inipath=None,
+    )
+    retry = RETRY._Retry(config)
+    assert retry._run_retry(SimpleNamespace(config=config), ["t.py::test_x"]) == ({}, {}, False)
+    said = "the retry pass failed to report" in capsys.readouterr().out
+    assert said == (how != "results of another shape")
+
+
+def test_a_retry_pass_that_did_not_report_records_each_test_as_failed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = tmp_path / "record.jsonl"
+    monkeypatch.setenv(RETRY.ENV_RECORD, str(record))
+    monkeypatch.setenv(RETRY.ENV_SHARD, "7")
+    monkeypatch.delenv(RETRY.ENV_HEAD_SHA, raising=False)
+    listed = tmp_path / CHANGED
+    listed.write_text(changed(), encoding="utf-8")
+    monkeypatch.setenv(RETRY.ENV_CHANGED, str(listed))
+    manager = SimpleNamespace(get_plugin=lambda name: None)
+    session = SimpleNamespace(
+        config=SimpleNamespace(pluginmanager=manager),
+        exitstatus=1,
+        shouldfail=False,
+        shouldstop=False,
+        testsfailed=2,
+    )
+    retry = RETRY._Retry(session.config)
+    retry.failures = {"t.py::test_a@g": "E: a", "t.py::test_b": "E: b"}
+    retry.failed_reports = 2
+    # The pass ran `test_a` under its plain id and reported no pass; it never ran `test_b`.
+    monkeypatch.setattr(
+        retry,
+        "_run_retry",
+        lambda session, nodeids: ({}, {"t.py::test_a@g": "t.py::test_a"}, False),
+    )
+    retry.pytest_sessionfinish(session, 1)
+    assert session.exitstatus == 1
+    assert RETRY.read_record(record) == [
+        {
+            "nodeid": nodeid,
+            "first_failure": failure,
+            "outcome": RETRY.FAILED_AGAIN,
+            "shard": "7",
+            "head_sha": None,
+        }
+        for nodeid, failure in (("t.py::test_a", "E: a"), ("t.py::test_b", "E: b"))
+    ]
 
 
 def test_a_failed_report_is_counted_the_way_pytest_counts_it() -> None:
@@ -474,6 +941,26 @@ def test_a_failure_beside_the_tests_retries_nothing(runs: Runs) -> None:
     assert "a failure beside the tests; no retry" in done.stdout
     assert "retrying" not in done.stdout
     assert record == []
+
+
+def test_the_retry_pass_keeps_the_sessions_rootdir_when_an_option_names_a_folder_it_made(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    # As on a Windows shard: no test path on the command line, and the progress
+    # folder outside the tree with its path as a separate token. The session makes
+    # that folder, so a pass left to pick its rootdir again reads the path as a
+    # test path and places the rootdir above the tree, where no node id matches.
+    root = tmp_path_factory.mktemp("progress_outside")
+    progress = tmp_path_factory.mktemp("runner_temp") / "pytest-progress"
+    files = {"pytest.ini": "[pytest]\n", CHANGED: changed(), "test_a.py": FLAKY + PASSING}
+    for name, content in files.items():
+        write(root, name, content)
+    args = ["-p", "scripts.ci_pytest_progress", "--ci-progress-dir", str(progress)]
+    done = run_scenario(root, args, {}, True, paths=())
+    assert progress.is_dir(), done.stdout
+    assert done.returncode == 0, done.stdout
+    record = RETRY.read_record(root / "record.jsonl")
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
 
 
 # -- the helpers, in process -------------------------------------------------
@@ -513,6 +1000,24 @@ def test_retry_argv_adds_its_options_before_a_terminator_and_leaves_the_rest() -
     assert RETRY.split_terminator(["--"]) == ([], ["--"])
 
 
+def test_retry_argv_names_the_sessions_config_file_or_else_its_rootdir(tmp_path: Path) -> None:
+    ini = tmp_path / "setup.cfg"
+    tail = ["--", "test/a.py"]
+    argv = RETRY.retry_argv(["-q", *tail], False, rootdir=tmp_path, inifile=ini)
+    assert argv[3:] == ["-q", "-p", RETRY.PLUGIN, f"--config-file={ini}", "-o", "addopts=", *tail]
+    argv = RETRY.retry_argv(["-q"], True, rootdir=tmp_path)
+    assert argv[3:] == [
+        "-q",
+        "-p",
+        RETRY.PLUGIN,
+        "-n",
+        "0",
+        f"--rootdir={tmp_path}",
+        "-o",
+        "addopts=",
+    ]
+
+
 def test_no_environment_text_reaches_the_retry_command_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -526,7 +1031,8 @@ def test_no_environment_text_reaches_the_retry_command_line(
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append((argv, kwargs))
         results = Path(kwargs["env"][RETRY.ENV_RESULTS])
-        results.write_text(json.dumps({"passed": {"t.py::test_x": "t.py::test_x"}}), "utf-8")
+        ids = {"t.py::test_x": "t.py::test_x"}
+        results.write_text(json.dumps({"passed": ids, "ran": ids}), "utf-8")
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(RETRY.subprocess, "run", run)
@@ -535,13 +1041,24 @@ def test_no_environment_text_reaches_the_retry_command_line(
         invocation_params=SimpleNamespace(args=("-q", "test"), dir=tmp_path),
         pluginmanager=manager,
         getini=lambda name: ["--strict-markers"],
+        rootpath=tmp_path,
+        inipath=tmp_path / "setup.cfg",
     )
-    passed, ok = RETRY._Retry(config)._run_retry(SimpleNamespace(config=config), ["t.py::test_x"])
-    assert ok and passed == {"t.py::test_x": "t.py::test_x"}
+    retry = RETRY._Retry(config)
+    passed, ran, ok = retry._run_retry(SimpleNamespace(config=config), ["t.py::test_x"])
+    assert ok and passed == ran == {"t.py::test_x": "t.py::test_x"}
     (argv, kwargs), *more = calls
     assert not more
-    # The command line is the session's own arguments and the ini options, nothing else.
-    assert argv[3:] == ["-q", "test", "-p", RETRY.PLUGIN, "-o", "addopts=--strict-markers"]
+    # The session's own arguments, its config file and the ini options, nothing else.
+    assert argv[3:] == [
+        "-q",
+        "test",
+        "-p",
+        RETRY.PLUGIN,
+        f"--config-file={tmp_path / 'setup.cfg'}",
+        "-o",
+        "addopts=--strict-markers",
+    ]
     assert not any(marker in token for token in argv)
     # $PYTEST_ADDOPTS goes to the pass as its environment, less the report options.
     assert kwargs["env"]["PYTEST_ADDOPTS"] == f"-p {RETRY.PLUGIN} --{marker}"
@@ -616,10 +1133,24 @@ def test_a_collection_error_retries_nothing(runs: Runs) -> None:
 def test_the_retry_pass_leaves_the_first_sessions_report_whole(runs: Runs, name: str) -> None:
     done, record, root = runs[name]
     assert done.returncode == 0, done.stdout
-    assert [row["nodeid"] for row in record] == ["test_a.py::test_flaky"]
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
     report = (root / "report.xml").read_text(encoding="utf-8")
     # The retry pass ran test_flaky alone: a report it rewrote would lack test_fine.
     assert 'name="test_fine"' in report and 'name="test_flaky"' in report
+
+
+def test_a_flaky_pass_adds_its_lines_to_the_sessions_coverage_data(runs: Runs) -> None:
+    done, record, root = runs["coverage"]
+    assert done.returncode == 0, done.stdout
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
+    data = coverage.CoverageData(str(root / ".coverage"))
+    data.read()
+    files = {Path(name).name: name for name in data.measured_files()}
+    contexts = data.contexts_by_lineno(files["mod.py"]) if "mod.py" in files else {}
+    # Line 2 ran in the first session only and line 6 on the retry only, which
+    # records its test's context as the session's xdist workers do.
+    assert {2, 6} <= set(contexts), contexts
+    assert "test_a.py::test_flaky|run" in contexts[6], contexts
 
 
 def test_printable_keeps_one_line_of_ascii_cut_to_the_limit() -> None:
@@ -653,26 +1184,60 @@ def test_enabled_needs_the_opt_in_and_a_pull_request_event() -> None:
 # -- summary -----------------------------------------------------------------
 
 
-def test_summary_writes_one_line_per_flaky_test(
+def test_summary_counts_both_outcomes_and_writes_one_line_per_retried_test(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = tmp_path / "record.jsonl"
     rows = [
-        {"nodeid": "test/test_a.py::test_x@g", "first_failure": "AssertionError: `x`"},
+        {
+            "nodeid": "test/test_a.py::test_x@g",
+            "first_failure": "AssertionError: `x`",
+            "outcome": RETRY.PASSED_ON_RETRY,
+        },
+        {
+            "nodeid": "test/test_c.py::test_z",
+            "first_failure": "ValueError: always",
+            "outcome": RETRY.FAILED_AGAIN,
+        },
+        # A row written before the record had outcomes: every row then was a flaky pass.
         {"nodeid": "test/test_b.py::test_y", "first_failure": "OSError: gone"},
+        # An outcome this reader does not know is not shown as either.
+        {"nodeid": "test/test_d.py::test_w", "first_failure": "x", "outcome": "skipped"},
+        {"nodeid": "test/test_e.py::test_v", "first_failure": "x", "outcome": None},
     ]
     path.write_text(
         "".join(json.dumps(row) + "\n" for row in rows) + "not json\n[1]\n", encoding="utf-8"
     )
+    assert [row["nodeid"] for row in RETRY.read_record(path)] == [
+        "test/test_a.py::test_x@g",
+        "test/test_c.py::test_z",
+        "test/test_b.py::test_y",
+    ]
+    assert RETRY.count_outcomes(RETRY.read_record(path)) == (2, 1)
     summary = tmp_path / "summary"
     env = {RETRY.ENV_RECORD: str(path), "GITHUB_STEP_SUMMARY": str(summary)}
     assert RETRY.cmd_summary(env) == 0
     expected = (
+        "Shard retry: 2 test(s) passed on retry (flaky), 1 failed again.\n"
         "- Flaky, passed on retry: `test/test_a.py::test_x@g` (first failure: AssertionError: 'x')\n"
+        "- Failed again on retry: `test/test_c.py::test_z` (first failure: ValueError: always)\n"
         "- Flaky, passed on retry: `test/test_b.py::test_y` (first failure: OSError: gone)\n"
     )
     assert summary.read_text(encoding="utf-8") == expected
     assert capsys.readouterr().out == expected
+
+
+def test_summary_counts_a_record_of_failed_retries_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "record.jsonl"
+    row = {"nodeid": "t.py::test_a", "first_failure": "E: x", "outcome": RETRY.FAILED_AGAIN}
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert RETRY.cmd_summary({RETRY.ENV_RECORD: str(path)}) == 0
+    assert capsys.readouterr().out == (
+        "Shard retry: 0 test(s) passed on retry (flaky), 1 failed again.\n"
+        "- Failed again on retry: `t.py::test_a` (first failure: E: x)\n"
+    )
 
 
 @pytest.mark.parametrize("content", [None, ""], ids=["missing", "empty"])
@@ -686,4 +1251,4 @@ def test_summary_on_no_record_writes_nothing(
     env = {RETRY.ENV_RECORD: str(path), "GITHUB_STEP_SUMMARY": str(summary)}
     assert RETRY.cmd_summary(env) == 0
     assert not summary.exists()
-    assert capsys.readouterr().out == "Shard retry: no flaky retries.\n"
+    assert capsys.readouterr().out == "Shard retry: no test was retried.\n"

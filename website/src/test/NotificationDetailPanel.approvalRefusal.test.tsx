@@ -64,6 +64,14 @@ describe('NotificationDetailPanel approval decisions', () => {
     await userEvent.click(screen.getByRole('button', { name: /Reject/ }))
     expect(api.decideApproval).toHaveBeenCalledWith({ origin: 'coordinator', id: 'apr-gone', slot: '', instance: 'inst-cron' }, 'reject')
   })
+  it('names what a yes covers for the rest of the session', () => {
+    const n: Notification = { ...approvalNote, session_allow: 'aws ec2' }
+    const store = createTestStore({ notifications: { items: [n] } as RootState['notifications'] })
+    renderWithProviders(<NotificationDetailPanel n={n} onClose={vi.fn()} />, { store })
+    expect(screen.getByRole('button', { name: 'Allow for this session: all aws ec2 commands' })).toBeInTheDocument()
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+  })
   it('a decision that lands removes the row and closes the panel', async () => {
     vi.mocked(api.decideApproval).mockResolvedValue({})
     const { store, onClose } = renderPanel()
@@ -329,7 +337,8 @@ describe('NotificationDetailPanel approval decisions', () => {
       )
       const list = screen.getByTestId('notification-feed-list')
       await userEvent.click(within(list).getByRole('button', { name: i18nT('components.notifications.notificationFeed.dismiss_notification') }))
-      await waitFor(() => { expect(api.deleteNotification).toHaveBeenCalledWith(stored.ts) })
+      // Behind the feed's import() of the dismiss effect (lib/disintegrate), so 5000 ms.
+      await waitFor(() => { expect(api.deleteNotification).toHaveBeenCalledWith(stored.ts) }, { timeout: 5000 })
       await waitFor(() => {
         expect(screen.getAllByText(i18nT('components.notifications.notificationFeed.clear_failed'))).toHaveLength(1)
       })

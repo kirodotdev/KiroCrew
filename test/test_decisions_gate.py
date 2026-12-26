@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -246,7 +247,7 @@ class TestDisabledPerformsNoAwait:
             reads.append(fn)
             return fn(*args)
 
-        monkeypatch.setattr(gate_mod.asyncio, "to_thread", _read)
+        monkeypatch.setattr(gate_mod, "off_loop", _read)
         assert asyncio.run(decide(POINT, "hello", QUESTIONS, config=_config())) is None
         assert reads == [gate_mod._consented_for]
 
@@ -499,7 +500,7 @@ class TestGovernanceWithdrawsTheSeam:
             reads.append(fn)
             return fn(*args)
 
-        monkeypatch.setattr(gate_mod.asyncio, "to_thread", _read)
+        monkeypatch.setattr(gate_mod, "off_loop", _read)
         assert asyncio.run(decide(POINT, "hi", QUESTIONS, config=_config())) is None
         assert reads == [gate_mod._consented_for]
 
@@ -570,11 +571,12 @@ class TestGovernanceWithdrawsTheSeam:
         a raising probe as "no opinion"."""
         from kiro_crew.decisions import capability
 
-        monkeypatch.setattr(
-            capability,
-            "vet_and_audit",
-            lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom")),
-        )
+        # Both evaluators the probe reaches: ``vet_and_audit`` writes its row at once,
+        # ``governance_permits`` is what a decision's batched rows are evaluated by.
+        for name in ("vet_and_audit", "governance_permits"):
+            monkeypatch.setattr(
+                capability, name, lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))
+            )
         oracle = install_impl(_ExplodingOracle())
         assert is_enabled(POINT, config=_config()) is False
         assert asyncio.run(decide(POINT, "hi", QUESTIONS, config=_config())) is None
@@ -595,13 +597,13 @@ class TestPointName:
         """
         assert DECISION_POINT_NAMES == (
             "skills.select",
-            "tool.risk",
             "message.steer",
             "model.route",
             "compaction.keep",
             "memory.recall",
             "nudge.wake",
             "browser.step",
+            "voice.addressed",
         )
 
     @pytest.mark.parametrize("unknown", ["skills.dedupe", "cron.novelty", "", "skills.Select"])
@@ -620,9 +622,9 @@ class TestPointName:
     def test_every_shipped_name_is_admitted(self, install_impl, monkeypatch):
         """Each shipped point, given the egress scope its own request needs.
 
-        ``tool.risk``, ``compaction.keep`` and ``memory.recall`` each need their own
-        keystone scope. Scopes are granted through the gate's own table, so a point
-        added with a new scope is covered without editing this test.
+        ``compaction.keep`` and ``memory.recall`` each need their own keystone scope.
+        Scopes are granted through the gate's own table, so a point added with a new
+        scope is covered without editing this test.
         """
         install_impl(_RecordingOracle())
         for reader_name, _category in gate_mod._POINT_SCOPES.values():
@@ -630,27 +632,32 @@ class TestPointName:
         for name in DECISION_POINT_NAMES:
             assert is_enabled(name, config=_config()) is True
 
-    def test_the_annotating_point_is_refused_without_its_egress_scope(self, install_impl):
-        """Consent to SEND is not consent to send tool arguments.
+    def test_the_retired_tool_risk_name_is_refused_like_any_unknown_one(
+        self, install_impl, log_home, monkeypatch
+    ):
+        """A caller still naming the removed point sends nothing and writes no row.
 
-        The keystone this suite writes consents to the endpoint and records no scope,
-        which is the state every install consented before the scope existed is in.
-        ``skills.select`` is unaffected; ``tool.risk`` is inert.
+        The tool-argument scope is granted, so the refusal is the closed vocabulary's
+        and not a missing scope's. ``skills.select`` is unaffected.
         """
-        install_impl(_RecordingOracle())
-        assert is_enabled("skills.select", config=_config()) is True
+        oracle = install_impl(_ExplodingOracle())
+        monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
+        assert asyncio.run(decide("tool.risk", "hi", QUESTIONS, config=_config())) is None
         assert is_enabled("tool.risk", config=_config()) is False
+        assert "tool.risk" not in gate_mod.POINT_SCOPE_KEYS
+        assert oracle.entered is False
+        assert log_home() == []
+        assert is_enabled("skills.select", config=_config()) is True
 
     def test_the_compaction_point_is_refused_without_its_own_scope(self, install_impl, monkeypatch):
         """And the tool-argument scope does not grant the wider one.
 
-        ``tool_args`` was reviewed as the arguments of the one call about to run;
-        ``compaction.keep`` sends the conversation and every tool input the session
-        has accumulated. An install that granted the narrower yes must be inert here.
+        ``tool_args`` was reviewed as one tool-call argument; ``compaction.keep``
+        sends the conversation and every tool input the session has accumulated. An
+        install that granted the narrower yes must be inert here.
         """
         install_impl(_RecordingOracle())
         monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
-        assert is_enabled("tool.risk", config=_config()) is True
         assert is_enabled("compaction.keep", config=_config()) is False
 
     def test_the_memory_point_is_refused_without_its_own_scope(self, install_impl, monkeypatch):
@@ -663,7 +670,6 @@ class TestPointName:
         install_impl(_RecordingOracle())
         monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
         monkeypatch.setattr(consent_mod, "consented_compaction", lambda *_a, **_kw: True)
-        assert is_enabled("tool.risk", config=_config()) is True
         assert is_enabled("compaction.keep", config=_config()) is True
         assert is_enabled("memory.recall", config=_config()) is False
 
@@ -784,6 +790,26 @@ class TestScrub:
         assert oracle.entered is False
         assert log_home()[0]["error"] == gate_mod.ERROR_SCRUBBED_CREDENTIAL
 
+    def test_the_key_check_runs_off_the_event_loop(self, install_impl, log_home, monkeypatch):
+        """Its cost grows with the text, and the loop answers nothing else while it runs."""
+        threads: list[int] = []
+        real = gate_mod._text_scrub_reason
+
+        def scan(text: str) -> str | None:
+            threads.append(threading.get_ident())
+            return real(text)
+
+        async def run() -> tuple[object, int]:
+            answer = await decide(POINT, "token sk-" + "a" * 32, QUESTIONS, config=_config())
+            return answer, threading.get_ident()
+
+        monkeypatch.setattr(gate_mod, "_text_scrub_reason", scan)
+        install_impl(_ExplodingOracle())
+        answer, loop_thread = asyncio.run(run())
+        assert answer is None
+        assert log_home()[0]["error"] == gate_mod.ERROR_SCRUBBED_CREDENTIAL
+        assert threads and loop_thread not in threads
+
     def test_unclipped_text_past_the_scan_bound_refuses(self):
         """A JWT whose second dot falls past the bound is a fragment to any cut scan."""
         jwt = "ey" + "J" + "a" * 20 + "." + "ey" + "J" + "b" * 7000 + "." + "c" * 40
@@ -895,6 +921,7 @@ class TestScrub:
         sees, the same credential-bearing question reaches the provider. So the
         green of the test above is load-bearing on the criteria line, not incidental
         to the prompt or options -- which are clean here."""
+        from kiro_crew.decisions import scan_text as scan_text_mod
         from kiro_crew.decisions import types as types_mod
 
         real_question_texts = types_mod.question_texts
@@ -906,8 +933,8 @@ class TestScrub:
                 return [t for t in texts if t not in dropped]
             return texts
 
-        # ``gate`` imports ``question_texts`` by name, so patch where it is bound.
-        monkeypatch.setattr(gate_mod, "question_texts", _without_criteria)
+        # ``scan_text`` imports ``question_texts`` by name, so patch where it is bound.
+        monkeypatch.setattr(scan_text_mod, "question_texts", _without_criteria)
         oracle = install_impl(_RecordingOracle(value="fine"))
         questions = [
             Choice(
@@ -1611,7 +1638,7 @@ class TestDecisionLists:
     @pytest.mark.parametrize(
         "lists",
         [
-            {"points": ["tool.risk"]},
+            {"points": ["memory.recall"]},
             {"models": ["other-model"]},
             {"endpoints": ["jev.corp.example"]},
         ],

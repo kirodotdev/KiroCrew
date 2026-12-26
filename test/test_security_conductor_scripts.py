@@ -43,9 +43,7 @@ def run_scope(scope_check, db: Path, roe_json: Path, *argv: str) -> int:
     return scope_check.main(["--db", str(db), "--roe-json", str(roe_json), *argv])
 
 
-# --------------------------------------------------------------------------- #
 # scope_check
-# --------------------------------------------------------------------------- #
 
 
 def test_a_technique_both_allowed_and_forbidden_is_out_of_scope(
@@ -755,9 +753,7 @@ def test_asking_a_scope_question_does_not_rewrite_the_ledger(
     assert sidecars == []
 
 
-# --------------------------------------------------------------------------- #
 # finding_entry
-# --------------------------------------------------------------------------- #
 
 
 def test_a_second_file_of_the_same_defect_is_a_duplicate_with_the_same_id(

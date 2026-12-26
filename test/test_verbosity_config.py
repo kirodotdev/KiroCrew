@@ -308,13 +308,16 @@ class TestAnswerOnlyBlock:
         assert "A picture is payload, not prose" in block
         assert "it replaces the words, never repeats them" in block
 
-    def test_a_picture_holds_labels_not_sentences(self):
-        """A widget that is a table of prose is text in a box -- the reported
-        failure once pictures did appear. The check caps what goes inside.
+    def test_a_table_holds_labels_not_sentences(self):
+        """A table of prose is text in a box -- the reported failure once
+        pictures did appear. The cap binds table cells; a widget may name its
+        own parts (an arrow, a step), because a three-word cap on a drawing
+        leaves arrows unlabeled and steps unexplained.
         """
         block = self._block()
-        assert "labels of one to three words and numbers, never a sentence" in block
-        assert "it goes under the picture, once" in block
+        assert "A table cell holds one to three words or a number, never a sentence" in block
+        assert "A widget may name its parts; prose goes under it, once" in block
+        assert "A picture holds labels of one to three words" not in block
 
     def test_word_check_caps_sentence_length_and_vocabulary(self):
         """Age 5 as a named register was read as style advice and ignored;
@@ -521,10 +524,11 @@ class TestSessionContextCarriesPreferences:
         )
         assert _folded(_RESPONSE_PREFERENCES_HEADER) in msg
 
-    def test_withheld_from_a_subagent_session(self, tmp_path):
+    @pytest.mark.parametrize("session_key", ("subagent:abc123", "wf:run-1:0", "wf-author:run-1:a1"))
+    def test_withheld_from_a_session_no_person_reads(self, tmp_path, session_key):
         _seed_verbosity("answer_only")
         msg, _ = _builder(tmp_path).build_message(
-            "first turn", is_new_session=True, session_key="subagent:abc123"
+            "first turn", is_new_session=True, session_key=session_key
         )
         assert _folded(_RESPONSE_PREFERENCES_HEADER) not in msg
 
@@ -636,7 +640,9 @@ class TestReinjectedAfterCompaction:
         _seed_verbosity("concise")
         msg, _ = _builder(tmp_path).build_message("carry on", is_new_session=False)
         assert "[REINJECTED AFTER COMPACTION" not in msg
-        assert _folded(_RESPONSE_PREFERENCES_HEADER) not in msg
+        # A plain follow-up gets the one-line reminder, not the full rules.
+        assert "Concise mode is on" not in msg
+        assert msg.count("## Reply style: Concise (still on)") == 1
 
     def test_not_duplicated_on_a_new_session(self, tmp_path):
         """A new session already carries it in session context."""
@@ -713,13 +719,13 @@ class TestVerbosityRoundTrip:
         assert field.metadata["enum"] == ["default", "concise", "answer_only"]
 
     def test_answer_only_round_trips(self, cfg_file):
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
         cfg.dashboard.verbosity = "answer_only"
         cfg.save()
         assert KiroCrewConfig.load().dashboard.verbosity == "answer_only"
 
     def test_save_load(self, cfg_file):
-        cfg = KiroCrewConfig()
+        cfg = KiroCrewConfig.load()
         cfg.dashboard.verbosity = "concise"
         cfg.save()
         assert json.loads(cfg_file.read_text())["dashboard"]["verbosity"] == "concise"

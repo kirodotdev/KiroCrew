@@ -28,7 +28,7 @@ import { api, ApiError } from '../api/client'
 import { i18nT } from '../i18n/t'
 import { McpManagement } from '../pages/settings/McpManagement'
 import { answerBatchPreviewsPerName } from './McpManagementTestUtils'
-import { autoShareCandidates, DOCS_URL, reloadChats, settleSkipped } from '../pages/settings/mcpManagementModel'
+import { autoShareCandidates, DOCS_URL, memorySize, reloadChats, settleSkipped } from '../pages/settings/mcpManagementModel'
 
 const M = (key: string, vars?: Record<string, unknown>) => i18nT(`pages.mcpManagement.${key}`, vars)
 
@@ -93,6 +93,8 @@ beforeEach(() => {
   // The hero's memory read: answered with no figures unless a test says otherwise.
   vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue({ using_now_bytes: null, with_sharing_bytes: null, open_chats: 0, stale_chats: [] } as never)
   answerBatchPreviewsPerName()
+  // The one apply after a gesture's deferred writes.
+  vi.spyOn(api, 'mcpGatewayApplyStubs').mockResolvedValue({ ok: true, applied: true, restart_required: false } as never)
 })
 afterEach(cleanup)
 
@@ -107,6 +109,27 @@ describe('the hero numbers', () => {
     expect(screen.getByText(M('gb_value_approx', { value: '2.3' }))).toBeTruthy()
     expect(screen.getByText(M('using_now'))).toBeTruthy()
     expect(screen.getByText(M('with_sharing'))).toBeTruthy()
+  })
+
+  it('shows a reading under 1 GB in MB, never as zero', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status() as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({ servers: [server()] } as never)
+    vi.spyOn(api, 'mcpGatewayFootprint').mockResolvedValue(
+      footprint({ using_now_bytes: 42 * 1024 ** 2, with_sharing_bytes: 30 * 1024 ** 2 }) as never,
+    )
+
+    mount()
+    expect(await screen.findByText(M('mb_value', { value: '42' }), undefined, { timeout: 5000 })).toBeTruthy()
+    expect(screen.getByText(M('mb_value_approx', { value: '30' }))).toBeTruthy()
+  })
+
+  it('picks the unit by size, at the edges too', () => {
+    expect(memorySize(0)).toEqual({ value: 0, unit: 'mb' })
+    expect(memorySize(1)).toEqual({ value: 1, unit: 'mb' })
+    expect(memorySize(1023 * 1024 ** 2)).toEqual({ value: 1023, unit: 'mb' })
+    // Rounds to 1024 MB, so it reads as 1.0 GB.
+    expect(memorySize(GIB - 1)).toEqual({ value: 1, unit: 'gb' })
+    expect(memorySize(5.44 * GIB)).toEqual({ value: 5.4, unit: 'gb' })
   })
 
   it('hides the number row when the reading now is missing', async () => {
@@ -424,7 +447,7 @@ describe('the Review dialog', () => {
     // No explainer in the dialog: the risk is said once, in the turn-on
     // confirm, and each block's buttons are named by their result. So
     // neither an intro nor a per-block line repeats it.
-    expect(dialog.textContent).not.toContain(M('share_risk'))
+    expect(dialog.textContent).not.toContain('Outside the sandbox')
     expect(dialog.querySelectorAll('[id^="mcp-review-means-"]')).toHaveLength(0)
     // A changed launch has no "what changed" hint line: its diff says it.
     expect(within(search).queryByText(M('command_changed_hint_command'))).toBeNull()
@@ -729,7 +752,41 @@ describe('turning sharing on', () => {
 
     await waitFor(() => expect(setStub).toHaveBeenCalledTimes(1), { timeout: 5000 })
     expect(order).toEqual(['enable', 'stub:never-set'])
-    expect(setStub).toHaveBeenCalledWith('never-set', true, 'never-set-id', true)
+    expect(setStub).toHaveBeenCalledWith('never-set', true, 'never-set-id', true, undefined, false, true)
+  })
+
+  it('records each server it turns on without a restart, then applies them all once', async () => {
+    vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled: false }) as never)
+    vi.spyOn(api, 'mcpGatewayServers').mockResolvedValue({
+      servers: [server({ name: 'one-mcp' }), server({ name: 'two-mcp' }), server({ name: 'three-mcp' })],
+    } as never)
+    vi.spyOn(api, 'mcpGatewayLaunchPreview').mockImplementation((async (name: string) => ({
+      name, commands: [['/x']], envs: [[]], complete: true, expected_launch: `${name}-id`,
+    })) as never)
+    const order: string[] = []
+    vi.spyOn(api, 'mcpGatewayEnable').mockResolvedValue({ ping_ok: true } as never)
+    const setStub = vi.spyOn(api, 'mcpGatewaySetStub').mockImplementation((async (name: string) => {
+      order.push(`stub:${name}`)
+      return { ok: true, name, stub: true, stubbed: [name], applied: false, restart_required: false, apply_deferred: true }
+    }) as never)
+    const apply = vi.spyOn(api, 'mcpGatewayApplyStubs').mockImplementation((async () => {
+      order.push('apply')
+      return { ok: true, applied: true, restart_required: false, stub_servers: ['one-mcp', 'two-mcp', 'three-mcp'] }
+    }) as never)
+
+    mount()
+    const sharing = await findSharing()
+    await waitFor(() => expect((sharing as HTMLButtonElement).disabled).toBe(false), { timeout: 5000 })
+    fireEvent.click(sharing)
+    const dialog = await screen.findByRole('dialog', undefined, { timeout: 5000 })
+    fireEvent.click(within(dialog).getByRole('button', { name: M('confirm_turn_on') }))
+
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    // Every write defers its apply; the one apply comes after the last write.
+    expect(order).toEqual(['stub:one-mcp', 'stub:two-mcp', 'stub:three-mcp', 'apply'])
+    for (const name of ['one-mcp', 'two-mcp', 'three-mcp']) {
+      expect(setStub).toHaveBeenCalledWith(name, true, `${name}-id`, true, undefined, false, true)
+    }
   })
 
   it('turning it off writes no per-server choice, so the next on restores them', async () => {

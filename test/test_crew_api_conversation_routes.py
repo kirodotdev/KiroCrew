@@ -404,7 +404,6 @@ async def test_an_update_replaces_the_metadata_whole(client, monkeypatch) -> Non
     response, body = await _update(client, made["id"], {"metadata": {}})
     _refusal(response, body, 404, "not_found")
     assert OPERATIONS[PATH + "/{conversation_id}"]["post"]["x-crew-not-served-yet"] == {
-        "request-headers": ["Idempotency-Key"],
         "response-headers": QUOTA,
     }
 
@@ -415,8 +414,10 @@ async def test_an_empty_metadata_removes_every_pair(client) -> None:
     again = {**AS_OWNER, "Idempotency-Key": "one-key"}
     response, body = await _update(client, made["id"], {"metadata": {}}, headers=again)
     assert (response.status, body["metadata"]) == (200, {})
-    # The same key with another body is served: the header is not read.
+    # The same key with another body is refused (crew_api_idempotency); a new key runs.
     response, body = await _update(client, made["id"], {"metadata": {"k": "v"}}, headers=again)
+    assert (response.status, body["error"]["code"]) == (422, "idempotency_key_reused")
+    response, body = await _update(client, made["id"], {"metadata": {"k": "v"}})
     assert (response.status, body["metadata"]) == (200, {"k": "v"})
 
 

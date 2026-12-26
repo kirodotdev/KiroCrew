@@ -3,11 +3,11 @@
 The engine is not part of the wheel (it must never reach a GitHub Release or a
 ghcr image, and it belongs in the data home's read-only ``engines/`` leaf), so
 each installer runs the just-installed ``kirocrew kas install`` once Kiro Crew
-itself is in. A failed download must not fail the install: it warns and names
-the exact command to retry. A first install on a host that cannot run the
-engine at all ends ``cli.sh`` with exit 3 instead. ``--no-kas`` means "Kiro CLI
-only": it skips the step and saves ``agent.kas_bundle`` off, so a packaged build's
-preference for the engine does not apply. The installer never turns it on.
+itself is in. A failed download names the exact command to retry and fails a
+first ``cli.sh`` install and every ``install.sh`` run. A first install on a host
+that cannot run the engine at all ends ``cli.sh`` with exit 3 instead. ``--no-kas``
+means "Kiro CLI only": it skips the step and saves ``agent.kas_bundle`` off, so the
+build's preference for the engine does not apply. The installer never turns it on.
 
 The ``cli.sh`` cases drive the real script through the signed-manifest harness
 of ``test_installer_binary_only`` (pipx branch, everything faked), with a
@@ -115,36 +115,21 @@ def test_cli_sh_downloads_nothing_when_the_wheel_carries_the_engine(
     [(("--no-kas",), None), ((), {"KIROCREW_INSTALL_KAS": "0"})],
     ids=["flag", "env"],
 )
-def test_cli_sh_no_kas_means_kiro_cli_only(
+def test_cli_sh_no_kas_only_skips_the_download(
     tmp_path: Path,
     signing_key: SigningKey,
     extra_args: tuple[str, ...],
     extra_env: dict[str, str] | None,
 ) -> None:
-    """Never "on with no engine": the engine is skipped and the choice saved off."""
+    """The engine download is skipped and nothing is saved: there is no Kiro CLI to pick."""
     result, calls, _launcher = _run_cli_sh(
         tmp_path / "case", signing_key, extra_args=extra_args, extra_env=extra_env
     )
 
     assert result.returncode == 0, result.stderr
-    assert calls == ["config set agent.kas_bundle false"], calls
+    assert calls == [], calls
     assert "Downloading the built-in KAS engine" not in result.stdout
-    assert "KAS will use Kiro CLI (--no-kas)" in result.stdout
-
-
-def test_cli_sh_no_kas_names_the_command_when_the_choice_cannot_be_saved(
-    tmp_path: Path, signing_key: SigningKey
-) -> None:
-    result, calls, _launcher = _run_cli_sh(
-        tmp_path / "case",
-        signing_key,
-        extra_args=("--no-kas",),
-        extra_env={"FAKE_KIROCREW_EXIT": "1"},
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert calls == ["config set agent.kas_bundle false"], calls
-    assert "config set agent.kas_bundle false" in result.stderr
+    assert "Kiro CLI" not in result.stdout
 
 
 def test_cli_sh_failed_engine_download_fails_a_first_install_with_the_retry_command(
@@ -193,8 +178,8 @@ def test_cli_sh_host_that_cannot_run_the_engine_gets_no_retry_advice(
     assert calls == ["kas install"], calls
     assert "Installed kirocrew" in result.stdout
     assert "this host cannot run the built-in KAS engine" in result.stderr
-    assert "a chat cannot start here" in result.stderr
-    assert "pass --no-kas to skip this step" in result.stderr
+    assert "this host has no Kiro agent" in result.stderr
+    assert "Pass --no-kas to skip this step" in result.stderr
     assert "Next steps:" not in result.stdout
     assert "Retry now when online" not in result.stderr
     assert "could not install the built-in KAS engine" not in result.stderr
@@ -215,7 +200,7 @@ def test_cli_sh_rerun_on_a_host_that_cannot_run_the_engine_still_exits_0(
 
     assert result.returncode == 0, result.stderr
     assert calls == ["kas install"], calls
-    assert "a chat cannot start here" in result.stderr
+    assert "this host has no Kiro agent" in result.stderr
     assert "Next steps:" not in result.stdout
 
 
@@ -243,15 +228,27 @@ def test_install_sh_downloads_the_engine_by_default() -> None:
     assert re.search(r"^\s*--no-kas\)\s+WITH_KAS=0 ;;$", text, re.MULTILINE)
     # The former opt-in keeps parsing, so an existing command line still runs.
     assert re.search(r"^\s*--kas\)\s+WITH_KAS=1 ;;$", text, re.MULTILINE)
+    # A checkout prefers the engine, so nothing says it stays off until turned on.
+    assert "until you turn it on" not in text
+    assert "Kiro Crew uses it once you sign in to Kiro Crew." in text
 
 
-def test_install_sh_failed_engine_download_only_warns() -> None:
+def test_install_sh_failed_engine_download_fails_the_install_after_the_next_steps() -> None:
+    """A checkout prefers the engine, so the install is never "done" without it.
+
+    The block only records the failure, so the next steps still print; the script's
+    last statement then exits 1 with the retry command.
+    """
     text = _install_sh()
     block = text[text.index('"$_kirocrew" kas install || _kas_rc=$?') :]
     block = block[: block.index("\n        fi\n")]
 
-    assert "exit" not in block, "a failed engine download must not fail the install"
+    assert "exit" not in block, "the next steps must still print after a failed download"
     assert 'detail "Retry when online: kirocrew kas install"' in block
+    assert "KAS_DOWNLOAD_FAILED=1" in block
+    tail = text[text.rindex('if [ "$KAS_DOWNLOAD_FAILED" -eq 1 ]; then') :]
+    assert "Retry when online: kirocrew kas install" in tail
+    assert tail.rstrip().endswith("exit 1\nfi")
     # Exit 3 (the host cannot run the engine) gets no retry advice.
     unsupported = block[block.index('"$_kas_rc" -eq 3') :]
     unsupported = unsupported[: unsupported.index("else")]
@@ -269,12 +266,10 @@ def test_install_sh_never_turns_the_bundle_route_on() -> None:
             assert stripped.startswith(("echo ", "ok ", "detail ", "info ")), line
 
 
-def test_install_sh_no_kas_saves_the_kiro_cli_choice() -> None:
-    """--no-kas is "Kiro CLI only": the switch is saved off, behind the flag alone."""
+def test_install_sh_no_kas_saves_nothing() -> None:
+    """--no-kas only skips the download: no Kiro CLI choice is saved."""
     text = _install_sh()
-    block = text.split('if [ "$WITH_KAS" -eq 0 ] && [ -n "$_kirocrew" ]; then', 1)[1]
-    block = block.split("\nfi\n", 1)[0]
-    assert '"$_kirocrew" config set agent.kas_bundle false' in block
+    assert "config set agent.kas_bundle false" not in text
 
 
 @pytest.mark.parametrize(
@@ -304,7 +299,7 @@ def test_cli_sh_next_steps_name_the_data_home_only_when_it_is_set(
         assert block == (
             "Next steps:\n"
             "  kirocrew gateway            # start the dashboard now (http://localhost:5476)\n"
-            "  kirocrew service install    # needs sudo on Linux; run it 24/7 as a service"
+            "  kirocrew service install    # asks for sudo on Linux; run it 24/7 as a service"
             " (survives logout, restarts on crash)\n"
             "  kirocrew stop               # stop it (a service starts again at the next boot"
             " or login; kirocrew service uninstall removes it)\n"
@@ -353,3 +348,124 @@ def test_cli_sh_data_home_export_expands_a_leading_tilde(
     data_home = launcher.parents[2].resolve() / "data-home"
     assert f'  export KIROCREW_HOME="{data_home}"\n' in result.stdout, result.stdout
     assert not (launcher.parents[3] / "~").exists()
+
+
+@pytest.mark.parametrize(
+    ("script", "flag"),
+    [("setup.sh", "_kc_kas_failed"), ("minimal_install.sh", "_kas_failed")],
+)
+def test_contributor_installers_fail_on_the_engine_only_after_every_other_step(
+    script: str, flag: str
+) -> None:
+    """The engine step only records a failure; the script's last statement fails it.
+
+    Failing at the step itself would stop before the PATH link and the agent config,
+    so the printed retry would leave the install unfinished.
+    """
+    text = (ROOT / script).read_text(encoding="utf-8")
+    step = text.index("kas install --if-in-use")
+    assert f"{flag}=1" in text[step : step + 300]
+    tail = text[text.rindex(f'if [ "${flag}" -eq 1 ]; then') :]
+    assert "Retry when online:" in tail and "kirocrew kas install" in tail
+    assert tail.rstrip().endswith("fi")
+    assert text.rindex("ln -sf") < text.rindex(f'if [ "${flag}" -eq 1 ]; then')
+
+
+_HOST_PROBE_COMMENT = "# A host the engine cannot run on"
+
+
+def _host_probe_block(script: str) -> str:
+    """The contributor installer's unsupported-host probe, from its comment to its ``fi``."""
+    text = (ROOT / script).read_text(encoding="utf-8")
+    start = text.index(_HOST_PROBE_COMMENT)
+    end = text.index("\nfi\n", start) + len("\nfi\n")
+    return text[start:end]
+
+
+def _run_host_probe(tmp_path: Path, script: str, reason: str) -> str:
+    """Run the probe with a fake venv Python that answers ``reason`` for the host."""
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    python = venv_bin / "python"
+    python.write_text(f"#!/bin/sh\nprintf '%s' '{reason}'\n", encoding="utf-8")
+    python.chmod(0o755)
+    snippet = f'_venv="{tmp_path / "venv"}"\n' + _host_probe_block(script)
+    if script == "minimal_install.sh":
+        # This script only records the answer; its next steps read the flag.
+        snippet += 'echo "unsupported=$_kas_host_unsupported"\n'
+    result = run_bounded(["bash", "-c", snippet], dict(os.environ), cwd=str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the contributor installers are POSIX shell")
+@pytest.mark.parametrize(
+    ("reason", "unsupported"),
+    [("glibc 2.17 is older than the engine needs", True), ("", False)],
+    ids=["unsupported", "supported"],
+)
+def test_setup_sh_points_an_unsupported_host_at_another_harness(
+    tmp_path: Path, reason: str, unsupported: bool
+) -> None:
+    """`kas install --if-in-use` exits 0 on a host the engine cannot run on, so the
+    script asks the host itself: such a host has no Kiro agent and needs another."""
+    out = _run_host_probe(tmp_path, "setup.sh", reason)
+
+    assert ("Settings > Agent Harness" in out) is unsupported, out
+    assert "kiro-cli" not in out and "https://kiro.dev/cli/" not in out, out
+    assert ("kirocrew kas login" in out) is not unsupported, out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the contributor installers are POSIX shell")
+@pytest.mark.parametrize(
+    ("reason", "flag"),
+    [("glibc 2.17 is older than the engine needs", "1"), ("", "0")],
+    ids=["unsupported", "supported"],
+)
+def test_minimal_install_sh_records_an_unsupported_host(
+    tmp_path: Path, reason: str, flag: str
+) -> None:
+    assert _run_host_probe(tmp_path, "minimal_install.sh", reason).strip() == f"unsupported={flag}"
+
+
+def test_minimal_install_sh_next_steps_point_an_unsupported_host_at_another_harness() -> None:
+    text = (ROOT / "minimal_install.sh").read_text(encoding="utf-8")
+    probe = text.index(_HOST_PROBE_COMMENT)
+    branches = text[probe:].split('if [ "$_kas_host_unsupported" -eq 1 ]; then')[1:]
+    # The agent-backend note and the numbered next steps both branch on the probe.
+    assert len(branches) == 2, branches
+    for branch in branches:
+        unsupported, kas = branch.split("\nelse\n", 1)
+        kas = kas.split("\nfi\n", 1)[0]
+        assert "Settings > Agent Harness" in unsupported
+        assert "kiro-cli" not in unsupported and "https://kiro.dev/cli/" not in unsupported
+        assert "kirocrew kas login" not in unsupported
+        assert "kirocrew kas login" in kas
+
+
+def test_cli_sh_unsupported_host_ending_names_another_harness(
+    tmp_path: Path, signing_key: SigningKey
+) -> None:
+    result, _calls, _launcher = _run_cli_sh(
+        tmp_path / "case", signing_key, extra_env={"FAKE_KIROCREW_EXIT": "3"}
+    )
+
+    assert result.returncode == 3, result.stderr
+    assert "Pick another agent harness in Settings > Agent Harness" in result.stderr
+    assert "kiro-cli" not in result.stderr
+
+
+def test_a_failed_cloud_install_is_retried_once_then_fails_the_launch() -> None:
+    """install.sh exits 1 when the KAS engine download fails (the engine guarantee).
+
+    The EC2 bootstrap runs it: one retry covers a CDN blip on first boot, and a
+    second failure fails the stack rather than bringing up a box with no engine.
+    """
+    from kiro_crew.cloud import ec2
+
+    text = ec2.load_template()
+    attempt = "if ! bash install.sh --voice; then"
+    first = text.index(attempt)
+    retry = text.index("bash install.sh --voice", first + len(attempt))
+    fatal = text.index('|| fail "kirocrew source fetch or install failed"')
+    assert first < retry < fatal

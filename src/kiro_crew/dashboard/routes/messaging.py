@@ -12,6 +12,7 @@ from __future__ import annotations
 from aiohttp import web
 
 from kiro_crew.dashboard import handlers, slack_shared_access
+from kiro_crew.dashboard.handlers import event_watches, webhook_connections
 
 
 def register(app: web.Application) -> None:
@@ -33,6 +34,7 @@ def register(app: web.Application) -> None:
     slack_shared_access.register(app)
     app.router.add_get("/api/discord/config", handlers.api_discord_config_get)
     app.router.add_put("/api/discord/config", handlers.api_discord_config_save)
+    app.router.add_get("/api/discord/intents", handlers.api_discord_intents_get)
     app.router.add_get("/api/telegram/config", handlers.api_telegram_config_get)
     app.router.add_put("/api/telegram/config", handlers.api_telegram_config_save)
     app.router.add_get("/api/webex/config", handlers.api_webex_config_get)
@@ -72,6 +74,17 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/webhooks/tokens", handlers.api_webhook_token_create)
     app.router.add_patch("/api/webhooks/tokens/{token_id}", handlers.api_webhook_token_update)
     app.router.add_delete("/api/webhooks/tokens/{token_id}", handlers.api_webhook_token_delete)
+    app.router.add_post(
+        "/api/webhooks/tokens/{token_id}/rotate", webhook_connections.api_webhook_token_rotate
+    )
     app.router.add_delete("/api/webhooks/contexts/{hook_id}", handlers.api_webhook_context_delete)
     app.router.add_post("/api/webhooks/test", handlers.api_webhook_test)
     app.router.add_post("/api/webhooks/switch", handlers.api_webhooks_switch)
+
+    # Event watches: the owner's local polls that wake a chat or Bot.
+    app.router.add_get("/api/watches", event_watches.api_watches)
+    app.router.add_post("/api/watches", event_watches.api_watch_create)
+    app.router.add_get("/api/watches/tools", event_watches.api_watch_tools)
+    app.router.add_post("/api/watches/test", event_watches.api_watch_test)
+    app.router.add_patch("/api/watches/{watch_id}", event_watches.api_watch_update)
+    app.router.add_delete("/api/watches/{watch_id}", event_watches.api_watch_delete)

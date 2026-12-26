@@ -569,10 +569,10 @@ def monitor_budget_note(state: MonitorState, *, now: float, pct: int) -> str:
     The line states facts and asks for nothing. It reads the bounds the stop rule
     compares: the agent turns only when they are bounded, the tokens always (``at
     least`` when a turn's usage went unreported, because the stop rule compares the
-    same reported count), and the runtime always. It is empty when *pct* is not a
-    whole number from 1 to 99 or when no bound has reached the share, so a wake with
-    the setting off is the one main sends. Every comparison is whole-number
-    arithmetic.
+    same reported count, and ``not reported`` when no turn reported any), and the
+    runtime always. It is empty when *pct* is not a whole number from 1 to 99 or
+    when no bound has reached the share, so a wake with the setting off is the one
+    main sends. Every comparison is whole-number arithmetic.
     """
     if type(pct) is not int or not 1 <= pct <= 99:
         return ""
@@ -586,6 +586,8 @@ def monitor_budget_note(state: MonitorState, *, now: float, pct: int) -> str:
             parts.append(f"{max(0, bound - used)}s of {bound}s runtime left")
         elif reason == MONITOR_STOP_AGENT_TURN_BUDGET:
             parts.append(f"{used} of {bound} agent turns used")
+        elif not state.token_usage_known and used == 0:
+            parts.append("tokens not reported")
         else:
             floor = "" if state.token_usage_known else "at least "
             parts.append(f"{floor}{used} of {bound} tokens used")
@@ -633,6 +635,23 @@ def monitor_stall_reason(state: MonitorState, *, now: float) -> str:
     disagree with the fold that decided the stop on the same tick.
     """
     return MONITOR_STOP_VERDICT_STALL if _stall_tripped(state, now=now) else ""
+
+
+def monitor_supplemental_stop_reason(observation: MonitorObservation) -> str:
+    """The reason a stop on a failed checks or review-thread read is filed under.
+
+    A readable subject keeps its own classification (``checks_incomplete``, say)
+    in ``reason_code`` when only a supplemental read failed, and
+    :func:`_supplemental_provider_error_decision` is what stops it. Filed under
+    that classification, the stop would name a normal pending state; it is filed
+    as ``provider_<kind>``, the code a failed primary read of the same kind gets.
+    Empty for an observation with no supplemental failure. Callers ask it after
+    :func:`monitor_stall_reason`; a budget stop never asks it, because both
+    callers file that stop under :func:`monitor_budget_reason` before probing or
+    in an arm of its own.
+    """
+    error = observation.supplemental_provider_error
+    return f"provider_{error.value}" if error is not None else ""
 
 
 def _provider_error_decision(

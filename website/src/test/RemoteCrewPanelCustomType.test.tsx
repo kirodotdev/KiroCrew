@@ -6,7 +6,7 @@
  */
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 
@@ -98,7 +98,7 @@ beforeEach(() => {
 })
 
 async function openSetup(u: ReturnType<typeof userEvent.setup>) {
-  renderWithProviders(<RemoteCrewPanel />)
+  renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
   await u.click(await screen.findByRole('button', { name: 'Add Crew' }))
   await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 }
@@ -194,7 +194,7 @@ describe('RemoteCrewPanel custom instance type', () => {
 
   it('keeps the picked type across the hand-off to the agent', async () => {
     const u = userEvent.setup()
-    const first = renderWithProviders(<RemoteCrewPanel />)
+    const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' }))
     await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     await u.click(await screen.findByRole('button', { name: CUSTOM }))

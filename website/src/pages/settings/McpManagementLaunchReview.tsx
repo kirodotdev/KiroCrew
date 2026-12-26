@@ -16,7 +16,6 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
-import InfoTip from '../../components/InfoTip'
 import {
   argvLine,
   commandSetUnchanged,
@@ -217,7 +216,9 @@ function ChangedLaunches({ label, launches }: { label: string; launches: DrawnLa
 
 /**
  * The launch of a row with no refusal, read when its Details opens from the
- * same display-safe route a press reads. Only a stdio server has one.
+ * same display-safe route a press reads. Only a stdio server the gateway may
+ * wrap has one: a credential vendor (`denylisted`) never resolves there, so
+ * `ServerDetailsBody` does not mount this for it.
  */
 function PreviewLaunch({ name }: { name: string }) {
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
@@ -268,7 +269,7 @@ export function ServerDetailsBody({
       )}
       {refusal ? (
         <RefusalLaunch refusal={refusal} />
-      ) : server.transport === 'stdio' ? (
+      ) : server.transport === 'stdio' && !server.denylisted ? (
         <PreviewLaunch name={server.name} />
       ) : null}
     </div>
@@ -643,42 +644,6 @@ export function ShareAction({
           {i18nT('pages.mcpManagement.share_checking')}
         </span>
       )}
-    </div>
-  )
-}
-
-/**
- * A shared row's "Always trust changes to this server", drawn under the server
- * name while the row's launch is approved. It is checked when the server is
- * trusted; the owner can take it off and tick it again here, or set it in the
- * Review dialog. A row waiting for approval draws nothing: Review asks there.
- */
-export function TrustChangesChoice({
-  server,
-  approved,
-  busy,
-  onTrustChange,
-}: {
-  server: McpManagedServer
-  approved: boolean
-  busy: boolean
-  onTrustChange: (trusted: boolean) => void
-}) {
-  if (!server.stub || !approved) return null
-  return (
-    <div className="mt-1 flex min-w-0 items-start gap-1.5">
-      <label className="flex min-w-0 items-start gap-1.5 text-[12px] text-[var(--muted)]">
-        <input
-          type="checkbox"
-          aria-label={i18nT('pages.mcpManagement.trust_changes_label')}
-          className="mt-[2px] h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
-          checked={server.trust_changes === true}
-          disabled={busy}
-          onChange={e => onTrustChange(e.target.checked)}
-        />
-        <span className="min-w-0">{i18nT('pages.mcpManagement.trust_changes_label')}</span>
-      </label>
-      <InfoTip text={i18nT('pages.mcpManagement.trust_changes_tip')} />
     </div>
   )
 }

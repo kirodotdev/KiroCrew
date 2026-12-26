@@ -31,7 +31,7 @@ from typing import Any
 
 from kiro_crew._bootstrap import _source_checkout_root
 from kiro_crew.beacon import baked_distribution, distribution
-from kiro_crew.platform_compat import trusted_system_bin
+from kiro_crew.platform_compat import trusted_git_bin
 
 #: Who owns replacing this install's bytes.
 MANAGED_BY_ELECTRON = "electron"
@@ -70,6 +70,9 @@ ERR_UNKNOWN = "unknown"
 #: rendering it as an error is its own lie.
 UNAVAILABLE_MANAGED_BY_APP = "managed_by_app"
 UNAVAILABLE_MANAGED_BY_IMAGE = "managed_by_image"
+#: A policy's update commands on Windows, which refuses every one of them
+#: (``update_provider.commands_refused_here``).
+UNAVAILABLE_COMMANDS_UNSUPPORTED = "commands_unsupported"
 
 #: Human copy for the shapes this gateway does not update, keyed by
 #: ``unavailable_reason``. Kept here rather than beside each consumer so the two
@@ -79,6 +82,10 @@ EXTERNALLY_MANAGED_MESSAGES = {
         "Update via the desktop app's built-in updater (About → Check for updates)."
     ),
     UNAVAILABLE_MANAGED_BY_IMAGE: "Update by pulling a newer image (docker pull).",
+    UNAVAILABLE_COMMANDS_UNSUPPORTED: (
+        "This install's update commands do not run on Windows. "
+        "Update it with the tool that installed it."
+    ),
 }
 
 #: Distribution stamps whose code is replaced by something other than this
@@ -155,12 +162,13 @@ def _git_toplevel(root: str) -> str | None:
     # PATH is NOT trusted to name the binary. A gateway's PATH legitimately leads
     # with agent-writable directories (a worktree venv's `bin`, `~/.local/bin`), and
     # this runs unattended on the boot check — a bare "git" would let a planted shim
-    # execute with the gateway's environment. `None` (git is not in a fixed system
-    # directory) is INDETERMINATE, the same as any other answer this probe cannot
-    # obtain: `is_git_worktree` then falls back to the on-disk repository markers, so
-    # a host that keeps git outside those directories loses the authoritative answer
-    # but never loses the update path.
-    git_bin = trusted_system_bin("git")
+    # execute with the gateway's environment. `trusted_git_bin` adds Git for
+    # Windows' default install roots, since git is never in System32. `None`
+    # (git is in none of those directories) is INDETERMINATE, the same as any other
+    # answer this probe cannot obtain: `is_git_worktree` then falls back to the
+    # on-disk repository markers, so a host that keeps git elsewhere loses the
+    # authoritative answer but never loses the update path.
+    git_bin = trusted_git_bin()
     if git_bin is None:
         return None
     try:
@@ -806,6 +814,7 @@ __all__ = [
     "MODE_CONSENT",
     "MODE_NONE",
     "MODE_NOTIFY",
+    "UNAVAILABLE_COMMANDS_UNSUPPORTED",
     "UNAVAILABLE_MANAGED_BY_APP",
     "UNAVAILABLE_MANAGED_BY_IMAGE",
     "UpdateCapability",

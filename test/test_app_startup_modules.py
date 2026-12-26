@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import codecs
 import errno
 import hashlib
 import json
@@ -21,9 +23,17 @@ from app_manager_helpers import _make_app_source
 from kiro_crew.apps import protected_app_state
 from kiro_crew.apps import routes as app_routes
 from kiro_crew.apps import startup_modules
-from kiro_crew.apps.manager import app_dir, enable_app, install_app, uninstall_app, update_app
+from kiro_crew.apps.manager import (
+    app_dir,
+    enable_app,
+    install_app,
+    list_apps,
+    uninstall_app,
+    update_app,
+)
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.manifest_sections import UIConfig
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.platform_compat import IS_POSIX, chmod_safe, effective_uid
 from kiro_crew.testing.links import make_dir_link
 
@@ -259,15 +269,51 @@ def test_approve_admits_then_revoke_withdraws(app_home, tmp_path, no_confinement
     assert _row()["state"] == "needs-approval"
 
 
-def test_approval_is_refused_under_agent_confinement(app_home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("approve", [True, False], ids=["approve", "withdraw"])
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "the KIROCREW_SANDBOX_ACTIVE marker is set (agent-sandboxed process)",
+        "the kernel reports this process is Seatbelt-confined",
+        "this process is in the kirocrew-agents.slice cgroup scope",
+    ],
+)
+def test_approval_is_refused_under_agent_confinement(
+    app_home, tmp_path, monkeypatch, approve, evidence
+):
     _install(tmp_path)
-    monkeypatch.setattr(
-        "kiro_crew.sandbox.agent_confinement_evidence", lambda: "running inside the agent sandbox"
-    )
-    assert startup_modules.set_approval("ghost", True) == {
-        "error": "refused: running inside the agent sandbox"
+    before = '{"existing": "owner record"}\n'
+    protected_app_state.write_startup_text("ghost", before)
+    monkeypatch.setattr("kiro_crew.sandbox.agent_confinement_evidence", lambda: evidence)
+    assert startup_modules.set_approval("ghost", approve) == {"error": f"refused: {evidence}"}
+    assert protected_app_state.read_startup_text("ghost") == before
+
+
+def test_reading_startup_state_never_writes_owner_approval(
+    app_home, tmp_path, no_confinement, monkeypatch
+):
+    _install(tmp_path)
+    _write_startup("export default () => null\n")
+    assert startup_modules.set_approval("ghost", True)["state"] == "admitted"
+    before = protected_app_state.read_startup_text("ghost")
+
+    def refuse_write(*args):
+        pytest.fail("reading startup state must not write owner approval")
+
+    monkeypatch.setattr(protected_app_state, "write_startup_text", refuse_write)
+    assert _row()["state"] == "admitted"
+    assert _row(owner=False) == {
+        "entry": "startup.mjs",
+        "state": "denied",
+        "reason": "only the owner's dashboard runs it",
     }
-    assert protected_app_state.read_startup_text("ghost") is None
+    _write_startup("export default () => 'updated'\n")
+    assert _row() == {
+        "entry": "startup.mjs",
+        "state": "needs-approval",
+        "reason": "the owner has not approved this code",
+    }
+    assert protected_app_state.read_startup_text("ghost") == before
 
 
 def test_ineligible_app_stays_denied_after_approval(app_home, tmp_path, no_confinement):
@@ -282,6 +328,65 @@ def test_app_without_startup_entry_gets_no_row(app_home, tmp_path):
     apps = [{"name": "plain"}]
     startup_modules.stamp_startup(apps, owner=True)
     assert "startup" not in apps[0]
+
+
+def test_a_listed_app_without_ui_startup_is_not_read_again(
+    app_home, tmp_path, no_confinement, monkeypatch
+):
+    # /api/apps stamps list_apps() rows, which already hold each parsed app.json.
+    _install(tmp_path)
+    assert install_app(_make_app_source(tmp_path, name="plain", ui={"entry": "page.mjs"})).ok
+    apps = list_apps()
+    reads = []
+    real = startup_modules._read_raw_manifest
+    monkeypatch.setattr(
+        startup_modules, "_read_raw_manifest", lambda name: reads.append(name) or real(name)
+    )
+
+    startup_modules.stamp_startup(apps, owner=True)
+
+    assert reads == ["ghost"]
+    assert [app.get("startup", {}).get("state") for app in apps] == ["needs-approval", None]
+
+
+def test_a_manifest_saved_with_a_byte_order_mark_keeps_its_startup_entry(
+    app_home, tmp_path, no_confinement
+):
+    # Notepad's "UTF-8 with BOM" leads the file with EF BB BF; the installer accepts it.
+    src = _make_app_source(tmp_path, name="ghost", ui=dict(_UI))
+    manifest = src / "app.json"
+    manifest.write_bytes(codecs.BOM_UTF8 + manifest.read_bytes())
+    assert install_app(src).ok
+    assert enable_app("ghost").ok
+    assert (app_dir("ghost") / "app.json").read_bytes().startswith(codecs.BOM_UTF8)
+
+    assert _row() == {
+        "entry": "startup.mjs",
+        "state": "needs-approval",
+        "reason": "the owner has not approved this code",
+    }
+    assert startup_modules.set_approval("ghost", True)["state"] == "admitted"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        codecs.BOM_UTF8 * 2 + json.dumps(_browser_only()).encode(),
+        codecs.BOM_UTF8 + b'{"ui": ',
+        b'{"ui": ',
+        json.dumps(_browser_only()).encode("utf-16"),
+        codecs.BOM_UTF8 + json.dumps([_browser_only()]).encode(),
+    ],
+    ids=["two-marks", "mark-then-broken", "broken", "utf-16", "not-an-object"],
+)
+def test_an_unreadable_manifest_still_declares_no_startup(app_home, tmp_path, no_confinement, data):
+    _install(tmp_path)
+    (app_dir("ghost") / "app.json").write_bytes(data)
+
+    assert _row() is None
+    assert startup_modules.set_approval("ghost", True) == {
+        "error": "app 'ghost' declares no ui.startup"
+    }
 
 
 def _write_startup(code):
@@ -1141,6 +1246,10 @@ async def test_serving_one_file_reads_only_that_file_in_a_large_approved_tree(
     assert startup_modules.set_approval("ghost", True)["state"] == "admitted"
     # An agent can add files, but cannot inflate the work of this request that way.
     (ui / "unapproved.json").write_bytes(_SWAPPED)
+    # In a thread: a load on the loop writes no upgrade. The second load fills the cache that
+    # the write emptied, so the request below reads no settings file.
+    await asyncio.to_thread(KiroCrewConfig.load)
+    await asyncio.to_thread(KiroCrewConfig.load)
     reads = []
     opens = []
     real_read = startup_modules._read_capped

@@ -49,7 +49,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { useAppPopouts } from '../hooks/useAppPopouts'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { openExternal } from '../hooks/useFrameOpenLink'
-import { hasPopoutPage } from '../pages/corePopoutPages'
+import { usePopoutPageCheck } from '../pages/corePopoutPages'
 import { navigatePopout } from '../utils/appPopout'
 import { appRouteOf } from '../utils/appPopoutRoute'
 import { i18nT } from '../i18n/t'
@@ -72,6 +72,7 @@ import {
   resolveLinkOpeners,
   type ResolvedLinkOpener,
 } from './linkOpenRegistry'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Waiting for the module to activate; a frame that has not said `ready` by then failed. */
 export const READY_TIMEOUT_MS = 10_000
@@ -96,6 +97,7 @@ let mintForFrames: Mint = mintAppFrame
 export function setLinkOpenMintForTest(mint?: Mint): void {
   mintForFrames = mint ?? mintAppFrame
 }
+registerModuleStateReset(() => setLinkOpenMintForTest())
 
 /** A held click: the link, its claimed host, and the entry that claims it. */
 export interface HeldLink {
@@ -155,9 +157,11 @@ export default function LinkOpenLayer() {
   const { pathname } = useLocation()
   const leave = useGuardedLeave()
   const { isPoppedOut, focus } = useAppPopouts()
-  // An app's page, or a core pop-out page, registers no leave check, so a page
-  // entry never leaves one for another page.
-  const onUnguardedPage = appRouteOf(pathname, hasPopoutPage) !== null
+  const hasPage = usePopoutPageCheck()
+  // An app's page (an adopted former built-in's legacy route included), or a
+  // core pop-out page, registers no leave check, so a page entry never leaves
+  // one for another page.
+  const onUnguardedPage = appRouteOf(pathname, hasPage) !== null
   // Open `held` in its app: the app's page for a page entry, else the dialog.
   const openInApp = (held: HeldLink) => {
     const page = held.opener.page

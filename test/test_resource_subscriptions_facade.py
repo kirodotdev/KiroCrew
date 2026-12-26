@@ -16,6 +16,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -127,6 +128,24 @@ def test_the_owners_are_the_two_siblings_and_never_import_the_facade_at_run_time
             if isinstance(node, ast.ImportFrom) and node.module is not None
         }
         assert FACADE not in runtime and not runtime & set(OWNERS), owner
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "mcp_gateway/resource_subscriptions.py" in importers
+    assert importers - family == set()
 
 
 def test_every_base_name_resolves_and_a_moved_name_is_its_owners_object() -> None:

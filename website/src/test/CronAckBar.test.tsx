@@ -84,3 +84,36 @@ describe('CronAckBar', () => {
     expect(screen.getByRole('button', { name: /Delete/ })).toBeInTheDocument()
   })
 })
+
+describe('CronAckBar on a one-shot', () => {
+  beforeEach(() => { vi.clearAllMocks() })
+
+  const oneShot = { ...baseNotif, one_shot: true }
+
+  it.each([false, true])('offers Done in place of Acknowledge (read: %s)', (acked) => {
+    renderWithProviders(<CronAckBar notification={{ ...oneShot, acked }} onDone={() => {}} />)
+    expect(screen.getByRole('button', { name: /Done/ })).toBeInTheDocument()
+    expect(screen.queryByText(/Acknowledge/)).not.toBeInTheDocument()
+  })
+
+  it('Done deletes the note and closes the panel without asking the job', async () => {
+    const { api } = await import('../api/client')
+    const onDone = vi.fn()
+    renderWithProviders(<CronAckBar notification={oneShot} onDone={onDone} />)
+    fireEvent.click(screen.getByRole('button', { name: /Done/ }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledOnce())
+    expect(api.deleteNotification).toHaveBeenCalledWith(baseNotif.ts)
+    expect(api.ackCron).not.toHaveBeenCalled()
+  })
+
+  it('keeps the panel open and says so when Done cannot delete the note', async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api.deleteNotification).mockRejectedValueOnce(new Error('offline'))
+    const onDone = vi.fn()
+    renderWithProviders(<CronAckBar notification={oneShot} onDone={onDone} />)
+    fireEvent.click(screen.getByRole('button', { name: /Done/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn't delete this notification/)
+    expect(onDone).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: /Done/ })).toBeInTheDocument()
+  })
+})

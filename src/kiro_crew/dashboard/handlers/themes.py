@@ -40,6 +40,8 @@ from aiohttp import web
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.dashboard.conditional_get import conditional_response, weak_content_etag
 from kiro_crew.dashboard.theme_validate import (
+    _OFFICIAL_THEME_SLUGS,
+    _OFFICIAL_THEMES_DIR,
     _THEME_ASSET_CSP,
     _THEME_ASSET_CT,
     _THEME_CLONE_TIMEOUT_SEC,
@@ -60,6 +62,7 @@ from kiro_crew.dashboard.theme_validate import (
     _strip_to_allowed_vars,
     _theme_asset_descriptor,
     _theme_identity_source,
+    _theme_pack_dir,
     _theme_slug_ascii_part,
     _themes_dir,
     _validate_theme_data,
@@ -87,9 +90,10 @@ from kiro_crew.sandbox import (
     sandboxed_spawn_argv,
 )
 from kiro_crew.security import (
-    is_sensitive_path,
+    is_sensitive_canonical_path,
     redact_and_truncate,
 )
+from kiro_crew.skills_discovery import _recorded_bytes_match
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.user_json import loads_user_json
 
@@ -117,8 +121,22 @@ def _read_listed_theme(path: Path, slug: str) -> Any:
         return None
 
 
+def _created_key(theme: dict[str, Any]) -> str:
+    """Sort key for the list: ``created_at`` when it is a non-empty string, else last.
+
+    The value is read as written from a file a person can edit, so a number, a
+    ``null``, a list or an object must sort like a missing stamp, not raise.
+    """
+    created = theme.get("created_at")
+    return created if isinstance(created, str) and created else "9999"
+
+
 def _list_themes_sync() -> list[dict[str, Any]]:
-    """Blocking enumeration of custom + installed themes (run off-loop)."""
+    """Blocking enumeration of official, custom and installed themes (run off-loop).
+
+    Official packs come first. One the person has their own theme for, under the
+    same slug, is left out, since the slug then names theirs.
+    """
     themes_path = _themes_dir()
     result: list[dict[str, Any]] = []
     if themes_path.is_dir():
@@ -161,8 +179,25 @@ def _list_themes_sync() -> list[dict[str, Any]]:
                 }
             )
     # Sort by created_at (oldest first), falling back to name
-    result.sort(key=lambda t: t.get("created_at") or "9999")
-    return result
+    result.sort(key=_created_key)
+    own_slugs = {row["slug"] for row in result}
+    official: list[dict[str, Any]] = []
+    for slug in _OFFICIAL_THEME_SLUGS:
+        m = _read_listed_theme(_OFFICIAL_THEMES_DIR / slug / _THEME_MANIFEST_NAME, slug)
+        if slug in own_slugs or not isinstance(m, dict):
+            continue
+        official.append(
+            {
+                "slug": slug,
+                "name": m.get("name", slug),
+                "emoji": m.get("emoji", _THEME_DEFAULT_EMOJI),
+                "created_at": "",
+                "source": "installed",
+                "level": m.get("level", 0),
+                "official": True,
+            }
+        )
+    return official + result
 
 
 async def _theme_write_refusal(request: web.Request, operation: str) -> web.Response | None:
@@ -232,7 +267,11 @@ async def api_themes_create(request: web.Request) -> web.Response:
     def _create_locked() -> bool:
         with _theme_install_lock(slug):
             themes_path.mkdir(parents=True, exist_ok=True)
-            if target.exists() or _installed_theme_dir(slug).exists():
+            if (
+                target.exists()
+                or _installed_theme_dir(slug).exists()
+                or slug in _OFFICIAL_THEME_SLUGS
+            ):
                 return False
             _atomic_write_theme_json(
                 target, json.dumps(theme_data, indent=2) + "\n"
@@ -279,7 +318,7 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
         # connection this screen exists to prevent. Windows-only on purpose:
         # the harm here is that the PROBE is the attack, which is a UNC
         # property. On POSIX, stat-ing through a symlink is harmless and the
-        # real guard is `is_sensitive_path` on the RESOLVED path below -- so
+        # real guard is the sensitive-path gate on the RESOLVED path below -- so
         # gating this keeps macOS installs from `/tmp` and `/var` (symlinks to
         # `/private/*`) working, which an unconditional walk would refuse.
         # The shared screen rewrites a local linked prefix to its vetted target
@@ -303,8 +342,9 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     # path expression", agents.py). Block credential / trust-root locations at
     # the source so a theme install can never read them — defense-in-depth on
     # top of the downstream allowlist, which already drops non-theme files.
-    # Same guard used for the other user-path surfaces in this module.
-    if is_sensitive_path(str(resolved)):
+    # The canonical gate, as this runs on the discovery pool on a path it just
+    # resolved: a resolver stall cooldown cannot refuse a healthy folder.
+    if is_sensitive_canonical_path(str(resolved)):
         return None, "local path is not an allowed location"
     return resolved, None
 
@@ -414,7 +454,7 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
                 raise ValueError(
                     f"theme exceeds the maximum install size ({budget} bytes) at: {rel}"
                 )
-            data = safe_read_file_bytes_nolink(spath, within_root=src_root)
+            data = safe_read_file_bytes_nolink(spath, within_root=src_root, canonical_gate=True)
             if data is None:
                 raise ValueError(f"refusing to install unreadable/unsafe file: {rel}")
             # Post-read bound: the file may have been swapped for a bigger
@@ -478,8 +518,16 @@ def _read_theme_bytes_nolink(slug: str, target: Path) -> bytes | None:
     safe = _safe_theme_slug(slug)
     if safe is None:  # invalid slug — fail closed (route responds 404)
         return None
-    base = _installed_theme_dir(safe)
-    return safe_read_file_bytes_nolink(str(target), within_root=str(base))
+    base = _theme_pack_dir(safe)
+    # An installer such as uv hard-links package files, and the read refuses a hard
+    # link. An official pack's file is admitted when its bytes are the ones the
+    # installed package recorded.
+    official = base.parent == _OFFICIAL_THEMES_DIR
+    return safe_read_file_bytes_nolink(
+        str(target),
+        within_root=str(base),
+        admit_hardlinked=_recorded_bytes_match if official else None,
+    )
 
 
 def _path_is_at_or_under(path: Path, ancestor: Path) -> bool:
@@ -944,27 +992,20 @@ async def api_themes_install_zip(request: web.Request) -> web.Response:
     refused = _theme_install_admission()
     if refused is not None:
         return refused
-    if request.content_length and request.content_length > THEME_ZIP_MAX_UPLOAD_BYTES:
+    from kiro_crew.dashboard.handlers._shared import read_capped_body
+
+    data = await read_capped_body(request, THEME_ZIP_MAX_UPLOAD_BYTES)
+    if data is None:
         return web.json_response(
             {"error": "the theme archive is too large", "code": "theme_zip_too_large"},
             status=413,
         )
-    chunks: list[bytes] = []
-    received = 0
-    async for chunk in request.content.iter_chunked(64 * 1024):
-        received += len(chunk)
-        if received > THEME_ZIP_MAX_UPLOAD_BYTES:
-            return web.json_response(
-                {"error": "the theme archive is too large", "code": "theme_zip_too_large"},
-                status=413,
-            )
-        chunks.append(chunk)
-    if not received:
+    if not data:
         return web.json_response(
             {"error": "no theme archive was uploaded", "code": "theme_zip_empty"}, status=400
         )
     theme, err, status, code = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _do_install_zip, b"".join(chunks)
+        discovery_executor(), _do_install_zip, data
     )
     return _install_response(theme, err, status, code)
 
@@ -983,6 +1024,7 @@ async def api_theme_detail(request: web.Request) -> web.Response:
 
     target = _themes_dir() / f"{safe_slug}.json"
     dir_target = _installed_theme_dir(safe_slug)
+    reading = request.method in ("GET", "HEAD")
 
     # One stat pass for the whole handler: ``exists()``/``is_dir()`` are
     # SMB-backed on a UNC data home and can block for as long as the network
@@ -991,11 +1033,12 @@ async def api_theme_detail(request: web.Request) -> web.Response:
     # ride a single executor hop because every method branch consumes the
     # pair as one logical check; the DELETE-dir branch re-checks under the
     # per-slug install lock off-loop.
-    def _stat_targets() -> tuple[bool, bool]:
-        return target.exists(), dir_target.is_dir()
+    def _stat_targets() -> tuple[bool, bool, Path]:
+        pack = _theme_pack_dir(safe_slug) if reading else dir_target
+        return target.exists(), pack.is_dir(), pack
 
     loop = asyncio.get_running_loop()
-    target_exists, dir_is_dir = await loop.run_in_executor(
+    target_exists, dir_is_dir, dir_target = await loop.run_in_executor(
         discovery_executor(), _stat_targets
     )
 
@@ -1034,6 +1077,14 @@ async def api_theme_detail(request: web.Request) -> web.Response:
                     status=500,
                 )
             return web.json_response({"ok": True})
+        if safe_slug in _OFFICIAL_THEME_SLUGS:
+            return web.json_response(
+                {
+                    "error": "this theme comes with Kiro Crew and cannot be deleted",
+                    "code": "theme_official_read_only",
+                },
+                status=400,
+            )
         return web.json_response({"error": "not found"}, status=404)
 
     if request.method == "PUT":
@@ -1125,18 +1176,20 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             manifest,
             summary["level"],
         )
-        return web.json_response(
-            {
-                "slug": safe_slug,
-                "name": summary["name"],
-                "emoji": summary["emoji"],
-                "level": summary["level"],
-                "source": "installed",
-                "dark": summary["dark"],
-                "light": summary["light"],
-                "assets": assets,
-            }
-        )
+        detail = {
+            "slug": safe_slug,
+            "name": summary["name"],
+            "emoji": summary["emoji"],
+            "level": summary["level"],
+            "source": "installed",
+            "dark": summary["dark"],
+            "light": summary["light"],
+            "assets": assets,
+        }
+        # Opt-in only: an absent or unknown value keeps the fixed tile hues.
+        if manifest.get("settingsTiles") == "palette":
+            detail["settingsTiles"] = "palette"
+        return web.json_response(detail)
     return web.json_response({"error": "not found"}, status=404)
 
 

@@ -38,6 +38,7 @@ function renderRoster(agents: KiroCrewAgent[], view: CrewView) {
       <MemoryRouter>
         <CrewRosterList
           agents={agents}
+          rosterLoaded
           filtered={agents}
           view={view}
           defaultAgent=""
@@ -85,5 +86,25 @@ describe.each<CrewView>(['cards', 'list'])('crew roster labels (%s)', view => {
     expect(builtFrom(ops)).toHaveTextContent(/^oncall-agent$/)
     expect(within(ops).getByText(i18nT('pages.kiroCrewAgentsPage.memory_label_shared'))).toBeInTheDocument()
     expect(within(ops).queryByText('shared-mem')).not.toBeInTheDocument()
+  })
+})
+
+/** The id the backend's `specs_dir` fixture pins on its `pinned` template. */
+const AGENT_SET_MODEL = 'claude-sonnet-4.6'
+
+describe.each<CrewView>(['cards', 'list'])('crew roster model (%s)', view => {
+  const inherited = i18nT('pages.kiroCrewAgentsPage.inherited')
+
+  it('shows the model a Bot sets itself, not Inherited, when it has no crew pin', () => {
+    renderRoster([{ ...OPS, model: '', own_model: AGENT_SET_MODEL }], view)
+    const ops = holder('ops', view)
+    expect(within(ops).getByText(AGENT_SET_MODEL)).toBeInTheDocument()
+    expect(within(ops).queryByText(inherited)).not.toBeInTheDocument()
+  })
+
+  it('says Inherited only when the Bot sets no model', () => {
+    renderRoster([{ ...OPS, model: '', own_model: '' }], view)
+    const ops = holder('ops', view)
+    expect(within(ops).getByText(inherited)).toBeInTheDocument()
   })
 })

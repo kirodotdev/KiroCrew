@@ -22,7 +22,7 @@ import re
 import sys as _sys
 import time
 import unicodedata
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine
 
 import aiohttp
 
@@ -47,6 +47,7 @@ from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.queue_drain import entries_queued_by
 from kiro_crew.messaging.renderer import count_redaction_tags, redaction_notice
 from kiro_crew.messaging.session_trust import is_session_trusted, trust_permitted
+from kiro_crew.row_cut import cut_text  # noqa: F401 -- re-bound for the facade
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -68,7 +69,12 @@ from kiro_crew.slack.allowlist import (
     persist_tracking_channel,
 )
 from kiro_crew.slack.channel_policy import channel_refusal
-from kiro_crew.slack.events_queue import _configured_approval_mode
+from kiro_crew.slack.events_queue import (
+    _configured_approval_mode,
+    _drain_slack_queue,
+    _spawn_tracked,
+    _track_router_task,
+)
 from kiro_crew.slack.format import (
     LINK_DASHBOARD_ACTION,
     OPTIONS_ACTION_PREFIX,
@@ -246,6 +252,22 @@ async def dispatch(payload: dict) -> None:
     if action_id == SESSION_LINK_ACTION:
         return
 
+    # ── Slack shared access: Save / Cancel on a role or permission card ──
+    # New action ids, on neither list a shared user may press, so the access check
+    # above already refused a listed person. The handler admits the owner's press on
+    # a waiting card only (slack.permission_cards).
+    from kiro_crew.slack import permission_cards
+
+    if action_id in permission_cards.ACTION_IDS:
+        if not (
+            await channel_inbound_permitted("slack")
+            and not channel_refusal(channel, operation="slack.interactive", caller=user_id)
+        ):
+            logger.info("slack permission card press dropped: denied by channels governance")
+            return
+        await permission_cards.handle_press(_orch, payload)
+        return
+
     # ── Slack Code channel: the Workers tab's buttons ──
     # Open in dashboard is a url button (no server work, like the session link
     # above); Stop stops ONE worker's turn after the channel buttons' own gates,
@@ -356,12 +378,12 @@ async def dispatch(payload: dict) -> None:
         await _handle_home_tab_action(payload, action, user_id)
         return
 
-    # ── OPTIONS choice buttons / "Choose several..." menu ──
+    # ── OPTIONS choice buttons / "Choose several..." button ──
     # A choice button RESOLVES an [OPTIONS:] choice: it edits the card to show
     # the answer AND re-dispatches it as a fresh turn. So a ``channels`` policy
     # that denies ``slack`` must stop it BEFORE that side effect — the
     # re-dispatched handle_message() is gated, but the message edit precedes it.
-    # Gate here. The menu only opens a modal, whose submission is gated again
+    # Gate here. Choose several only opens a modal, whose submission is gated again
     # before it answers. (``_done_`` is a spent-marker no-op that posts nothing,
     # so it stays exempt.)
     _is_options = action_id == OPTIONS_SEVERAL_ACTION or (
@@ -385,7 +407,7 @@ async def dispatch(payload: dict) -> None:
     if action_id in _RETIRED_OPTIONS_TOGGLE:
         return
 
-    # ── "Choose several..." in an OPTIONS card's ⋯ menu ──
+    # ── "Choose several..." on an OPTIONS card (a ⋯ menu item on an older card) ──
     if action_id == OPTIONS_SEVERAL_ACTION:
         await _open_options_several(payload, action, channel, msg_ts)
         return
@@ -856,6 +878,8 @@ async def dispatch(payload: dict) -> None:
 
 
 _resume_locks: dict[str, LoopBoundLock] = {}
+_MAX_RESUME_LOCKS = 1000
+_RESUME_LOCKS_EVICTED_PER_PASS = 200
 _RESUME_TAB_CLOSED_MSG = (
     "Resumed in Slack. The dashboard tab stays closed; reopen it from History to see it there."
 )
@@ -896,11 +920,10 @@ async def _handle_resume_choice(
     if not session_key:
         return
 
-    # Bounded eviction to prevent unbounded memory growth
-    if len(_resume_locks) > 1000:
+    if len(_resume_locks) > _MAX_RESUME_LOCKS:
         evicted = 0
         for k in list(_resume_locks):
-            if evicted >= 200:
+            if evicted >= _RESUME_LOCKS_EVICTED_PER_PASS:
                 break
             if not _resume_locks[k].locked():
                 _resume_locks.pop(k, None)
@@ -1229,17 +1252,23 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_context import VIEW_REGISTRY  # noqa: F401
     from kiro_crew.slack.interactions_context import ViewHandler  # noqa: F401
     from kiro_crew.slack.interactions_context import _probe_tracked_channel_scope  # noqa: F401
+    from kiro_crew.slack.interactions_context import _register_when_free  # noqa: F401
+    from kiro_crew.slack.interactions_context import _start_interaction_turn  # noqa: F401
     from kiro_crew.slack.interactions_context import ack_button  # noqa: F401
     from kiro_crew.slack.interactions_modals import _PRIVATE_METADATA_CAP  # noqa: F401
     from kiro_crew.slack.interactions_modals import _SHORTCUT_MAX_FILES  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _SHORTCUT_NAME_MAX  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _SHORTCUT_TEXT_MAX  # noqa: F401
     from kiro_crew.slack.interactions_modals import _fit_private_metadata  # noqa: F401
     from kiro_crew.slack.interactions_modals import _handle_config_submission  # noqa: F401
     from kiro_crew.slack.interactions_modals import _handle_voice_config_submission  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _redacted  # noqa: F401
     from kiro_crew.slack.interactions_settings import _refresh_channels_modal  # noqa: F401
     from kiro_crew.slack.interactions_settings import _save_then_apply  # noqa: F401
     from kiro_crew.slack.interactions_options import _ACTION_PAYLOAD_CAP  # noqa: F401
     from kiro_crew.slack.interactions_options import _ACTION_PREFIX  # noqa: F401
     from kiro_crew.slack.interactions_options import _ALREADY_ANSWERED  # noqa: F401
+    from kiro_crew.slack.interactions_options import _IMPORT_THREAD_MAX_MESSAGES  # noqa: F401
     from kiro_crew.slack.interactions_options import _shared_answer_refused  # noqa: F401
     from kiro_crew.slack.interactions_options import _shared_destination_refused  # noqa: F401
     from kiro_crew.slack.interactions_options import _NOT_AUTHORIZED  # noqa: F401
@@ -1294,4 +1323,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.format import count_forwarded_files  # noqa: F401
     from kiro_crew.slack.format import forwarded_files_from_slack  # noqa: F401
     from kiro_crew.slack.handler import _SLACK_SECTION_TEXT_LIMIT  # noqa: F401
+    from kiro_crew.slack.message_gate import turn_admitted  # noqa: F401
 # isort: on

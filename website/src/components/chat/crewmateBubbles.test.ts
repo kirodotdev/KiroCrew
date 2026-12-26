@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../types'
+import { isStatusRow } from '../../app-sdk/protocol'
 import {
   crewmateBubbleClass,
   crewmateRunPosition,
@@ -13,6 +14,7 @@ import {
   withQueuedAsBubbles,
   awaitingCrewmateReply,
 } from './crewmateBubbles'
+import { CREWMATE_BROWSER_ROLE, filterCrewmateChatWithLiveCards } from './crewmateLiveCards'
 
 const at = (iso: string) => iso
 const user = (ts: string, content = 'hi'): ChatMessage => ({ role: 'user', content, cls: 'msg msg-u', ts })
@@ -351,16 +353,22 @@ describe('crewmateBubbleClass', () => {
     }
   })
 
-  // #30200: the bubble's width is the content column, which the transcript row
-  // clamps to --mc-content-width (Settings → Chat → Content Width), the same
-  // bound the user's bubble has. A fixed measure (`max-w-[72ch]`) stops every
-  // reply short of the column whatever the setting says; `w-fit` would collapse
-  // a widget-only reply or a change card, which take no intrinsic width.
-  it('reaches the content column: no fixed measure, no shrink-to-fit', () => {
+  // The bubble fits its text like the user's bubble (`w-fit max-w-full`), and
+  // the content column the transcript row clamps to --mc-content-width
+  // (Settings → Chat → Content Width) is its only cap: a fixed measure
+  // (`max-w-[72ch]`) would stop every reply short of the column whatever the
+  // setting says. A widget frame, a mermaid diagram or a `[GRILL:]` card has no
+  // width of its own to fit to (`data-fills-bubble`), so a bubble that holds
+  // one spans the column instead of collapsing around it. The pixel widths are measured in a real browser
+  // by scripts/capture-crewmate-bubble-width.mjs.
+  it('fits its text up to the content column, and spans the column around a widget or diagram', () => {
     for (const pos of ['single', 'start', 'cont', 'end'] as const) {
-      expect(crewmateBubbleClass(pos)).toMatch(/(^|\s)max-w-full(\s|$)/)
-      expect(crewmateBubbleClass(pos)).not.toMatch(/(^|\s)max-w-(?!full(\s|$))/)
-      expect(crewmateBubbleClass(pos)).not.toMatch(/(^|\s)w-fit(\s|$)/)
+      const cls = crewmateBubbleClass(pos)
+      expect(cls).toMatch(/(^|\s)w-fit(\s|$)/)
+      expect(cls).toMatch(/(^|\s)max-w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)max-w-(?!full(\s|$))/)
+      expect(cls).toMatch(/(^|\s)has-\[\[data-fills-bubble\]\]:w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)w-(?!fit(\s|$))[^\s]*/)
     }
   })
 })
@@ -377,13 +385,23 @@ const isSpeechRow = (m: ChatMessage): boolean => (m.role === 'user' ? isCrewmate
 
 describe('speech twins agree (shared fixture)', () => {
   const FIXTURE = path.resolve(__dirname, '../../../../test/fixtures/crewmate_speech_rows.json')
-  type Case = { name: string; role: string; content: string; meta?: Record<string, unknown>; kind?: string; speech: boolean; frontend_only?: boolean }
+  type Case = { name: string; role: string; content: string; meta?: Record<string, unknown>; kind?: string; speech: boolean; status?: boolean; frontend_only?: boolean }
   const cases: Case[] = JSON.parse(readFileSync(FIXTURE, 'utf8')).cases
   it('has enough rows to mean something', () => { expect(cases.length).toBeGreaterThanOrEqual(10) })
   for (const c of cases) {
     it(c.name, () => {
       const row: ChatMessage = { role: c.role, content: c.content, cls: '', ts: '2026-09-22T06:00:00Z', meta: c.meta, kind: c.kind }
       expect(isSpeechRow(row)).toBe(c.speech)
+    })
+  }
+  it('has status rows under every role the gateway writes them with', () => {
+    expect(new Set(cases.filter(c => c.status).map(c => c.role))).toEqual(new Set(['assistant', 'subagent', 'user']))
+  })
+  for (const c of cases) {
+    it(`isStatusRow: ${c.name}`, () => {
+      const row: ChatMessage = { role: c.role, content: c.content, cls: '', ts: '2026-09-22T06:00:00Z', meta: c.meta, kind: c.kind }
+      expect(isStatusRow(row)).toBe(c.status === true)
+      if (c.status) expect(c.speech).toBe(false)
     })
   }
 })
@@ -477,5 +495,103 @@ describe('awaitingCrewmateReply', () => {
     expect(awaitingCrewmateReply([said('2026-10-14T08:00:02Z')], 's1')).toBe(false)
     expect(awaitingCrewmateReply([sent({ optimistic: true, deliveryUnconfirmed: true })], 's1')).toBe(false)
     expect(awaitingCrewmateReply([sent()], undefined)).toBe(false)
+  })
+})
+
+const pinnedRow = (ts: string, status: string): ChatMessage => ({
+  role: 'card', content: 'x', cls: 'msg msg-card', ts,
+  meta: { kind: 'pinned_memory_notice', card: { surface: 'pinned', id: 'p1', slot: 'chat-1', text: 'reply in Chinese', status } },
+})
+
+describe.each(['pinned', 'unpinned'])("a memory the bot %s in its own chat", status => {
+  it('is drawn, as a saved lesson is', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinnedRow(at('2026-12-03T10:00:06Z'), status)]
+    expect(filterCrewmateChat(rows)).toEqual(rows)
+  })
+
+  it('answers a waiting send, as a saved lesson does', () => {
+    const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
+    expect(awaitingCrewmateReply([sent, pinnedRow(at('2026-12-03T10:00:01Z'), status)], 's1')).toBe(false)
+  })
+})
+
+describe.each(['deleted', 'replaced', 'expired'])("a pinned-memory notice (%s) in a bot's own chat", status => {
+  const pinned = (ts: string): ChatMessage => pinnedRow(ts, status)
+
+  it('is not drawn, like the notice it replaced', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinned(at('2026-12-03T10:00:06Z'))]
+    expect(isCrewmateChatRow(pinned(at('2026-12-03T10:00:06Z')))).toBe(false)
+    expect(filterCrewmateChat(rows)).toEqual(rows.slice(0, 2))
+  })
+
+  it('does not join a run', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinned(at('2026-12-03T10:00:06Z'))]
+    expect(crewmateRunPosition(rows, 1)).toBe('single')
+  })
+
+  it('does not answer a waiting send', () => {
+    const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
+    expect(awaitingCrewmateReply([sent, pinned(at('2026-12-03T10:00:01Z'))], 's1')).toBe(true)
+  })
+})
+
+describe('the retries of a program wake that failed', () => {
+  const FAILED = 'program_wake_failed'
+  const error = (notice: string, more: Partial<ChatMessage> = {}): ChatMessage =>
+    ({ role: 'error', content: notice, cls: 'msg msg-err', ts: '', ...more, meta: { ...(notice.includes(' ') ? {} : { notice }), ...more.meta } })
+  const live = (notice: string) => error(notice, { kind: 'transient_retry' })
+  const reloaded = (notice: string) => error(notice, { meta: { kind: 'transient_retry' } })
+  const inject = (injectKind: string): ChatMessage => ({ role: 'inject', content: 'go on', cls: '', ts: '', meta: { injectKind } })
+  const stopCard: ChatMessage = { role: 'system', content: 'Stopped', cls: '', ts: '', meta: { kind: 'stop_event' } }
+  const browse: ChatMessage = { role: 'tool', content: 'x', cls: '', ts: '', meta: { tool_name: 'browser', tool_call_id: 'b1' } }
+  /** What each of the chat's two filters keeps of the red rows. */
+  const red = (rows: ChatMessage[]) => {
+    const kept = filterCrewmateChat(rows).filter(m => m.role === 'error').map(m => m.content)
+    const withCard = filterCrewmateChatWithLiveCards([browse, ...rows])
+    expect(withCard[0].role).toBe(CREWMATE_BROWSER_ROLE)
+    expect(withCard.filter(m => m.role === 'error').map(m => m.content)).toEqual(kept)
+    return kept
+  }
+
+  // Every row the gateway writes in red while it says the turn goes on.
+  it.each([
+    'connection_lost_retrying',
+    'session_busy_retrying',
+    'turn_stalled_recovering',
+    'tool_stalled_recovering',
+    'session_reconnecting',
+    'credentials_reloading',
+    'reasoning_mismatch_rebuilding',
+    'image_history_restarting',
+    'conversation_rejected_restarting',
+    'compaction_retrying',
+    'content filter', // the retry on another model has words and no token
+  ])('drops %s above the failure line, live and after a reload', notice => {
+    for (const row of [live, reloaded]) {
+      expect(red([row(notice), error(FAILED)])).toEqual([FAILED])
+      expect(red([row(notice)])).toEqual([notice])
+    }
+  })
+
+  it('reads past the rows of the wake itself, to a retry that ran and failed too', () => {
+    const rows = [reloaded('turn_stalled_recovering'), inject('recovery'), tool(''), reloaded('connection_lost_retrying'), error(FAILED)]
+    expect(red(rows)).toEqual([FAILED])
+  })
+
+  it.each<[string, ChatMessage]>([
+    ['a reply', said('')],
+    ['a quiet turn', said('', '\u200B')],
+    ["the person's message", user('')],
+    ['a stop card', stopCard],
+    ['another failure', error('connection_lost_give_up')],
+    ['a wake of another kind', inject('cron')],
+  ])('keeps the retry of a turn before %s', (_name, border) => {
+    const kept = red([reloaded('connection_lost_retrying'), border, reloaded('session_busy_retrying'), error(FAILED)])
+    expect(kept[0]).toBe('connection_lost_retrying')
+    expect(kept).not.toContain('session_busy_retrying')
+  })
+
+  it('keeps a retry below the failure line', () => {
+    expect(red([error(FAILED), reloaded('connection_lost_retrying')])).toEqual([FAILED, 'connection_lost_retrying'])
   })
 })

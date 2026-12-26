@@ -46,10 +46,17 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # handler re-asserts ``internal_auth`` and hands it to the declaring app's own
         # route. One fixed core path for every app, so no app route is admitted here.
         "/api/app-tools/call",
+        # An app tool's request for an owner action (``handlers/owner_actions.py``):
+        # posted by the ``kirocrew-core`` server with the calling chat's verified key.
+        # MCP-only, no browser caller; the handler re-asserts ``internal_auth``.
+        "/api/owner-actions/agent/request",
         # The ``app_store_search`` tool's read of the store listing; no browser page
         # calls it (the store reads ``/api/apps/registry``). A loopback cookie still
         # reaches it, as it does every strict path, and sees the same rows there.
         "/api/app-store/search",
+        # Its listing twin: the ``kirocrew-core`` server reads the third-party tools
+        # the owner approved, which the session sandbox cannot read itself.
+        "/api/app-tools/list",
         # External terminal grant redemption. Its only caller is the desktop
         # shell's main process, loopback + internal-secret; the browser holds
         # the grant but must never redeem it, so
@@ -77,7 +84,41 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # Crew-owned Connection proxy: its only caller is the in-session stdio
         # bridge over the Unix socket, which adds no token; the gateway injects it.
         "/api/connection-proxy",
-        # Computer use: the live-view (PiP) frame ingress. STRICT for the same
+        # The ``aws_access`` tool's gateway leg (``aws_vend.access``). MCP-only: it
+        # marks an AWS identity confirmed for the caller's attested session, so a
+        # dashboard cookie must not reach it. No browser caller.
+        "/api/aws-access",
+        # The ``permissions`` tool's gateway leg (``slack.permission_cards``). MCP-only:
+        # it posts a role or permission card for the caller's attested session, so a
+        # dashboard cookie must not reach it. No browser caller.
+        "/api/slack/permissions",
+        # The schedule tools' gateway leg. MCP-only: it acts for the caller's
+        # attested session. No browser caller.
+        "/api/automation",
+        # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
+        # pinned memory of the caller's attested session. No browser caller.
+        "/api/pinned-memory",
+        # The ``memory_rate`` tool's gateway leg. MCP-only: it writes a verdict on a
+        # memory of the caller's own store, and the dashboard never rates. No
+        # browser caller.
+        "/api/memory/rate",
+        # The ``submit_result`` tool's gateway leg: it keeps the result of the
+        # caller's own ``json_schema`` turn (``handlers/crew_api_turn_result.py``).
+        # MCP-only, for the attested session. No browser caller.
+        "/api/crew-api/turn-result",
+        # The desktop agent's session tools (``sessions_overview``, ``sessions_find``,
+        # ``open_in_app``; ``handlers/desktop_agent_sessions_routes.py``). MCP-only, for
+        # a desktop agent chat's attested session. No browser caller.
+        "/api/desktop-agent-sessions",
+        # The desktop agent's drawing tools (``screen_draw``, ``screen_clear``;
+        # ``handlers/desktop_agent_screen_routes.py``). MCP-only, for a desktop agent
+        # chat's attested session. No browser caller.
+        "/api/desktop-agent-screen",
+        # Whether this gateway holds a record of a remote credential: the tool servers
+        # ask before a call that names no session starts work (``remote_turn.py``).
+        # MCP-only; the handler re-asserts ``internal_auth``. No browser caller.
+        "/api/crew-api/remote-credential-record",
+        # Computer use: the live-view frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
         # ever posts to it. The handler re-asserts loopback itself because a
@@ -113,7 +154,8 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         "/api/slack/code-channel/tool",
         # In-app update approval (RFC OQ7 step-up). STRICT: its only legitimate
         # caller is `kirocrew update approve` on the gateway host presenting the
-        # trust/-fenced nonce plus X-Local-Secret; no browser ever posts to it —
+        # nonce from the data home's `update-approval` directory, which every agent
+        # sandbox masks, plus X-Internal-Secret; no browser ever posts to it —
         # the SPA can only ARM. Keeping it off the cookie fall-through means a
         # dashboard bearer cannot even reach the handler whose refusal is the
         # boundary, and the handler re-asserts host-locality itself because a
@@ -143,6 +185,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         "/api/slack-profile",  # MCP-only (slack_profile tool); no browser caller
         "/api/slack-history",  # MCP-only (read_slack_history tool); no browser caller
         "/api/sessions/summarize",  # MCP-only (list_sessions summarize leg); internal-secret, no browser caller
+        # MCP-only: the three conversation tools ask it before a transcript read
+        # (dashboard/shared_turn.py). No browser caller.
+        "/api/sessions/history-access",
         # MCP-only crew-scoped session reads (crew= scope on search_chat_history
         # / list_sessions / get_chat_session). Prefix matching covers
         # "/api/crew-sessions/search|list|read". No browser caller — the
@@ -162,6 +207,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # fall through to cookie auth and are refused before the handler's own
         # session recognition can run.
         "/api/resource-subscriptions",
+        # MCP-only: the ``webhook_connection`` tool. A browser owner uses
+        # /api/webhooks/tokens.
+        "/api/webhook-connections",
         # MCP-only (the four kirocrew-work tools); no browser caller. Prefix
         # matching covers "/record", "/brief" and "/report". Without this entry
         # the tools' internal-secret calls fall through to cookie auth and are
@@ -225,6 +273,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # dashboard ingests via its own cookie-authed knowledge routes. Same
         # wiring class as "/api/notifications/agent" above.
         "/api/knowledge/agent-document",
+        # The knowledge tools' reader scope and a bot's removal of its own
+        # source. MCP-only; each handler re-asserts ``internal_auth`` and reads
+        # the caller's bot from its session, never from the request.
+        "/api/knowledge/agent-scope",
+        "/api/knowledge/agent-remove-source",
         "/api/mcp/servers",
         # Session control -- the three routes behind the session_create /
         # session_stop / session_read_message MCP tools.
@@ -263,6 +316,7 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         "/api/session-control/summary",
         "/api/session-control/queue",
         "/api/session-control/crews",
+        "/api/session-control/worker-capabilities",
         "/api/session-control/run-queued",
         # MCP-only structured monitor inspection. The caller selects its
         # session identity through X-Session-Key, so cookie authentication can
@@ -273,6 +327,8 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
     # (``strict_internal_paths``): leaf paths under that app's own namespace. The seam
     # refuses any path outside it, so a built-in cannot claim a core route or another
     # app's; each entry still admits its children here, so a row names leaf verbs only.
+    # The middleware chains read this set again through ``_strict_internal_api_paths``
+    # once the boot's adoption pass has run, for a pin row's frozen grants.
     | _builtin_strict_internal_paths()
 )
 
@@ -324,9 +380,10 @@ _MIXED_INTERNAL_API_PATHS = frozenset(
         # X-Internal-Secret. EXACT path — a sibling of the STRICT
         # `/api/update/approve`, never its prefix: token_auth matches `p` or
         # `p + "/"`, so `/api/update` here would turn a host-only approval into
-        # a cookie-reachable one. Arming grants nothing (the record carries no
-        # nonce and no endpoint installs from it), so a mixed admission widens
-        # nothing.
+        # a cookie-reachable one. An X-Internal-Secret arm grants nothing (the
+        # record carries no nonce and no endpoint installs from it), so a mixed
+        # admission widens nothing: only the dashboard owner's own session gets
+        # the one-click install (`updates_step_up._one_click_hold`).
         "/api/update/arm",
         "/api/chat",
         "/api/lessons",

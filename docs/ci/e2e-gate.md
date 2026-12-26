@@ -24,7 +24,10 @@ The real private-workflow MCP test runs separately in the
 `e2e-private-namespace` job on a hosted Linux runner (`kirocrew-linux-4-core` in
 this repository, `ubuntu-latest` in a fork). That job enables unprivileged user
 namespaces, requires `unshare --mount --map-root-user true` to succeed, and fails
-if either the precondition or the test fails.
+if either the precondition or the test fails. Before the test it compiles
+`src/kiro_crew` into the bytecode cache the suite's conftest points every
+interpreter at, so its first gateway boot reads the product's bytecode instead of
+compiling it inside the 60 s readiness window.
 
 `setup.py::E2eTestCommand` is the entry point (registered under `cmdclass` as
 `test_e2e`). It runs exactly two pytest files:
@@ -83,11 +86,18 @@ order:
    `session/set_mode`, `session/set_model`, `session/prompt`) and switches
    behavior on bracket markers in the prompt (the full marker set, such as
    `[[TOOL]]` and `[[SLOW]]`, is documented in the `fake_acp_backend.py` module
-   docstring), which is what makes agent-driven specs deterministic offline. Spawned as the KAS relay (the
-   `acp --agent-engine v3` argv, which is how crew-member DMs run by default) it
-   also reports every managed MCP server the session declared as `connected`
-   through `_kiro/mcp/status` / `_kiro/tools/didChange`, so the KAS harness's
-   readiness barrier releases the first prompt instead of timing out.
+   docstring), which is what makes agent-driven specs deterministic offline.
+   KAS chats (the default harness, and how crew-member DMs run) never run
+   kiro-cli: they run Kiro Crew's own engine. `spawn_feature_gateway` therefore
+   also lays down a fake engine root beside the throwaway home
+   (`kiro_crew.testing.fake_kas_engine`) and points the gateway at it through
+   the desktop app's existing engine-root variable, `KIROCREW_BUNDLED_KAS_DIR`:
+   its install record names a launcher for the same fake backend. Spawned with
+   the engine's argv (`... --transport=stdio ...`), the fake also reports every
+   managed MCP server the session declared as `connected` through
+   `_kiro/mcp/status` / `_kiro/tools/didChange`, so the KAS harness's readiness
+   barrier releases the first prompt instead of timing out. A pod gets the same
+   root through `KIROCREW_POD_KAS_ENGINE_DIR`.
 3. Boots a real gateway with `spawn_feature_gateway(fixture="minimal",
    approval="reads")`, on an isolated temporary `KIROCREW_HOME` seeded
    atomically with gateway startup.
@@ -119,6 +129,7 @@ Config facts worth knowing before you touch a spec:
 | `workers` | 1 under `CI` | The harness sets `CI=1`, so the browser leg is serial. Specs rely on being the only worker against their gateway, so CI shortens the suite with more gateways, not more workers ([shards](#the-suite-runs-as-shards-each-with-its-own-gateway)). |
 | `retries` | 2 under `CI` | A detector, not a fix. A spec that passes only on a retry is counted under `flaky` in the JSON report (the HTML report lists it too), and `MAX_FLAKY_SPECS` then fails the run: fix the spec, never raise `retries`. |
 | `timeout` | 30s per test | Assertion (`expect`/`poll`) timeout stays at Playwright's 5s default so a genuine slowdown surfaces instead of passing inside a wide window. |
+| `captureGitInfo` | `{ diff: false }` | On a GitHub Actions pull request run (`GITHUB_ACTIONS` set, a `pull_request` event), Playwright's default diff capture runs `git fetch origin <PR base>` before any test, and the run waits for that fetch to end, past its own 3 s timeout. A hung fetch therefore delays the `setup` project. In [#55540](https://github.com/kirodotdev/KiroCrew/issues/55540) it held the run about 300 s. Counted from when the harness's sign-in link was minted, that is past the 5 minutes the link is accepted, so the setup failed with "Token required". The commit capture reads only the local checkout and stays on. |
 | `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. `@shared-crew` (two verified principals) is excluded unless `PLAYWRIGHT_RUN_SHARED_CREW`, and `@memory-evidence` unless `PLAYWRIGHT_RUN_MEMORY_EVIDENCE` ([below](#memory-embedding-states-one-dedicated-gateway-per-state)). |
 | browser | Playwright's own bundled Chromium | This fork vends no browser binary; CI installs it with `npx playwright install chromium`, restored from an `actions/cache` entry keyed on the exact `@playwright/test` version. `--with-deps` is deliberately NOT used — see [what CI does](#what-ci-does-around-the-command). |
 
@@ -516,6 +527,15 @@ scenario costs about three minutes; the CI helper enforces a 12-minute ceiling
 for the dedicated UI lane, without imposing that ceiling on the shared suite.
 `harness_environment()` is unit-tested in `test/test_harness.py`: the default
 skip, the drop, and that `KIROCREW_HOME`/`KIRO_HOME` stay pinned either way.
+It pins `KIROCREW_WORKSPACE` to `<home>-workspace`, a sibling folder removed with
+the home, over any inherited value: a fresh home has no saved workspace root, so
+without the pin `workspace_root()` falls back to `~/workplace/kirocrew-workspace`
+under the real HOME and the gateway's chat and task folders land there. It is not
+inside the home, because the essential-context guard refuses every path under
+`KIROCREW_HOME` outside a memory workspace as managed state.
+`test/test_e2e_smoke.py::test_a_chat_turn_writes_nothing_under_the_real_home`
+runs a chat turn on a real harness gateway with HOME pointed at a test folder and
+checks that no `workplace` folder appears under it.
 It also pins `KIROCREW_SKIP_APP_STORE_FETCH=1`, which no caller can drop: the
 app store answers from the bundled seed, so `GET /api/apps/registry` never pays
 the live catalog's uncached HTTPS round trip (bounded by `FETCH_TIMEOUT`, the
@@ -816,6 +836,14 @@ the machine owner (a session minted through `/api/token/local`), an app the
 owner approved through local authorization, a call with no credential and a
 call with a credential the gateway did not sign.
 
+That gateway turns the `bot_messaging` Feature Preview off in its overlay, so the
+bot messaging operations' `CASES` read the off answers (404 `not_found`). The
+preview is on by default, so the module boots a second gateway with nothing set
+and, once its chat server listens, runs the `ON_CASES` in
+`test/e2e/crew_api_contract_bot_messaging_on.py`: a read, a write, and an
+unknown id that answers 404, for every bot messaging operation. A 204 the spec
+documents with no body passes only when the answer has none.
+
 To cover an operation, add
 `test/e2e/crew_api_contract_cases/<operationId>.py` with a `CASES` list. A case
 that needs something on the gateway first (a grant, a grant request nobody
@@ -833,6 +861,19 @@ The fake backend answers the turns, so the cases hold the gateway's side of
 `POST /v1/responses` (what it accepts, refuses and the shape it answers in), not
 what a signed-in engine says.
 
+The same step runs `test/e2e/test_crew_api_openai_client.py`. It boots one
+`kirocrew gateway --headless` (`spawn_feature_gateway(headless=True)`) and calls
+it with the unmodified `openai` package, built with only `base_url`, `api_key`, a
+bounded timeout and no retries: the client lists the models, parses a streamed
+and a plain response to completion, turns a wrong key into its
+`AuthenticationError`, and the gateway serves no dashboard page and listens on
+loopback only. `openai` is a test-only pin in the dev dependency group.
+
+A harness gateway never inherits the variables a running gateway exports to its
+sessions (its port, checkout, interpreter and data home;
+`harness._RUNNING_INSTANCE_ENV`), so a test started from inside a Kiro Crew
+session boots against its own checkout and nothing else.
+
 ## Real-`kiro-cli` opt-in smoke
 
 `test/e2e/test_real_kiro_smoke.py` is the one test in this gate that uses the
@@ -849,16 +890,43 @@ latency, and account usage, so it is never part of the default offline gate.
   `<KIROCREW_HOME>/kiro`; authentication uses the existing independent OS/account
   store without changing HOME, USERPROFILE, or account-store locations. Failed
   authentication never falls back to real-home session storage.
+- KAS never runs kiro-cli, so the smoke selects the Kiro CLI harness in the
+  harness-owned `config.json` and boots with `fake_kas_engine=False`, so no fake
+  engine root is planted. A kiro-cli that offers engine v3 moves that pick onto
+  KAS (`kiro_cli_pick_backend`), which then runs Kiro Crew's own engine and needs
+  Kiro Crew's own sign-in in the harness-owned home.
+- The smoke does not find a `kiro-cli` installed under your home, `~/.local/bin`
+  (where the vendor installer puts it) included: for any search of the real home,
+  `_hide_the_operators_kiro_cli` in `test/conftest_floor_home.py` drops the
+  directories inside it, `PATH` entries too, unless they sit under the temp
+  directory the run starts with (`$TMPDIR`, else `/tmp`). To run the smoke against
+  that install, link it from a fresh temp directory, put that directory first on
+  `PATH`, and keep the run in one process (`-n0`, as below):
+
+  ```bash
+  link_dir="$(mktemp -d)"
+  ln -s ~/.local/bin/kiro-cli "$link_dir/kiro-cli"
+  PATH="$link_dir:$PATH" KIROCREW_E2E_REAL_KIRO_REQUIRE=1 python -m pytest -v \
+    -p no:cacheprovider -o addopts= -n0 --timeout=600 test/e2e/test_real_kiro_smoke.py
+  ```
 - Every token-bearing dashboard request uses `build_loopback_opener`, which
   disables environment proxies and rejects redirects.
 - The gateway uses `--approval interactive`. The live test accepts hook
   auto-approval of the confined nonce read; the exact allow-once polling verifier
   and rejection of a different path remain independently covered offline.
-- A private project agent is derived with the existing grant-stripping helper,
-  from a minimal test spec rather than a host spec. It mounts only the test's
-  `@real-smoke/read` MCP tool: no native filesystem, shell, network, global MCP,
-  lifecycle hooks, resources, or native automatic grants. No host agent file is
-  created or changed.
+- A private agent is derived with the existing grant-stripping helper, from a
+  minimal test spec rather than a host spec. The preflight writes it into the
+  harness-private `<KIROCREW_HOME>/kiro/agents` before boot, because Kiro Crew
+  drops a folder agent's `mcpServers` and the tool would never start. The tool's
+  server gets that same `KIROCREW_HOME`, so its audit log never lands in the real
+  data home. It mounts only the test's `@real-smoke/read` MCP tool: no native
+  filesystem, shell, network, global MCP, lifecycle hooks, resources, or native
+  automatic grants. No host agent file is created or changed.
+- kiro-cli can load a tool before it calls it, and that loading step is a tool
+  event too. The smoke counts only tool calls whose input names a file (`path` or
+  `operations`); the loading step names a tool `id`, so it is not counted. It
+  counts each call id once: an auto-approved call gets a second tool row with the
+  same call id.
 - A test-only policy confines `filesystem.read` to the exact nonce path and MCP
   access to that one tool. The gateway must report the read ceiling installed.
   The small stdio tool reuses `run_mcp_stdio_loop` and the production
@@ -883,6 +951,13 @@ nonempty guard. This prepared case omits gateway `--seed`; ordinary callers
 without a preflight retain startup seeding. No replacement or preflight-data
 wipe is used.
 
+The smoke's preflight also writes its own project into that `config.json`
+(`dashboard.default_project`, with `session.eager_spawn` off), so the gateway's
+start takes it as the approved config. On a host that seals `config.json`, the
+test process's own write after boot would stay pending review (its data home is
+another one, so nothing endorses it), and the smoke's chat would start in the
+harness workspace instead.
+
 The native CLI documents `KIRO_HOME` as relocating agents, settings, and sessions
 ([native configuration scopes](https://kiro.dev/docs/configuration/#scopes)). This
 is the native writer control, not the Python-only session-reader overrides. A
@@ -893,7 +968,8 @@ settings, credential files, or real-home transcript directories are inspected,
 copied, linked, or modified by this preflight.
 
 After each successful turn the smoke requires nonempty, regular native transcript
-files under the owned `KIRO_HOME/sessions/cli` directory. This observes actual
+files under the owned `KIRO_HOME/sessions` tree: kiro-cli's `cli/<uuid>.jsonl`, or
+the KAS route's per-session `<id>/sess_<uuid>/messages.jsonl`. This observes actual
 native files without reading their contents or depending on a deferred session
 map. The harness owns the entire directory from before native process startup:
 a transcript written before session creation responds or initialization fails is
@@ -1236,6 +1312,20 @@ makes, because a `labeled` trigger re-runs the whole workflow on every bot label
 - Re-running a completed run, in whole or failed-jobs-only, replays that run's
   ORIGINAL event payload, including the label set as of that event. A re-run
   after labelling is still boot-only; a new push is what picks the label up.
+
+When a PR needs the label: when it changes which harness an agent spawn runs on,
+or how that spawn is sandboxed (`acp/harness/`, `acp/launch.py`,
+`acp/runtime_spawn_launch.py`, `sandbox_*.py`, the pod seed floor in
+`pod/runtime.py`). Windows has no OS sandbox backend, so a spawn there runs only
+when it is delegated or when `agent.sandbox_allow_unsandboxed_exec` allows it, and
+a seeded pod keeps that key `false`. The scenario turn
+(`test_subagent_spawn.py`) is the only test that spawns an agent in a real
+Windows pod. [PR #55007](https://github.com/kirodotdev/KiroCrew/pull/55007) moved
+every chat from kiro-cli (delegated) to KAS (not delegated) without the label,
+and the next Nightly was the first run to see the refusal (issue
+[#56058](https://github.com/kirodotdev/KiroCrew/issues/56058)). The suite's `pod`
+fixture opts its own Windows pod into unsandboxed exec after boot, the step the
+refusal message tells an operator to take; the seed floor itself is unchanged.
 
 `test/test_pod_scenario_matrix.py` pins both shapes: the unlabelled path
 contains no Node install, no SPA build, no `build==`, no scenario suite and

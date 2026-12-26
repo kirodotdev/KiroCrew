@@ -97,3 +97,29 @@ class TestTheDeepseekEra:
         # A config layer that cannot be parsed: fail closed.
         (home / "profiles" / "acp" / "cordis.yml").write_text("key: [unclosed\n", encoding="utf-8")
         assert deepseek_spawn_identity(env) == ""
+
+    def test_a_home_without_home_set_is_named_from_the_os_home(self, tmp_path, monkeypatch):
+        """Windows sets no ``HOME``: the dsh home is ``.dsh`` under the OS home, so two
+        chats there get one era instead of an empty one each."""
+        from pathlib import Path
+
+        from kiro_crew.providers.chat_share import deepseek_spawn_identity
+
+        self._deepseek(tmp_path, monkeypatch, {})
+        profile = tmp_path / "profile"
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: profile))
+        # Windows' shape. The era never reads USERPROFILE itself: Path.home() does.
+        env = {"USERPROFILE": str(profile)}
+        first = deepseek_spawn_identity(env)
+        assert first.startswith("deepseek:")
+        assert deepseek_spawn_identity(dict(env)) == first
+        # The same folder named through HOME is the same home, so the same era.
+        assert deepseek_spawn_identity({"HOME": str(profile)}) == first
+        # A HOME that is set but empty names nothing, as before: no fallback.
+        assert deepseek_spawn_identity({"HOME": ""}) == ""
+
+        def _no_home(cls):
+            raise RuntimeError("Could not determine home directory.")
+
+        monkeypatch.setattr(Path, "home", classmethod(_no_home))
+        assert deepseek_spawn_identity(env) == ""

@@ -53,11 +53,13 @@ from feature_videos_hosted_helpers import (
     _write_media,
 )
 
+from conftest import requires_symlinks
 from kiro_crew import asset_downloader
 from kiro_crew import feature_videos_cache as cache_mod
 from kiro_crew import feature_videos_manifest as manifest_mod
-from kiro_crew import pinned_fs
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.platform import feed_trust
+from kiro_crew.testing.links import make_dir_link
 
 # ── fixtures ──
 
@@ -85,13 +87,15 @@ def _fixture_key_id() -> str:
 def _pin(monkeypatch: pytest.MonkeyPatch, public: Path, key_id: str) -> str:
     """``fixture.pin_fixture_key`` with the key id already known.
 
-    The same three pins, in the same order, minus the per-call ``openssl pkey``
-    spawn that derives the id — the callers above hold a cached one. The openssl
-    pin stays: production resolves it from fixed system directories, and a host
-    whose openssl lives elsewhere would otherwise fail every positive case for a
-    reason unrelated to what it tests.
+    The same pins, in the same order, minus the per-call ``openssl pkey`` spawn
+    that derives the id — the callers above hold a cached one. The openssl pins
+    stay: production resolves openssl from fixed directories, Git for Windows'
+    first on Windows, and a host whose openssl lives elsewhere would otherwise
+    fail every positive case, or test another binary, for a reason unrelated to
+    what it tests.
     """
     monkeypatch.setattr(feed_trust, "trusted_system_bin", lambda _n: fixture.openssl_or_skip())
+    monkeypatch.setattr(platform_compat, "_WINDOWS_GIT_DIRS", ())
     monkeypatch.setattr(
         feed_trust,
         "PINNED_PUBLIC_KEY_B64",
@@ -748,7 +752,7 @@ class TestManifestOnDisk:
             path.write_text(json.dumps(doctored), encoding="utf-8")
             assert manifest_mod.load_cached_manifest("0.6.0") is None
 
-    @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlinks need privilege on Windows")
+    @requires_symlinks
     def test_a_link_at_the_cached_manifest_name_is_not_followed(
         self, signing_key: Path, tmp_path: Path
     ) -> None:
@@ -880,7 +884,7 @@ class TestManifestOnDisk:
             if not sys.platform.startswith("win"):
                 assert stat.S_IMODE(folder.stat().st_mode) == 0o700
 
-    @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlink creation needs privilege")
+    @requires_symlinks
     def test_a_junction_at_the_release_folder_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -902,7 +906,7 @@ class TestManifestOnDisk:
         outside.mkdir()
         with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
             manifest_mod.cache_root().parent.mkdir(parents=True, exist_ok=True)
-            manifest_mod.cache_root().symlink_to(outside, target_is_directory=True)
+            make_dir_link(manifest_mod.cache_root(), outside)
             with pytest.raises(manifest_mod.CacheDirRefused):
                 manifest_mod.ensure_cache_dir("0.6.0")
         assert list(outside.iterdir()) == []
@@ -914,7 +918,7 @@ class TestManifestOnDisk:
             with pytest.raises(manifest_mod.CacheDirRefused):
                 manifest_mod.ensure_cache_dir("0.6.0")
 
-    @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlink creation needs privilege")
+    @requires_symlinks
     def test_the_clip_transfer_refuses_a_symlinked_release_folder(self, tmp_path: Path) -> None:
         """Both transfers ask ensure_cache_dir for the folder, so the gate covers them."""
         outside = tmp_path / "outside"
@@ -1132,7 +1136,7 @@ class TestPinnedReleaseDir:
                 folder.write_text("note.txt", "x")
             assert (manifest_mod.release_dir("0.6.0") / "note.txt").read_text() == "x"
 
-    @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlinks need privilege on Windows")
+    @requires_symlinks
     def test_a_root_swapped_after_the_check_is_refused_by_the_descriptors_real_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1254,7 +1258,7 @@ class TestEviction:
             self._seed_releases({"0.4.0": 10, "0.6.0": 10})
             assert cache_mod.evict("0.6.0", max_bytes=0) == []
 
-    @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlink creation needs privilege")
+    @requires_symlinks
     def test_a_symlinked_cache_root_is_never_scanned_or_evicted(self, tmp_path: Path) -> None:
         """rmtree is irreversible: a root that is a link lists nothing and deletes nothing."""
         outside = tmp_path / "elsewhere"
@@ -1269,7 +1273,7 @@ class TestEviction:
             assert cache_mod._remove_release("0.3.0", manifest_mod.cache_root() / "0.3.0") is False
         assert (outside / "0.3.0" / "clip.mp4").is_file()
 
-    @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlink creation needs privilege")
+    @requires_symlinks
     def test_a_symlinked_release_folder_is_not_an_eviction_candidate(self, tmp_path: Path) -> None:
         outside = tmp_path / "elsewhere"
         outside.mkdir()
@@ -1341,7 +1345,7 @@ class TestEviction:
             assert cache_mod._remove_release("0.3.0", folder) is True
             assert not folder.exists()
 
-    @pytest.mark.skipif(sys.platform.startswith("win"), reason="symlink creation needs privilege")
+    @requires_symlinks
     def test_the_held_handle_fallback_refuses_a_link_at_the_folder_name(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

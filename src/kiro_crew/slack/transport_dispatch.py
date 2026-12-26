@@ -23,7 +23,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import redaction_seams, runtime_death
+from kiro_crew import redaction_seams, running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCELLED, is_user_worded_failure
 from kiro_crew.context import session_store_for_turn
 from kiro_crew.dashboard.chat_utils import (
@@ -46,12 +46,14 @@ from kiro_crew.messaging.dispatch import (
     build_directive_consumer,
     charge_turn_failure,
     consume_reinjection,
+    driver_reinjection_landed,
     driver_turn_landed,
     rearm_reinjection,
     rollback_skill_bodies,
     session_stop_generation,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import SLACK_NAMESPACE, canonical_key
@@ -63,10 +65,15 @@ from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
-from kiro_crew.slack import thread_trust
+from kiro_crew.slack import channel_yolo, roles_notice, thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
-from kiro_crew.slack.channel_crew import context_template, resolve_channel_crew
+from kiro_crew.slack.channel_crew import (
+    chat_runs_bot,
+    context_template,
+    resolve_channel_crew,
+)
 from kiro_crew.slack.channel_policy import channel_refusal
+from kiro_crew.slack.code_channels import joined as joined_code_channel
 from kiro_crew.slack.format import escape_mrkdwn
 from kiro_crew.slack.handler import (
     _get_default_agent,
@@ -83,12 +90,14 @@ from kiro_crew.slack.handler import (
     is_shared_listed,
     is_slack_session_trusted,
     is_thread_temporary,
+    is_yolo_mode,
     maybe_apply_privacy_modifiers,
     maybe_handle_keyword_command,
     maybe_route_linked_thread,
     shared_user_refused_for_session,
     track_background_task,
 )
+from kiro_crew.slack.linked_thread_images import pictures_for_row
 from kiro_crew.slack.renderer import PARTIAL_TURN_MARKER
 from kiro_crew.slack.renderer import SlackApprovalDecider
 from kiro_crew.slack.renderer import SlackApprovalDecider as _APPROVAL_REGISTRY
@@ -109,10 +118,12 @@ from kiro_crew.slack.thread_replies import (
     has_noted_turn,
     note_turn,
     replies_since_last_turn,
+    settle_steers,
 )
 from kiro_crew.slack.transport_voice import speak_finished_turn
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.stats import Stats
+from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -321,11 +332,17 @@ async def handle_message_transport(
     spool_attachments: int = 0,
     spool_attachment_names: tuple[str, ...] = (),
     had_voice_input: bool = False,
+    team_id: str = "",
 ) -> None:
     """Drive a Slack message through the new transport path end-to-end.
 
     ``start_priority``: as for ``handler.handle_message`` (rule:
     ``kiro_crew.start_priority``).
+
+    In a code channel another agent runs (the code-channel gate's verdict for
+    this message, ``code_channels.joined.verdict_record``) a top-level message
+    is answered top-level, and a fresh session first reads the channel's record
+    and earlier messages, as untrusted data.
 
     ``spool_text`` / ``spool_attachments`` / ``spool_attachment_names``: as for
     ``handler.handle_message`` -- the pre-ingestion message the shutdown spool
@@ -366,6 +383,14 @@ async def handle_message_transport(
         # and answering at root would strand the reply away from the question.
         if thread_ts is None:
             post_thread_ts = None
+    # A code channel reads as one flowing session: a top-level message is answered
+    # top-level, a threaded one in its thread (Slack's lifecycle guide, #working).
+    # Only the posting moves; the session stays keyed by the message, as before.
+    # Read from the gate's verdict, so a message held or queued before its turn keeps it.
+    code_channel_info = joined_code_channel.verdict_record(channel, msg_ts)
+    _joined = code_channel_info is not None
+    if _joined and thread_ts is None:
+        post_thread_ts = None
 
     # ── Resolve the thread to its OWNING session (mirrors native handle_message) ──
     # canonical_key above is purely syntactic: it namespaces the bare thread ts
@@ -506,7 +531,7 @@ async def handle_message_transport(
 
     # ── Linked thread intercept: route to a linked dashboard slot if any ──
     # Shared with native handle_message so a thread linked via
-    # /kirocrew link-to-dashboard routes into its dashboard slot (with the same
+    # !link-to-dashboard routes into its dashboard slot (with the same
     # auth recheck + bang fall-through) instead of spawning a fresh session.
     # A shared user (slack.shared_access) sends no harness `/` command and no
     # privacy modifier; refused before the linked-thread hand-off, as on native.
@@ -523,7 +548,14 @@ async def handle_message_transport(
         await slack.post_message(channel, SHARED_OWNER_ONLY_TEXT, reply_ts)
         return
     if await maybe_route_linked_thread(
-        text, session_key, user_id, channel, slack, reply_ts, had_voice_input=had_voice_input
+        text,
+        session_key,
+        user_id,
+        channel,
+        slack,
+        reply_ts,
+        had_voice_input=had_voice_input,
+        team_id=team_id,
     ):
         return
 
@@ -545,6 +577,7 @@ async def handle_message_transport(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=pictures_for_row(session_key),
                 )
             return
 
@@ -635,6 +668,25 @@ async def handle_message_transport(
     ):
         return
 
+    # ── "Always use conductor mode": a new thread opens as a Conductor thread ──
+    # The same step the native path takes here, below every command above, so only
+    # a message about to start a normal chat is asked.
+    from kiro_crew.slack import conductor_thread
+
+    if await conductor_thread.start_by_default(
+        slack,
+        sessions,
+        conversation_log,
+        channel,
+        reply_ts,
+        msg_ts,
+        user_id,
+        _cmd_text,
+        session_key,
+        had_voice_input=had_voice_input,
+    ):
+        return
+
     # A new turn supersedes whatever question the previous one ended on, so any
     # OPTIONS control still live in this thread stops being answerable.
     #
@@ -671,9 +723,12 @@ async def handle_message_transport(
     # Whether a re-projection left this turn holding the replay gap.
     _reprojected = False
     # Post-compaction re-injection bookkeeping for the finally: whether this
-    # turn consumed the one-shot flag, and whether it landed (recorded success).
+    # turn consumed the one-shot flag, whether it landed (recorded success), and
+    # whether its context is in the conversation (``driver_reinjection_landed``,
+    # which also keeps a capped turn); the re-arm reads the last.
     _needs_reinjection = False
     _turn_landed = False
+    _reinjection_landed = False
     # The settle call for the tab notices THIS turn's build read, settled in the finally.
     _tab_notices: list[Any] = []
     # The turn's driver, for the finally: it records whether the backend
@@ -684,6 +739,7 @@ async def handle_message_transport(
     _live: DashboardLiveRenderer | None = None
     # This turn's thread-replies read; its watermark moves in the finally.
     _thread_replies: ThreadReplies | None = None
+    bot_turn = object()
 
     try:
         # ── Fire the ack reaction + working status IMMEDIATELY, before the
@@ -775,20 +831,37 @@ async def handle_message_transport(
         # binding -- a thread value equal to it is that binding restored from the
         # transcript header by ``_hydrate_thread_overrides`` -- or the thread's own
         # agent (``!bot`` puts a thread on a Crew Bot; a name that is no
-        # ``config.agents`` key resolves to nothing and passes through), and the
-        # session is Slack's own: a dashboard-linked session keeps its slot's project.
+        # ``config.agents`` key resolves to nothing and passes through). A
+        # dashboard-linked session runs it only when that chat runs that Bot, and
+        # is passed no cwd.
         # ``_agent`` stays the record's name for the transcript header; the
         # context builder takes the record's template (``context_template``).
         _channel_crew = (
             await asyncio.to_thread(resolve_channel_crew, _agent)
             if _agent in (_thread_agents.get(session_key), agent_override)
-            and is_slack_born(session_key)
             else None
         )
+        if (
+            _channel_crew is not None
+            and not is_slack_born(session_key)
+            and not await asyncio.to_thread(
+                chat_runs_bot, session_key, _channel_crew.crew_agent, conversation_log
+            )
+        ):
+            _channel_crew = None
         _context_agent = await asyncio.to_thread(context_template, _agent, _channel_crew)
         _alloc: dict[str, Any] = (
-            _channel_crew.allocation_kwargs() if _channel_crew else {"agent": _agent}
+            _channel_crew.allocation_kwargs(with_cwd=is_slack_born(session_key))
+            if _channel_crew
+            else {"agent": _agent}
         )
+        # Before the session starts: a thread bound to a Bot or Crew agent record gets
+        # no background jobs (``agent_sdk.background_tasks.note_slack_binding``).
+        from kiro_crew.agent_sdk.background_tasks import note_slack_binding
+
+        # A Code channel's top-level turn answers on the channel timeline, where no
+        # wake reader posts yet (see the watch below): it starts with jobs off too.
+        note_slack_binding(session_key, bound=_channel_crew is not None or post_thread_ts is None)
         # The claim token is minted inside the acquire, the instant get_or_create
         # returns and before any await, so the fenced re-projection reads this
         # turn's session and never a successor; the Stop count it carries cancels
@@ -838,6 +911,9 @@ async def handle_message_transport(
             # replaced it with a successor another turn owns: nothing ran.
             await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
             return
+        await running_bot_turns.begin_channel(
+            bot_turn, sessions, session_key, _alloc.get("agent"), _alloc.get("crew_agent")
+        )
         # Authorize the outbound-image root, which only exists once the provider
         # does. Unauthorized, `_upload_root` stays empty and `_uploads_enabled()`
         # is permanently False, so the whole extract-and-upload path is dead while
@@ -897,6 +973,63 @@ async def handle_message_transport(
         # Publish this turn's session identity so managed MCP tools resolve
         # X-Session-Key; one shared writer lives in messaging.identity.
         await publish_turn_identity(sessions, session_key)
+        # A native thread reads the turn a background job's end starts (``slack.wake_turns``).
+        from kiro_crew.agent_sdk.background_tasks import provider_wake_request
+        from kiro_crew.slack import wake_turns
+
+        wake_turns.watch(
+            client,
+            slack=slack,
+            sessions=sessions,
+            channel=channel,
+            thread_ts=thread_ts,
+            reply_ts=reply_ts,
+            team_id=team_id,
+            session_key=session_key,
+            agent=_alloc.get("agent"),
+            spec_agent=_context_agent,
+            approval_mode=approval_mode,
+            context_builder=context_builder,
+            conversation_log=conversation_log,
+            consolidator=consolidator,
+            cron_service=cron_service,
+            subagent_manager=subagent_manager,
+            task_runner=task_runner,
+            channel_agent=agent_override,
+            # A Code channel answers this message on its timeline, which the wake's
+            # thread reply would not follow: no runner here, so the next message
+            # there reads the job-end turn (its asks refused) and answers in place.
+            # shortcut: carry the posting target to the wake when this is needed.
+            skip=post_thread_ts is None,
+        )
+        # A job-end turn still pending is read first, under its own rules and before
+        # this message's opener is noted, so this prompt's drain does not take it over.
+        if await wake_turns.read_before_prompt(client, session_key):
+            # The wake ended unfinished and the engine may still count it running:
+            # reset as an unfinished typed turn does, and ask for the message again.
+            await wake_turns.recover_for_typed(
+                sessions, session_key, slack, channel, post_thread_ts, client
+            )
+            await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
+            return
+        # A shared user's message marks this session so its Crew tools stay off the
+        # owner's data; the owner's own clears it (slack.turn_requester).
+        from kiro_crew.slack.turn_requester import note_slack_turn
+
+        note_slack_turn(session_key, user_id)
+        # The same opening, for the ``permissions`` tool: it answers a card request
+        # only while this task runs a turn the owner's own message opened.
+        from kiro_crew.slack.permission_cards import note_slack_opener
+
+        note_slack_opener(
+            session_key,
+            user_id,
+            typed=True,
+            channel=channel,
+            reply_ts=reply_ts,
+            post_thread_ts=post_thread_ts,
+            sessions=sessions,
+        )
 
         # ── Thread parent, for a Slack-born session opened inside a thread ──
         # A reply in a thread this conversation did not start -- the owner
@@ -950,6 +1083,19 @@ async def handle_message_transport(
                 first_turn=_first_turn,
             )
 
+        # ── A code channel another agent runs: its record and earlier messages ──
+        # Read once, by a fresh session, BEFORE the receipt row below (which would
+        # count as a prior turn). Context only: who gets answered was decided above.
+        _code_channel_text: str | None = None
+        if _joined and context_builder and is_new and not resumed:
+            if _prior is None:
+                _prior = await has_prior_turns(conversation_log, session_key)
+            if not _prior:
+                # Up to this message, not its thread's root: later top-level posts count.
+                _code_channel_text = await joined_code_channel.channel_context(
+                    slack, code_channel_info, channel, msg_ts, session_key=session_key
+                )
+
         # ── Conversation log: the user's turn, at RECEIPT ──
         # Recorded BEFORE the turn runs rather than alongside the reply
         # afterwards. Writing both rows at the end meant the message did not
@@ -993,6 +1139,8 @@ async def handle_message_transport(
                     # shows this session as "default" even though the turn ran
                     # under ``_agent`` (see ConversationLog.append docstring).
                     agent=_agent,
+                    # A dashboard chat's row outlives this task's temp files.
+                    ingested_images=pictures_for_row(session_key),
                 )
                 _logged_user_turn = True
             except Exception:
@@ -1008,7 +1156,10 @@ async def handle_message_transport(
             # steered in from here on is written after it (``slack/midturn.py``).
             from kiro_crew.slack import midturn
 
-            midturn.open_transcript(session_key if _logged_user_turn else "")
+            midturn.open_transcript(session_key if _logged_user_turn else "", session_key)
+
+        # The owner is told once that the people they share Slack access with are guests.
+        await roles_notice.send_if_due(slack)
 
         # ── Build message with context ──
         if context_builder:
@@ -1022,6 +1173,8 @@ async def handle_message_transport(
             # one-shot flag so this turn re-injects that context exactly once;
             # the finally re-arms it if this turn never lands.
             _needs_reinjection = consume_reinjection(sessions, session_key)
+            # Passed only when set, so a person's turn builds with the arguments it always did.
+            _bot_kwargs: dict[str, Any] = {"from_trusted_bot": True} if from_trusted_bot else {}
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_message, _ = await run_in_embed_pool(
                 context_builder.build_message,
@@ -1050,11 +1203,15 @@ async def handle_message_transport(
                     parent_prompt_text(_thread_parent) if _thread_parent is not None else None
                 ),
                 thread_replies_text=_thread_replies.text if _thread_replies else None,
+                code_channel_text=_code_channel_text,
                 # The user's row already landed at receipt above. Without this the
                 # history fallback replays it as the thread's history, ahead of
                 # the same text as the current request.
                 exclude_last_n=1 if _logged_user_turn else 0,
                 tab_notices=_tab_notices,
+                # A Slack message opened this turn: its sender's role line and block.
+                slack_sender=user_id,
+                **_bot_kwargs,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:
@@ -1069,15 +1226,28 @@ async def handle_message_transport(
         # event's raw_tool_params so the arg-derived scopes (filesystem.write,
         # network.egress) are evaluated, matching native.
         def _tool_gate(event: Any) -> str:
+            if provider_wake_request(client, getattr(event, "request_id", None), session_key):
+                # An ask of a job-end turn this prompt's drain took over: no message
+                # opened it, so it is refused before any rung, as a wake turn's is.
+                _tool_gate.last_deny_rule = "wake_turn_unattended"  # type: ignore[attr-defined]
+                _tool_gate.last_deny_reason = wake_turns.UNOPENED_REASON  # type: ignore[attr-defined]
+                return "deny"
+            _tool_gate.last_deny_reason = ""  # type: ignore[attr-defined]
             if context_builder is None:
                 return ""
             result = context_builder.hooks.on_tool_call(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
                 **hook_gate_kwargs(event),
             )
-            if result.action == TOOL_DENY:
+            denied = result.action == TOOL_DENY
+            # The gate rule that refused, which the driver's refusal row records.
+            rule = str(getattr(result, "tier", "") or "") if denied else ""
+            _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
+            if denied:
                 return "deny"
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
@@ -1095,11 +1265,19 @@ async def handle_message_transport(
         if hook_turn is not None:
             # The hooks match the sender's text as the turn sends it.
             hook_turn.prompt = text
+
+        def _yolo_live() -> bool:
+            """Slack's own YOLO (a dashboard-only CLI grant does not reach Slack) or this
+            channel's own (``channel_yolo``), read per request: an expiry or ``/yolo off``
+            stops it mid-turn."""
+            return is_yolo_mode() or channel_yolo.live(channel)
+
         driver = TurnDriver(
             client,
             TeeRenderer(renderer, _live) if _live is not None else renderer,
             approval_mode=approval_mode,
             decider=decider,
+            soft_confirm_yolo=_yolo_live,
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the
@@ -1110,10 +1288,12 @@ async def handle_message_transport(
             # subsequent tools for THIS session, mirroring native. Checked per
             # permission request so a mid-turn Trust click takes effect for the
             # remaining tools in the same turn. The grant is the owner's: a shared
-            # user's turn in a trusted thread still asks.
-            auto_approve_session=lambda: (
-                not is_shared_listed(user_id) and is_slack_session_trusted(session_key)
-            ),
+            # user's turn in a trusted thread still asks. A live YOLO answers here
+            # too, so the driver records its yes as YOLO's.
+            auto_approve_session=lambda: _yolo_live()
+            or (not is_shared_listed(user_id) and is_slack_session_trusted(session_key)),
+            # On a shared user's turn a first AWS account and role stays with a person.
+            owners_turn=not is_shared_listed(user_id),
             # A shared user's own grant on this session: it takes the event,
             # since it never answers a helper agent's call.
             auto_approve_sender=lambda event: (
@@ -1140,6 +1320,8 @@ async def handle_message_transport(
             script_hooks=hook_turn,
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
+            stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry,
+            turn_awaited=lambda: sessions.turn_awaited(session_key),
         )
         # The thread's owner as of the moment the turn starts producing output.
         # A dashboard link landing during the run moves the conversation to a
@@ -1190,6 +1372,7 @@ async def handle_message_transport(
                     # session to "default" forever (same reasoning as the
                     # receipt write above).
                     agent=_agent,
+                    ingested_images=pictures_for_row(session_key),
                 )
             _stamped_turn = True
             # The asker is the conversation that RAN this turn. Resolving the
@@ -1202,6 +1385,17 @@ async def handle_message_transport(
             )
 
         renderer.stamp_options = _persist_and_stamp
+        if session_stop_generation(sessions, session_key) != _stop_gen_at_entry:
+            # A Stop while the prompt was being built had no provider turn to
+            # cancel, and a sender without script hooks has nothing else that
+            # reads the count before the prompt goes out. Nothing ran: the turn
+            # ends unprompted and gives back the first turn its claim took.
+            # Probed: the session manager's own hand-back (`turn_bracket.rearm_first_turn`).
+            _rearm = getattr(sessions, "rearm_first_turn", None)
+            if is_new and callable(_rearm):
+                _rearm(session_key, client, resumed=resumed)
+            await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
+            return
         accumulated = await driver.run(full_message)
         if _live is not None:
             # A stream that ended without a terminal sent no DONE to settle on,
@@ -1258,11 +1452,14 @@ async def handle_message_transport(
         # turn completed, so the finally must NOT restore the one-shot flag --
         # unless the user cancelled it, which discards that prompt.
         _turn_landed = driver_turn_landed(driver)
+        _reinjection_landed = driver_reinjection_landed(driver)
         if _turn_landed:
             note_turn_landed(sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone: a Stop
             # or a stream with no completion returns normally but did not land.
-            record_interaction_event(client, session_key, "slack")
+            record_interaction_event(
+                client, session_key, "slack", usage=getattr(driver, "completion_usage", None)
+            )
         if _unfinished:
             Stats().inc_message_failed()
         else:
@@ -1340,6 +1537,13 @@ async def handle_message_transport(
         # The user's row already landed at receipt, so only the reply is added
         # here. If that receipt write failed we fall back to the combined write
         # so a turn is never persisted reply-only.
+        # The driver posted the time-limit sentence after the partial text (or
+        # alone) but leaves it out of what it returns, so the reply recorded
+        # here adds it, as the thread showed it.
+        recorded_reply = accumulated
+        if _unfinished:
+            partial = (accumulated + "\n\n") if accumulated.strip() else ""
+            recorded_reply = partial + UNFINISHED_TURN_NOTICE
         try:
             if conversation_log and not _is_slack_restricted(session_key):
                 # Skipped only when the stamp above already wrote this turn (an
@@ -1349,13 +1553,13 @@ async def handle_message_transport(
                 if _stamped_turn:
                     pass
                 elif _logged_user_turn:
-                    if accumulated:
+                    if recorded_reply:
                         # Same off-loop reasoning as the receipt write above.
                         await asyncio.to_thread(
                             conversation_log.append,
                             session_key,
                             "assistant",
-                            accumulated,
+                            recorded_reply,
                             source_thread=session_key,
                             source_user=user_id,
                             agent=_agent,
@@ -1365,10 +1569,11 @@ async def handle_message_transport(
                         conversation_log,
                         session_key,
                         text,
-                        accumulated,
+                        recorded_reply,
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
+                        ingested_images=pictures_for_row(session_key),
                     )
                 await _refresh_dashboard_tab(session_key)
         except Exception:
@@ -1633,6 +1838,7 @@ async def handle_message_transport(
             # Clearing the thread status is cosmetic.
             pass
     finally:
+        running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         if _live is not None:
             # Nothing the live view still holds may land after this turn.
             _live.abandon()
@@ -1657,13 +1863,14 @@ async def handle_message_transport(
             sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=getattr(driver, "compaction_completed", False) is True,
         )
         # The replies watermark moves only past a turn that landed after a good
         # read; a cancelled or failed turn discarded the prompt that carried them.
         if _turn_landed and _thread_replies is not None and _thread_replies.read_ok:
             note_turn(session_key, thread_ts or msg_ts, msg_ts)
+        settle_steers(session_key, thread_ts or msg_ts, landed=_turn_landed)
         rollback_skill_bodies(
             context_builder, session_key, landed=_turn_landed, tab_notices=_tab_notices
         )

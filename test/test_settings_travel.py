@@ -34,6 +34,7 @@ from test_snapshot import _make_snapshot, _setup_fake_kirocrew, unpinnable_argv
 from conftest import requires_symlinks
 from kiro_crew import portability
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.hooks import ScriptHookStore
 from kiro_crew.notifications.settings import ChannelSettings
 from kiro_crew.snapshot import restore_main
 from kiro_crew.snapshot_components import COMPONENT_JSON_OBJECTS, CORE_FILES
@@ -360,7 +361,9 @@ class TestReplaceRestoresEverySettingsDocument:
         live.update("system.heartbeat", muted=False)
         old_config = (target / "config.json").read_bytes()
 
-        summary = portability.apply_import_zip(zip_path, mode="replace", channel_settings=live)
+        summary = portability.apply_import_zip(
+            zip_path, mode="replace", channel_settings=live, include_settings=True
+        )
 
         config = json.loads((target / "config.json").read_text(encoding="utf-8"))
         assert config["timezone"] == "Asia/Tokyo"
@@ -400,7 +403,9 @@ class TestReplaceRestoresEverySettingsDocument:
         zip_path = _export(_source_home(tmp_path), monkeypatch, tmp_path)
         target = _fresh_install(tmp_path, monkeypatch)
 
-        portability.apply_import_zip(zip_path, mode="replace", channel_settings=ChannelSettings())
+        portability.apply_import_zip(
+            zip_path, mode="replace", channel_settings=ChannelSettings(), include_settings=True
+        )
 
         for name in ("config.json", "config.local.json", "ui-prefs.json"):
             mode = stat.S_IMODE((target / name).stat().st_mode)
@@ -433,7 +438,15 @@ class TestTheSnapshotConfigComponent:
         (dst / "ui-prefs.json").write_text('{"prefs": {"mc-nav": "old"}}')
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
         ret = restore_main(
-            [str(tarball), "--mode", "replace", "--components", "config", "--force"]
+            [
+                str(tarball),
+                "--mode",
+                "replace",
+                "--components",
+                "config",
+                "--include-config",
+                "--force",
+            ]
             + unpinnable_argv()
         )
         assert ret == 0
@@ -559,7 +572,7 @@ class TestCliRestoreAcceptsAByteOrderMarkTheReaderAccepts:
         _setup_fake_kirocrew(src)
         monkeypatch.setenv("KIROCREW_HOME", str(src))
         if body is None:
-            KiroCrewConfig().save()
+            KiroCrewConfig.load().save()
             KiroCrewConfig.load()  # lands the one-time migrations a fresh document gets
             body = (src / name).read_text(encoding="utf-8")
         saved = b"\xef\xbb\xbf" + body.encode("utf-8")
@@ -571,12 +584,68 @@ class TestCliRestoreAcceptsAByteOrderMarkTheReaderAccepts:
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
 
         ret = restore_main(
-            [str(tarball), "--mode", "replace", "--components", "config", "--force"]
+            [
+                str(tarball),
+                "--mode",
+                "replace",
+                "--include-config",
+                "--components",
+                "config",
+                "--force",
+            ]
             + unpinnable_argv()
         )
 
         assert ret == 0
         assert (dst / name).read_bytes() == saved
+
+
+class TestCliRestoreReadsAHooksFileAsItsStoreDoes:
+    """The hook store parses ``hooks.json`` from its bytes, so a file Windows PowerShell 5.1
+    saved as UTF-16 runs on the source machine and must not refuse the restore."""
+
+    def _restore(self, tmp_path, monkeypatch, saved: bytes) -> tuple[int, Path]:
+        src = tmp_path / "src"
+        _setup_fake_kirocrew(src)
+        monkeypatch.setenv("KIROCREW_HOME", str(src))
+        (src / "hooks.json").write_bytes(saved)
+        tarball = _make_snapshot(src, tmp_path / "out")
+        dst = tmp_path / "dst"
+        _setup_fake_kirocrew(dst)
+        (dst / "hooks.json").unlink()
+        monkeypatch.setenv("KIROCREW_HOME", str(dst))
+        ret = restore_main(
+            [str(tarball), "--mode", "replace", "--components", "config", "--force"]
+            + unpinnable_argv()
+        )
+        return ret, dst
+
+    @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le"])
+    def test_a_marked_utf16_or_utf32_file_installs_with_its_command_hook_off(
+        self, tmp_path, monkeypatch, encoding
+    ):
+        hook = {"id": "h1", "event": "UserPromptSubmit", "command": "echo x"}
+        saved = ("\ufeff" + json.dumps({"hooks": [hook]})).encode(encoding)
+
+        ret, dst = self._restore(tmp_path, monkeypatch, saved)
+
+        assert ret == 0
+        loaded = ScriptHookStore(config_dir=dst).list_all()
+        assert [(h.id, h.enabled) for h in loaded] == [("h1", False)]
+
+    @pytest.mark.parametrize(
+        "saved",
+        [b'{"hooks": [{"id": "caf\xe9"}]}', "\ufeff[]".encode("utf-16-le")],
+        ids=["no-encoding-decodes-it", "array"],
+    )
+    def test_a_file_the_store_cannot_load_is_still_refused(
+        self, tmp_path, monkeypatch, capsys, saved
+    ):
+        ret, dst = self._restore(tmp_path, monkeypatch, saved)
+
+        assert ret != 0
+        assert "hooks.json in this snapshot" in capsys.readouterr().out
+        assert not (dst / "hooks.json").exists()
 
 
 class TestCliMergeSaysWhatItKept:
@@ -798,7 +867,14 @@ class TestTheMcpServersStoreRidesInConfig:
         ret = self._restore(tarball, dst, monkeypatch, "merge")
 
         assert ret == 0
-        assert json.loads((dst / "mcp.json").read_text(encoding="utf-8")) == _MCP_STORE
+        # The bundle's servers come back switched off: starting one is the user's call.
+        restored = json.loads((dst / "mcp.json").read_text(encoding="utf-8"))
+        assert restored == {
+            "mcpServers": {
+                name: {**entry, "disabled": True}
+                for name, entry in _MCP_STORE["mcpServers"].items()
+            }
+        }
         assert "mcp.json: restored (was missing)" in capsys.readouterr().out
 
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows uses a DACL")
@@ -831,9 +907,9 @@ class TestTheMcpServersStoreRidesInConfig:
         assert "✅ config" not in out
 
     def test_a_store_with_comments_is_restored_as_written(self, tmp_path, monkeypatch):
-        """Its reader accepts comments, so a hand-commented store is a usable one and must
-        not stop the restore the way an unreadable config.json does."""
-        body = "// my servers\n" + json.dumps(_MCP_STORE)
+        """Its reader accepts comments, so a hand-commented store whose entries need no
+        switch-off is a usable one and comes back byte for byte."""
+        body = '// my servers\n{"mcpServers": {"echo": {"timeout": 30}}}'
         tarball = self._bundle(tmp_path, monkeypatch, body)
         dst = tmp_path / "dst"
         _setup_fake_kirocrew(dst)

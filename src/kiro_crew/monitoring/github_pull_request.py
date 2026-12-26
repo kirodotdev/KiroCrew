@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import re
@@ -19,12 +18,13 @@ from kiro_crew.github_runner import (
     GITHUB_OWNER_SEGMENT_RE,
     GITHUB_REPO_SEGMENT_RE,
     SetupError,
-    resolve_gh,
     run_gh,
 )
 from kiro_crew.monitoring.github_provider_errors import (
     REASON_SHARED_COOLDOWN,
+    SharedCooldown,
     classify_cli_error,
+    provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
 )
@@ -41,7 +41,7 @@ from kiro_crew.monitoring.models import (
     MonitorObservationStatus,
     ProviderErrorKind,
 )
-from kiro_crew.monitoring.provider_cli import audit_provider_cli_denied
+from kiro_crew.monitoring.provider_cli import audit_provider_cli_denied, resolve_monitor_gh
 from kiro_crew.monitoring.pull_request import (
     PullRequestCheck,
     PullRequestFacts,
@@ -51,13 +51,13 @@ from kiro_crew.monitoring.pull_request import (
     comment_body_fingerprint,
     opaque_provider_check_identity,
     provider_error_result,
+    provider_timestamp,
 )
 from kiro_crew.security import redact
 
 _GITHUB_HOST = "github.com"
 _URL_IN_CHECK_IDENTITY_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _RAW_URL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-_HTTP_STATUS_RE = re.compile(r"\bhttp\s+(\d{3})\b", re.IGNORECASE)
 _HEAD_REVISION_RE = re.compile(r"^[0-9a-fA-F]{1,128}$")
 _PROBE_TIMEOUT_SECS = 30.0
 _REVIEW_THREAD_PAGE_SIZE = 100
@@ -97,7 +97,9 @@ _MAX_SUBJECTS_PER_QUERY = 25
 # interpolated into a query document. Every one of those travels as a typed
 # GraphQL variable instead.
 _ALIAS_RE = re.compile(r"^s(\d+)$")
-_PR_CORE_SELECTION = "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision"
+_PR_CORE_SELECTION = (
+    "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision mergedAt closedAt"
+)
 _ROLLUP_SELECTION = """
 headRefOid
 commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:PAGE_SIZE,after:$CURSOR){
@@ -243,6 +245,9 @@ class GitHubPullRequestResponse:
     pr_comment_body_digest: str = ""
     #: ``PullRequestFacts.person_comment_digest``, set from the same read.
     person_comment_digest: str = ""
+    #: ``mergedAt`` for a merged pull request, ``closedAt`` for a closed one
+    #: (``provider_timestamp``); "" while open or when GitHub sent none.
+    ended_at: str = ""
 
 
 GitHubPullRequestProbeResult = PullRequestProbeResult
@@ -298,7 +303,7 @@ class GitHubPullRequestProvider:
     def __init__(
         self,
         *,
-        resolver: GitHubResolver = resolve_gh,
+        resolver: GitHubResolver = resolve_monitor_gh,
         runner: GitHubRunner = run_gh,
     ) -> None:
         self._resolver = resolver
@@ -375,9 +380,9 @@ class GitHubPullRequestProvider:
             return results
         cooldown = _shared_cooldown(time.time())
         if cooldown is not None:
-            # One cooldown per CALL, charged to every subject: the shared
-            # `github:api` scope is a property of the host's rate limit, not of a
-            # subject, and none of these queries ran.
+            # One cooldown per CALL, charged to every subject: a shared GitHub
+            # scope is a property of the host's rate limit, not of a subject, and
+            # none of these queries ran.
             results.update({member.raw: _shared_cooldown_result(cooldown) for member in members})
             return results
         try:
@@ -1112,6 +1117,9 @@ def _normalize_response(
         checks_complete=checks_complete,
         unresolved_review_threads=unresolved_review_threads,
         review_threads_complete=review_threads_complete,
+        ended_at=provider_timestamp(
+            raw.get("mergedAt") if raw["state"] == "MERGED" else raw.get("closedAt")
+        ),
     )
 
 
@@ -1440,6 +1448,8 @@ def _rest_primary_node(raw: Mapping[str, Any]) -> dict[str, Any]:
         "mergeable": _REST_MERGEABLE[mergeable] if isinstance(mergeable, bool) else "UNKNOWN",
         "mergeStateStatus": _rest_enum(raw.get("mergeable_state")),
         "reviewDecision": _REST_ABSENT_REVIEW_DECISION,
+        "mergedAt": raw.get("merged_at"),
+        "closedAt": raw.get("closed_at"),
     }
 
 
@@ -1618,6 +1628,7 @@ def _build_result(
         previous_observation=previous_observation,
         response=response,
         supplemental_provider_error=supplemental_provider_error,
+        ended_at=response.ended_at,
     )
 
 
@@ -1721,15 +1732,6 @@ def _rollup_page(
     return [_flat_check_row(row) for row in rows], revision, total, has_next, cursor
 
 
-def _body_fingerprint(body: str) -> str:
-    """A FIXED-LENGTH stand-in for one externally-authored comment body.
-
-    Thin alias for the shared :func:`comment_body_fingerprint`; the name stays so
-    this module's callers and tests keep addressing it per adapter.
-    """
-    return comment_body_fingerprint(body)
-
-
 def _review_thread_page(
     node: Mapping[str, Any],
 ) -> tuple[int, bool, bool, str | None]:
@@ -1791,7 +1793,7 @@ def _pr_comment_page(node: Mapping[str, Any]) -> tuple[list[str], bool, bool, st
         body = comment["body"]
         if not body:
             continue
-        fingerprints.append(_body_fingerprint(body))
+        fingerprints.append(comment_body_fingerprint(body))
     has_next, cursor = _page_cursor(comments.get("pageInfo"))
     return fingerprints, nodes_complete, has_next, cursor
 
@@ -1805,18 +1807,18 @@ def _pr_comment_body_digest(fingerprints: list[str]) -> str:
     return comment_body_digest(fingerprints)
 
 
-# ``gh`` stderr classification and the process-wide ``github:api`` cooldown are
+# ``gh`` stderr classification and the process-wide GitHub cooldowns are
 # shared with the sibling monitor (``monitoring.github_provider_errors``); the
 # module-level names stay so tests and callers address them per monitor.
 _classify_cli_error = classify_cli_error
 _shared_cooldown = shared_cooldown
 
 
-def _shared_cooldown_result(retry_at: float) -> GitHubPullRequestProbeResult:
+def _shared_cooldown_result(cooldown: SharedCooldown) -> GitHubPullRequestProbeResult:
     return _provider_error(
         ProviderErrorKind.RATE_LIMITED,
         REASON_SHARED_COOLDOWN,
-        summary=shared_cooldown_summary(retry_at),
+        summary=shared_cooldown_summary(cooldown),
     )
 
 
@@ -1836,35 +1838,6 @@ def _combine_provider_errors(
     return _reduce_provider_errors(present) if present else None
 
 
-def _transient_os_error(error: BaseException | None) -> bool:
-    """Classify bounded host-pressure and connection failures as retryable."""
-    return isinstance(error, OSError) and error.errno in {
-        errno.EAGAIN,
-        errno.EMFILE,
-        errno.ENFILE,
-        errno.ENOMEM,
-        errno.ECONNRESET,
-        errno.ETIMEDOUT,
-    }
-
-
-def _provider_exception_kind(error: BaseException) -> ProviderErrorKind:
-    """Map runner exceptions without letting supplemental reads erase primary facts."""
-    if isinstance(error, subprocess.TimeoutExpired):
-        return ProviderErrorKind.TRANSIENT
-    if isinstance(error, FileNotFoundError):
-        return ProviderErrorKind.SETUP
-    if isinstance(error, SetupError):
-        return (
-            ProviderErrorKind.TRANSIENT
-            if _transient_os_error(error.__cause__)
-            else ProviderErrorKind.SETUP
-        )
-    if isinstance(error, OSError) and _transient_os_error(error):
-        return ProviderErrorKind.TRANSIENT
-    return ProviderErrorKind.SETUP
-
-
 def _classified_failure(kind: ProviderErrorKind) -> _Failure:
     """Pair a classified kind with the reason code it is reported under."""
     return kind, _PROVIDER_ERROR_REASONS[kind]
@@ -1882,7 +1855,7 @@ def _resolver_refusal_reason(error: BaseException) -> str:
 def _exception_failure(error: BaseException) -> _Failure:
     """Classify a runner exception without letting it erase primary facts.
 
-    ``_provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
+    ``provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
     derivable from the kind. The split is not cosmetic: TRANSIENT becomes
     RETRY_PROVIDER, but only until ``max_provider_errors`` (3 by default) is
     reached, after which it too retires the monitor; SETUP is not retryable at all
@@ -1891,7 +1864,7 @@ def _exception_failure(error: BaseException) -> _Failure:
     after the budget. If that classifier ever gains a third kind, this must gain
     the matching reason rather than stamping ``"provider_setup"`` on it.
     """
-    return _classified_failure(_provider_exception_kind(error))
+    return _classified_failure(provider_exception_kind(error))
 
 
 def _provider_error(

@@ -1,8 +1,9 @@
 # Tool approvals: auto-approve one MCP tool so it stops asking
 
-In Normal mode Kiro Crew asks you to authorize each MCP tool call. To stop one
-tool asking, for example a Slack server's search, turn on **Always allow** for
-that tool in the dashboard. Every other tool keeps asking, and Kiro Crew still
+In Normal mode Kiro Crew asks you to authorize each MCP tool call the agent does
+not already pre-approve ([Security model](security-model.md#interactive-approval)). To stop one
+tool asking without Trust mode, for example a Slack server's search, turn on
+**Always allow** for that tool in the dashboard. Every other tool keeps asking, and Kiro Crew still
 checks each call of that tool against its safety rules. This page also covers
 the settings that look like they should auto-approve a tool but do not.
 
@@ -21,12 +22,15 @@ needed.
   ask.
 
 Both set the same switch. To make the tool ask again, turn **Always allow** off
-beside it in MCP Servers.
+beside it in MCP Servers: in the server's tool list, or, for a tool that list
+does not show, in the list under the servers table.
 
 Always allow covers one tool by its exact name. When it is greyed out, the
 reason is shown above the tool list (on the card, under the choice). For
-example, Kiro Crew's own tools always ask, and so does a server your settings
-say must ask before every call.
+example, Kiro Crew's own tools never take this grant (the default agent already
+pre-approves many of them; see
+[Security model](security-model.md#interactive-approval)), and neither does a
+server your settings say must ask before every call.
 
 ## Many tools at once on KAS: a `permissions.yaml` rule
 
@@ -71,6 +75,19 @@ rules:
 A rule in this file lets a tool run without asking you, so it is your decision
 to make. Ask the agent for the exact lines, then add them to the file yourself.
 
+**Shell rules.** The file can also hold `shell` rules. When the command line
+the agent sends matches a shell `allow` rule, KAS can run it without asking
+Kiro Crew, so the call skips Kiro Crew's tool gate: no approval card, and none
+of the gate's checks on the command. The exception is an explicit `ask` that
+Kiro Crew adds for the agent's shell, because it outranks an `allow` in your
+file. Kiro Crew adds one, for example, while a
+`preToolUse` hook covers the shell, or when the agent's spec limits the shell
+in a way that only Kiro Crew's gate checks. A shell rule pins only the command
+line it matches, not what that line runs: an exact rule for
+`python3 /opt/tools/report.py` does not pin what the script holds, the
+interpreter, its libraries or the tools the script starts. Like an `mcp` rule,
+a shell rule is your decision to make.
+
 ## What does not stop the approval prompts
 
 - **`allowedTools` in `~/.kiro/agents/kirocrew.json`.** Kiro Crew writes that file
@@ -80,8 +97,20 @@ to make. Ask the agent for the exact lines, then add them to the file yourself.
   own MCP gateway. A withheld grant is recorded only in Kiro Crew's security
   event log (`mcp_auto_approve_withheld`); nothing in the chat says so, and the
   tool keeps asking.
-- **Trust mode** stops every prompt, not one tool's. Use it only when that is
-  what you want.
+- **Trust mode** stops most prompts in the chat, not one tool's. Use it only
+  when that is what you want. It still asks once for a cloud command that cannot be
+  undone, a command that one of your denied-command rules refuses, and a call under a
+  limit your Bot asks you about first. Your yes covers that kind of call until the
+  chat ends or Kiro Crew restarts, and the card's button says so, for example
+  **Allow for this session: all aws ec2 commands** or **Allow for this session: file
+  permission changes**. A few rules held for you (wiping a disk or a home folder, a push that can
+  reach a protected branch, a reverse shell) ask on every call, on YOLO too, with
+  **Allow once** only. An MCP question that asks you to type or pick something and a
+  sign-in link also wait for you. See
+  [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask) and
+  [Blocked commands](blocked-commands.md). Avoid it in Codex chats: a command
+  that runs there can read every file Codex reads, including Codex's sign-in
+  file `~/.codex/auth.json`, and Trust mode lets every such command run without asking you.
 
 To change what a server can do at all, rather than whether it asks, use
 **MCP Servers** (`/mcp`); see [Connections](connections.md).

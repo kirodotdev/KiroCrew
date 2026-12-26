@@ -24,6 +24,61 @@ Two watching surfaces show a live run:
 A run streams to the panel while it executes and injects its result into the
 chat on completion, so you do not have to poll it yourself.
 
+A workflow's agent steps run with automatic approval in every approval mode,
+Normal and Reads included. The deny rules, any governance policy, the step
+agent's own guards and the OS sandbox still apply to each call a step makes,
+and a call that needs a person's yes, such as the first use of an AWS account
+and role, is refused unless your chat's mode answers it, since a step has nobody
+to ask. The steps of a run your chat started follow that chat's mode, as its
+sub-agents do ([What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask)):
+
+- **YOLO**, for that chat or the whole gateway, lets through the first use of an
+  AWS account and role, a call under a limit your Bot asks you about first, and a
+  command that a denied-command rule you turned on refuses.
+- **Trust** lets through the first use of an AWS account and role. A denied command
+  or a call under such a limit passes only when you already allowed that kind in that
+  chat; if not, the call is refused and the step goes on without it.
+- A rule held for you always refuses in a step.
+
+A run that a teammate's or a messaging channel's turn started follows neither mode,
+and nor does a chat's run that you start again after Kiro Crew restarts. A run a scheduled
+job started follows that job: on Trust it goes as a chat's run on Trust does, also after
+the job's own turn ended, and changing the job's mode reaches it at its next step. A run
+from **Customize → Workflows** takes YOLO only when it is on for the whole gateway. In
+every mode a cloud
+command that cannot be undone runs without asking and is recorded in the security log
+([Cloud commands that ask once](blocked-commands.md#cloud-commands-that-ask-once)).
+On the Kiro CLI and KAS, under the default `auto` approval mode, a chat on the
+default agent starts a workflow without asking too: `workflow_run` is one of Kiro Crew's own pre-approved
+tools. To make a Normal or Reads chat ask before the agent starts one, name a
+`@kirocrew-core` tool in
+`hooks.confirm_tools`; it applies from the next restart
+([Interactive approval](security-model.md#interactive-approval)).
+
+When the gateway's approval mode is `interactive` or `reads` (`kirocrew gateway
+--approval`, else `agent.approval_mode`), a workflow the agent starts asks first,
+the way a sub-agent it spawns does. That covers `workflow_run` with a script, a
+request or a saved workflow, and `workflow_rerun_subtree`. The start goes ahead
+without asking under YOLO, from a chat you trust, from a cron job set to `auto` (or a
+job a Bot on Trust made), or with `hooks.auto_approve_subagent_spawn` on. On Telegram, Discord, Webex and
+Teams, a workflow another person's message asked for gets none of these, and
+neither YOLO nor Trust answers its card, as for a sub-agent they start.
+Otherwise one approval card shows
+what would run (the script or request, the `/workflow` command of a saved one, or
+the run to rerun, then any arguments the agent passed) where that chat's cards
+show; on Telegram and Discord it asks "Approve workflow start?". As on a sub-agent's card, it shows at most the first 80 characters of that
+text and says how many it leaves out, so on a long script the arguments are past
+the cut. A step of a running workflow asks in the chat that started the
+run, and goes ahead without asking if that chat is on Trust or YOLO. Approve
+and it runs; its steps then run with automatic approval as above. Deny it, or let
+the card expire as a sub-agent's card does, and the workflow does not start. If the
+agent's call ends first, the card is taken down and nothing starts. With nowhere to
+show the card, it does not start either. With 64 workflow starts already waiting
+on their cards, a new one that needs a card does not start and the agent is told to
+try again once some are answered. Under the default `auto` mode nothing asks, and a
+workflow you start yourself, from the dashboard, the Run button or `/workflow`,
+never asks.
+
 ## Where each step runs
 
 On the KAS backend, with `agent.session_sharing` on (the default), each agent
@@ -86,8 +141,9 @@ workflow can take its name. To change one, save a copy under a new name.
 `/workflow ci-red-triage <pr> [repo folder] [base branch]` is the first: it
 reads a pull request's red CI checks, sorts each into PR, main, flake, infra
 or timeout, and names the next step for each. Its steps are told only to
-read, never to edit, push, rerun or comment; they still run with the normal
-agent tools, sandbox and approval rules.
+read, never to edit, push, rerun or comment. That is an instruction, not a
+limit: they have the normal agent tools and sandbox, and run with automatic
+approval like every workflow's agent steps ([Starting one](#starting-one)).
 
 ## What comes back
 
@@ -105,8 +161,20 @@ or control that run through their tools.
 
 If the member's memory is missing, damaged or archived, the run stops rather
 than switching to Global memory. Restore the member's memory before retrying.
-Private execution needs the supported Linux/WSL namespace sandbox or macOS outer
-Seatbelt sandbox; turning the sandbox off is not a recovery path.
+
+## Who can start one
+
+You, from a chat or the dashboard. The workflow routes refuse an app, and every cron
+job or subagent the app owns. A script cron an app registered that calls
+`/api/workflows/run` gets `403 dashboard_user_required`, with an error that says an
+app-owned caller cannot use the workflow routes.
+
+An app can run only the workflows it ships, as itself. It lists their ids in
+`permissions.workflows` and starts them through `ctx.workflows`. The install trust
+prompt lists those ids, and accepting it approves them. An id that a later update
+adds waits for your approval on the app's page. Their steps run under the app's own limits and get none of
+Kiro Crew's own tools. The app can read and cancel only the runs it started. See the
+[App Kit API reference](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/api-reference.md#workflows-ctxworkflows).
 
 ## Related docs
 

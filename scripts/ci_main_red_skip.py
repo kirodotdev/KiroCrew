@@ -83,6 +83,8 @@ MAX_DESELECT = 50
 # read with the same functions `main-red-watch.yml` and `main-red-pr-notice.yml`
 # use, never a second copy.
 _WATCH_SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "main_red_nodeids.py"
+# The module that says whether a shard records lines or branch arcs on this run.
+_COVERAGE_CORE_SCRIPT = Path(__file__).resolve().parent / "ci" / "coverage_core.py"
 
 # A path under test/ or src/: segments start with a letter, digit or underscore,
 # so `..`, `.hidden` and an absolute path cannot match. Then `::name`, at most
@@ -99,6 +101,16 @@ _NODEID = re.compile(
 )
 _REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 _SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
 
 
 def valid_nodeid(value: Any) -> bool:
@@ -130,6 +142,22 @@ def _watch_module() -> Any:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _measure_env(env: dict[str, str]) -> dict[str, str]:
+    """The coverage variables the shard's own run has, for a pass on the C tracer.
+
+    The pass's data file is folded into the shard's, and line data does not
+    combine with branch data, so both record the same kind.
+    """
+    spec = importlib.util.spec_from_file_location("coverage_core_for_skip", _COVERAGE_CORE_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load {_COVERAGE_CORE_SCRIPT}")
+    core = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(core)
+    kept = {key: value for key, value in env.items() if key not in core.SWITCH_ENV}
+    event = env.get("GITHUB_EVENT_NAME", "")
+    return {**kept, **core.step_env(event, "ctrace", env.get(core.SWITCH_VARIABLE, ""))}
 
 
 def as_watcher_rows(issues: list[Any]) -> list[dict[str, Any]]:
@@ -376,17 +404,19 @@ def fetch_open_issues(
 def changed_paths(base_sha: str) -> set[str] | None:
     if _SHA.fullmatch(base_sha) is None:
         return None
+    # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
+    # a backslash, a control character or a non-ASCII byte. Bytes, decoded below:
+    # text mode turns a CR inside a name into a newline.
     done = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", base_sha, "HEAD"],
+        _git_names().git_argv("diff", "--name-only", "-z", "--no-renames", base_sha, "HEAD"),
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         timeout=60,
         check=False,
+        env=_git_names().git_env(),
     )
     if done.returncode != 0:
         return None
-    return {line for line in done.stdout.splitlines() if line}
+    return {name for name in done.stdout.decode("utf-8").split("\0") if name}
 
 
 def _append(path: str | None, text: str) -> None:
@@ -551,7 +581,7 @@ def cmd_measure(env: dict[str, str], pytest_args: list[str]) -> int:
     nodeids = [without_group(nodeid) for nodeid in plan[1]]
     # Without GITHUB_ACTIONS the suite writes no ::error annotation for them:
     # they are main's reds, not this pull request's.
-    child = {key: value for key, value in env.items() if key != "GITHUB_ACTIONS"}
+    child = {key: value for key, value in _measure_env(env).items() if key != "GITHUB_ACTIONS"}
     child["COVERAGE_FILE"] = MEASURE_DATA
     done = subprocess.run(
         [sys.executable, "-m", "pytest", *pytest_args, *nodeids], env=child, check=False

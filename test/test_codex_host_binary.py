@@ -124,6 +124,32 @@ class TestParseVersion:
     def test_the_first_triple_is_read(self, text, version):
         assert harness_mod._parse_codex_version(text) == version
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "codex-cli 0.147." + "9" * 5000,
+            "9" * 5000 + ".1.2",
+            "0." + "9" * 5000 + ".2",
+        ],
+        ids=["last-part", "first-part", "middle-part"],
+    )
+    def test_an_overlong_part_reads_as_unreadable(self, text):
+        assert harness_mod._parse_codex_version(text) is None
+
+    def test_an_overlong_token_is_skipped_for_the_next_triple(self):
+        text = "9" * 5000 + ".1.2 codex-cli 0.147.0"
+        assert harness_mod._parse_codex_version(text) == (0, 147, 0)
+
+    def test_a_part_of_nine_digits_still_parses(self):
+        assert harness_mod._parse_codex_version("codex-cli 123456789.0.987654321") == (
+            123456789,
+            0,
+            987654321,
+        )
+
+    def test_a_part_of_ten_digits_reads_as_unreadable(self):
+        assert harness_mod._parse_codex_version("codex-cli 1234567890.0.1") is None
+
 
 class TestBundledVersion:
     def test_a_copy_nested_in_the_adapter_package_is_found(self, tmp_path):

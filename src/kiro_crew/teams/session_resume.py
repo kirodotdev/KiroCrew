@@ -11,10 +11,10 @@ is Teams-shaped:
 * Teams' own display redaction, and its ``/sessions`` / ``/unlink`` spellings;
 * the conversation address, bound at construction so no id type reaches the core.
 
-**Owner-only, and stricter than Discord's rule for a reason.** Discord requires exactly
-one configured user id. Teams' allow-list routinely holds several people, and a
-dashboard session is the OPERATOR's whole working transcript — so this is gated on the
-allow-list having exactly one entry too. With more than one, listing is refused rather
+**Owner-only.** Teams' allow-list routinely holds several people, and a dashboard
+session is the OPERATOR's whole working transcript — so only the channel owner lists
+and attaches: ``teams.owner_id`` when it is set, else the single allow-listed identity,
+the same owner approvals use. With several and none named, listing is refused rather
 than letting any allow-listed member enumerate and attach to the operator's chats.
 """
 
@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from kiro_crew.messaging.driver import sanitize_channel_replay_text
 from kiro_crew.messaging.link import ChannelLink
@@ -35,6 +35,7 @@ from kiro_crew.messaging.session_resume import (
     RoutingDecision,
     SessionChoice,
     SessionResumeController,
+    decision_says_anything,
     same_bucket_origin_keys,
     session_title_of,
 )
@@ -42,6 +43,7 @@ from kiro_crew.messaging.split import (
     repaired_for_delivery,
     split_markdown_safe,
 )
+from kiro_crew.sel import sel
 from kiro_crew.teams.cards import resolved_card, session_picker_card
 from kiro_crew.teams.client import TEAMS_MAX_TEXT, TeamsSendError
 from kiro_crew.teams.renderer import _display_safe
@@ -59,6 +61,10 @@ _TEAMS_COPY = ResumeCopy(sessions_command="/sessions", unlink_command="/unlink")
 
 #: Transcript entries replayed after a resume, so the user sees where they left off.
 _REPLAY_MESSAGES = 5
+_ROUTE_OWNER_REFUSAL = (
+    "🔒 This conversation is tied to the owner's dashboard session, and only the "
+    "owner's messages run there. Your message was NOT processed."
+)
 #: Per-entry budget. Well under the Teams text cap so the icon line and the truncation
 #: marker still fit, and small enough that five entries do not bury the picker.
 _REPLAY_TEXT_LIMIT = 1800
@@ -76,9 +82,10 @@ def _safe_teams_text(text: str, max_chars: int) -> str:
 
 class _TeamsResumeSurface:
     owner_refusal = (
-        "🔒 `/sessions` requires exactly one configured `teams.allowed_emails` "
-        "entry — a dashboard session is the operator's own transcript, so it is "
-        "not listable on a shared allow-list."
+        "🔒 `/sessions` is owner-only: `teams.owner_id`, or the only "
+        "`teams.allowed_emails` entry when that setting is empty — a dashboard "
+        "session is the operator's own transcript, so it is not listable on a "
+        "shared allow-list."
     )
     choice_owner_refusal = "session resume is owner-only"
     choice_expired = "this list expired — run `/sessions` again"
@@ -170,13 +177,14 @@ class TeamsSessionResume:
         sessions: "SessionManager",
         conv_log: "ConversationLog | None",
         allowed_emails: set[str],
+        owner_id: object = "",
     ) -> None:
         self.sessions = sessions
         self.conv_log = conv_log
-        # Owner-only: exactly one allow-listed identity, for the reason in the module
-        # docstring. Empty when the list holds none or several, and `is_owner` then
-        # refuses everyone.
-        self.owner_id = next(iter(allowed_emails)) if len(allowed_emails) == 1 else ""
+        # Owner-only, for the reason in the module docstring.
+        self._allowed: frozenset[str] = frozenset()
+        self._owner_setting: object = ""
+        self.reconfigure(allowed_emails, owner_id)
         self._controller = SessionResumeController(
             sessions,
             conv_log,
@@ -197,27 +205,41 @@ class TeamsSessionResume:
     def dashboard_state(self, state: object | None) -> None:
         self._controller.dashboard_state = state
 
-    def reconfigure(self, allowed_emails: set[str]) -> None:
-        """Re-derive ``owner_id`` from a reloaded ``teams.allowed_emails``.
+    def reconfigure(self, allowed_emails: set[str], owner_id: object = "") -> None:
+        """Take a reloaded ``teams.owner_id`` and allow-list.
 
         The third copy of the allow-list (transport, dispatcher, here) and the
         one that decides who may list dashboard sessions, so it has to move with
-        the other two: an operator who adds a second identity must lose
-        ``/sessions`` immediately, not at the next restart. Same one-identity
-        rule as construction -- none or several leaves ``owner_id`` empty and
-        ``is_owner`` refuses everyone.
+        the other two: an operator who adds a second identity without naming an
+        owner must lose ``/sessions`` immediately, not at the next restart.
         """
-        self.owner_id = next(iter(allowed_emails)) if len(allowed_emails) == 1 else ""
+        self._allowed = frozenset(allowed_emails)
+        self._owner_setting = owner_id
+
+    @property
+    def owner_id(self) -> str:
+        """The allow-listed identity that is the owner, or ``""`` for nobody."""
+        # Imported here: ``messaging.commands`` reaches the cron and taskrunner stack.
+        from kiro_crew.messaging.commands import channel_owner
+
+        return channel_owner(self._allowed, owner=self._owner_setting) or ""
 
     # ── identity + addressing ─────────────────────────────────────────────
-    def is_owner(self, identity: str) -> bool:
-        """Case-insensitively, matching how the allow-list itself compares.
+    def is_owner(self, *identities: str) -> bool:
+        """Whether the sender is allow-listed and is the owner approvals use.
 
-        Azure AD hands the UPN back in whatever case the directory holds, and
-        ``teams.allowed_emails`` is lowercased at load -- so an exact compare here
-        would refuse the very identity the allow-list just admitted.
+        One of *identities* must be on the live allow-list (the owner setting admits
+        nobody) and one must match ``teams.owner_id``, else the only allow-listed
+        identity (:func:`~kiro_crew.messaging.commands.is_channel_owner`). The caller
+        passes every form Teams attests, so an owner named by UPN still matches a
+        sender admitted on the AAD object id.
         """
-        return bool(self.owner_id) and identity.lower() == self.owner_id.lower()
+        # Imported here: ``messaging.commands`` reaches the cron and taskrunner stack.
+        from kiro_crew.messaging.commands import is_channel_owner
+
+        return any(i.strip().lower() in self._allowed for i in identities) and is_channel_owner(
+            identities, owner=self._owner_setting, allowed=self._allowed
+        )
 
     @staticmethod
     def link_for(conversation_id: str) -> ChannelLink:
@@ -230,11 +252,37 @@ class TeamsSessionResume:
     def resumed_session(self, conversation_id: str) -> str | None:
         return self._binder.resumed_session(self.link_for(conversation_id))
 
-    async def route(self, conversation_id: str) -> RoutingDecision:
-        """Where one inbound message runs, or the refusal that stops it running."""
-        return await self._binder.route(
-            conversation_id, self.link_for(conversation_id), self._title_of
-        )
+    async def route(self, conversation_id: str, identities: tuple[str, ...]) -> RoutingDecision:
+        """Where one inbound message runs, or the refusal that stops it running.
+
+        A bound conversation runs only the owner's messages (*identities* are every
+        form Teams attests for the sender): a binding made while someone else was
+        the owner stops at the next message once ``teams.owner_id`` or the roster
+        moves. A non-owner gets one generic refusal for any decision that says
+        something, so it names no session title, and a refusal the binder owes
+        stays owed for the owner.
+        """
+        link = self.link_for(conversation_id)
+        resolution = self._binder.resolve_inbound(link)
+        owner = self.is_owner(*identities)
+        if (resolution.key is not None or resolution.ambiguous) and not owner:
+            sel().log_api_access(
+                caller=next((identity for identity in identities if identity), "unknown"),
+                operation="teams.session_resume_route",
+                outcome="denied",
+                source="teams",
+            )
+            return RoutingDecision(refusal=_ROUTE_OWNER_REFUSAL, observed=resolution)
+        decision = await self._binder.route(conversation_id, link, self._title_of)
+        if not owner and decision_says_anything(decision):
+            sel().log_api_access(
+                caller=next((identity for identity in identities if identity), "unknown"),
+                operation="teams.session_resume_route",
+                outcome="denied",
+                source="teams",
+            )
+            return RoutingDecision(refusal=_ROUTE_OWNER_REFUSAL, observed=resolution)
+        return decision
 
     async def settle(self, conversation_id: str, decision: RoutingDecision) -> None:
         await self._binder.settle(conversation_id, self.link_for(conversation_id), decision)
@@ -261,13 +309,19 @@ class TeamsSessionResume:
         service_url: str,
         query: str = "",
         native_key: str = "",
+        identities: tuple[str, ...] = (),
     ) -> None:
-        """Post the session picker, or say why there is nothing to post."""
+        """Post the session picker, or say why there is nothing to post.
+
+        *identities* are every form Teams attests for the sender, for the owner
+        check; empty checks *identity* alone.
+        """
         await self._controller.show_picker(
             _TeamsResumeSurface(client, conversation_id, service_url),
             caller=identity or "unknown",
             picker_owner=identity,
-            is_owner=self.is_owner(identity),
+            is_owner=self.is_owner(*(identities or (identity,))),
+            still_owner=lambda: self.is_owner(*(identities or (identity,))),
             query=query,
             native_key=native_key,
         )
@@ -282,14 +336,19 @@ class TeamsSessionResume:
         nonce: str,
         index: int,
         native_key: str = "",
+        identities: tuple[str, ...] = (),
     ) -> None:
-        """Resolve a picker press: bind the chosen session, or say why not."""
+        """Resolve a picker press: bind the chosen session, or say why not.
+
+        *identities* are as for :meth:`show_picker`.
+        """
         link = self.link_for(conversation_id)
         choice = await self._controller.choose(
             _TeamsResumeSurface(client, conversation_id, service_url),
             caller=identity or "unknown",
             picker_owner=identity,
-            is_owner=self.is_owner(identity),
+            is_owner=self.is_owner(*(identities or (identity,))),
+            still_owner=lambda: self.is_owner(*(identities or (identity,))),
             message_id=activity_id,
             nonce=nonce,
             index=index,
@@ -297,12 +356,24 @@ class TeamsSessionResume:
             replace_outbound_keys=same_bucket_origin_keys(self.sessions, link, native_key),
         )
         if choice is not None:
-            await self._replay(client, conversation_id, service_url, choice.key)
+            await self._replay(
+                client,
+                conversation_id,
+                service_url,
+                choice.key,
+                still_owner=lambda: self.is_owner(*(identities or (identity,))),
+            )
 
     async def _replay(
-        self, client: "TeamsClient", conversation_id: str, service_url: str, session_key: str
+        self,
+        client: "TeamsClient",
+        conversation_id: str,
+        service_url: str,
+        session_key: str,
+        *,
+        still_owner: Callable[[], bool],
     ) -> None:
-        """Post the last few transcript entries, so the user sees where they left off."""
+        """Replay the last messages, stopping once *still_owner* says no."""
         if self.conv_log is None:
             return
         try:
@@ -324,6 +395,8 @@ class TeamsSessionResume:
             content = await asyncio.to_thread(_replay_preview, raw)
             if not content:
                 continue
+            if not still_owner():
+                return
             icon = "🧑" if role == "user" else "🤖"
             try:
                 # The icon gets its OWN line: on the body's first line it would sit in

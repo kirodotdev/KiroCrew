@@ -13,6 +13,7 @@
 // the secret goes to the encrypted vault through PUT /api/connections/oauth-clients
 // and is only ever reported back as a boolean. Neither half is a user's OAuth
 // grant -- that stays with kiro-cli, unchanged.
+import { OwnerOnlyNotice } from '../../components/OwnerOnly'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, Check, Copy, Lock, Terminal, Trash2 } from 'lucide-react'
@@ -27,6 +28,7 @@ import { i18nT } from '../../i18n/t'
 import { fmtList } from '../../i18n/format'
 import { CONNECTION_PROVIDERS } from './registry'
 import { OAUTH_CLIENTS_QUERY_KEY, isGoogleSlug } from './connectionsLinks'
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 
 export { OAUTH_CLIENTS_QUERY_KEY }
 
@@ -114,6 +116,10 @@ export const OAuthDraftsContext = createContext<(settingSlug: string, dirty: boo
  *  cancels that slug's in-flight sign-in (`cancel_mint`); its poll then reads
  *  `idle`, which never settles a wait, so the page drops those waits itself. */
 export const OAuthClientWrittenContext = createContext<(slugs: string[]) => void>(() => {})
+/** Set by a host that closes the form once the app is in (a Connect card): told
+ *  while a form shows its saved-but-not-applied notice, so the host keeps the form
+ *  and the notice with it. The Connections page keeps its forms open and sets none. */
+export const OAuthNotAppliedContext = createContext<(settingSlug: string, shown: boolean) => void>(() => {})
 
 /** One form's unsaved input, as `ClientCard` holds it. */
 export interface OAuthDraftValues { clientId: string; secret: string; secretClear: boolean }
@@ -136,9 +142,11 @@ function writeCommitted(e: unknown): boolean {
   }
 }
 
-function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnreached = () => {} }: {
+function ClientCard({ client, readOnly, held, shareWith, settingSlug, redirects, onUnreached = () => {} }: {
   client: ConnectionOAuthClient
   readOnly: boolean
+  /** Only the Crew's owner writes these; a teammate reads them. */
+  held: boolean
   shareWith: ConnectionOAuthClient[]
   /** Slugs a shared Save or Remove has not reached yet; the panel keeps them in the group. */
   onUnreached?: (slugs: string[]) => void
@@ -352,6 +360,11 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
     reportDraft(settingSlug, dirty)
     return () => reportDraft(settingSlug, false)
   }, [reportDraft, settingSlug, dirty])
+  const reportNotApplied = useContext(OAuthNotAppliedContext)
+  useEffect(() => {
+    reportNotApplied(settingSlug, notApplied)
+    return () => reportNotApplied(settingSlug, false)
+  }, [reportNotApplied, settingSlug, notApplied])
   const handleSave = () => {
     if (needsSecret) return
     const body: ConnectionOAuthClientSave = {}
@@ -397,14 +410,15 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
               : i18nT('pages.settings.connectionsPanel.not_configured')}
           </span>
         </div>
-        <p className="m-0 text-[12.5px] text-muted">
-          {i18nT('pages.settings.connectionsPanel.card_intro', { provider: name })}{' '}
+        {/* The guide links are the next step; the heading already says what
+            this part holds. */}
+        <p className="m-0 flex flex-wrap gap-x-3 text-[12.5px] text-muted">
           {google ? (
             <>
               <a href={GOOGLE_PRIVATE_APP_GUIDE} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
                 <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
                 {i18nT('pages.connectionsPage.google_private_app_guide')}
-              </a>{' '}
+              </a>
               {/* The PowerShell twin on Windows, the shell script elsewhere. */}
               <a
                 href={`${GOOGLE_SETUP_SCRIPT}${typeof navigator !== 'undefined' && /Win/.test(navigator.platform) ? '.ps1' : '.sh'}`}
@@ -442,11 +456,14 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
           <p className="m-0 text-[11.5px] text-muted">{i18nT('pages.settings.connectionsPanel.redirect_uri_help')}</p>
         </div>
 
+        {/* Only the writes: a teammate still copies the redirect URI above. */}
+        <fieldset role="presentation" disabled={held} className="m-0 min-w-0 space-y-3 border-0 p-0">
         <SettingsInput
           label={clientIdLabel}
           description={envId
             ? i18nT('pages.settings.connectionsPanel.set_by_environment', { name: envName(client.slug, 'CLIENT_ID') })
-            : i18nT('pages.settings.connectionsPanel.client_id_help')}
+            : undefined}
+          hint={envId ? undefined : i18nT('pages.settings.connectionsPanel.client_id_help')}
           value={clientId}
           onChange={setClientId}
           placeholder={i18nT('pages.settings.connectionsPanel.client_id_placeholder')}
@@ -486,7 +503,7 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
         {!readOnly && shareWith.length > 0 && (
           <SettingsToggle
             label={i18nT('pages.settings.connectionsPanel.share_google', { products: fmtList(shareWith.map(p => CONNECTION_PROVIDERS.find(c => c.slug === p.slug)?.name ?? p.slug), { style: 'narrow' }) })}
-            description={i18nT('pages.settings.connectionsPanel.share_google_help')}
+            hint={i18nT('pages.settings.connectionsPanel.share_google_help')}
             checked={shareAll}
             onChange={setShareAll}
           />
@@ -552,6 +569,7 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
             )}
           </div>
         )}
+        </fieldset>
       </div>
     </>
   )
@@ -567,6 +585,7 @@ export function OAuthAppPanel({ slugs, settingSlug, readOnly = false }: { slugs:
     queryKey: OAUTH_CLIENTS_QUERY_KEY,
     queryFn: api.connectionsOAuthClients,
   })
+  const held = useOwnerOnlyAction('saved_credentials.write')
   // Products a shared Save or Remove has not reached yet. Their stored client
   // now differs from the form's, but they stay in the group until one does.
   const [unreached, setUnreached] = useState<string[]>([])
@@ -608,11 +627,13 @@ export function OAuthAppPanel({ slugs, settingSlug, readOnly = false }: { slugs:
   )
   return (
     <>
+    {held && <OwnerOnlyNotice />}
     {refetchError}
     <ClientCard
       key={primary.slug}
       client={primary}
       readOnly={readOnly}
+      held={held}
       shareWith={isGoogleSlug(primary.slug) ? clients.filter(c => c.slug !== primary.slug && !ownForm(c)) : []}
       onUnreached={setUnreached}
       settingSlug={settingSlug}
@@ -635,6 +656,7 @@ export function OAuthAppPanel({ slugs, settingSlug, readOnly = false }: { slugs:
           <ClientCard
             client={c}
             readOnly={readOnly}
+            held={held}
             shareWith={[]}
             settingSlug={c.slug}
             redirects={[{ slug: c.slug, name: CONNECTION_PROVIDERS.find(p => p.slug === c.slug)?.name ?? c.slug, uri: c.redirect_uri }]}

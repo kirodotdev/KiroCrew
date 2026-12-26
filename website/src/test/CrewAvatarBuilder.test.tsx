@@ -10,7 +10,9 @@
  * from overwriting a later pick.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, createEvent } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { api } from '../api/client'
 import CrewAvatarBuilder from '../components/CrewAvatarBuilder'
 import type { CrewAvatarOverride } from '../components/CrewAvatar'
 import { ACCESSORIES, BROWS, BRAND_PURPLE, EYES, MOUTHS, PROPS, TILES } from '../lib/kiroGhostAvatar'
@@ -434,25 +436,43 @@ describe('CrewAvatarBuilder — picture tier', () => {
   })
 
   it('a file dropped OUTSIDE the drop zone is swallowed while the Picture pane is open, and not otherwise', async () => {
-    const dropOnBody = () => {
-      const ev = new Event('drop', { bubbles: true, cancelable: true })
-      document.body.dispatchEvent(ev)
+    const dragOnBody = (type: 'dragEnter' | 'dragOver' | 'drop', types = ['Files']) => {
+      const ev = createEvent[type](document.body, { dataTransfer: { types, files: [] } })
+      fireEvent(document.body, ev)
+      return ev.defaultPrevented
+    }
+    mount()
+    // Icon pane (the default): nothing intercepts, the browser default stands.
+    expect(dragOnBody('dragEnter')).toBe(false)
+    expect(dragOnBody('drop')).toBe(false)
+    await switchToPicture()
+    // Picture tab: a stray drop must not navigate the SPA to the file. The
+    // dragenter counts too: Blink sends a drop released in the same update
+    // that crossed onto a new element to the page only when it was cancelled.
+    for (const types of [['Files'], ['text/uri-list', 'text/plain']]) {
+      expect(dragOnBody('dragEnter', types)).toBe(true)
+      expect(dragOnBody('dragOver', types)).toBe(true)
+      expect(dragOnBody('drop', types)).toBe(true)
+    }
+    // Back on the Icon pane the listeners are gone again.
+    fireEvent.click(screen.getByRole('radio', { name: 'Icon' }))
+    await waitFor(() => expect(dragOnBody('drop')).toBe(false))
+    expect(dragOnBody('dragEnter')).toBe(false)
+  })
+
+  it('stops swallowing drags once the builder unmounts on the Picture pane', async () => {
+    const dragOnBody = (type: 'dragEnter' | 'dragOver' | 'drop') => {
+      const ev = createEvent[type](document.body, { dataTransfer: { types: ['Files'], files: [] } })
+      fireEvent(document.body, ev)
       return ev.defaultPrevented
     }
     const { unmount } = mount()
-    // Icon pane (the default): nothing intercepts, the browser default stands.
-    expect(dropOnBody()).toBe(false)
     await switchToPicture()
-    // Picture tab: a stray drop must not navigate the SPA to the file.
-    expect(dropOnBody()).toBe(true)
-    const over = new Event('dragover', { bubbles: true, cancelable: true })
-    document.body.dispatchEvent(over)
-    expect(over.defaultPrevented).toBe(true)
-    // Back on the Icon pane the listeners are gone again.
-    fireEvent.click(screen.getByRole('radio', { name: 'Icon' }))
-    await waitFor(() => expect(dropOnBody()).toBe(false))
+    expect(dragOnBody('dragEnter')).toBe(true)
     unmount()
-    expect(dropOnBody()).toBe(false)
+    expect(dragOnBody('dragEnter')).toBe(false)
+    expect(dragOnBody('dragOver')).toBe(false)
+    expect(dragOnBody('drop')).toBe(false)
   })
 
   it('reopening over a saved picture with no new pick keeps the stored value verbatim', async () => {
@@ -495,5 +515,110 @@ describe('CrewAvatarBuilder — picture tier', () => {
     // The sentinel cleared on the tier switch, so Apply falls back to the
     // stored image rather than committing the undress null.
     expect(lastSaved(onSave)).toMatchObject({ kind: 'image', v: 7 })
+  })
+})
+
+describe('CrewAvatarBuilder — Apply saves the Bot (applySaves)', () => {
+  const mountSaving = (applySaves: { saving: boolean; error: string; onDismissError: () => void }) => {
+    const onSave = vi.fn()
+    const onCancel = vi.fn()
+    render(<CrewAvatarBuilder open name="radar" value={null} applySaves={applySaves} onCancel={onCancel} onSave={onSave} />)
+    return { onSave, onCancel }
+  }
+  const hint = /press “Save changes” in the crew editor/
+
+  it('drops the editor-only two-save hint', () => {
+    mountSaving({ saving: false, error: '', onDismissError: vi.fn() })
+    expect(screen.queryByText(hint)).toBeNull()
+  })
+
+  it('the editor host still shows the hint', () => {
+    mount()
+    expect(screen.getByText(hint)).toBeTruthy()
+  })
+
+  it('holds Apply and Cancel while the save is in flight', () => {
+    mountSaving({ saving: true, error: '', onDismissError: vi.fn() })
+    expect((screen.getByTestId('avatar-builder-save') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it.each([
+    ['icon', null, 'avatar-icon-pane'],
+    ['ghost', EXISTING_GHOST, 'avatar-builder-randomize'],
+    ['picture', { kind: 'image', v: 7 }, 'avatar-upload-pane'],
+    ['library', { kind: 'pack', id: 'aurora' }, 'avatar-pack-select-aurora'],
+    ['reactions', EXISTING_GHOST, 'avatar-reactions-pane'],
+  ] as const)('holds the %s controls and Reset only while saving', async (pane, value, testId) => {
+    vi.spyOn(api.appearances, 'list').mockResolvedValue({ packs: [{
+      id: 'aurora', name: 'Aurora', author: 'artist', description: '', type: 'custom', format: 'svg',
+    }] })
+    const client = new QueryClient()
+    const onSave = vi.fn()
+    const onCancel = vi.fn()
+    const onDismissError = vi.fn()
+    const builder = (saving: boolean) => (
+      <QueryClientProvider client={client}>
+        <CrewAvatarBuilder open name="radar" value={value} onSave={onSave} onCancel={onCancel}
+          applySaves={{ saving, error: '', onDismissError }} />
+      </QueryClientProvider>
+    )
+    const { rerender } = render(builder(false))
+    if (pane === 'reactions') fireEvent.click(screen.getByRole('radio', { name: 'Reactions' }))
+    const control = await screen.findByTestId(testId)
+    expect(control.closest('[inert]')).toBeNull()
+    const reset = screen.getByTestId('avatar-builder-reset')
+    expect(reset).toBeEnabled()
+
+    rerender(builder(true))
+    // The DOM emulator does not enforce inert; assert the browser's native
+    // interaction/focus boundary, including every control in the active pane.
+    const body = control.closest('[inert]')
+    expect(body).not.toBeNull()
+    expect(body).toContainElement(screen.getByTestId('avatar-builder-tabs'))
+    expect(reset).toBeDisabled()
+    if (pane === 'library') {
+      expect(body).toContainElement(screen.getByTestId('avatar-pack-delete-aurora'))
+      expect(body).toContainElement(screen.getByTestId('avatar-pack-import-input'))
+    }
+    fireEvent.click(reset)
+    expect(screen.getByTestId(testId)).toBe(control)
+
+    rerender(builder(false))
+    expect(control.closest('[inert]')).toBeNull()
+    expect(reset).toBeEnabled()
+    fireEvent.click(reset)
+    apply()
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(lastSaved(onSave)).toEqual(value?.kind === 'ghost' ? null : {
+      kind: 'icon', pose: seedIconPose('radar'), bg: expect.any(String),
+    })
+  })
+
+  it('refuses a picture drop during saving and accepts it after saving stops', async () => {
+    const onSave = vi.fn()
+    const value: Picture = { kind: 'image', v: 7 }
+    const props = { open: true, name: 'radar', value, onSave, onCancel: vi.fn() }
+    const applySaves = { saving: true, error: '', onDismissError: vi.fn() }
+    const { rerender } = render(<CrewAvatarBuilder {...props} applySaves={applySaves} />)
+    const dropzone = screen.getByTestId('avatar-upload-dropzone')
+    const file = pngFile()
+    expect(fireEvent.drop(dropzone, { dataTransfer: { files: [file] } })).toBe(false)
+    expect(images).toHaveLength(0)
+    expect(screen.queryByTestId('avatar-upload-preview')).toBeNull()
+
+    rerender(<CrewAvatarBuilder {...props} applySaves={{ ...applySaves, saving: false }} />)
+    fireEvent.drop(dropzone, { dataTransfer: { files: [file] } })
+    await decode()
+    apply()
+    expect(lastSaved(onSave)).toEqual({ kind: 'image', pendingData: expect.stringMatching(/^data:image\/png;base64,/) })
+  })
+
+  it('shows a failed save above the footer, and the notice dismisses', () => {
+    const onDismissError = vi.fn()
+    mountSaving({ saving: false, error: 'Failed to update agent', onDismissError })
+    expect(screen.getByTestId('avatar-builder-save-error').textContent).toContain('Failed to update agent')
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }))
+    expect(onDismissError).toHaveBeenCalled()
   })
 })

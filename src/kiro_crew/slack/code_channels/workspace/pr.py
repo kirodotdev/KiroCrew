@@ -233,5 +233,13 @@ async def pull_request_by_number(repo: RepoRef, number: int) -> PrLookup:
         return PrLookup("unavailable", reason="state")
     ci = status.get("ci") if status.get("ci") in CI_STATES else ""
     return PrLookup(
-        "found", PullRequest(number, url, str(status["state"]), str(ci or ""), _checks(status))
+        "found",
+        PullRequest(
+            number,
+            url,
+            str(status["state"]),
+            str(ci or ""),
+            _checks(status),
+            ci_settled=not status.get(_CI_UNAVAILABLE),
+        ),
     )

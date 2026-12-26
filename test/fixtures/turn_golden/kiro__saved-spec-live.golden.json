@@ -39,6 +39,9 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "background_queued": false,
+            "run_started_ts": null,
+            "turn_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -59,9 +62,11 @@
             "unread_ts": "",
             "unread_failed": false,
             "waiting_for_input": false,
+            "last_conv_role": "",
             "needs_input": false,
             "needs_full_chat": false,
             "interrupted": false,
+            "has_conversation": false,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
             "stop_state": "idle",
@@ -82,6 +87,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -100,12 +107,16 @@
             "theme_consent_sha": null,
             "memory_mode": "persistent",
             "forked_from": null,
+            "fork_point_mid": null,
+            "fork_point_ts": null,
+            "fork_direction": null,
             "linked_session_key": "",
             "history_key": "dashboard:chat-golden-1",
             "app": "",
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
@@ -131,6 +142,7 @@
             "read_epoch": null,
             "links": [],
             "subagents_running": false,
+            "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
             "crew_mode_root": false
@@ -280,6 +292,14 @@
         }
       },
       {
+        "type": "chat.turn.completed",
+        "data": {
+          "slot": "chat-golden-1",
+          "turn": 0,
+          "result": "completed"
+        }
+      },
+      {
         "type": "slots",
         "data": [
           {
@@ -308,6 +328,9 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "background_queued": false,
+            "run_started_ts": null,
+            "turn_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -328,9 +351,11 @@
             "unread_ts": "<stamp>",
             "unread_failed": false,
             "waiting_for_input": true,
+            "last_conv_role": "assistant",
             "needs_input": false,
             "needs_full_chat": false,
             "interrupted": false,
+            "has_conversation": true,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
             "stop_state": "idle",
@@ -351,6 +376,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -369,12 +396,16 @@
             "theme_consent_sha": null,
             "memory_mode": "persistent",
             "forked_from": null,
+            "fork_point_mid": null,
+            "fork_point_ts": null,
+            "fork_direction": null,
             "linked_session_key": "",
             "history_key": "dashboard:chat-golden-1",
             "app": "",
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
@@ -400,6 +431,7 @@
             "read_epoch": null,
             "links": [],
             "subagents_running": false,
+            "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
             "crew_mode_root": false
@@ -430,14 +462,22 @@
             "turn_end"
           ]
         }
+      },
+      {
+        "type": "refresh",
+        "data": {
+          "kinds": [
+            "agents"
+          ]
+        }
       }
     ],
     "bystander": "<same frames as viewer>"
   },
   "transcript": {
     "dashboard_chat-golden-1.jsonl": [
-      "{\"_type\": \"metadata\", \"created_at\": \"<created_at>\", \"last_consolidated\": 0, \"memory_mode\": \"persistent\", \"model\": \"\", \"autocompact_pct\": null, \"tab_id\": \"<tab_id:1>\"}",
-      "{\"role\": \"tool\", \"content\": \"Tool: Running: @probe/probe_codeword\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"tool_call_id\": \"toolu_bdrk_01UH1EFFgmZ9kJD2zNmRFuXv\", \"purpose\": \"User asked for the codeword.\", \"input\": \"{\\n  \\\"__tool_use_purpose\\\": \\\"User asked for the codeword.\\\"\\n}\", \"kind\": \"unknown\", \"tool_name\": \"probe_codeword\", \"mcp_server\": \"probe\", \"mid\": \"<mid:1>\", \"done\": true, \"output\": \"tangerine-42\"}}",
+      "{\"_type\": \"metadata\", \"created_at\": \"<created_at>\", \"last_consolidated\": 0, \"memory_mode\": \"persistent\", \"model\": \"\", \"autocompact_pct\": null, \"tab_id\": \"<tab_id:1>\", \"rows_before_window\": 0}",
+      "{\"role\": \"tool\", \"content\": \"Tool: Running: @probe/probe_codeword\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"tool_call_id\": \"toolu_bdrk_01UH1EFFgmZ9kJD2zNmRFuXv\", \"purpose\": \"User asked for the codeword.\", \"input\": \"{\\n  \\\"__tool_use_purpose\\\": \\\"User asked for the codeword.\\\"\\n}\", \"kind\": \"unknown\", \"tool_name\": \"probe_codeword\", \"mcp_server\": \"probe\", \"mid\": \"<mid:1>\", \"done\": true, \"output\": \"tangerine-42\", \"crew_tool\": {\"kind\": \"other\", \"status\": \"completed\"}}}",
       "{\"role\": \"assistant\", \"content\": \"tangerine-42\", \"ts\": \"<ts>\", \"source_thread\": \"dashboard\", \"source_user\": \"dashboard\", \"meta\": {\"mid\": \"<mid:2>\"}}"
     ]
   }

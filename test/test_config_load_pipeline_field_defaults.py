@@ -54,13 +54,22 @@ _READ_STAGE_DEPARTURES = {
     ("agent", "kas_repair_kiro_cli_extract"): False,
     # Fail closed the same way: a malformed value turns the override card off.
     ("agent", "deny_override"): False,
-    # A present but malformed harness choice is an unusable explicit choice, not
-    # an absent key: it takes the Kiro CLI floor, never the KAS product default.
-    ("agent", "acp_backend"): "",
+    # Fail closed: a malformed value must not hand KIRO_API_KEY to the engine.
+    ("agent", "kas_api_key_sign_in"): False,
     ("skills", "project_skills_enabled"): False,
+    # Fail closed: a feature-preview map that is not an object reads every
+    # default-on preview as off, never as the on default.
+    ("dashboard", "feature_previews"): dict.fromkeys(sections.FEATURE_PREVIEW_DEFAULT_ON, False),
     # Fail closed: a present non-bool must not ride the on default back into
     # local recording.
     ("telemetry", "enabled"): False,
+    # Fail closed: a malformed host limit reads as its tightest value, never as the
+    # default, which may allow more than the owner wrote
+    # (``config/sections_app_hosts.fail_closed_app_hosts``).
+    ("app_hosts", "max_live_per_app"): 0,
+    ("app_hosts", "lifetime_hours"): 1,
+    ("app_hosts", "max_attached_per_app"): 0,
+    ("app_hosts", "sizes"): [],
     # Resolved by the loader's own degradation rule before the enum check runs.
     ("stt", "provider"): "off",
     # An unreadable stored choice may have been a privacy choice: Temporary.
@@ -344,10 +353,11 @@ def _move_cases() -> list:
                 (sections.ChannelConfig, "thread_follow", False),
                 # Kept only beside the agent it names, so the moved default is that agent.
                 (sections.ChannelConfig, "shared_agent", "reviewer"),
+                (sections.ChannelConfig, "show_thinking", True),
             ],
             {"slack": {"channels": {"C1": {}}}},
             lambda c: dataclasses.astuple(c.slack_channels["C1"]),
-            ("always", "reviewer", "helper", False, "reviewer"),
+            ("always", "reviewer", "helper", False, "reviewer", True),
         ),
         _case(
             "workspaces.dir-omitted",
@@ -885,7 +895,8 @@ def _stub_roster_migration_cases() -> list:
     the effective set and the configured roster.
     """
     gateway = sections.McpGatewayConfig
-    moves = [(gateway, "enabled", True), (gateway, "stub_servers", ["moved"])]
+    # ``enabled`` defaults on, so the move is to off.
+    moves = [(gateway, "enabled", False), (gateway, "stub_servers", ["moved"])]
 
     def roster(c: loader.KiroCrewConfig) -> tuple[list[str], list[str]]:
         return c.mcp_gateway.stub_servers, c.mcp_gateway.stub_roster
@@ -965,3 +976,23 @@ class TestAMovedFieldDefaultMovesTheBuild:
             assert _build(tmp_path, {"session": {}}).session.pool_agent == "fixture-agent"
         assert (spec.default, sections.SessionConfig.pool_agent) == (shipped, shipped)
         assert _build(tmp_path, {"session": {}}).session.pool_agent == shipped
+
+
+@pytest.mark.parametrize("base", [None, False, "0", []])
+def test_an_overlay_of_app_hosts_keys_keeps_a_closed_base_closed(
+    staged_load, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, base: object
+) -> None:
+    # A base that is not an object reads as no launches; an overlay naming only the
+    # lifetime changes the lifetime, never the count.
+    home = tmp_path / "overlay-home"
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps({"app_hosts": base}), encoding="utf-8")
+    (home / "config.local.json").write_text(
+        json.dumps({"app_hosts": {"lifetime_hours": 1}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(loader, "config_path", lambda: home / "config.json")
+    monkeypatch.setattr(loader, "config_local_path", lambda: home / "config.local.json")
+    monkeypatch.setattr(loader, "config_dir", lambda: home)
+    cfg = loader.build_config(loader.read_config_document())
+    loader.reset_degraded_observations()
+    assert cfg.app_hosts.max_live_per_app == 0 and cfg.app_hosts.lifetime_hours == 1

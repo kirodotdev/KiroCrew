@@ -462,16 +462,26 @@ class TestVettingHoldsAtClaimTime:
     def test_the_message_arm_has_no_pool_queue_between_vet_and_dispatch(self):
         """Disposition for the third gate site, by measurement not assertion.
 
-        The gateway has four fire-time gate sites and two pool dispatches, both in the
-        command/script blocks, so neither LLM arm queues between vet and dispatch. A
-        dispatch added after the message gate fails this test.
+        The gateway has five fire-time gate sites and two pool dispatches, both in the
+        command/script blocks, so neither LLM arm queues between vet and dispatch. The
+        Crew API schedule arm in cron_fire.py gates as a message and runs its turn on the
+        loop (``crew_api_schedule_runs.fire``), with no pool dispatch. A dispatch added
+        after a message gate fails this test.
         """
         slack_dir = Path(gw.__file__).resolve().parent
         runtime = slack_dir / "gateway_runtime"
-        # The message arm runs on from its gate in cron_fire.py through cron_turn.py,
-        # cron_delivery.py and cron_failure.py, so those, then the facade, come last.
+        # The message arm runs on from its gate in cron_fire.py through cron_turn.py or
+        # cron_turn_sequence.py, cron_delivery.py and cron_failure.py, so those, then the
+        # facade, come last.
         message_path = [
-            runtime / f"{n}.py" for n in ("cron_fire", "cron_turn", "cron_delivery", "cron_failure")
+            runtime / f"{n}.py"
+            for n in (
+                "cron_fire",
+                "cron_turn",
+                "cron_turn_sequence",
+                "cron_delivery",
+                "cron_failure",
+            )
         ]
         source = "\n".join(
             path.read_text(encoding="utf-8")
@@ -483,7 +493,7 @@ class TestVettingHoldsAtClaimTime:
         )
         gate_sites = source.count("await _await_cron_fire_time_gate(")
         pool_sites = source.count("await run_in_cron_pool(")
-        assert gate_sites == 4, f"gate-site count changed ({gate_sites}); re-audit the sweep"
+        assert gate_sites == 5, f"gate-site count changed ({gate_sites}); re-audit the sweep"
         assert pool_sites == 2, f"pool-dispatch count changed ({pool_sites}); re-audit the sweep"
         message_gate = source.index('tool_name="cron_message_dispatch"')
         assert (
@@ -1072,6 +1082,63 @@ class TestDeliverScriptResult:
         async with _cron_cb(orch, svc=svc, script_result=result) as cb:
             assert await cb(job) == "finished"
         svc.defer_removal.assert_called_once_with(job.id)
+
+    @pytest.fixture
+    def governed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+        """Install a ceiling and one profile in a temp profiles dir; return the audit double."""
+        import json
+
+        from governance_chokepoints_helpers import _install
+
+        from kiro_crew.platform import governance_profiles as gp
+
+        profiles = tmp_path / "profiles"
+        profiles.mkdir()
+        monkeypatch.setattr(gp, "_PROFILES_DIR", profiles)
+        audit = MagicMock(name="sel")
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+
+        def _apply(profile: dict[str, Any]) -> MagicMock:
+            (profiles / f"{profile['name']}.json").write_text(json.dumps(profile), encoding="utf-8")
+            gp.reset_store()
+            _install({"version": 1, "boot": {"fail_closed": True}})
+            return audit
+
+        yield _apply
+        gp.reset_store()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["allow", "deny"])
+    async def test_a_report_reaches_the_jobs_channel_only_while_its_profile_permits(
+        self, governed: Any, mode: str
+    ) -> None:
+        """A ``--channel`` job's Report is posted there under its cron profile's ``channels``."""
+        audit = governed(
+            {
+                "name": "cron",
+                "bind": {"type": "surface", "id": "cron"},
+                "channels": {"members": {"mode": mode, mode: ["slack"]}},
+            },
+        )
+        orch = _make_orchestrator()
+        orch.dashboard_state = _mock_dashboard_state()
+        orch.slack = MagicMock()
+        orch.slack.post_message = AsyncMock(return_value="111.9")
+        job = _job(script="probes.py:check", session_key="", channel="C1")
+        result = {"status": "report", "message": "still red"}
+        async with _cron_cb(orch, script_result=result) as cb:
+            assert await cb(job) == "still red"
+        orch.dashboard_state.notify.assert_called_once()
+        [row] = [c.kwargs for c in audit.log_governance_decision.call_args_list]
+        assert (row["session_key"], row["scope"]) == (f"cron:{job.id}", "channels")
+        if mode == "allow":
+            assert row["outcome"] == "allowed"
+            [call] = orch.slack.post_message.await_args_list
+            assert call.args[0] == "C1"
+            assert "still red" in call.args[1]
+        else:
+            assert row["outcome"] == "denied"
+            orch.slack.post_message.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_silent_job_delivers_nothing(self):

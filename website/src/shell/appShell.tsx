@@ -3,10 +3,11 @@ import { isLookPreviewFrame } from '../utils/lookPreview'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppSelector, useAppDispatch, useAppStore } from '../store'
+import type { RootState } from '../store'
 import { fetchSlots, sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
 import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
 import { useHostOfflineCover } from './useHostOfflineCover'
-import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue } from '../surfaces/registry'
+import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue, useSurfaceCountInputs } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
 import { setNavIntentHandler as setAppNavIntentHandler } from '../utils/appPopout'
@@ -38,28 +39,36 @@ import { useSidePanelDock } from '../hooks/useSidePanelDock'
 import { useAppRailOrder } from './nav/appRail'
 import { setRailWidth, railWidthFor } from '../hooks/useRailWidth'
 import { useFocusChrome } from './focus/focusChrome'
+import { useFocusModeDefault } from './focus/useFocusModeDefault'
 import { useNativeNotification } from '../hooks/useNativeNotification'
 import { useAgentInstallLatch } from '../hooks/useAgentInstallLatch'
 import { useNotificationSound } from '../hooks/useNotificationSound'
 import { recordSessionStart } from '../rum'
 import { api, isAuthBannerShown } from '../api/client'
 import { noteSignInCommand } from '../api/signInCommand'
+import { isNotSignedIn } from '../api/signInState'
 import { isPermissionRefusal } from '../api/apiError'
 import { useKiroUsageReadout } from './topbar/kiroUsageReadout'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { gcOrphanedStorage } from '../utils/storageGc'
 import { useMetricsReadout } from './topbar/metricsReadout'
+import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
-import { useFirstRunChapters } from './boot/firstRun'
+import { dropHeldOnboardingReplay, useFirstRunChapters, useOnboardingReplayHeld } from './boot/firstRun'
+import { shownAuthBanner, useOwnerCheckSignIn } from './boot/ownerCheckSignIn'
 import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
 import { useMobileConnect } from '../components/mobileConnect'
 import { useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
+import { hearConfirms } from '../components/ConfirmDialog'
 import { useMotionValue, useTransform } from 'framer-motion'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
+import { isEditableElement } from '../utils/editableTarget'
 import { useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, safeAreaLeft } from '../hooks/useDrawerSwipe'
 import { useTopbarCollapse } from '../lib/useTopbarCollapse'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { usePaletteShortcutsEnabled } from '../hooks/useCommandPalette'
-import { showNativeDevTools, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
+import { showNativeDevTools, subscribeGuideHandoff, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
 import { useNativeHistoryStep } from './platform/nativeHistoryStep'
 import { useFullScreenExitHint } from './platform/fullScreenExitHint'
 import { useCrewAddressLink, usePaneOpenSlot } from '../lib/crewDeepLink'
@@ -67,11 +76,12 @@ import { labelCurrentRouteEntry } from '../lib/routeHistoryLabels'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import AppIcon from '../components/AppIcon'
 import AppNavStateIcon from './nav/AppNavStateIcon'
-import { useUpdateFlow } from './updates/updateFlow'
 import { useUpdateSubscription, usePolicyGovernedNotification } from '../hooks/useUpdateSubscription'
+import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalRestoreProbe } from './boot/terminalRestore'
 import { useTerminalPoppedOut } from '../utils/terminalPopout'
+import { containerImageUpdateDue } from '../utils/releaseVersion'
 import { getBuiltinIcon } from '../apps/builtinIcons'
 import { useRequestFeature } from './topbar/requestFeature'
 import { useShellKeyboard } from './shortcuts/shellKeyboard'
@@ -80,6 +90,7 @@ import { shortcutEntry } from '../lib/shortcutRegistry'
 import { ariaKeyshortcutsFor, useKeyboardLayout, useShortcutsEnabled } from '../hooks/useNavShortcutHint'
 import type { MobileRosterBarState } from '../components/MobileNavRailContext'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useGuideGate, useGuidePredicate } from '../guide/guidePredicates'
 import { appNavTarget } from '../appNav'
@@ -89,6 +100,7 @@ import { useConfigPendingCount } from '../pages/settings/configPendingQuery'
 import { resolveSlotOverlays, type SlotOwners } from '../apps/overlaySlots'
 import { isChatRoute, useRouteActiveModel } from './nav/routeActive'
 import { appPathname } from '../lib/basePath'
+import { isDesktopAgentWindowPath, isFramedWindowPath } from '../lib/framedWindow'
 import { useAppNavHidden } from '../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../surfaces/surfaceData'
 import { slotRowByKey } from '../store/slotIndex'
@@ -155,6 +167,10 @@ const APP_LIST_RETURN_FLOOR_MS = 2000
 function ShellTabTitle({ isChat, isPopout, panelLabel, instanceName, tabProduct, totalAttention, locationKey }: {
   isChat: boolean; isPopout: boolean; panelLabel: string; instanceName: string; tabProduct: string; totalAttention: number; locationKey: string
 }) {
+  // The language switch is subscribed to: a store-driven re-render that lands
+  // before the repaint would otherwise bail out, keeping the new labels but
+  // dropping the effects that hand them on.
+  useLanguageGeneration()
   // A slot whose title is its key or the backend placeholder has no real title
   // yet (same rule as the chat popout).
   const activeSessionTitle = useAppSelector(s => {
@@ -203,7 +219,13 @@ export function useAppShell() {
   // Deliberately a ref (not window.name-based): returnSelfToMain()'s deep-link
   // fallback does a full location.assign to the main view, which is a fresh
   // document load and correctly re-evaluates to false there.
-  const isPopout = useRef(appPathname().startsWith('/popout/')).current
+  // The desktop agent's panel window (`/desktop-agent`) is one more frame of
+  // this kind: a single chat with no dashboard chrome. So is its permission
+  // guide (`/desktop-agent/guide`).
+  const isPopout = useRef(isFramedWindowPath(appPathname())).current
+  // Those windows answer no dashboard chord: the panel holds only the desktop
+  // chat, whose own keys are the panel's, and the guide a tile and a close.
+  const isDesktopAgentPanel = useRef(isDesktopAgentWindowPath(appPathname())).current
   // The load-time popout URL: App's popout wildcard route re-pins any stray
   // in-window navigation back to this frame instead of escaping to '/'.
   const initialPopoutPath = useRef(appPathname() + window.location.search).current
@@ -233,6 +255,7 @@ export function useAppShell() {
   // never licenses an apply action -- see `canApplyUpdate`.
   const updateAvailable = useAppSelector(
     s => s.dashboard.status?.update_available === true || s.dashboard.desktopUpdateAvailable
+      || containerImageUpdateDue(s.dashboard.status)
   )
   // The same Settings nav dot while a settings file edited outside the dashboard
   // waits for the owner's review (Settings > Security); `settingsNavDotLabel`
@@ -262,8 +285,13 @@ export function useAppShell() {
   // session can expire while the socket is still up, and "Gateway connected"
   // would then be a reassuring lie nothing else corrects. Before the first
   // socket has opened or closed nothing has failed, so it says connecting.
+  // The client sets `isNotSignedIn()` before it raises the banner that turns
+  // `authRequired` on. With no sign-in at all nothing expired, and this branch
+  // outranks the socket state, so that wording says nothing about the gateway.
   const gatewayStatusMsg = authRequired
-    ? i18nT('app.gateway_offline_session_expired_see_banner_above')
+    ? isNotSignedIn()
+      ? i18nT('app.not_signed_in_see_banner_above')
+      : i18nT('app.gateway_offline_session_expired_see_banner_above')
     : connected
       ? i18nT('app.gateway_connected')
       : gatewayConnecting
@@ -364,8 +392,10 @@ export function useAppShell() {
   // Notifications (notifications slice), Secretary
   // (attention slice), etc. App badges (dynamic, via `mc:app:badge` and the
   // global-approvals query below) are added below since they live outside
-  // the Redux store and outside the registry.
-  const builtinAttention = useAppSelector(selectAllSurfacesAttention)
+  // the Redux store and outside the registry. The inputs from outside the store
+  // (the Smart notification setting) are subscribed, so a flip re-counts at once.
+  const surfaceCountInputs = useSurfaceCountInputs()
+  const builtinAttention = useAppSelector(useCallback((s: RootState) => selectAllSurfacesAttention(s, surfaceCountInputs), [surfaceCountInputs]))
   const approvalCount = useGlobalApprovalCount()
   const terminalEnabled = useTerminalRestoreProbe()
   // True while the terminal panel lives in its own popped-out window: the
@@ -433,14 +463,19 @@ export function useAppShell() {
   // One applier, three channels: artifact, app and file pop-outs coordinate on
   // separate BroadcastChannels (so no feature's liveness map sees another's
   // windows), but a forwarded navigation means the same thing from any of
-  // them, so all three register the same handler here.
+  // them, so all three register the same handler here. The permission guide's
+  // "Ask the agent" arrives through the desktop app instead, which sends its
+  // staged prompts to the main window only, and lands the same way: a fresh
+  // chat on /chat, after this page's leave check. Its answer goes back to the
+  // app, which closes the guide only once the chat holds the prompts, so a
+  // leave the page keeps refusing keeps the guide and its notice on screen.
   useEffect(() => {
     if (isPopout || isEmbed) return
-    const perform = (intent: NavIntent) =>
+    const apply = (intent: NavIntent, mayLeave: () => boolean) =>
       applyNavIntentInMain(intent, {
         navigate,
-        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true })) },
-        mayLeave: mayLeaveForNavigation,
+        switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true })) },
+        mayLeave,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current
           const onChat = path === '/chat' || path.startsWith('/chat/')
@@ -459,10 +494,43 @@ export function useAppShell() {
           }
         },
       })
+    const perform = (intent: NavIntent) => apply(intent, mayLeaveForNavigation)
     const unsetArtifact = setArtifactNavIntentHandler(perform)
     const unsetApp = setAppNavIntentHandler(perform)
     const unsetFile = setFileNavIntentHandler(perform)
-    return () => { unsetArtifact(); unsetApp(); unsetFile() }
+    // The desktop app checked this hand-off's time and any newer one when this
+    // window took it up, before this runs: from here it has no deadline. The
+    // page on screen is asked once, with the staging as the leave's
+    // continuation, and that continuation never refuses: a page that discarded
+    // its work to resume it always gets the chat with the prompts, so no work
+    // is lost for nothing. The answer is no only when the page refused without
+    // asking, or once every confirm it asked was answered and the leave did not
+    // resume, read a task after the answer so a guard's own resume runs first.
+    const unsetGuide = subscribeGuideHandoff(prompts => new Promise<boolean>(resolve => {
+      let staged = false
+      let asking = 0
+      let stopHearing = () => {}
+      const answer = (yes: boolean) => {
+        stopHearing()
+        resolve(yes)
+      }
+      stopHearing = hearConfirms(answered => {
+        asking += 1
+        void answered.then(() => {
+          asking -= 1
+          setTimeout(() => { if (!staged && asking === 0) answer(false) }, 0)
+        })
+      })
+      const stage = () => {
+        if (staged) return
+        staged = true
+        apply({ path: '/chat', errorHandoffs: prompts }, () => true)
+        answer(true)
+      }
+      if (mayLeaveForNavigation(stage)) stage()
+      else if (asking === 0) answer(false)
+    }))
+    return () => { unsetArtifact(); unsetApp(); unsetFile(); unsetGuide?.() }
   }, [isPopout, isEmbed, navigate, dispatch, mayLeaveForNavigation, appStore])
 
   // Publish the router navigator and the current page's leave answer for the
@@ -497,6 +565,7 @@ export function useAppShell() {
     importOnboarded,
     themeBootReady,
     themeBootRead,
+    retryThemeBoot,
     markOnboarded,
     markImportOnboarded,
   } = useTheme()
@@ -509,21 +578,43 @@ export function useAppShell() {
   // the owner. A relay teammate, an unanswered check and a failed one all keep
   // them shut: the host's first run is not theirs to answer. Unconfirmed also
   // counts as unread, so the tour this browser's flags would seed waits too.
-  // A failed check is said, with a retry, wherever first run is still owed.
+  // A failed check is said, with a retry, wherever first run is still owed or a
+  // replay asked for at `/onboarding` is held. A failed boot read is said the
+  // same way only while such a replay waits on it.
+  // Except where the auth banner already says the cause: it names the one fix,
+  // and Try again cannot answer until that is done. The check is read again
+  // once the sign-in works (`useOwnerCheckSignIn`).
+  // The banner is read off the page at render, not only from `authRequired`:
+  // the client puts it up before the refused read rejects, but react-query
+  // renders the failure at once (a store change is a sync render) while the
+  // banner's event reaches `authRequired` in a later render, which left one
+  // frame of notice. `authRequired` is what renders this again when the banner
+  // comes or goes.
   const ownerCheck = useViewerIsNotOwner()
+  const signInSaysOwnerCheck = useOwnerCheckSignIn(ownerCheck, shownAuthBanner())
   const hostFlagsReady = themeBootReady && (themeBootRead || onboarded)
+  const replayHeld = useOnboardingReplayHeld()
+  // A held replay plays over the chat it landed on, never over a page opened since.
+  const onChatRoute = isChatRoute(location.pathname)
+  useEffect(() => (onChatRoute ? dropHeldOnboardingReplay : undefined), [onChatRoute])
+  const replayNeedsBootRead = replayHeld && themeBootReady && !hostFlagsReady
   const firstRun = useFirstRunChapters({
     onboarded, importOnboarded,
     themeBootReady: hostFlagsReady && ownerCheck.owner,
     hostStateUnread: (themeBootReady && !themeBootRead && !onboarded) || !ownerCheck.owner,
-    ownerCheckFailed: ownerCheck.failed && hostFlagsReady && (!importOnboarded || !onboarded),
-    retryOwnerCheck: ownerCheck.retry,
+    ownerCheckFailed: ownerCheck.failed && !signInSaysOwnerCheck
+      && (replayNeedsBootRead || (hostFlagsReady && (!importOnboarded || !onboarded || replayHeld))),
+    bootReadFailed: replayNeedsBootRead && ownerCheck.owner,
+    retryHeld: () => {
+      if (!ownerCheck.owner) void ownerCheck.retry()
+      if (replayNeedsBootRead) retryThemeBoot()
+    },
     markOnboarded,
   })
   // Decided once per document: the URL does not change under a mounted App.
   const lookPreviewFrame = isLookPreviewFrame()
-  // Capture Electron update lifecycle events app-wide so UpdateModal fires on
-  // any page, not just after the user has opened Settings > About.
+  // Capture Electron update lifecycle events app-wide so the update pill and
+  // nav dot light on any page, not just after the user has opened Settings > About.
   useUpdateSubscription()
   // Finish an agent update request's approved install wherever the user is
   // when its download lands, not only on Settings > About.
@@ -583,9 +674,12 @@ export function useAppShell() {
   const activeInstanceId = useAppSelector(s => s.instances.activeId)
   const { macFullscreen, macInset, topReservePx } = useMacFullscreen()
   const {
-    focusMode, toggleFocusMode, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
+    focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
     railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
   } = useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topReservePx })
+  // Start in Focus Mode (`dashboard.focus_mode_default`): off by default; on,
+  // focus mode turns on once per page load where it is offered.
+  useFocusModeDefault({ offered: focusModeOffered, skip: isEmbed || isPopout })
   // Whether the shell's one-shot entrance animation has already played.
   //
   // The local pane is HIDDEN, not unmounted, while a remote instance tab is
@@ -950,14 +1044,14 @@ export function useAppShell() {
     }
   }, [connected, refreshAppNav])
 
-  const { appBadges, discoverBadges, railAppBadges, railAppRunStates } = useRailBadges(approvalCount)
+  const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus } = useRailBadges(approvalCount)
   // Settings > Display > View > "Show Discover in the sidebar": off puts
   // Discover's nav id in this browser's sidebar hidden set. While it is off the
   // rails draw no Discover row and its updates badge rides the Library row.
   const discoverInRail = !useAppNavHidden().has(BUILTIN_SURFACE_NAV.apps.navId)
 
   const { shortcutsOpen, setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice } = useShellKeyboard({
-    toggleFocusMode, toggleNav: () => toggleNav(), terminalEnabled, isPopout, isEmbed, terminalPoppedOut,
+    toggleFocusMode, toggleNav: () => toggleNav(), terminalEnabled, isPopout, isEmbed, terminalPoppedOut, chordsOff: isDesktopAgentPanel,
   })
 
   const { kiroUsageOpen, setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn } = useKiroUsageReadout()
@@ -981,8 +1075,16 @@ export function useAppShell() {
   const [topbarSearchSetting] = usePersistedBool('mc-topbar-search', true)
   const paletteChordLive = usePaletteShortcutsEnabled()
   const topbarSearch = topbarSearchSetting || !paletteChordLive
-  const metrics = useMetricsReadout(isMobile, updateAvailable, topbarLevels.right)
+  // "Remind me about updates" (Settings > About). Both readers sit below the
+  // shell's own switch reads, so they join that `['kirocrewConfig']` request
+  // and the boot order keeps its place for it.
+  // Whether the top bar draws the update pill, and so makes room for it: an
+  // update exists and the switch has not hidden it. The nav dot keeps reading
+  // `updateAvailable`.
+  const updatePillShown = useUpdateRemindersShown() && updateAvailable
+  const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
+  const capsuleFold = useCapsuleFold({ isMobile, updatePillShown, actionsLevel: topbarLevels.right, groupRef: metricsGroupRef, onOpen: metrics.closeMetricsPopover })
 
   // Guide facts the shell knows: the gate a guide pauses on (it never flips
   // it), the phone menu's scope, and whether this is the Sessions page (whose
@@ -1034,9 +1136,6 @@ export function useAppShell() {
   const { subscribeLogs, subscribeSubagents, forceReconnect } = useWebSocket()
   useDashboardHealthProbe(forceReconnect)
 
-  const updateFlow = useUpdateFlow()
-  const { updating, setUpdating, showUpdateModal, setShowUpdateModal, showChangelog, updateError, setUpdateError } = updateFlow
-
   // Browser tab title badge — sums every built-in surface's badge (chat,
   // orchestrated, notifications, secretary, ...) plus the orthogonal
   // `mc:app:badge`-driven dynamic app counts. Secretary's badge flows through
@@ -1065,13 +1164,21 @@ export function useAppShell() {
   useEffect(() => { if (isMobile) closeMobileNavDrawer() }, [location.pathname]) // eslint-disable-line react-hooks/exhaustive-deps
   // Escape closes the open drawer — the keyboard's dismissal path. The scrim's
   // click-to-dismiss is pointer-only (it is aria-hidden and unfocusable, so a
-  // full-screen tab stop never appears in the tab order).
-  useEffect(() => {
-    if (!isMobile || mobileNavPhase !== 'open') return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeMobileNavDrawer() }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [isMobile, mobileNavPhase, closeMobileNavDrawer])
+  // full-screen tab stop never appears in the tab order). It answers through the
+  // Escape stack (#25202), ranked with the flyouts, so a menu opened inside the
+  // drawer closes first, and a layer under the drawer (an optimize in flight)
+  // never also hears the press. A text field inside the drawer (a folder
+  // rename) keeps its own Escape, and so do a dialog, IME composition and a
+  // Radix menu (a row's right-click menu), which answers Escape from its own
+  // document listener that a take here would not stop.
+  useEscapeLayer(isMobile && mobileNavPhase === 'open', e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, null)) return 'yield'
+    const t = e.target
+    if (t instanceof Element && t.closest('[data-escape-owner], [role="menu"]')) return 'yield'
+    if (isEditableElement(t) && t instanceof Node && mobileNavPanelRef.current?.contains(t)) return 'yield'
+    closeMobileNavDrawer()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   // Reset mobile nav state when leaving mobile viewport
   // Leaving mobile: drop the panel with no slide (no drawer exists on desktop).
   useEffect(() => { if (!isMobile) { setMobileNavPhase('closed'); takeOverDrawer(mobileNavX) } }, [isMobile, mobileNavX])
@@ -1136,24 +1243,23 @@ export function useAppShell() {
 
   return {
     tabTitle,
-    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, settingsDotLabel, authRequired, terminalEnabled,
+    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, updatePillShown, settingsDotLabel, authRequired, terminalEnabled,
     gatewayStatusMsg, gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, relayRetrying, offlineCoverKind,
     focusModeChord, focusModeExitMsg, focusModeExitMsgVisible, focusChromeInert,
     terminalPoppedOut, bottomTerminalOpen, mobileConnect, mobileConnectOpen, setMobileConnectOpen,
     hasRenderableMobileConnect, getActiveSlotProject, terminalPosition, navigate, mayLeaveForNavigation,
     colorTheme, resolvedMode, onboarded, markOnboarded, markImportOnboarded,
     firstRun, lookPreviewFrame, branding, botName, avatar, isMobile, bottomDock, activeInstanceId,
-    macFullscreen, macInset, topReservePx, focusMode, toggleFocusMode, focusActive, topPeek, railPeek,
+    macFullscreen, macInset, topReservePx, focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek,
     topPeekTrigger, topPeekSurface, railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
     shellEntered, setShellEntered, mobileNavMounted, mobileNavX, mobileNavPanelRef, mobileNavScrimRef, shellRef,
     mobileNavScrim, closeMobileNavDrawer, setMembersBar, advertisedNavItems, sortedAppGroup, activeAppDragId,
     appDndSensors, handleAppDragStart, handleAppDragEnd, handleAppDragCancel, APPS_NAV_LIMIT, appsExpanded,
-    toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, shortcutsOpen,
+    toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
-    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef,
-    subscribeLogs, subscribeSubagents, forceReconnect, updateFlow, updating, setUpdating, showUpdateModal,
-    setShowUpdateModal, showChangelog, updateError, setUpdateError, reportProblemOpen,
+    capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, capsuleFold,
+    subscribeLogs, subscribeSubagents, forceReconnect, reportProblemOpen,
     setReportProblemOpen, requestFeature, toggleNav, effectiveCollapsed, closeMobileNav, activePath,
     libraryNavActive, discoverNavActive, isChat, needsFixedHeight, navRowActive, membersRoute, mobileSingle,
     membersBarPending, mobileNavOpen, topbarSearch,

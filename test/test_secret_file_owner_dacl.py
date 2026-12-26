@@ -33,9 +33,9 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     and break an exact-list assertion on a change that has nothing to do with
     it.
 
-    Every writer these tests drive -- ``write_queue_atomic``,
-    ``_get_telemetry_salt``, ``open_log_for_append_owner_only`` and the two
-    store savers -- runs on the calling thread, so a lockdown made anywhere
+    Every writer these tests drive -- ``_get_telemetry_salt``,
+    ``open_log_for_append_owner_only`` and the appearance store's saver -- runs on the
+    calling thread, so a lockdown made anywhere
     else is not one of theirs. A writer that moves to a worker thread fails
     here loudly (the Windows test sees no call) instead of being counted.
     """
@@ -52,32 +52,6 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def _names(calls: list[str]) -> list[str]:
     return [Path(c).name for c in calls]
-
-
-def test_mochi_queue_temp_is_restricted(tmp_path: Path, seen: list[str]) -> None:
-    from kiro_crew.apps.builtins.mochi.queue_file import write_queue_atomic
-
-    target = tmp_path / "queue.json"
-    write_queue_atomic(target, {"planned_at": "a", "planned_until": "b", "items": []})
-    assert any(n.startswith("queue.json.tmp.") for n in _names(seen)), seen
-    assert target.exists()
-
-
-def test_mochi_activity_log_temp_is_restricted(tmp_path: Path, seen: list[str]) -> None:
-    from kiro_crew.apps.builtins.mochi.activity_log import _write_store
-
-    target = tmp_path / "activity.json"
-    assert _write_store(target, {"date": "2026-01-01", "entries": []}) is True
-    assert any(n.startswith("activity.json.tmp.") for n in _names(seen)), seen
-
-
-def test_crew_companion_store_temp_is_restricted(tmp_path: Path, seen: list[str]) -> None:
-    from kiro_crew.apps.builtins.crew_companion.store import CompanionStore
-
-    store = CompanionStore(tmp_path)
-    with store._lock:
-        store._save_locked()
-    assert any(n.startswith("crew-companion-reminders.json.tmp.") for n in _names(seen)), seen
 
 
 def test_appearance_colour_maps_temp_is_restricted(tmp_path: Path, seen: list[str]) -> None:
@@ -144,15 +118,15 @@ def test_backend_log_is_opened_through_the_owner_only_helper() -> None:
 def test_a_failed_restrict_warns_and_the_write_still_lands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from kiro_crew.apps.builtins.mochi.queue_file import write_queue_atomic
+    from kiro_crew.appearance_packs.store import AppearanceStore
 
     def _deny(p: object) -> None:
         raise PermissionError("denied")
 
     monkeypatch.setattr(platform_compat, "restrict_to_owner", _deny)
-    target = tmp_path / "queue.json"
-    write_queue_atomic(target, {"planned_at": "a", "planned_until": "b", "items": []})
-    assert target.exists()
+    store = AppearanceStore(tmp_path)
+    store._save_colours()
+    assert store._colour_path.exists()
     assert "Cannot restrict a secret-bearing file" in caplog.text
     assert str(tmp_path) not in caplog.text  # the path is never logged
 

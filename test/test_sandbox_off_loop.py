@@ -188,7 +188,7 @@ class TestNoBareSandboxedSpawnArgvHops:
       used the second one, so covering only the first closes half the class.
     * ONE LEVEL OF INDIRECTION. Most sites do not hand the chokepoint to the
       hop directly; they hand it a module-level preparer that calls it
-      (``_prepare_probe``, ``_sandboxed``, ``_prepare_git_spawn``), whose name
+      (``_prepare_probe``, ``_sandboxed``, ``git_hooks._prepare``), whose name
       says nothing about the chokepoint. A guard matching only the literal
       ``sandboxed_spawn_argv`` at the hop site is blind to exactly the sites
       this PR had to fix, so per file we first collect the functions that call

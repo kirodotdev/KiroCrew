@@ -231,7 +231,7 @@ const renderChatPage = async (messages: unknown[], msgTs?: string) => {
     chat: {
       activeSlot: 'chat-1',
       messages, slotRunning: false, slotStopping: false, slotState: 'idle',
-      slotStatusDetail: {}, slotHasMore: false, slotOldestIndex: 0, loadingOlder: false,
+      slotStatusDetail: {}, slotMessages: {}, slotHasMore: false, slotOldestIndex: 0, loadingOlder: false,
       lastChunkSeq: undefined, history: [], historyHasMore: false, historyOffset: 0,
       pendingInput: null, slotContextPct: {}, voicePlaying: false, voiceAudio: null,
       subagents: {}, toolLog: [], activityOpen: false, activityTab: 'tools', slotActivity: {}, slotHistory: [],

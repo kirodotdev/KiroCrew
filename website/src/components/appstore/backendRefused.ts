@@ -8,8 +8,10 @@
  * surface that reports the result shows this as a warning instead of a success.
  */
 
+import type { MemberRosterRow } from '../../api/client'
 import { joinSentences } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { crewDisplayName } from '../AgentSelector'
 
 /** The refusal reason the response carries, or '' when there is none. */
 export function backendRefusedReason(result: unknown): string {
@@ -25,13 +27,14 @@ export function backendRefusedNotice(name: string, result: unknown): string {
 }
 
 /**
- * The notice for an enable, disable or uninstall *result*: a refused backend
- * when the result names one, then the `warnings` the gateway attached (a step
- * that failed without undoing the action: a hook, the config sync, a service
- * notify or a backend stop). The action still landed, so the line says so
- * first and the gateway's own detail follows.
+ * The notice for an enable, disable, uninstall or update *result*: a refused
+ * backend when the result names one, then the `warnings` the gateway attached (a
+ * step that failed without undoing the action: a hook, the config sync, a
+ * service notify, a backend stop or a cron entry registration refused). The
+ * action still landed, so the line says so first and the gateway's own detail
+ * follows.
  */
-export function appActionNotice(name: string, result: unknown, action: 'enable' | 'disable' | 'uninstall'): string {
+export function appActionNotice(name: string, result: unknown, action: 'enable' | 'disable' | 'uninstall' | 'update'): string {
   const refused = backendRefusedNotice(name, result)
   const raw = result && typeof result === 'object' ? (result as { warnings?: unknown }).warnings : undefined
   const warnings = Array.isArray(raw) ? raw.filter((w): w is string => typeof w === 'string' && w.trim() !== '') : []
@@ -39,6 +42,7 @@ export function appActionNotice(name: string, result: unknown, action: 'enable' 
     enable: 'pages.appsPage.action_warnings_enabled',
     disable: 'pages.appsPage.action_warnings_disabled',
     uninstall: 'pages.appsPage.action_warnings_uninstalled',
+    update: 'pages.appsPage.action_warnings_updated',
   } as const)[action]
   const warned = warnings.length ? i18nT(key, { name, warnings: warnings.join('; ') }) : ''
   return joinSentences([refused, warned])
@@ -63,6 +67,18 @@ export function botChatStopIncompleteSlugs(body: unknown): string[] | null {
   const named = botChatStopFailedSlugs(body)
   if (named.length) return named
   return Array.isArray(parsed.bots) ? parsed.bots.filter((s): s is string => typeof s === 'string') : []
+}
+
+/**
+ * The name a Bot-chat stop notice gives the Bot *slug*: the roster's name for it
+ * (`crewDisplayName`, so the first Bot reads as its localized name, not its
+ * key), else the slug. A stop that raised names no Bot: the gateway sends the
+ * `unknown` placeholder, which reads as a word.
+ */
+export function botChatStopBotName(slug: string, roster: readonly MemberRosterRow[] | undefined): string {
+  if (slug === 'unknown') return i18nT('pages.appsPage.bot_chat_stop_unknown_bot')
+  const row = roster?.find(r => r.slug === slug)
+  return (row && crewDisplayName(row)) || slug
 }
 
 /**

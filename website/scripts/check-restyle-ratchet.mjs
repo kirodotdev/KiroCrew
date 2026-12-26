@@ -78,10 +78,11 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { ESLint } from 'eslint'
 import tsParser from '@typescript-eslint/parser'
 import { plugin as shadcn } from '@shadcn/lint'
+import { isMain } from './lib/isMain.mjs'
 
 const WEBSITE = join(fileURLToPath(new URL('.', import.meta.url)), '..')
 const REPO_ROOT = join(WEBSITE, '..')
@@ -430,7 +431,7 @@ async function main(argv) {
 }
 
 // Run only as a program: an `import` of this module (a future unit test) must
-// not lint the tree and call `process.exit` mid-collection.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exit(await main(process.argv.slice(2)))
+// not lint the tree and set the importing process's exit code.
+if (isMain(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2))
 }

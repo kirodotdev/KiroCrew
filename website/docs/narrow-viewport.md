@@ -9,6 +9,59 @@ The page skeleton, the inset budget and the "Do NOT" list a page author needs
 first are in [page-layout.md](page-layout.md); this doc is the appendix it points
 at.
 
+## Keyboard lift follows layout changes
+
+`useKeyboardLift` measures the focused dock's bottom against
+`visualViewport.offsetTop + visualViewport.height`. A browser can report the
+keyboard-reduced visual viewport first and shrink the layout later. Keep the
+padding in sync with both: listen for window resize and observe the focused
+box's ancestor chain. Viewport and window events share one read per animation
+frame. Layout observations correct changed padding synchronously before paint;
+waiting for another frame leaves stale padding during the keyboard animation.
+The correction also replaces any pending lift update, and skips synchronous
+commits when both the rendered and requested lift already match.
+Observing only the dock's own size misses a bottom-anchored dock whose
+bottom moves while its height stays unchanged. Observations stop on blur and
+disconnect when the hook is disabled or unmounted.
+
+When the layout clears the keyboard, the extra padding becomes zero while the
+field remains focused. When only the visual viewport shrinks, the necessary lift
+stays; native viewport pan is still subtracted and pinch-zoom still adds no lift.
+The composer and bottom terminal share this behavior. No browser detection or
+fixed keyboard height is needed. `useKeyboardLift.layoutResize.test.tsx` covers
+the delayed layout sequence, including a final layout change after the last
+window resize, every step of the recorded opening animation, pending-update
+replacement, and the fallback when `ResizeObserver` is unavailable.
+
+## Discrete keyboard transitions
+
+The main chat, split pane and crew window use `KeyboardChatViewport` on touch
+devices. Its outer slot follows native shell geometry; its inner height is the
+single keyboard boundary for BOTH transcript and composer. Lock that inner
+height on focus, before a native resize can clamp the transcript's scrollTop.
+An endpoint-only keyboard change of at least 80 CSS px gets a 200 ms
+non-bouncing Framer Motion tween. Small native animation steps continue directly;
+reduced motion and width changes apply the new height immediately. Round height
+to whole CSS pixels so it matches the scroller's clientHeight.
+With the keyboard open in portrait, reserve 20 CSS px below the shared viewport.
+Use screen orientation, not the keyboard-reduced viewport shape, to remove that
+clearance in landscape. Remove clearance on blur even if the page stays shorter
+after rotation; include that 20 px change in the closing tween so both composer
+and transcript stay aligned. Track viewport width changes separately from pane
+width changes, since rotation events can arrive in different frames. After blur,
+follow the page height and refresh the resting viewport height; an old landscape
+visual viewport must not keep a closed portrait chat half-height.
+
+The context disables extra composer padding inside this viewport. A later shell
+resize cannot double-lift it or change the list's height independently. The virtualizer retains ownership of scrolling: following
+stays following, and a reader above the tail keeps their anchor. No row transforms
+or new scrollTop writes are involved. Pinch zoom releases the height override,
+and returning to normal scale restores keyboard sizing. Cleanup cancels the
+tween and releases the override. `useKeyboardChatViewport.test.tsx` covers these
+transitions; browser replay also mounts the real virtualizer and scroll shell.
+Standalone composers retain `useKeyboardLift` as their fallback, including the
+terminal's existing lift path.
+
 ## Layout and sizing
 
 **A collapsed side rail becomes a horizontal bar across the TOP, never a thin vertical
@@ -138,6 +191,35 @@ keeps the same gutter on both sides. Write the doubling as a sum, not `2*`. Ever
 nothing moves on a desktop. `src/test/safeArea.guard.test.ts` enforces both rules and
 lists the surfaces that inset their content themselves.
 
+**In a portrait-shaped viewport a one-sided side inset is a rail: bars clear it,
+content runs under it.** The iPhone Duo outer display (and each of two windows side
+by side on its inner display) puts the status bar (camera, clock, Wi-Fi) in a rail on
+one side and reports it as that side's inset. On the 382 × 580 Duo outer display,
+the rail is about 69px wide, but its controls occupy only the top 122px or so.
+Reserving the whole edge costs the page about a sixth of its width. In portrait,
+the in-flow shell clears only the side inset both edges share (`p-safe-shell`,
+`--safe-area-shell-left` / `-right`), and content runs under the rest. The shell
+header and each page's first rows within that top band clear the rail with
+`pl-rail-offset-<n>` / `pr-rail-offset-<n>` in place of `pl-<n>` / `pr-<n>`.
+A drawer pinned at `left-safe` already clears the left inset, so it sets
+`--safe-area-rail-left` to 0 for its contents. In landscape the right side splits on
+iOS only (`html[data-side-inset-rail]`, set by `lib/sideInsetRail.ts`): the Duo inner
+display held sideways puts the rail on the right, while an iPhone held sideways reports
+the same inset on both sides. The left side stays whole there, because the wide
+layout's nav rail is controls from top to bottom. Elsewhere there is no rail split in landscape: an
+Android phone held sideways reports its camera cutout as one side's inset, halfway
+down the edge, and the shell clears it whole as `p-safe` does.
+
+The phone side-panel overlay covers the shell's content area (`inset-x-safe-shell`).
+The panel background and tab strip extend under the rail, but the strip's controls
+clear it. The panel body reserves the rail with side margins and resets both rail
+variables for its children. No tab body adds its own offsets, including history
+search when it hides the tab strip on a phone. Docked at the right in the wide
+layout, the panel sets `--safe-area-rail-left` to 0 since it never touches the
+left edge. Docked at the bottom, it sets both to 0. Every panel width,
+the phone fill width, the desktop fill width and the resize ceiling, subtracts the
+side insets the shell clears (`lib/safeAreaSideX.ts`), since the row never has them. Dialogs and sheets keep `p-safe`: their controls can sit anywhere.
+
 **A fold resizes the viewport live.** A book-style foldable reports widths from about
 380px (the outer display, and each of two side-by-side windows on the inner one) to
 about 950px (the inner display in landscape), so folding or unfolding with the dashboard
@@ -168,7 +250,7 @@ the desktop form from 768px and keeps the phone form below it: the desktop top b
 collapse ladder (`.tb-measured`) only has rungs from 768px, so an iPad Split View or
 Slide Over window must not get the desktop form. Every other device, touch laptops
 included, keeps the 768px breakpoint. A home-screen web app or an in-app browser has no
-desktop-site toggle, so Settings > Display > View > Touch screen layout
+desktop-site toggle, so Settings > General > Controls > Touch screen layout
 (`TouchLayoutSetting.tsx`) overrides the browser's mode on a touch-first device:
 Automatic (the default) is the rule above, Phone layout is the phone form at any width,
 and Desktop layout on wide screens is the desktop-mode result (desktop form from 768px,
@@ -379,8 +461,10 @@ still reaches it. The capsule's credits segment is also the desktop's door to th
 account modal (balance, sign-in state, `KiroAccountModal`). The phone has no such
 door and no account row: its Settings row, captioned **Account & Settings** and
 drawn as the account's initials (`AccountAvatar`; an empty person circle with no
-reading), leads to **Settings -> Kiro account**, whose **Credits** section
-(`KiroCreditsCard`) renders the modal's body. On a Kiro harness (kiro-cli or KAS)
+reading; a Shared Crew teammate's own initials, see
+[shared-crew](../../docs/system-specs/modules/shared-crew.md)), leads to
+**Settings -> Kiro account**, whose **Credits** section (`KiroCreditsCard`) renders
+the modal's body. On a Kiro harness (kiro-cli or KAS)
 that section is always there (its Refresh fills an empty reading); on any other
 harness only for a reading the desktop segment would show --
 `kiroAccountEntry = kiroCreditSurface || (kiroUsageState !== null && !pillHidden)`, the
@@ -485,8 +569,8 @@ missing attribute kill the gesture dashboard-wide with nothing to see.
 **Which is why the claim must track what is actually BOUND, not the page.** A claim
 that outlives its ownership defeats that default from the one place that declares.
 The chat page binds nothing when `embedded` — and an embedded chat renders *inside*
-the shell at full width on mobile (the artifact companion, the Papyrus co-author
-panel, an app SDK panel), so an unconditional claim there suppressed the nav swipe
+the shell at full width on mobile (the artifact companion, an app SDK panel), so
+an unconditional claim there suppressed the nav swipe
 while serving nothing: a dead gesture across the whole screen, on the chat-shaped
 surface where a user is most likely to try it. Gate the attribute on the same
 condition as the bindings:
@@ -582,10 +666,9 @@ framer's `onStop` (it runs inside `stop()`, before that late `onComplete`) and d
 arrival that comes after it.
 
 **A MODAL LAYER owns every touch inside it, read from its `role`.** A dialog is not
-necessarily portaled out of the shell: the changelog and update-error overlays are plain
-`fixed inset-0` JSX inside it (the shell element is the `shellRef` root `App.tsx`
-renders, and both the update-error overlay and `ChangelogModal` from
-`shell/updates/updateFlow.tsx` mount inside it), so a horizontal drag across one pulled the nav drawer out BEHIND the dialog.
+necessarily portaled out of the shell: an App-root dialog such as the shortcuts dialog is
+plain `fixed inset-0` JSX inside it (the shell element is the `shellRef` root `App.tsx`
+renders), so a horizontal drag across one pulled the nav drawer out BEHIND the dialog.
 The hook therefore stands down for any `role="dialog"` / `role="alertdialog"` in the
 chain. Read as a rule rather than a list of overlays, because `src/` declares dozens of
 dialogs and a list means the next one silently fights the drawer — the same reasoning as
@@ -603,7 +686,7 @@ sets `pan-x pan-y` under a coarse pointer to switch page zoom off, and treating 
 ownership would kill the gesture everywhere.
 
 Reading the property is what keeps this from being a list that goes stale. There are
-around a dozen such widget families in `src/` today (`ResizeHandle`, `ColumnSplitter`,
+around a dozen such widget families in `src/` today (`ResizeHandle`,
 `BottomTerminalPanel`, `SessionGridLayout`, `DiagramLightbox`, the `Slider` in
 `components/ui.tsx`, …); asking each to remember an attribute means the next one
 silently fights the nav drawer instead.
@@ -660,7 +743,10 @@ keeps its compositor settle. Once it settles, the resting state is published thr
 `togglePanel` / the strip's focus (only for a run that revealed the panel) / the strip's
 close, and the placement takes it back with no width transition, since the spacer
 already stands at the column's width. A run's owner is fixed by its first event: a vertical
-start, a pinch (`ctrlKey`), a run over content that can still scroll that way, and a
+start, a pinch (`ctrlKey`), a run over content that can still scroll that way, a run
+over a region marked `data-owns-scroll-x` (the follow-up options row, arrows included,
+and the session, embed and terminal tab strips; a run there with no room left that way
+is cancelled so the browser's history swipe does not start), and a
 direction with nothing to do are all left alone; a new run during a settle grabs the
 panel where it is presenting it and follows from there, as a phone's drag can; anything else is cancelled event by event, with
 `overscroll-behavior-x: contain` on the document root while it runs, so macOS's
@@ -892,17 +978,17 @@ a visually hidden `h2` so a screen reader still meets the tab's title first. Unl
 `paneOwnsHeader`, the phone keeps its back bar to the root list, because the pane
 has no back action of its own.
 
-### Member memory drill-in
+### Member memory view
 
-A named member Memory view owns its compact identity header and one back action.
-`SettingsPage` opts into `SidePanelLayout.paneOwnsHeader` only for
-`/settings/overview?view=memory&store=<named-store>`. The shell yields its duplicate
-title, description and mobile back bar to that pane; Global V1 and other settings
-retain their existing chrome. The picker updates router search parameters, so
-this ownership follows selection and reload. The member workspace uses separate
-Memories, Profile and Recovery sections; profile drafts remain mounted while
-hidden. `MemoryTab` publishes unsaved state through `useSidePanelLeaveGuard` and
-`beforeunload`, and the Overview back action uses `useGuardedLeave`.
+A named member's Memory view is Settings → Memory with its store in the URL
+(`/settings/memory?store=<named-store>`). Settings draws its back row and the
+Memory title as it does for any other tab: `SettingsPage` sets
+`SidePanelLayout.paneOwnsHeader` only for the Usage tab's Usage and WakaTime drill-ins.
+The picker updates router search parameters, so the view follows selection and
+reload. The member workspace uses separate Memories, Profile and Recovery
+sections; profile drafts remain mounted while hidden. `MemoryTab` publishes
+unsaved state through `useSidePanelLeaveGuard` and `beforeunload`, and its
+links out of the page use `useGuardedLeave`.
 
 
 Member memory identity uses the same `CrewAvatar` as the member roster, including

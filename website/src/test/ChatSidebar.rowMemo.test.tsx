@@ -346,12 +346,12 @@ describe('chat sidebar — session row memo boundary', () => {
     expect(counts).toEqual({})
   })
 
-  // A top insertion shifts every row's paint ordinal by one. Unclamped, that
-  // voids all N memo boundaries for one visible change; the clamp bounds the
-  // re-render set to the window plus the new row, so the cost of New Chat stops
-  // scaling with the session count. Rows past the window keep their (shared)
-  // stamp and bail out — they snap rather than slide, by design.
-  it('a top insertion re-renders only the rows inside the displacement window', () => {
+  // A top insertion shifts every row's paint position by one. A displaced row is
+  // measured for its layout spring by the lane's order pulse (one member of the
+  // rows' LayoutGroup), so it does not re-render: only the new row mounts, plus
+  // a row whose divider neighbour changed. New Chat costs the same at any
+  // session count.
+  it('a top insertion re-renders only the new row and the row it now sits above', () => {
     const N = SIDEBAR_DISPLACEMENT_WINDOW + 40
     const initial = Array.from({ length: N }, (_, i) => slot(`r-${String(i).padStart(3, '0')}`))
     const setters: Array<(v: typeof initial) => void> = []
@@ -370,24 +370,27 @@ describe('chat sidebar — session row memo boundary', () => {
     const rerendered = Object.keys(counts).sort()
     // The new row mounts…
     expect(rerendered).toContain('r-new')
-    // …the displaced rows that took ordinals 1..WINDOW re-render (their stamp
-    // moved)…
-    for (let i = 0; i < SIDEBAR_DISPLACEMENT_WINDOW; i++) {
-      expect(counts[`r-${String(i).padStart(3, '0')}`]).toBeGreaterThan(0)
-    }
-    // …and every row that was already at or past the window bails out.
-    for (let i = SIDEBAR_DISPLACEMENT_WINDOW; i < N; i++) {
-      expect(counts[`r-${String(i).padStart(3, '0')}`]).toBeUndefined()
-    }
-    expect(rerendered).toHaveLength(SIDEBAR_DISPLACEMENT_WINDOW + 1)
+    // …the row that crossed out of the projection window re-renders (it loses
+    // its layout projection)…
+    expect(counts[`r-${String(SIDEBAR_DISPLACEMENT_WINDOW - 1).padStart(3, '0')}`]).toBeGreaterThan(0)
+    // …and no other displaced row renders: nothing it shows moved. At most the
+    // first old row also renders, for a divider that now has a row above it.
+    const others = rerendered.filter(k => k !== 'r-new' && k !== 'r-000' && k !== `r-${String(SIDEBAR_DISPLACEMENT_WINDOW - 1).padStart(3, '0')}`)
+    expect(others).toEqual([])
   })
 
-  // A displaced row re-renders for the layout spring, but nothing in its ⋯
-  // dropdown or its context-menu content depends on position: those elements
-  // are memoized and React skips them. Building them on every displacement is
-  // ~90% of a pin's render work in a 65-session sidebar. The context menu's
-  // Radix tree is skipped too, although the row element it wraps is rebuilt.
-  it('a displaced row re-renders without rebuilding its menus', () => {
+  it('draws the order pulse inside the rows\' layout group', () => {
+    const initial = Array.from({ length: 4 }, (_, i) => slot(`p-${i}`))
+    const { sidebarWithSlots, wrap } = renderSidebarWithSlots(initial)
+    render(wrap(sidebarWithSlots(initial)))
+    expect(document.querySelectorAll('[data-row-order-pulse]')).toHaveLength(1)
+  })
+
+  // A displaced row does not re-render at all, so neither do its menus; a row
+  // that does re-render (here the one now under the new row, for its divider)
+  // still skips its memoized ⋯ dropdown and context-menu content. Only the new
+  // row builds a menu.
+  it('an insertion builds only the new row\'s menus', () => {
     const N = 20
     const initial = Array.from({ length: N }, (_, i) => slot(`m-${String(i).padStart(2, '0')}`))
     const setters: Array<(v: typeof initial) => void> = []
@@ -405,9 +408,9 @@ describe('chat sidebar — session row memo boundary', () => {
 
     act(() => { setters[setters.length - 1]([slot('m-new'), ...initial]) })
 
-    // Every existing row moved down one slot and re-rendered...
-    for (const row of initial) expect(counts[row.key]).toBeGreaterThan(0)
-    // ...but only the NEW row built a context menu, and the dropdowns built are
+    // Every existing row moved down one slot; at most the first re-rendered...
+    expect(initial.slice(1).filter(row => counts[row.key])).toEqual([])
+    // ...and only the NEW row built a context menu, and the dropdowns built are
     // the new row's plus whatever the sidebar shell owns -- nowhere near one per
     // displaced row.
     expect(menuRenders.contextContent).toBe(1)
@@ -427,6 +430,7 @@ describe('selectSidebarWorkflowActive — hostile session keys', () => {
           r1: { run_id: 'r1', status: 'running', sessionKey: '__proto__', name: 'evil', phase: 'x' },
         },
       },
+      dashboard: { slots: [] },
     } as never
     const active = selectSidebarWorkflowActive(state)
     // The entry exists as an OWN property of the accumulator…

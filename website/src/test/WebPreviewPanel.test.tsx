@@ -1,8 +1,9 @@
 import type React from 'react'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
+import { ApiError } from '../api/apiError'
 import { LocalOverlayRoot } from '../components/overlayRoot'
 import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
 import WebPreviewPanel, { normalizeUrl, setSessionPreviewUrl, setSessionPreviewPending, isolatePreviewHost, isDashboardOrigin, withCacheBuster, httpEmbedRefusal, isPotentiallyTrustworthyHost } from '../components/WebPreviewPanel'
@@ -27,6 +28,7 @@ vi.mock('../utils/errorReport', async (importOriginal) => ({
 
 const kirocrewConfig = vi.fn()
 const patchConfig = vi.fn()
+const viewerOwnerOk = vi.fn()
 vi.mock('../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/client')>()
   return {
@@ -35,6 +37,8 @@ vi.mock('../api/client', async (importOriginal) => {
       ...actual.api,
       kirocrewConfig: () => kirocrewConfig(),
       patchConfig: (path: string, value: unknown) => patchConfig(path, value),
+      viewerOwnerOk: () => viewerOwnerOk(),
+      viewerOwnerOnlyActions: async () => ['config.security'],
     },
   }
 })
@@ -50,6 +54,7 @@ async function renderPanel(ui: React.ReactElement) {
 beforeEach(() => {
   kirocrewConfig.mockReset().mockResolvedValue({ dashboard: { browser_local_origins: ORIGINS } })
   patchConfig.mockReset().mockResolvedValue({ ok: true })
+  viewerOwnerOk.mockReset().mockResolvedValue(true)
   sendErrorToChat.mockClear()
 })
 
@@ -477,6 +482,32 @@ describe('WebPreviewPanel', () => {
     await waitFor(() => expect(screen.getByTitle('Web preview')).toBeInTheDocument())
   })
 
+  it('shows a teammate that only the owner adds an address', async () => {
+    viewerOwnerOk.mockResolvedValue(false)
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173'] } })
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const input = screen.getByLabelText('Preview URL')
+    fireEvent.change(input, { target: { value: 'http://127.0.0.1:4200/app' } })
+    fireEvent.submit(input.closest('form') as HTMLFormElement)
+    expect(await screen.findByTestId('owner-only-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('web-preview-allow-origin')).toBeDisabled()
+  })
+
+  it('names an unreadable config.json when the Allow save is refused, and links its note', async () => {
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173'] } })
+    patchConfig.mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const input = screen.getByLabelText('Preview URL')
+    fireEvent.change(input, { target: { value: 'http://127.0.0.1:4200/app' } })
+    fireEvent.submit(input.closest('form') as HTMLFormElement)
+    fireEvent.click(screen.getByTestId('web-preview-allow-origin'))
+    expect(await screen.findByText("Failed to save. config.json can't be read.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText('failed to read config file')).toBeNull()
+  })
+
   it('frames the exact origin the user listed, through the cookie-isolation host swap', async () => {
     // The dashboard is served from `localhost`; the user lists `localhost:5173`
     // and loads that URL. The frame must load the ISOLATED host (127.0.0.1) so
@@ -502,6 +533,14 @@ describe('WebPreviewPanel', () => {
     await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
     expect(screen.getByTestId('web-preview-no-origins')).toBeInTheDocument()
     expect(screen.queryByTestId('web-preview-origin-picks')).toBeNull()
+  })
+
+  it('offers only the listed loopback origins as picks, never a listed dev name it would refuse', async () => {
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173', 'myapp.test:80'] } })
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const picks = await screen.findByTestId('web-preview-origin-picks')
+    expect(picks.textContent).toContain('localhost:5173')
+    expect(picks.textContent).not.toContain('myapp.test')
   })
 
   it('a failed origins read says it failed, not that none are configured', async () => {
@@ -901,7 +940,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
   // pixels.
 
   const TARGET = {
-    id: 1, n: 1, ref: 'e12', tag: 'button', role: 'button', name: 'Save', text: 'Save',
+    id: 1, n: 1, ref: 'e12', tag: 'button', role: 'button', name: 'Save',
     selector: 'form > footer > button.primary', detached: false,
   }
   function installAnnotateBridge(items: typeof TARGET[] = [], picked?: number) {
@@ -1093,7 +1132,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     fireEvent.keyDown(input, { key: 'Escape' })
     await waitFor(() => expect(annotate).toHaveBeenCalledWith('sess-1', 'remove', { id: 1 }))
     // Now a noted pick; the page reports a marker click.
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     await pickAndNote(state, 'change placeholder', t2)
     state.edit = 2
     const again = await screen.findByTestId('browser-annotation-note-input')
@@ -1249,7 +1288,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     state.items = [TARGET]
     state.picked = 1
     await screen.findByTestId('browser-annotation-note-input')
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     state.items = [TARGET, t2]
     state.picked = 2
     await waitFor(() => expect(annotate).toHaveBeenCalledWith('sess-1', 'remove', { id: 1 }))
@@ -1294,7 +1333,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     state.picked = 1
     const input = await screen.findByTestId('browser-annotation-note-input')
     fireEvent.change(input, { target: { value: 'half a thought' } })
-    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search', text: '' }
+    const t2 = { ...TARGET, id: 2, n: 2, ref: 'e4', tag: 'input', role: 'combobox', name: 'Search' }
     state.items = [TARGET, t2]
     state.picked = 2
     await waitFor(() => expect(screen.getByTestId('browser-annotation-editing')).toHaveTextContent('dropdown "Search"'))
@@ -1416,7 +1455,9 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
       ? { ok: false, code: 'timeout', error: 'annotate stop timed out after 8000ms' }
       : impl(p, op, args))
     const seen: Event[] = []
-    window.addEventListener('kirocrew-web-preview-annotate', e => seen.push(e))
+    const listening = new AbortController()
+    onTestFinished(() => listening.abort())
+    window.addEventListener('kirocrew-web-preview-annotate', e => seen.push(e), { signal: listening.signal })
     fireEvent.click(screen.getByTestId('browser-annotations-send'))
     await waitFor(() => expect(seen).toHaveLength(1))
     await waitFor(() => expect(screen.getByText('annotate stop timed out after 8000ms')).toBeInTheDocument())

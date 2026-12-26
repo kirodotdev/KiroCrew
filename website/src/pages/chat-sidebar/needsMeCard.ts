@@ -1,5 +1,6 @@
 /** The data side of the sidebar's needs-me hover card (`NeedsMeHoverCard`):
- *  which rows earn a card, what each ask says, and the recap line.
+ *  which rows earn a card and what each ask says. Its recap line is
+ *  `pickRecap` (`types/sessionSummary.ts`), which the chat transcript shares.
  *
  *  Pure on purpose. The card reads three sources that already exist -- the
  *  slot row (`pending_approval`, `needs_input`, `has_options`, `last_message`),
@@ -7,16 +8,17 @@
  *  transcript window (`chatSlotDetail`) for the permission and elicitation rows
  *  -- and this module only shapes them, so every rule here has a unit test. */
 import type { ChatMessage, ChatSlot } from '../../types'
-import type { SessionSummary } from '../../types/sessionSummary'
 import type { ElicitationField, ElicitationMeta } from '../chat/ElicitationCard'
 import { offeredReplyOptions } from '../chat/command-center/model'
+import type { QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
 
 /** One question of a question card, as `chat.pendingQuestions` stores it. */
-export interface CardQuestion {
+export interface CardQuestion extends QuestionRecommendation {
   question: string
   header?: string
-  options: Array<{ label: string; description?: string }>
+  options: Array<{ label: string; description?: string } & QuestionOptionBrief>
   multiSelect?: boolean
+  choicesOnly?: boolean
 }
 
 export type NeedsMeAsk =
@@ -31,6 +33,8 @@ export type NeedsMeAsk =
       /** What the agent says the call is for, when it said. */
       purpose: string
       command: string
+      /** What a yes covers for the rest of the session (`sessionAllowLabel`). */
+      sessionAllow?: string
       /** The row was already settled when it was read (another tab, the session). */
       resolved?: string
     }
@@ -107,7 +111,7 @@ export function collectAsks(
       const resolved = str(meta.resolved)
       const key = approvalKey(requestId, requestMid)
       if (resolved && !opts.settled?.has(key)) continue
-      asks.push({ kind: 'approval', requestId, requestMid, tool: approvalTool(meta), purpose: str(meta.tool_purpose), command: approvalCommand(meta), ...(resolved ? { resolved } : {}) })
+      asks.push({ kind: 'approval', requestId, requestMid, tool: approvalTool(meta), purpose: str(meta.tool_purpose), command: approvalCommand(meta), ...(str(meta.session_allow) ? { sessionAllow: str(meta.session_allow) } : {}), ...(resolved ? { resolved } : {}) })
     } else if (m.role === 'elicitation') {
       const em = meta as ElicitationMeta
       if (em.resolved) continue
@@ -129,19 +133,3 @@ export function approvalKey(requestId: string, requestMid: string | undefined): 
   return [requestId, requestMid ?? ''].join('\u0000')
 }
 
-/** The recap: the newest live intent's goal and what is true now. Falls back to
- *  the session's last reply line when there is no summary (the feature is off,
- *  or the session is too short), and to nothing when there is neither. */
-export function pickRecap(summary: SessionSummary | undefined, lastMessage: string | undefined): { text: string; fromSummary: boolean } | null {
-  const intents = (summary?.enabled ? summary.intents : []) ?? []
-  const live = [...intents]
-    .filter(i => i.state !== 'dropped')
-    .sort((a, b) => b.last_touched_turn - a.last_touched_turn)[0]
-  if (live) {
-    const progress = (live.progress ?? []).filter(Boolean).join(' ')
-    const text = [live.title, progress].filter(Boolean).join('. ')
-    if (text) return { text, fromSummary: true }
-  }
-  const last = (lastMessage ?? '').trim()
-  return last ? { text: last, fromSummary: false } : null
-}

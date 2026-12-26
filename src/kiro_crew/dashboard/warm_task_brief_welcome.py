@@ -73,6 +73,13 @@ _ROWS = {
     "|начато, отчёта нет|слит|закрыт|черновик|открыт|конфликты|упало проверок: {n}"
     "|идёт проверок: {n}|проверки прошли|проверки прочитаны не все|просят правки|одобрен"
     "|ждёт ревью|не прочитано с {at}|не прочитано|ответил на уточнение|GitHub {at}|Нажмите вариант ниже, чтобы ответить.|См. вопрос в этом чате.|основной чат разбирается",
+    "uk": "Мета|Потрібно від вас|Зараз від вас нічого не потрібно.|Чому|Порада"
+    "|Див. запитання о {at}.|Чому потрібне ваше рішення та до чого веде кожен варіант,"
+    " ще не записано.|Варіанти — у кнопках нижче.|Виконується зараз|Далі|план|перевірено о {at}"
+    "|картка запитання|картка зміни|чекає на вас|у роботі|застрягло|є запитання|здано"
+    "|розпочато, звіту ще немає|злито|закрито|чернетка|відкрито|конфлікти|перевірки не пройшли: {n}"
+    "|перевірки тривають: {n}|перевірки пройшли|не всі перевірки прочитано|запитано зміни|схвалено"
+    "|чекає на перегляд|не прочитано з {at}|не прочитано|надано відповідь на уточнення|GitHub {at}|Натисніть варіант нижче, щоб відповісти.|Див. запитання в цьому чаті.|основний чат цим займається",
     "hi": "लक्ष्य|आपसे चाहिए|अभी आपको कुछ नहीं करना है।|क्यों|सुझाव"
     "|{at} का सवाल देखें।|आपकी ज़रूरत क्यों है और हर विकल्प से क्या होगा, अभी लिखा नहीं गया।"
     "|विकल्प नीचे के बटनों में हैं।|अभी चल रहा है|आगे|योजना|{at} पर जाँचा|सवाल कार्ड|बदलाव कार्ड"
@@ -228,6 +235,7 @@ def render(
 ) -> str:
     """The welcome as markdown: goal, what needs you, being done now, comes after.
 
+    *goal* is what the thread works toward; a blank goal leaves the goal line out.
     *awaits* is the Board's ``awaits_person`` per open item id, which needs the
     conductor's current ``ask`` record; *checking* the open item ids whose worker
     names a person but that carry no current record yet: they read under "Being done
@@ -298,7 +306,8 @@ def render(
         needs.extend(f"  - {label}" for label in labels)
         needs.append(f"  - {words['card_not_written']}")
 
-    lines = [f"**{words['goal']}**{colon}{clean(goal, _MAX_GOAL)}", "", f"**{words['needs']}**"]
+    lines = [f"**{words['goal']}**{colon}{clean(goal, _MAX_GOAL)}", ""] if goal.strip() else []
+    lines.append(f"**{words['needs']}**")
     lines.extend(needs or [words["nothing"]])
     if doing:
         lines += ["", f"**{words['doing']}**", *doing]
