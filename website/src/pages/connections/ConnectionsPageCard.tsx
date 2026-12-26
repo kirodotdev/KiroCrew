@@ -879,6 +879,8 @@ function ConnectionCard({
   const storedSignIn = state === 'not-connected' && grantPresent === true
     ? t('pages.connectionsPage.stored_sign_in_no_server', { provider: provider.name })
     : ''
+  // The provider refused the grant Crew holds (the gateway's dead-grant record).
+  const refusedGrant = !oauth?.error && !!server?.authCrewHeld && !!server?.authGrantRefused
   // Caveats first: they are the part a user can read without the provider's setup terms.
   const prerequisiteText = joinSentences([storedSignIn, backendCaveat, providerPrerequisite])
   const sharedGrant = (grantSharedWith && grantSharedWith.length > 0) || grantSharedUnconfirmed
@@ -1369,13 +1371,13 @@ function ConnectionCard({
                 opens chat and would drop it. Otherwise nothing unsaved is lost. */}
             <ErrorNotice
               title={(oauth?.error || server?.error) ? t(
-                errorIndicatesProviderRejection(oauth?.error || server?.error)
+                refusedGrant || errorIndicatesProviderRejection(oauth?.error || server?.error)
                   ? 'pages.connectionsPage.connection_invalid'
                   : 'pages.connectionsPage.connection_unreachable',
                 { provider: provider.name },
               ) : undefined}
               message={oauth?.error || server?.error || t(
-                'pages.connectionsPage.connection_unreachable',
+                refusedGrant ? 'pages.connectionsPage.connection_invalid' : 'pages.connectionsPage.connection_unreachable',
                 { provider: provider.name },
               )}
               askAgent={handOffAllowed}

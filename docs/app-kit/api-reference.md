@@ -338,6 +338,73 @@ Declare the operations in `permissions.kiroOperations` and have the owner approv
 then read the gateway's error body: `error` is the message text and `code` sits beside
 it, not inside an `error` object.
 
+### Connection calls
+
+Level 118. Your app can call tools on a Connection the person already has (Settings →
+Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
+Name each tool on each Connection in the manifest:
+
+```json
+"permissions": { "connectionCalls": { "atlassian": ["getJiraIssue", "searchJiraIssuesUsingJql"] } }
+```
+
+Installing approves none of them: the trust prompt lists each `<connection>/<tool>` entry,
+and the owner approves them on the app's detail page. They tick the tools they want, so
+expect some approved and others not: a tool left out answers `connection_call_not_approved`
+until they approve it there later. An approval is standing: an approved
+tool runs without a prompt, a tool that changes data included, until the app is
+uninstalled or the Connection's sign-in ends (a Disconnect, an expired sign-in that
+cannot be renewed, or a new sign-in), which withdraws the approval. Turning the app off
+stops its calls; turning it on again under the same sign-in brings the approved tools back.
+An update that adds a tool holds it there; the approved ones keep working.
+
+From your backend, with your app token (no `permissions.api` entry is needed):
+
+```
+POST /api/apps/<name>/connections/<connection>/call
+Content-Type: application/json
+
+{ "tool": "getJiraIssue", "arguments": { "cloudId": "...", "issueIdOrKey": "PROJ-1" } }
+```
+
+The answer is the tool's MCP `CallToolResult`: `content`, `structuredContent` and
+`isError`. `content` is always a list, empty when the tool sent only `structuredContent`.
+A tool's own `isError: true` is still a 200. From an in-gateway hook:
+
+```python
+result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey": "PROJ-1"})
+```
+
+It raises `ConnectionCallError` with the same `code`, `message` and `status` as the route.
+Only your backend's own app token may call the route.
+The gateway checks the arguments against the tool's own `inputSchema` before it sends
+anything, and treats a vendor result as untrusted data: mark it so if you hand it to an
+agent.
+
+| `code` | Status | When |
+|---|---|---|
+| `forbidden` | 403 | Not your app's own token (the owner's dashboard session is refused too) |
+| `app_disabled` | 403 | The app is off |
+| `unknown_connection_call` | 404 | Your manifest does not declare the entry |
+| `connection_call_not_approved` | 403 | Declared, not approved yet |
+| `invalid_json` / `body_too_large` | 400 / 413 | The body is not `{tool, arguments}`, or past 1 MiB or 32 levels. The limit counts the body as you send it: write non-ASCII text as UTF-8, since `\uXXXX` escapes can double it |
+| `too_many_calls` | 429 | 8 calls of your app are running (`Retry-After: 1`) |
+| `connection_unavailable` | 409 | Kiro Crew does not hold this Connection's sign-in and Connect would not give it one (the message names the person's step), or its OAuth app is not configured or was rejected by the provider. Retrying does not help |
+| `connection_sign_in_required` | 409 | Not connected, or the vendor refused the renewed sign-in: the person connects it in Settings → Connections |
+| `connection_grant_changed` | 409 | The person signed in again since approving the tool; nothing was sent, and the tool waits for their approval on the app's page |
+| `connection_governance_denied` | 403 | The governance policy forbids the tool |
+| `connection_tool_missing` | 404 | The Connection's server does not offer the tool |
+| `credential_in_answer` | 502 | The answer holds a credential and none of it is handed over; the tool may have run. A signed download link counts as a credential, so a tool that returns one does not work for apps |
+| `redaction_unavailable` | 502 | The answer could not be checked for credentials, so it is not handed over; the tool may have run |
+| `connection_tool_list_truncated` | 502 | The tool is not on the 10 pages of tools the gateway reads, and the server lists more |
+| `connection_permission_denied` | 403 | The vendor answered HTTP 403: the account that signed in lacks access to the tool, so signing in again does not help |
+| `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |
+| `connection_tool_schema_unsupported` | 502 | The tool's `inputSchema` uses a rule Kiro Crew cannot check, so the tool was not called; other arguments may not help |
+| `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}`. With an `upstream.status` of 200 (an MCP error) or of 500 or more the tool may have run when the message says so: check before you call again |
+| `connection_unreachable` | 502 / 504 | The tool was not called: a network error before it, the 60 seconds ended before it (they start with your request, its upload included), or the sign-in could not be read or renewed right now. It says nothing about the sign-in: try again later |
+| `connection_bad_reply` | 502 / 504 | The tool was called and its reply was lost or did not come within the 60 seconds (504), or the reply is past 8 MiB, nested too deep, not JSON-RPC, holds a number JSON cannot carry (`NaN`, `Infinity`, `1e400`), ended with no answer, or holds a result that is not a valid `CallToolResult`. The tool may have run, so check before you call again |
+| `connection_call_internal_error` | 500 | The call failed inside Kiro Crew. The message says so when the tool may have run |
+
 ## Embedded Chat
 
 `ChatEmbed` mounts Kiro Crew's native transcript and compact composer for an
@@ -5990,7 +6057,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
+| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page, Connection tools approved under an older sign-in included; absent when its read raises an error) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
 | GET | `/api/apps/registry` | List available apps from registry |
 | GET | `/api/apps/blob?repo=&path=&ref=` | Proxy images from a registry app's git repo |
 | POST | `/api/apps/install` | Install from local path (owner only) |

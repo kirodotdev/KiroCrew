@@ -21,11 +21,15 @@ dead (:func:`grant_needs_auth`).
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import threading
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: Appended to the proxy's refusal text when a card is in the chat.
 CARD_SHOWN_LINE = "A Connect card is shown to the user."
@@ -54,19 +58,77 @@ def grant_revision(slug: str) -> str | None:
         return None
 
 
-def note_dead_grant(slug: str, revision: str | None) -> bool:
+def note_dead_grant(
+    slug: str, revision: str | None, changed: Callable[[], object] | None = None
+) -> bool:
     """Remember that *slug*'s grant at *revision* was refused; whether it was marked. Blocking.
 
     *revision* is the grant the refused request carried. A refusal arriving after
     the owner stored another grant names a superseded one, and marks nothing.
+    *changed* is called when the row changes: on the first mark, not on a repeated
+    refusal, and when the failed renewal dropped the grant.
     """
     if revision is None:
         return False
     with _dead_lock:
-        if grant_revision(slug) != revision:
-            return False
-        _dead[slug] = revision
-    return True
+        stored = grant_revision(slug)
+        marked = stored == revision
+        first = marked and _dead.get(slug) != revision
+        if marked:
+            _dead[slug] = revision
+    if changed is not None and (first or stored is None):
+        changed()
+    return marked
+
+
+def _refresh_row() -> None:
+    """Have every open dashboard re-read the MCP rows, which carry the refused mark.
+
+    Never raises: the grant or the mark is already stored. On the event loop.
+    """
+    # The state bound at gateway start; the Slack handler's copy is unset without Slack.
+    from kiro_crew.crewmate_harness_notice import bound_state
+
+    state = bound_state()
+    if state is None:
+        return
+    try:
+        state.push_refresh("mcp_servers")
+    except Exception:  # noqa: BLE001 -- the row is read again on the next page load
+        logger.warning("could not refresh the MCP rows", exc_info=True)
+
+
+async def _change_mark(change: Callable[..., _T], *args: Any) -> _T:
+    """Run the blocking *change* in a thread with a callback that refreshes the row.
+
+    In a thread because another Connection's vault read can hold ``_dead_lock``.
+    A cancelled caller stops waiting; the change and its refresh still happen.
+    """
+    loop = asyncio.get_running_loop()
+    refresh = functools.partial(loop.call_soon_threadsafe, _refresh_row)
+    return await asyncio.shield(
+        loop.run_in_executor(None, functools.partial(change, *args, refresh))
+    )
+
+
+async def mark_dead_grant(slug: str, revision: str | None) -> bool:
+    """:func:`note_dead_grant`, with a row refresh when it changes the row."""
+    return await _change_mark(note_dead_grant, slug, revision)
+
+
+def _forget_dead_grant(slug: str, changed: Callable[[], object]) -> None:
+    """Drop *slug*'s mark if its grant was replaced or removed. Blocking."""
+    with _dead_lock:
+        dead = _dead.get(slug)
+        if dead is None or grant_revision(slug) == dead:
+            return
+        del _dead[slug]
+    changed()
+
+
+async def settle_dead_grant(slug: str) -> None:
+    """Forget *slug*'s mark and refresh the row once its grant was replaced or removed."""
+    await _change_mark(_forget_dead_grant, slug)
 
 
 def grant_needs_auth(slug: str) -> bool:

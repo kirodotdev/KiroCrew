@@ -1072,6 +1072,10 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
             },
             status=502,
         )
+    from kiro_crew.apps import permissions_waiting_note
+
+    # The bell may ask for an approval that needed this sign-in.
+    await permissions_waiting_note.settle(request.app.get("state"))
     crew_held = crew_result is not None and bool(crew_result.get("removed"))
     # The native census is hidden only while Crew owns this Connection, as on the
     # card; a pair left over from a flag now off says nothing about the native grant.

@@ -1,4 +1,12 @@
-import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook, Wrench } from 'lucide-react'
+import { Check, EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook, Wrench } from 'lucide-react'
+import { connectionCallLabel, connectionCallSelectable, connectionName, connectionSlugOf, type ConnectionCallsGrant } from '../components/appstore/connectionCallLabel'
+import { connectionCardHref, MCP_SERVERS_HREF } from './connections/connectionsLinks'
+import { AGENT_HARNESS_SETTINGS_TAB } from './developer/kiroSignInLink'
+import { settingsPath } from '../components/settingsPath'
+import { CrewSignInSettingLink } from '../components/CrewSignInSettingLink'
+import { fmtList } from '../i18n/format'
+import { Link } from 'react-router-dom'
+import { Trans } from 'react-i18next'
 import { useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
@@ -345,7 +353,7 @@ export function StagedCodeList({ label, entries, testId }: { label: string; entr
       <div className="text-[13px]">{label}</div>
       <div className="flex flex-wrap gap-1 mt-1" data-testid={testId}>
         {entries.map(o => (
-          <code key={o} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{o}</code>
+          <code key={o} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{o}</code>
         ))}
       </div>
     </div>
@@ -373,6 +381,86 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
       </div>
       <div className="mt-1.5 text-[11px] text-muted">
         {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>kiroOperations</code>
+      </div>
+    </div>
+  )
+}
+
+/** `permissions.connectionCalls`: every declared `<connection>/<tool>` entry, the held-back ones marked.
+ *  A Connection whose sign-in Crew does not hold has nothing to approve yet: the card links to Connect it
+ *  only where Connect gives Crew the sign-in, and otherwise to the one step that does: the preview switch,
+ *  the harness switch, or MCP Servers for a server that keeps its own sign-in. */
+export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) {
+  const entries = [...(grant?.approved || []), ...(grant?.staged || [])]
+  if (entries.length === 0) return null
+  const waiting = (grant?.staged || []).filter(e => !connectionCallSelectable(grant, e))
+  const slugs = [...new Set(waiting.map(connectionSlugOf))]
+  const unreadable = slugs.filter(slug => (grant?.unreadable || []).includes(slug))
+  const refused = slugs.filter(slug => !unreadable.includes(slug) && (grant?.refused || []).includes(slug))
+  const absent = slugs.filter(slug => !unreadable.includes(slug) && !refused.includes(slug))
+  const blocked = grant?.connectBlocked || {}
+  const signInOff = !!grant?.crewSignInOff && absent.length > 0
+  const harnessSignIn = !signInOff && absent.some(slug => blocked[slug] === 'harness_sign_in')
+  const notOwned = signInOff ? [] : absent.filter(slug => blocked[slug] === 'not_owned')
+  const notConnected = signInOff ? [] : absent.filter(slug => !blocked[slug])
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="connection-calls">
+      <div className="flex items-start gap-2 text-text">
+        <Plug size={13} className="mt-[2px] shrink-0 text-muted" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <span>{i18nT('pages.appDetailPage.connection_calls_card_heading')}</span>
+          <div className="flex flex-wrap gap-1">
+            {entries.map(e => (
+              <code key={e} data-testid={`connection-call-${e}`} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
+                {connectionCallLabel(e)}
+                {grant?.approved.includes(e) && <span className="flex items-center gap-1 text-[color-mix(in_srgb,var(--ok-text)_60%,var(--text))]"><Check size={11} aria-hidden="true" className="shrink-0" />{i18nT('pages.appDetailPage.grant_approved')}</span>}
+                {grant?.staged.includes(e) && <span className="block text-warn">{i18nT('pages.appDetailPage.grant_not_approved')}</span>}
+              </code>
+            ))}
+          </div>
+          {signInOff && (
+            <span data-testid="connection-calls-sign-in-off" className="text-[11px] text-muted">
+              <Trans i18nKey="pages.appDetailPage.connection_calls_sign_in_off" values={{ names: fmtList(absent.map(connectionName)) }} />
+            </span>
+          )}
+          {signInOff && (
+            <span data-testid="connection-calls-sign-in-off-link" className="text-[11px] font-medium">
+              <CrewSignInSettingLink />
+            </span>
+          )}
+          {harnessSignIn && (
+            <span data-testid="connection-calls-harness-sign-in" className="text-[11px] text-muted">
+              <Trans
+                i18nKey="pages.appDetailPage.connection_calls_harness_sign_in"
+                components={{ agentLink: <Link to={settingsPath({ tab: AGENT_HARNESS_SETTINGS_TAB })} className="text-accent underline" /> }}
+              />
+            </span>
+          )}
+          {notOwned.map(slug => (
+            <span key={slug} data-testid={`connection-calls-not-owned-${slug}`} className="text-[11px] text-muted">
+              <Trans
+                i18nKey="pages.appDetailPage.connection_calls_not_owned"
+                values={{ name: connectionName(slug) }}
+                components={{ mcpLink: <Link to={MCP_SERVERS_HREF} className="text-accent underline" /> }}
+              />
+            </span>
+          ))}
+          {[...notConnected, ...refused].map(slug => (
+            <span key={slug} data-testid={`connection-calls-${refused.includes(slug) ? 'refused' : 'not-connected'}-${slug}`} className="text-[11px] text-muted">
+              <Trans
+                i18nKey={refused.includes(slug) ? 'pages.appDetailPage.connection_calls_refused' : 'pages.appDetailPage.connection_calls_not_connected'}
+                values={{ name: connectionName(slug) }}
+                components={{ connect: <Link to={connectionCardHref(slug)} className="text-accent underline" /> }}
+              />
+            </span>
+          ))}
+          {unreadable.map(slug => (
+            // A failed read with nothing unsaved on this card: the hand-off is on.
+            <div key={slug} data-testid={`connection-calls-unreadable-${slug}`}>
+              <ErrorNotice message={i18nT('pages.appDetailPage.connection_calls_unreadable', { name: connectionName(slug) })} variant="inline" askAgent />
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   )

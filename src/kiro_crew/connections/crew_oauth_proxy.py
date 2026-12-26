@@ -450,9 +450,9 @@ async def _needs_auth_refusal(
     Only *revision*, the grant the refused request used or could not renew, is
     marked refused: one the owner stored since is never marked by this answer.
     """
-    from kiro_crew.dashboard.connect_card_raise import note_dead_grant, refusal_text
+    from kiro_crew.dashboard.connect_card_raise import mark_dead_grant, refusal_text
 
-    dead = await asyncio.to_thread(note_dead_grant, bridge.slug, revision)
+    dead = await mark_dead_grant(bridge.slug, revision)
     error = f"{reason}: {_renew_step(bridge.slug, dead)}"
     text = await refusal_text(
         request.app, bridge.session_key, bridge.slug, error, calls_tool, dead=dead
@@ -606,22 +606,40 @@ def _refuse(status: int, error: str, code: str) -> Any:
 
 def _refresh_refusal(code: str) -> Any:
     """A failed refresh, worded by what can fix it. *code* is coarse and value-free."""
-    if code == "token_unreachable":
-        # The stored sign-in may be fine: the provider did not answer.
+    from kiro_crew.connections.crew_oauth import renewal_end, safe_error_code
+
+    end = renewal_end(code)
+    if code == "gateway_restarting":
+        # No request was sent: renewals are closed while the gateway stops.
         return _refuse(
             502,
-            "could not refresh the sign-in (the provider was unreachable); try again",
+            "could not refresh the sign-in (Kiro Crew is stopping or restarting); "
+            "try again in a moment",
             "refresh_unavailable",
         )
-    if code == "client_not_configured":
+    if end == "transient":
+        # The stored sign-in may be fine: the provider gave no verdict on it.
+        if code == "token_unreachable":
+            why = "the provider was unreachable; try again"
+        elif code in ("token_http_429", "slow_down"):
+            why = "the provider is limiting requests; wait a minute and try again"
+        else:
+            why = "the provider had a temporary problem; try again"
+        return _refuse(502, f"could not refresh the sign-in: {why}", "refresh_unavailable")
+    if end == "unreadable":
+        return _refuse(
+            502,
+            "the stored sign-in could not be read or saved; try again, and if it persists "
+            "disconnect and connect again under Settings → Connections",
+            "grant_unreadable",
+        )
+    if end == "not_configured":
         return _refuse(
             409,
             "the OAuth app for this Connection is not configured: "
             "set it under Settings → Connections",
             "client_not_configured",
         )
-    from kiro_crew.connections.crew_oauth import safe_error_code
-
     shown = safe_error_code(code, "rejected")
     # The provider answered and refused: a retry will not help.
     return _refuse(

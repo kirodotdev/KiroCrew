@@ -779,6 +779,7 @@ async def _handle_restart(
         return
     claim = object()
     restart_pending.hold(claim)
+    draining = False
     try:
         sel().log_tool_invocation(
             session_key="",
@@ -898,6 +899,7 @@ async def _handle_restart(
         # gateway.log tails, as the exit path orders them.
         from kiro_crew.pre_exec_stops import drain_queued_writes
 
+        draining = True
         await drain_queued_writes()
         # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
         # memory, and os._exit() below would drop them. Bounded and off-loop, for
@@ -958,6 +960,10 @@ async def _handle_restart(
         # Reached when the restart raised or was refused, or once the in-place restart
         # has a task, which holds restart_pending itself.
         restart_pending.release(claim)
+        if draining:
+            from kiro_crew.pre_exec_stops import restart_called_off
+
+            restart_called_off()
 
 
 register_slash_command("restart", _handle_restart, "restart the gateway (owner-only)")

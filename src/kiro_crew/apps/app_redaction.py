@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import json
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
@@ -109,6 +110,50 @@ async def redacted_value_for_app_off_loop(value: Any) -> Any:
     loop awaits this rather than walking it there.
     """
     return await asyncio.to_thread(redacted_value_for_app, value)
+
+
+#: Most upstream error text :func:`error_text_for_app` reads. An app sees a few hundred
+#: characters of it, and the pass runs on the event loop, so a longer text is cut first.
+ERROR_SCAN_LIMIT = 4096
+
+
+def error_text_for_app(text: str) -> str:
+    """An upstream's error *text* through :func:`redacted_for_app`, ``""`` when it cannot run.
+
+    Blocking, on at most :data:`ERROR_SCAN_LIMIT` characters. Text the pass cannot mask
+    is withheld, never handed over as written.
+    """
+    try:
+        return redacted_for_app(text[:ERROR_SCAN_LIMIT])
+    except Exception:  # noqa: BLE001 - unmasked text never reaches the app
+        return ""
+
+
+class CredentialInAnswer(Exception):
+    """The credential pass would change a vendor's answer, so none of it is handed over."""
+
+
+def checked_answer_for_app(value: Any) -> Any:
+    """A vendor's JSON *value*, unchanged, once the credential pass finds nothing. Blocking.
+
+    The pass runs over each string and over the answer as JSON text, where a rule that
+    needs a field's name beside its value (``"SessionToken": "..."``) sees both. It only
+    looks: masking in place would break the answer (a base64 file, a link), so an answer
+    the pass would change raises :class:`CredentialInAnswer` and the caller hands over
+    nothing. A signed download link counts too: its URL does not show what it allows.
+    Raises as :func:`redacted_for_app` does when the pass cannot run.
+    """
+    if redacted_value_for_app(value) != value:
+        raise CredentialInAnswer
+    text = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    if redacted_for_app(text) != text:
+        raise CredentialInAnswer
+    return value
+
+
+async def checked_answer_for_app_off_loop(value: Any) -> Any:
+    """:func:`checked_answer_for_app` in a worker thread."""
+    return await asyncio.to_thread(checked_answer_for_app, value)
 
 
 def masks_errors(turn: Callable[_P, Awaitable[_T]]) -> Callable[_P, Coroutine[Any, Any, _T]]:
@@ -304,6 +349,7 @@ _NOT_CARRIED = {
     "launch_snapshots": "the MCP launch state, caught inside the session code",
     "prereg_clients": "the MCP launch state, caught inside the session code",
     "refusal": "an error object: its text is already in args",
+    "error": "a Connection call refusal's own error, caught inside call_connection_tool",
     "upstream": "a dict of the upstream body: its message is already in args",
     "cmd": "a child's command line, a list: args names the failure",
     "stdout": "a child's output, bytes: args names the failure",

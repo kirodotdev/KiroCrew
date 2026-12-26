@@ -342,6 +342,14 @@ export function connectionStateFor(
     return locallyWaiting || awaitingConsent ? 'waiting-for-approval' : 'not-connected'
   }
   if (oauth?.failed) return 'needs-attention'
+  // A grant Crew holds that the provider refused on a call (`authGrantRefused`,
+  // the gateway's dead-grant record, keyed by the refused revision) is stored but
+  // signs nothing in: the card offers Reconnect instead of Connected, also over a
+  // completed chat banner from an earlier sign-in. A live reconnect still waits.
+  const liveConsent = locallyWaiting || awaitingConsent || (!!oauth?.oauthUrl && !oauth.completed)
+  if (server.authCrewHeld && server.authGrantRefused && !liveConsent) {
+    return 'needs-attention'
+  }
   // A completed OAuth flow in THIS session outranks a possibly-lagging status
   // poll: the grant was just written, the feed may not have re-read yet.
   if (oauth?.completed) return 'connected'

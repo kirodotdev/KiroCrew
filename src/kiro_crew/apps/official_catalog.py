@@ -596,7 +596,8 @@ def _disclosed_grants(entry: dict[str, Any]) -> dict[str, Any] | None:
     ``reachableByUserSessions`` is a list of verbs and ``desktopCapabilities`` a list
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
     is a list of verbs too, ``kiroOperations`` a list of the valid operation names
-    (``apps/kiro_operations.py``), ``harnessRequirements`` a list of the guarantee
+    (``apps/kiro_operations.py``), ``connectionCalls`` a list of the valid ``<slug>/<tool>``
+    entries (``apps/connection_call_grants.py``), ``harnessRequirements`` a list of the guarantee
     names this host knows (``apps/harness_requirements.py``), ``githubCli`` a list of the catalog's ``gh``
     commands (``apps/github_cli_commands.py``), ``crewApi`` a list of Crew API scopes
     (``apps/crew_api_grant.py``) and ``workflows`` a list of the valid workflow ids
@@ -630,6 +631,11 @@ def _disclosed_grants(entry: dict[str, Any]) -> dict[str, Any] | None:
 
     if operations := declared_operations(permissions.get(KIRO_OPERATIONS_KEY)):
         disclosed[KIRO_OPERATIONS_KEY] = operations
+    from kiro_crew.apps.connection_call_grants import GRANT_FAMILY as CONNECTION_CALLS_KEY
+    from kiro_crew.apps.connection_call_grants import declared_entries as connection_calls
+
+    if calls := connection_calls(permissions.get(CONNECTION_CALLS_KEY)):
+        disclosed[CONNECTION_CALLS_KEY] = calls
     from kiro_crew.apps.harness_requirements import GRANT_KEY as HARNESS_REQUIREMENTS_KEY
     from kiro_crew.apps.harness_requirements import declared_requirements
 

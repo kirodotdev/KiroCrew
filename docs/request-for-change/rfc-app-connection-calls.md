@@ -1,12 +1,12 @@
 ---
 title: "Connection calls for apps: the gateway calls approved Connection tools with the Crew-held sign-in"
-status: draft
+status: partial
 author: schleidl
 created: 2026-11-25
-last-audited: 2026-11-25
-audited-at: 87a55854da
+last-audited: 2026-12-07
+audited-at: 061182cc6c
 doc-pr: 47197
-implementation-prs: []
+implementation-prs: [53226]
 tracking-issues: [26266]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,20 @@ superseded-by: []
 
 # RFC: Let Apps Use a Person's Connections
 
-> **Status:** `draft`. Nothing is built, and this document changes no code.
+> **Status:** `partial`. Accepted 2026-12-07 by maintainer buluoray, who approved and
+> merged #47197 and decided open question 1 on it (standing approval, no "ask each time").
+> Maintainer bolichen97 signed off that design, write tools included, and the security-path
+> change on 2026-12-15 ([#53226 comment](https://github.com/kirodotdev/KiroCrew/pull/53226#issuecomment-7752265657)).
+> Phase 1 is on main: `permissions.connectionCalls`, the owner-approved `connectionCalls`
+> family, `POST /api/apps/{name}/connections/{slug}/call` and `ctx.connection_call`
+> (`apps/connection_calls.py`, App Kit seam level 118). Built narrower than appendix C: only
+> the app's own token may call the route (the dashboard owner's session is refused), and an
+> approval is for one sign-in: it is given only while the Connection is connected, it names
+> that grant's id, and a call sends a token only under the approval of its grant, so a
+> Disconnect or a new sign-in asks the owner again. Not built yet: a control on the app's page that
+> unticks one tool (the app's approvals end today by uninstalling it or a Disconnect;
+> turning it off stops its calls until it is turned on again under the same sign-in),
+> and Phases 2 and 3.
 > It answers [#26266](https://github.com/kirodotdev/KiroCrew/issues/26266).
 > It is the follow-up that section 9 of the accepted
 > [rfc-app-kiro-bff-calls.md](rfc-app-kiro-bff-calls.md) left to "its own RFC", and
@@ -66,7 +79,7 @@ The app never sees the token.
 
 ```
 1. App author   declares in the manifest: "atlassian: getJiraIssue, searchJiraIssuesUsingJql"
-2. Owner        sees the list on install and approves each tool on the app's page
+2. Owner        sees the list on install and approves some or all of the tools on the app's page
 3. App          asks Crew: "call atlassian / getJiraIssue with these arguments"
 4. Crew         checks the approval, adds the sign-in, calls the vendor's MCP server
 5. App          receives the tool's result as JSON, and nothing else
@@ -82,8 +95,10 @@ app's tool, and the app's handler makes the Connection call.
 - **The token never leaves the gateway.** The app gets results, never the access
   token, the refresh token or the client secret.
 - **Nothing is approved by default.** Installing an app approves no Connection
-  tool. The owner ticks each one. An update that adds a tool waits for a new
-  approval. Unticking a tool stops the next call.
+  tool. The owner ticks the ones they want and can approve the rest later in the
+  same place; none starts ticked. An update that adds a tool waits for a new
+  approval. Turning the app off, uninstalling it or a Disconnect stops the next
+  call (a control that unticks one tool is not built yet).
 - **Approval is by exact tool name.** No wildcards and no prefixes. Names compare
   case-sensitively.
 - **Crew picks where the call goes.** The call always goes to the Connection's
@@ -111,14 +126,15 @@ app's tool, and the app's handler makes the Connection call.
 | Crew makes the call; the app never gets the token | A readable token can leave the machine and be replayed against any tool or API. Kiro calls chose the same for the same reason. |
 | Approvals name MCP tools, not REST URLs | Crew's sign-in issues the token for the vendor's MCP server only (RFC 8707 `resource`). Atlassian's MCP scopes do not cover its REST API (#26266). |
 | Only the host owner approves | Crew holds one sign-in per provider today, so every call spends the owner's account. Teammates in a Shared Crew cannot approve. Per-person sign-ins come later. |
-| No per-call prompt | Same as Kiro calls: the owner's standing approval of a named tool is the consent. Whether write tools need an "ask each time" option is open question 1. |
+| No per-call prompt | Same as Kiro calls: the owner's standing approval of a named tool is the consent, write tools included (open question 1, decided). |
 | No new Feature Preview | The feature only works where `crew_oauth` already holds the sign-in; elsewhere every call answers "unavailable". |
 
 ## Risks
 
 - **Write tools act without asking.** An approved `createJiraIssue` changes the
   person's data at the vendor with no prompt. The owner approves it by name, and
-  open question 1 asks whether that is enough.
+  that is enough (open question 1, decided). Turning the app off, uninstalling it
+  or a Disconnect stops the next call; unticking one tool is not built yet.
 - **The app's own credential.** Whoever holds the app's token can call that app's
   approved tools, the same exposure Kiro calls have.
 - **Vendor content is untrusted.** A result is data from outside. An app that feeds
@@ -158,8 +174,11 @@ ships.
 
 ## Open questions
 
-1. **Write tools.** Is the owner's standing approval enough for a tool that changes
-   vendor data, or should the owner be able to mark a tool "ask each time"?
+1. **Write tools.** Decided 2026-12-07 by maintainer buluoray on #47197: standing approval
+   is enough. The owner approves a tool once when granting it to the app, and the app can
+   call it from then on. There is no "ask each time" mode. Turning the app off,
+   uninstalling it or a Disconnect stops the next call; unticking one tool is not
+   built yet.
 2. **Shared Crews, after per-person sign-ins.** A backend or hook call names no
    person. Refuse it, or extend the per-person consent rules to app backends?
 3. **Connection reuse.** Open a fresh MCP session per call (phase 1), or keep one
@@ -192,7 +211,7 @@ Paths are under `src/kiro_crew/` unless they start with `docs/`. Verified at
   (`ACP_BACKENDS_CREW_OAUTH_BRIDGE` in `agent_sdk/backends_mcp.py`; #33597, #33799).
 - `Permissions` in `apps/manifest_sections.py` has no Connection key;
   `apps/point_grants.py` registers no `connectionCalls` family; the App SDK
-  (`APP_SDK_LEVEL = 13`) exports nothing about Connections.
+  exports nothing about Connections.
 - `_apply_agent_mcp_policy` (`apps/bridges_agents.py`) lets only a built-in app copy
   a server the default agent mounts.
 - The Jira Issues panel authenticates with its own API token
@@ -259,8 +278,8 @@ result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey":
 
 ### D. Sign-in, endpoint and MCP session
 
-- Token from `crew_oauth.access_grant(slug)`. On a vendor 401, refresh once with
-  `force=True` and retry once, as the proxy does. No other retry: tool idempotency
+- Token from `crew_oauth.access_grant(slug)`. On a vendor 401, renew the refused
+  revision once (`refused=`) and retry once, as the proxy does. No other retry: tool idempotency
   is unknown.
 - Endpoint: the slug's registry `mcp_url`, HTTPS only, redirects never followed, not
   configurable. The DCR sign-in binds the token to it (RFC 8707 `resource` in
@@ -279,6 +298,8 @@ result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey":
   deep.
 - Reply: at most 8 MiB (checked on `Content-Length` and bytes read). A
   `text/event-stream` reply is read up to the JSON-RPC response with the call's `id`.
+  The server's own requests on it are answered (`ping`) or declined, and are never
+  taken for the response, whatever their `id`.
 - At most 8 calls of one app in flight; the ninth gets 429 with `Retry-After: 1`.
 
 ### F. Status (phase 2)
@@ -313,14 +334,18 @@ is 401, because an app client renews its app token on a 401.
 | Declared, not approved | 403 | `connection_call_not_approved` |
 | Body too large / too deep | 413 | `body_too_large` |
 | Body not an object with `tool` and `arguments` | 400 | `invalid_json` |
-| Crew does not hold this Connection's sign-in | 409 | `connection_unavailable` |
+| Crew does not hold this Connection's sign-in, or its OAuth app is not configured | 409 | `connection_unavailable` |
 | No grant, or the vendor refused the refreshed token | 409 | `connection_sign_in_required` |
 | Governance ceiling denies the tool | 403 | `connection_governance_denied` |
 | Tool not in the server's `tools/list` | 404 | `connection_tool_missing` |
+| Tool not on the 10 `tools/list` pages read, and the list goes on | 502 | `connection_tool_list_truncated` |
+| Vendor answered HTTP 403 (the account lacks access) | 403 | `connection_permission_denied` |
 | Arguments fail the tool's `inputSchema` | 400 | `connection_invalid_arguments` |
-| Vendor answered a JSON-RPC error | 502 | `connection_call_failed` |
-| Timeout or network error | 504 / 502 | `connection_unreachable` |
-| Reply too large or not JSON-RPC | 502 | `connection_bad_reply` |
+| The tool's `inputSchema` uses a rule the check cannot apply | 502 | `connection_tool_schema_unsupported` |
+| Vendor answered a JSON-RPC error or an HTTP error other than 401 and 403; the tool may have run unless it is a 4xx | 502 | `connection_call_failed` |
+| Timeout or network error before `tools/call` is sent, or a sign-in that could not be read or renewed right now | 504 / 502 | `connection_unreachable` |
+| Timeout or network error after `tools/call` is sent: the tool may have run | 504 / 502 | `connection_bad_reply` |
+| Reply too large, nested too deep, not JSON-RPC, holding a number JSON cannot carry, with no answer, or with a malformed `CallToolResult` | 502 | `connection_bad_reply` |
 | More than 8 calls of one app in flight | 429 | `too_many_calls` |
 
 `connection_sign_in_required` carries the hint "Connect it in Settings ›

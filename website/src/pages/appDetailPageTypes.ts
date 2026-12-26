@@ -71,7 +71,8 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & StagedGrantRows &
   installedVersion?: string
   enabled?: boolean
   sessionApprovalConsentPending?: boolean
-  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[] }
+  /** The stored approvals, by family; a family with no entry may be absent. */
+  approvedGrants?: { api?: string[]; events?: string[]; bots?: string[]; [family: string]: string[] | undefined }
   linkPreviewGrant?: LinkPreviewGrantRow
   messageActionGrant?: MessageActionGrantRow
   linkOpenGrant?: LinkOpenGrantRow

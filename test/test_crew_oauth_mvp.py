@@ -267,7 +267,8 @@ async def test_a_dead_refresh_token_keeps_the_stored_pair(tmp_path, monkeypatch)
         return {"error": "bad_refresh_token"}
 
     monkeypatch.setattr(crew_oauth, "_post_token", _post)
-    revision = store.read("github")[1]
+    # The revision a caller holds: the read that gave it committed the grant id.
+    revision = crew_oauth.ensure_grant_id("github", store)[1]
     with pytest.raises(CrewOAuthError) as err:
         await crew_oauth.access_grant("github", store=store)
     assert err.value.code == "needs_auth"
@@ -287,7 +288,7 @@ async def test_a_grant_with_no_refresh_token_is_not_called_rejected(tmp_path, mo
         raise AssertionError("no token endpoint call expected")
 
     monkeypatch.setattr(crew_oauth, "_post_token", _never)
-    revision = store.read("github")[1]
+    revision = crew_oauth.ensure_grant_id("github", store)[1]
     with pytest.raises(CrewOAuthError) as err:
         await crew_oauth.access_grant("github", force=True, store=store)
     assert err.value.code == "needs_auth" and err.value.revision == revision
@@ -362,6 +363,34 @@ def test_the_refresh_refusal_text_never_carries_vendor_control_text():
     resp = crew_oauth_proxy._refresh_refusal("bad\nforged\x1b[31m")
     message = json.loads(resp.text)["error"]
     assert "\n" not in message and "\x1b" not in message
+
+
+def test_a_refresh_refused_by_a_stopping_gateway_names_the_restart_not_the_provider():
+    resp = crew_oauth_proxy._refresh_refusal("gateway_restarting")
+    message = json.loads(resp.text)["error"]
+    assert resp.status == 502
+    assert resp.headers[crew_oauth_proxy.REFUSAL_HEADER] == "refresh_unavailable"
+    assert "Kiro Crew is stopping or restarting" in message
+    assert "provider" not in message
+
+
+@pytest.mark.parametrize(
+    ("code", "says", "never"),
+    [
+        ("token_unreachable", "the provider was unreachable", "limiting"),
+        ("token_http_429", "the provider is limiting requests; wait a minute", "unreachable"),
+        ("slow_down", "the provider is limiting requests; wait a minute", "unreachable"),
+        ("token_http_503", "the provider had a temporary problem", "unreachable"),
+        ("server_error", "the provider had a temporary problem", "unreachable"),
+        ("token_http_407", "the provider had a temporary problem", "unreachable"),
+    ],
+)
+def test_a_retryable_refresh_names_what_the_provider_did(code, says, never):
+    resp = crew_oauth_proxy._refresh_refusal(code)
+    message = json.loads(resp.text)["error"]
+    assert resp.status == 502
+    assert resp.headers[crew_oauth_proxy.REFUSAL_HEADER] == "refresh_unavailable"
+    assert says in message and never not in message
 
 
 # --- sign-in listener -------------------------------------------------------
@@ -714,7 +743,7 @@ async def test_a_grant_stored_since_the_401_is_retried_without_a_refresh(monkeyp
 @pytest.mark.asyncio
 async def test_a_refused_revision_is_renewed_only_while_it_is_still_stored(tmp_path, monkeypatch):
     store = _store(tmp_path, Tokens("a1", "r1", time.time() + 3600, ""))
-    refused = store.read("github")[1]
+    refused = crew_oauth.ensure_grant_id("github", store)[1]
     calls: list = []
 
     async def _post(_slug, data):
@@ -735,7 +764,7 @@ async def test_a_refused_revision_is_renewed_only_while_it_is_still_stored(tmp_p
 async def test_a_grant_stored_since_the_refusal_is_returned_unrefreshed(tmp_path, monkeypatch):
     """B, stored before or while the retry waits for the lock, is never refreshed."""
     store = _store(tmp_path, Tokens("a1", "r1", time.time() + 3600, ""))
-    refused = store.read("github")[1]
+    refused = crew_oauth.ensure_grant_id("github", store)[1]
 
     async def _never(*_a):
         raise AssertionError("no refresh expected")
@@ -747,8 +776,8 @@ async def test_a_grant_stored_since_the_refusal_is_returned_unrefreshed(tmp_path
 
     # Stored while the retry waits: its first read sees A, the read under the lock B.
     store.replace("github", Tokens("a1", "r1", time.time() + 3600, ""))
-    refused = store.read("github")[1]
-    real_read = store.read
+    refused = crew_oauth.ensure_grant_id("github", store)[1]
+    real_read = store.read_held
     reads = []
 
     def _read(slug):
@@ -757,7 +786,7 @@ async def test_a_grant_stored_since_the_refusal_is_returned_unrefreshed(tmp_path
             store.replace("github", Tokens("aC", None, time.time() + 3600, ""))
         return real_read(slug)
 
-    monkeypatch.setattr(store, "read", _read)
+    monkeypatch.setattr(store, "read_held", _read)
     token, _ = await crew_oauth.access_grant("github", refused=refused, store=store)
     assert token == "aC"
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import types
 
 import pytest
@@ -19,7 +20,7 @@ from kiro_crew.connections import crew_oauth
 from kiro_crew.connections.crew_oauth import CrewOAuthError, Tokens, TokenStore
 from kiro_crew.dashboard import connect_card_raise as raise_mod
 from kiro_crew.secrets import SecretVault
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
 
 
 def _slot(**over):
@@ -352,6 +353,136 @@ def test_no_stored_grant_is_never_marked(monkeypatch, tmp_path):
     assert not raise_mod.grant_needs_auth("slack")
 
 
+@pytest.fixture
+def pushed(monkeypatch):
+    """The refresh kinds the gateway pushed to open dashboards."""
+    from kiro_crew import crewmate_harness_notice
+
+    kinds: list[str] = []
+    state = types.SimpleNamespace(push_refresh=kinds.append)
+    monkeypatch.setattr(crewmate_harness_notice, "_STATE", state)
+    monkeypatch.setattr(raise_mod, "_dead", {})
+    return kinds
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_refreshes_the_row_once_per_grant(monkeypatch, tmp_path, pushed):
+    store = _vault_store(monkeypatch, tmp_path)
+    assert not await raise_mod.mark_dead_grant("slack", None)
+    assert pushed == []
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision = store.revision("slack")
+    assert await raise_mod.mark_dead_grant("slack", revision)
+    assert await raise_mod.mark_dead_grant("slack", revision)
+    assert pushed == ["mcp_servers"]
+    # The renewal dropped the pair it could not renew: the row lost its grant.
+    store.delete("slack")
+    assert not await raise_mod.mark_dead_grant("slack", revision)
+    assert pushed == ["mcp_servers"] * 2
+
+
+@pytest.mark.asyncio
+async def test_the_mark_lock_is_never_taken_on_the_event_loop(monkeypatch, tmp_path, pushed):
+    takers: list[int] = []
+
+    class _Lock:
+        def __enter__(self):
+            takers.append(threading.get_ident())
+
+        def __exit__(self, *_exc):
+            return None
+
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    monkeypatch.setattr(raise_mod, "_dead_lock", _Lock())
+    assert await raise_mod.mark_dead_grant("slack", store.revision("slack"))
+    store.delete("slack")
+    await raise_mod.settle_dead_grant("slack")
+    assert pushed == ["mcp_servers"] * 2
+    assert takers and threading.get_ident() not in takers
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_refusals_of_one_grant_refresh_once(monkeypatch, tmp_path, pushed):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    revision = store.revision("slack")
+    assert all(
+        await asyncio.gather(*(raise_mod.mark_dead_grant("slack", revision) for _ in range(8)))
+    )
+    assert pushed == ["mcp_servers"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["mark", "settle"])
+async def test_a_cancelled_caller_still_refreshes_the_row(monkeypatch, pushed, change):
+    loop = asyncio.get_running_loop()
+    reading, release = asyncio.Event(), threading.Event()
+
+    def revision(_slug):
+        loop.call_soon_threadsafe(reading.set)
+        assert release.wait(10)
+        return "rev-1" if change == "mark" else "rev-2"
+
+    monkeypatch.setattr(raise_mod, "grant_revision", revision)
+    if change == "mark":
+        task = asyncio.create_task(raise_mod.mark_dead_grant("slack", "rev-1"))
+    else:
+        raise_mod._dead["slack"] = "rev-1"
+        task = asyncio.create_task(raise_mod.settle_dead_grant("slack"))
+    try:
+        await await_until(reading)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert pushed == []
+    finally:
+        release.set()
+    await async_wait_until(lambda: pushed == ["mcp_servers"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["renewal", "disconnect", "shared-disconnect", "sign-in"])
+async def test_ending_a_refusal_refreshes_the_row(monkeypatch, tmp_path, pushed, end):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("github", Tokens("a", "r", None, ""))
+    revision = crew_oauth.ensure_grant_id("github", store)[1]
+
+    async def _post(_slug, _data):
+        return {"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}
+
+    async def _revoke(_slug, _tokens):
+        return True
+
+    client = types.SimpleNamespace(client_id="id", client_secret="sec")
+    monkeypatch.setattr(crew_oauth, "_post_token", _post)
+    monkeypatch.setattr(crew_oauth, "_client", lambda _slug: client)
+    monkeypatch.setattr(crew_oauth, "_revoke", _revoke)
+    monkeypatch.setattr(crew_oauth, "_shares_upstream_grant", lambda *_a: end[0] == "s")
+
+    async def _end(refused):
+        if end == "renewal":
+            await crew_oauth.usable_grant("github", refused=refused, store=store)
+        elif end == "sign-in":
+            sign_in = crew_oauth.SignIn("github")
+            sign_in._client = client
+            sign_in._redirect = "http://127.0.0.1:1/callback"
+            sign_in._done.set_result("code")
+            await sign_in.finish(store)
+        else:
+            await crew_oauth.disconnect("github", store)
+
+    assert await raise_mod.mark_dead_grant("github", revision)
+    pushed.clear()
+    await _end(revision)
+    assert not raise_mod.grant_needs_auth("github")
+    assert pushed == ["mcp_servers"]
+    # Nothing was refused this time, so nothing on the row changes.
+    store.replace("github", Tokens("b", "r", None, ""))
+    await _end(crew_oauth.ensure_grant_id("github", store)[1])
+    assert pushed == ["mcp_servers"]
+
+
 @pytest.mark.asyncio
 async def test_the_card_reads_a_refused_grant_as_needing_a_sign_in(monkeypatch, tmp_path):
     import kiro_crew.connections.status as status
@@ -473,9 +604,9 @@ async def _proxy_refusal(
     marked = []
     real_mark = raise_mod.note_dead_grant
 
-    def _mark(slug, revision):
+    def _mark(slug, revision, changed):
         marked.append((slug, revision))
-        return True if stored is None else real_mark(slug, revision)
+        return True if stored is None else real_mark(slug, revision, changed)
 
     monkeypatch.setattr(raise_mod, "note_dead_grant", _mark)
     if stored is not None:

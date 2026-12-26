@@ -270,6 +270,20 @@ def _kiro_operation_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("kiroOperations",), _kiro_operation_grant_entries, explicit_only=True)
 
 
+def _connection_call_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like the Kiro operations above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+        connection_call_grant_entries,
+    )
+
+    return connection_call_grant_entries(permissions)
+
+
+#: ``connection_call_grants.GRANT_FAMILY`` (``permissions.connectionCalls``), named here
+#: so registering it imports nothing. One entry is ``<slug>/<tool>``.
+register_permission_grants(("connectionCalls",), _connection_call_grant_entries, explicit_only=True)
+
+
 def _aws_cli_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.aws_cli_operations import aws_cli_grant_entries  # noqa: PLC0415

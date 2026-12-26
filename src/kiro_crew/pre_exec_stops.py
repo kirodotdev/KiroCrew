@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
 from collections.abc import Awaitable, Callable
 
@@ -150,11 +151,21 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
     exec or exit, and repeating it is a no-op. Called after any pre-exec stops its
     caller runs, since a stop can still write, and before the SEL and ``gateway.log``
     tails, which each caller drains itself, the ``gateway.log`` tail last.
-    *occasion* is as in :func:`run_pre_exec_stops`.
+    *occasion* is as in :func:`run_pre_exec_stops`. Before a restart it first lets a
+    Connection's sign-in renewal reach its vault write and admits no other until
+    :func:`restart_called_off`; the exit path waits for that itself, inside its shutdown
+    budget.
     """
     # Imported here, not at module scope: the gateway's boot imports this module,
     # and AUTOSDE's no-new-work-on-gateway-boot-path rule asks for an optional
     # subsystem's import to be gated.
+    if occasion == "restart":
+        try:
+            from kiro_crew.connections.renewal_tasks import drain_renewals
+
+            await drain_renewals(by="restart")
+        except Exception:  # noqa: BLE001 - the exec or exit must still run
+            logger.debug("the sign-in renewal drain failed before restart", exc_info=True)
     try:
         from kiro_crew.crew_log import emit as crew_log_emit
 
@@ -181,6 +192,16 @@ async def drain_queued_writes(*, occasion: str = "restart") -> None:
         await sent_log.drain_for_shutdown_async()
     except Exception:  # noqa: BLE001 - the exec or exit must still run
         logger.debug("the Slack post record drain failed during shutdown", exc_info=True)
+
+
+def restart_called_off() -> None:
+    """Undo what :func:`drain_queued_writes` closed for a restart that did not happen.
+
+    Looked up, not imported: with the module never loaded there is nothing to reopen.
+    """
+    renewals = sys.modules.get("kiro_crew.connections.renewal_tasks")
+    if renewals is not None:
+        renewals.reopen_renewals()
 
 
 def drain_queued_writes_blocking() -> None:
