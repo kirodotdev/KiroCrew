@@ -304,6 +304,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _operator_layer_probes,
         _pinned_env_bin,
         _plan_cwd,
+        _refuse_a_window_that_drops_a_rule,
         _resolve_agent_executable,
         _sandbox_env_scrub_keys,
         _sandbox_env_unset_args,
