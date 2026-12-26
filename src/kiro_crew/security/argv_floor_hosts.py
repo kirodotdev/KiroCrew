@@ -32,7 +32,10 @@ from kiro_crew.atomic_write import on_event_loop as _event_loop_running
 
 from .host_addresses import (
     _darwin_interface_addresses,
+    _is_mdns_name,
     _linux_netlink_addresses,
+    _resolver_search_domains,
+    _windows_computer_names,
     _windows_interface_addresses,
 )
 from .hosts_file import (
@@ -312,7 +315,7 @@ def _read_hosts_bytes(path: str, limit: int, *, strict: bool) -> bytes:
     return b"".join(parts)
 
 
-def _hosts_file_key(path: str) -> "_HostsKey":
+def _hosts_file_key(path: str, own: "frozenset[str] | None" = None) -> "_HostsKey":
     """Cache key for *path*: stat identity, content digest, and the own-address state.
 
     A same-size rewrite that restores mtime must still be a new key, and
@@ -324,7 +327,8 @@ def _hosts_file_key(path: str) -> "_HostsKey":
     same-size rewrite inside its previous write's ctime tick keeps the key
     (the one window left); on Windows it is never cached or served, so
     ``_hosts_file_verdict`` answers every dotless name pending.  The last
-    two fields are the publication flag and the own set.
+    two fields are the publication flag and the own set: *own* when given,
+    else ``_own_host_names()``, which starts the enrichment worker.
     """
     stat = os.stat(path)
     digest: "bytes | None" = None
@@ -340,7 +344,7 @@ def _hosts_file_key(path: str) -> "_HostsKey":
         stat.st_size,
         digest,
         _NETLINK_ADDRS_PUBLISHED,
-        _own_host_names(),
+        _own_host_names() if own is None else own,
     )
 
 
@@ -383,6 +387,7 @@ def _parse_and_cache_for_key(
     path: str,
     key: "_HostsKey",
     limit: "int | None" = None,
+    own: "frozenset[str] | None" = None,
 ) -> "dict[str, bool] | str":
     """Parse *path* against *key*'s own set; cache and return it if *key* still holds.
 
@@ -414,7 +419,8 @@ def _parse_and_cache_for_key(
     When *key* carries a digest (a file no larger than one chunk), the
     bytes are read once, hashed, and parsed from that same buffer, so the
     digest names exactly the content the table came from; a digest that
-    differs from *key*'s is ``"changed"``.
+    differs from *key*'s is ``"changed"``.  *own* is passed on to the key
+    re-check (``_hosts_file_key``).
     """
     try:
         if key[3] is not None:
@@ -430,7 +436,7 @@ def _parse_and_cache_for_key(
     except (OSError, ValueError):
         return "failed"
     try:
-        current = _hosts_file_key(path)
+        current = _hosts_file_key(path) if own is None else _hosts_file_key(path, own)
     except _HostsFileUnreadable:
         return "changed"
     if current[:4] != key[:4]:
@@ -448,7 +454,7 @@ def _unverifiable_hosts_file(key: "_HostsKey") -> bool:
     return key[3] is None and _ctime_is_creation_time()
 
 
-def _warm_hosts_file_cache() -> None:
+def _warm_hosts_file_cache(own: "frozenset[str] | None" = None) -> None:
     """Parse the hosts file(s) for the current key, off the gate path.
 
     One parse per path per call (``_parse_and_cache_for_key``).  A changed
@@ -457,16 +463,17 @@ def _warm_hosts_file_cache() -> None:
     up-to-date table costs a stat and an own-set read (plus, for a file no
     larger than one chunk, a bounded read and hash).  A Windows file over
     one chunk is skipped: the gate never serves its table.  Best-effort.
+    *own* keys the tables on that own set instead of ``_own_host_names()``.
     """
     for path in _hosts_file_paths():
         try:
-            key = _hosts_file_key(path)
+            key = _hosts_file_key(path) if own is None else _hosts_file_key(path, own)
             if _unverifiable_hosts_file(key):
                 continue
             cached = _HOSTS_FILE_CACHE.get(path)
             if cached is not None and cached[0] == key:
                 continue
-            _parse_and_cache_for_key(path, key)
+            _parse_and_cache_for_key(path, key, own=own)
         except Exception:
             continue
 
@@ -849,6 +856,39 @@ _NETLINK_ADDRS_PUBLISHED: bool = not (
 )
 
 
+#: Off Linux the boot read makes no lookup and the worker resolves no bare or ``.local``
+#: name's addresses (``_own_fqdn_candidates``).
+_SKIP_MDNS_LOOKUPS = not sys.platform.startswith("linux")
+
+
+def _own_fqdn_candidates() -> "frozenset[str]":
+    """This machine's fully qualified name candidates, read with no lookup.
+
+    On macOS a lookup of a bare or ``.local`` name goes out as mDNS and raises the
+    Local Network prompt.  A gateway-start trace of the own-name read shows those
+    lookups: ``getfqdn('')``, which runs ``gethostbyaddr('<hostname>')``, then
+    ``getaddrinfo('<hostname>')`` of the bare hostname.  So off Linux the boot read
+    publishes, with the seed (which already holds a dotted ``gethostname``), the
+    hostname's first label under each resolver search domain
+    (``_resolver_search_domains``) and the names Windows keeps
+    (``_windows_computer_names``).  Each counts as self: refusing a remote that is
+    not this machine is the safe direction.  The worker never resolves them into
+    own addresses, since a search domain can hold another machine of the same
+    short name; it learns the canonical name with ``getfqdn`` at the first host
+    check, which may raise the prompt then instead of at every boot.
+    """
+    try:
+        host = socket.gethostname().strip().lower().rstrip(".")
+    except Exception:  # pragma: no cover - hostname lookup is best-effort
+        return frozenset()
+    if not host:
+        return frozenset()
+    short = host.split(".", 1)[0]
+    names = {f"{short}.{domain}" for domain in _resolver_search_domains()}
+    names |= {name.strip().lower() for name in _windows_computer_names()}
+    return frozenset(name for name in names if name and name != "localhost")
+
+
 def warm_own_host_names() -> None:
     """Start the own-address enrichment worker now instead of at the first ssh.
 
@@ -860,11 +900,31 @@ def warm_own_host_names() -> None:
     synchronous seed, schedules the worker and reads the share-host set the path
     checks fold with (``paths_resolver._own_share_hosts``); the gateway startup hook
     calls it through ``asyncio.to_thread`` so those reads stay off the event loop.
+
+    With no netlink table to wait for (every platform but Linux, where the flag
+    starts True) it does not start the worker: the worker's ``getfqdn`` /
+    ``getaddrinfo`` lookups of this machine's own names go out as mDNS on macOS
+    and raise the Local Network prompt at gateway start.  They run at the first
+    host check instead (an ssh, scp, sftp or rsync target, or a git or tar
+    remote).  It still publishes the synchronous seed with this machine's fully
+    qualified name candidates, read with no lookup (``_own_fqdn_candidates``), so the first git or tar remote check (no DNS
+    layer) knows them, and parses the hosts file against that set, so a hosts
+    file over one read chunk is cached before the first dotless check, which
+    would otherwise answer it pending on the event loop.
     """
+    global _OWN_HOST_NAMES_CACHE
     from kiro_crew.security.paths_resolver import _own_share_hosts
 
-    _own_host_names()
     _own_share_hosts()
+    if _NETLINK_ADDRS_PUBLISHED:
+        candidates = _own_fqdn_candidates()
+        with _OWN_HOST_RESOLVE_LOCK:
+            base = _OWN_HOST_NAMES_CACHE
+            _OWN_HOST_NAMES_CACHE = (_own_host_seed() if base is None else base) | candidates
+            own = _OWN_HOST_NAMES_CACHE
+        _warm_hosts_file_cache(own=own)
+        return
+    _own_host_names()
 
 
 def _publish_netlink_addresses(addrs: "set[str]") -> None:
@@ -902,6 +962,25 @@ def _netlink_publish_waited() -> bool:
             lambda: _NETLINK_ADDRS_PUBLISHED or not _OWN_HOST_RESOLVE_IN_FLIGHT, remaining
         )
         return _NETLINK_ADDRS_PUBLISHED
+
+
+def _own_fqdn_pending(host: str) -> bool:
+    """Off Linux, before the first own-name pass ends: the DNS verdict on dotted *host*.
+
+    Boot there makes no lookup (``warm_own_host_names``), so until the worker the
+    first host check starts has learned this machine's canonical name, a git or
+    tar remote host the own set misses could still be that name.  Such a dotted
+    name that is not an address literal goes through the fail-closed verdict the
+    ssh floor uses (``_resolved_host_verdict``): refused on the event loop, waited
+    for off it, and judged by where it resolves.
+    """
+    if not _SKIP_MDNS_LOOKUPS or _OWN_HOST_RESOLVE_DONE or "." not in host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        return _DNS_CANDIDATE_RE.fullmatch(host) is not None and _resolved_host_verdict(host)
 
 
 def _unlisted_ip_is_self(
@@ -953,7 +1032,8 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
     unchanged by *complete*; a caller publishes the partial set but withholds the
     resolved-once latch when it is False.
     """
-    names: set[str] = set(_own_host_seed())
+    seed = _own_host_seed()
+    names: set[str] = set(seed)
     complete = True
     # The netlink RTM_GETADDR dump lists EVERY assigned address (secondary
     # IPv4s the SIOCGIFADDR sweep cannot see).  Its recv blocks, so it lives
@@ -979,12 +1059,16 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
     # refused as pending (large file).  The pass re-warms after the
     # DNS merge, which re-parses only if DNS added an own address.
     _warm_hosts_file_cache()
+    candidates = _own_fqdn_candidates() if _SKIP_MDNS_LOOKUPS else frozenset()
+    names |= candidates
+    fqdn = ""
     try:
         fqdn = socket.getfqdn().strip().lower()
         if fqdn and fqdn != "localhost":
             names.add(fqdn)
     except Exception:  # pragma: no cover - fqdn lookup is best-effort
         complete = False
+    guesses = candidates - seed - {fqdn}
     for name in sorted(names):
         # An address literal is not looked up: getaddrinfo would only parse it
         # and hand it back, and on macOS that call on one of this machine's
@@ -1001,6 +1085,8 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
             continue
         except (ValueError, OSError):
             pass
+        if name in guesses or (_SKIP_MDNS_LOOKUPS and ("." not in name or _is_mdns_name(name))):
+            continue  # another machine's addresses, or an mDNS lookup on macOS
         try:
             for info in socket.getaddrinfo(name, None):
                 # Drop an IPv6 zone id: ``getaddrinfo`` can return a
@@ -1129,7 +1215,9 @@ def _kernel_says_own_address(
     return False
 
 
-def _host_is_self(host: str, *, dns_fallback: bool = True, match_globs: bool = True) -> bool:
+def _host_is_self(
+    host: str, *, dns_fallback: bool = True, match_globs: bool = True, fqdn_pending: bool = False
+) -> bool:
     """True if *host* (already isolated) names this machine.
 
     Checks the hard-coded loopback names, IP-literal forms — bare IPv6
@@ -1141,6 +1229,8 @@ def _host_is_self(host: str, *, dns_fallback: bool = True, match_globs: bool = T
     source) is never refused as an unresolved first-contact hostname.
     ``match_globs=False`` reads a glob host as no self name at all, for an
     operand of a verb that was itself a bare glob (see ``_is_ssh_to_self``).
+    ``fqdn_pending=True`` (a git or tar remote host) sends a dotted miss to the
+    DNS verdict layer until the first own-name pass ends (``_own_fqdn_pending``).
     """
     host = host.rstrip(".")
     if not host:
@@ -1226,4 +1316,4 @@ def _host_is_self(host: str, *, dns_fallback: bool = True, match_globs: bool = T
                 return hosts_verdict
             return _resolved_host_verdict(host, fail_closed=False)
         return _resolved_host_verdict(host)
-    return False
+    return fqdn_pending and _own_fqdn_pending(host)
