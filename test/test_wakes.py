@@ -120,7 +120,7 @@ class Night(Crew):
 
 
 @pytest.fixture(autouse=True)
-def _chats_are_saved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _chats_are_saved(tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """The chats of ``chat_of`` have a transcript, as a gateway's have."""
     real = rule_table._runner_state
 
@@ -136,8 +136,8 @@ def _chats_are_saved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         made.append("user", "hello", "msg msg-u")
         return made
 
-    monkeypatch.setattr(rule_table, "_runner_state", state)
-    monkeypatch.setattr(rule_table, "_make_slot", slot)
+    _floor_monkeypatch.setattr(rule_table, "_runner_state", state)
+    _floor_monkeypatch.setattr(rule_table, "_make_slot", slot)
 
 
 @pytest_asyncio.fixture
