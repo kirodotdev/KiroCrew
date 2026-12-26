@@ -57,6 +57,7 @@ from kiro_crew.platform import redact_via_context
 
 # ── Categories (stable ids: they appear in the dashboard payload and in tests) ──
 CATEGORY_KIROCREW_SELF = "kirocrew_self"
+CATEGORY_OS_AUTHORIZATION = "os_authorization"
 
 # ── The built-in target denylist (a FLOOR — code, not configuration) ──
 #
@@ -75,14 +76,14 @@ CATEGORY_KIROCREW_SELF = "kirocrew_self"
 # Honest scope statement: this list
 # is *enumerable*, not provably complete. An app that embeds a shell without a
 # recognizable bundle id — a terminal pane inside an IDE, an in-app JS console —
-# is not covered. That is why the governance ``apps`` ruleset exists as the
-# enterprise force-pin on top, and why the input-text scan below is a second,
-# independent layer.
+# is not covered, and nothing stands behind the list for it: there is no governance
+# ruleset for apps, and the built-in command rows of the input-text scan below ship
+# off.
 _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
     DeniedApp(
         category=CATEGORY_KIROCREW_SELF,
-        # The ONE app that stays refused, and the only one that is not a judgement
-        # call about the operator's own machine.
+        # Refused because driving it would let the agent change its own ceiling, which
+        # is not a judgement call about the operator's own machine.
         #
         # KiroCrew's Settings UI is where the computer-use primary enable lives, and
         # that enable is on the keystone precisely so the AGENT cannot reach it (the
@@ -92,10 +93,10 @@ _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
         # entirely. Refusing our own bundle is what keeps "the operator, out of band,
         # is the only one who can widen this" true.
         #
-        # The denylist deliberately covers nothing else -- not terminals, password
-        # managers, System Settings, or system auth dialogs: on a personal machine
-        # the agent is trusted with the desktop, and a shipped list of "apps you may
-        # not automate" was both incomplete by construction and in the operator's way.
+        # Beyond the rows of this table, the denylist deliberately covers nothing --
+        # not password managers or System Settings: on a personal machine the agent is
+        # trusted with the desktop, and a shipped list of "apps you may not automate"
+        # was both incomplete by construction and in the operator's way.
         reason=(
             "KiroCrew's own dashboard can change the agent's security settings, "
             "which must only be done by the operator out-of-band"
@@ -110,6 +111,42 @@ _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
         # renamed bot's tab shows ``dashboard.bot_name`` instead, which
         # ``denied_rule_for`` matches beside this table (``_shows_bot_name``).
         title_substrings=("kiro crew", "kirocrew"),
+    ),
+    DeniedApp(
+        category=CATEGORY_OS_AUTHORIZATION,
+        # An administrator sign-in, an elevation consent and a privacy permission prompt
+        # each exist to get a decision from the person at the machine, so answering one
+        # is never the agent's task. A password box in one is already refused as a
+        # secure field (``check_input_target``); this row refuses the prompt as a
+        # target, so its Allow, OK and Yes buttons, which need no password, cannot be
+        # addressed either. Program PREFIXES only (``_program_subjects``), never a title
+        # or a display name: a prompt is known by the program that draws it, and a
+        # document or a browser tab can be named anything. Every row runs on every
+        # platform, so a program whose own bundle id or file name starts with an entry
+        # is refused on each of them, and so is a launch request, which has only a name.
+        # Fail-safe either way: an entry that names nothing leaves that window as
+        # drivable as it was, and one that names too much refuses visibly. The macOS ids
+        # were read from the bundles' own ``Info.plist``; the Windows and Linux entries
+        # are published program names, not checked on a live listing, and whether a
+        # synthetic press reaches each prompt is not measured. A window whose program
+        # the driver cannot name is not matched. shortcut: GNOME draws its polkit prompt
+        # inside gnome-shell, which no identity can name without refusing the shell, so
+        # only the secure-field refusal covers it; name it once a driver can tell them apart.
+        reason="it asks the operator to grant a permission or sign in as an administrator",
+        program_prefixes=(
+            # macOS bundle ids
+            "com.apple.SecurityAgent",
+            "com.apple.accessibility.universalAccessAuthWarn",
+            "com.apple.UserNotificationCenter",
+            # Windows program files
+            "consent.exe",
+            "credentialuibroker.exe",
+            # Linux polkit agents, by executable name
+            "polkit-",
+            "lxpolkit",
+            "lxqt-policykit-agent",
+            "xfce-polkit",
+        ),
     ),
 )
 
@@ -163,7 +200,8 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     bundle id, the process name, or only one of the two, and the third covers the
     case where none of them is ours at all:
 
-    * ``bundle_prefixes`` / ``name_substrings`` — the app's own identity;
+    * ``bundle_prefixes`` / ``name_substrings`` / ``program_prefixes`` — the app's own
+      identity, the last by the program alone (:func:`_program_subjects`);
     * ``title_substrings`` — the resolved WINDOW TITLE. Load-bearing for the
       self-target rule: KiroCrew's dashboard served into a browser tab presents
       Chrome's (or Safari's) bundle id and process name, so identity matching cannot
@@ -199,7 +237,10 @@ def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
         # that bundle's id as its bundle id. Nothing but a deny reads the field.
         app = replace(app, bundle_id=app.program_bundle_id)
     bundles, names, title = _deny_subjects(app)
+    programs = _program_subjects(app)
     for rule in _DENIED_BUNDLE_PREFIXES:
+        if any(prog.startswith(p.lower()) for prog in programs for p in rule.program_prefixes):
+            return rule
         # Both sides are lowercased. Lowercasing only the *subject* was a real
         # defect: ``com.apple.userNotificationCenter`` is stored mixed-case (that
         # is how Apple ships the bundle id), so no lowercased bundle could ever
@@ -242,6 +283,14 @@ def _deny_subjects(app: AppRef) -> tuple[tuple[str, ...], tuple[str, ...], str]:
         bundles.append(program)
         names.append(program)
     return tuple(b for b in bundles if b), tuple(n for n in names if n), title
+
+
+def _program_subjects(app: AppRef) -> tuple[str, ...]:
+    """The bundle id and program file name of *app*: the program, never a title."""
+    # A hosted Windows window has neither: its ``bundle_id`` is its title, its file the host's.
+    bundle = "" if app.anchor == ANCHOR_HOST_TITLE else (app.bundle_id or "").strip().lower()
+    image = app.image_path if app.anchor == ANCHOR_IMAGE_PATH else ""
+    return tuple(s for s in (bundle, app_identity.program_file_name(image)) if s)
 
 
 def title_is_denied(title: str, bot_name: str = "") -> bool:

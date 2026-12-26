@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -37,9 +38,12 @@ from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     PLATFORM_WINDOWS,
+    TOOL_CLICK,
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_TYPE_TEXT,
+    UNLISTED_APPS_NOTE,
     AppRef,
     PolicyConfig,
 )
@@ -325,3 +329,87 @@ class TestOtherDrivers:
         for entry in ("com.apple.Preview", "Preview"):
             cfg = PolicyConfig(allowed_apps=(entry,))
             assert policy.check_app(ref, cfg, verify_anchor=verify) is None
+
+
+_BLOCKED = "'{app}' is a blocked target for computer use ({reason})."
+_PROMPT = AppRef(name="SecurityAgent", pid=5001, bundle_id="com.apple.SecurityAgent")
+_PROMPT_REASON = "it asks the operator to grant a permission or sign in as an administrator"
+
+
+class TestABuiltInRowReachesEveryCheck:
+    """A row of the built-in table refuses wherever a tool call asks the target policy."""
+
+    def _fake(self, register, *launchable: AppRef) -> FakeComputerUseBackend:
+        """The fake with a prompt on screen and *launchable* installed; a launch shows no window."""
+        fake = register(FakeComputerUseBackend())
+        fake.apps = fake.apps + (_PROMPT,)
+        fake.launchable = launchable
+        fake.launched_with_window = False
+        return fake
+
+    @pytest.mark.parametrize(
+        ("tool", "args"),
+        [
+            (TOOL_GET_STATE, {}),
+            (TOOL_CLICK, {"element_index": 0}),
+            (TOOL_TYPE_TEXT, {"element_index": 0, "text": "x"}),
+        ],
+    )
+    def test_a_targeted_tool_on_a_prompt_window_is_refused(self, register, tool, args) -> None:
+        fake = self._fake(register)
+        reply = _call(tool, {"app": _PROMPT.bundle_id, **args})
+        assert _BLOCKED.format(app=_PROMPT.bundle_id, reason=_PROMPT_REASON) in reply
+        assert not any(name == "snapshot" for name, _ in fake.calls)
+
+    def test_a_launch_that_names_a_prompt_is_refused_before_anything_starts(self, register) -> None:
+        fake = self._fake(register)
+        agent = "polkit-kde-authentication-agent-1"
+        assert _BLOCKED.format(app=agent, reason=_PROMPT_REASON) in _call(
+            TOOL_LAUNCH_APP, {"app": agent}
+        )
+        assert not any(name == "launch_app" for name, _ in fake.calls)
+        # A prompt that is open is not shown as the app's window either.
+        running = _call(TOOL_LAUNCH_APP, {"app": _PROMPT.name})
+        assert _BLOCKED.format(app=_PROMPT.bundle_id, reason=_PROMPT_REASON) in running
+
+    def test_a_launch_whose_resolved_target_is_a_prompt_is_refused(self, register) -> None:
+        helper = AppRef(name="Grant helper", pid=0, bundle_id="com.apple.SecurityAgent.helper")
+        self._fake(register, helper)
+        reply = _call(TOOL_LAUNCH_APP, {"app": helper.name})
+        assert _BLOCKED.format(app=helper.bundle_id, reason=_PROMPT_REASON) in reply
+        assert "launched " not in reply
+
+    @pytest.mark.parametrize(("program", "reason"), [("consent.exe", _PROMPT_REASON)])
+    def test_a_window_a_launch_just_opened_is_checked(self, register, program, reason) -> None:
+        # The name the launch resolved names no row; the opened window's program file does.
+        image = SYSTEM32 + "\\" + program
+        opened = AppRef("tool", 3003, "tool.exe", anchor=ANCHOR_IMAGE_PATH, image_path=image)
+        fake = self._fake(register, opened)
+        fake.launched_with_window = True
+        reply = _call(TOOL_LAUNCH_APP, {"app": opened.name})
+        assert _BLOCKED.format(app=opened.bundle_id, reason=reason) in reply
+        assert "launched " not in reply and opened not in fake.apps
+
+
+class TestTheListLeavesBlockedTargetsOut:
+    """``computer_list_apps`` lists what the target policy allows, and says what it leaves out."""
+
+    def _pids(self, keystone, register, allowed=(), denied=()) -> "set[int]":
+        """The pids listed with the fake's three apps and an OS grant prompt on screen."""
+        fake = register(FakeComputerUseBackend())
+        fake.apps = fake.apps + (_PROMPT,)
+        keystone(allowed=allowed, denied=denied)
+        reply = _call(TOOL_LIST_APPS, {})
+        assert UNLISTED_APPS_NOTE in reply
+        return {int(pid) for pid in re.findall(r"pid (\d+)", reply)}
+
+    def test_an_os_grant_prompt_is_left_out_whatever_the_allow_list_holds(self, keystone, register):
+        listed = self._pids(keystone, register)
+        assert 5001 not in listed and {4101, 4102} <= listed
+        both = ("com.apple.SecurityAgent", "dev.kirocrew.fake.files")
+        assert self._pids(keystone, register, allowed=both) == {4101}
+
+    def test_only_what_the_operators_lists_allow_is_listed(self, keystone, register):
+        assert self._pids(keystone, register, allowed=("dev.kirocrew.fake.files",)) == {4101}
+        listed = self._pids(keystone, register, denied=("fake login",))
+        assert 4102 not in listed and 4101 in listed

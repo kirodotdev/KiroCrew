@@ -7950,17 +7950,17 @@ Three controls carry the weight instead:
 1. **The app denylist is a floor in code** (`computer_use/policy.py::_DENIED_BUNDLE_PREFIXES`),
    matching by bundle-id PREFIX (so a helper process under a blocked bundle is
    covered), case-insensitive process-name SUBSTRING (the Windows/Linux drivers
-   may only ever learn a process name), or window title. It holds one category,
-   `kirocrew_self`: Kiro Crew's own dashboard can flip this feature's primary
+   may only ever learn a process name), window title, or a program's own PREFIX. Its first category,
+   `kirocrew_self`, is why it exists: Kiro Crew's own dashboard can flip this feature's primary
    enable and the denied-command opt-out — controls that are out-of-band precisely
    so the agent cannot reach them — so driving that window would be a
-   self-escalation loop. The floor covers nothing else: terminals, credential
-   managers, System Settings and system auth prompts are readable and drivable
-   (see [computer-use](computer-use.md), *What no longer refuses*, which owns that
-   decision). The list is operator-EXTENSIBLE (`extra_denied_apps` can only ADD)
+   self-escalation loop. Which other categories the floor holds, and which apps it
+   leaves readable and drivable, is owned by [computer-use](computer-use.md)
+   (*What still refuses* and *What no longer refuses*).
+   The list is operator-EXTENSIBLE (`extra_denied_apps` can only ADD)
    and never operator-shrinkable. There is no enterprise force-pin on top:
    `PolicyConfig.from_state` reads only `allowed_apps` / `extra_denied_apps`, so
-   the shipped entry plus the operator's own additions are the whole list.
+   the shipped entries plus the operator's own additions are the whole list.
 2. **The secure-SUBROLE check**, and it must be the subrole. A real macOS password
    box reports `AXRole = "AXTextField"` (innocuous) with
    `AXSubrole = "AXSecureTextField"` and a **readable** `AXValue` — live-verified.

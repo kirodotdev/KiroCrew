@@ -563,10 +563,13 @@ IMAGE_OMITTED_NOTES: dict[str, str] = {
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
 #: say so reads as complete: a model shown an empty list told the user nothing was
 #: open while they were looking at a browser on the Kiro Crew dashboard. No hidden
-#: app is named or counted, so nothing refused reaches the model.
+#: app is named or counted, so nothing refused reaches the model. It names blocked
+#: targets by kind, not by row, so it holds whichever built-in rows and operator
+#: lists apply: what ``policy.check_app`` refuses is what the listing leaves out.
 UNLISTED_APPS_NOTE = (
-    "Kiro Crew, apps with a window titled Kiro Crew, and apps blocked in "
-    "Computer Use settings are never listed."
+    "Kiro Crew, apps with a window titled Kiro Crew, and other blocked targets "
+    "(built in, such as a system sign-in or permission prompt, or blocked in "
+    "Computer Use settings) are never listed."
 )
 NO_APPS_NOTE = (
     "No application computer use may drive has an on-screen window. "
@@ -1449,6 +1452,9 @@ class DeniedApp:
     reason: str
     bundle_prefixes: tuple[str, ...] = field(default_factory=tuple)
     name_substrings: tuple[str, ...] = field(default_factory=tuple)
+    # Matched against the PROGRAM only: its bundle id or program file, never a window
+    # title, so a document named like an entry does not make its window match.
+    program_prefixes: tuple[str, ...] = field(default_factory=tuple)
     # Matched against the resolved WINDOW TITLE, not the app identity. Needed
     # because a host application can display someone else's UI: KiroCrew's own
     # dashboard served in a browser tab has Chrome's bundle id and Chrome's process

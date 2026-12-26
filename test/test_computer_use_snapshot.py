@@ -329,7 +329,8 @@ class TestRendering:
     def test_empty_app_list_does_not_claim_nothing_is_open(self):
         text = render.render_apps(())
         assert text.startswith("No application computer use may drive")
-        assert "blocked in Computer Use settings are never listed." in text
+        assert "a system sign-in or permission prompt" in text
+        assert "blocked in Computer Use settings) are never listed." in text
         assert text.endswith("Other apps can still be open.")
 
     def test_fingerprint_is_stable_across_an_unchanged_rewalk(self, fake):
