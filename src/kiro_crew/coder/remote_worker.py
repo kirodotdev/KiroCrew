@@ -410,6 +410,7 @@ class RemoteWorkerLaunch:
         self._gone_probe: "asyncio.Future[None] | None" = None
         self._gone_reported = False
         self._lost_watch: "asyncio.Future[None] | None" = None
+        self._lost_watch_relay: Any = None
 
     def on_guest_gone(self, callback: Callable[[], Any]) -> None:
         """Call ``callback`` once, when a connection failure finds the guest gone;
@@ -434,8 +435,11 @@ class RemoteWorkerLaunch:
         is still this launch's, for at most :data:`_LOST_WATCH_SECONDS`."""
         if self.guest_gone is None or self._gone_reported or self.relay is None:
             return
-        if self._lost_watch is not None and not self._lost_watch.done():
+        watch = self._lost_watch
+        if watch is not None and not watch.done() and self._lost_watch_relay is self.relay:
             return
+        # A watch for a replaced relay ends on its own when it next wakes.
+        self._lost_watch_relay = self.relay
         self._lost_watch = _keep(asyncio.ensure_future(self._watch_lost(self.relay)))
 
     async def _watch_lost(self, relay: Any) -> None:

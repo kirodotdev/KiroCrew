@@ -254,6 +254,39 @@ async def test_the_lost_link_watch_ends_once_its_relay_is_replaced(monkeypatch):
     await await_until(launch._lost_watch, what="the lost-link watch ends")
 
 
+@sync
+async def test_a_replacement_relay_gets_its_own_watch_while_the_old_one_sleeps(monkeypatch):
+    # The old relay's watch would end on waking, so it must not stand in for the new one.
+    from kiro_crew.coder import remote_worker
+    from kiro_crew.coder.remote_worker import RemoteWorkerLaunch
+
+    monkeypatch.setattr(remote_worker, "_LOST_RECHECK_FIRST_SECONDS", 3600)
+    answers = [False, True]
+    calls: list[str] = []
+
+    async def probe() -> bool:
+        return answers.pop(0)
+
+    async def retire() -> None:
+        calls.append("retired")
+
+    launch = RemoteWorkerLaunch("kirocrew-0123456789abcdef", shell=SimpleNamespace())
+    launch.relay = SimpleNamespace()
+    launch.on_guest_gone(retire)
+    launch.guest_gone = probe
+    launch.report_lost()
+    old_watch = launch._lost_watch
+    await async_wait_until(lambda: answers == [True], describe=lambda: f"{answers}")
+    launch.relay = SimpleNamespace()  # a respawn's relay, whose worker start failed
+    launch.report_lost()
+    try:
+        assert launch._lost_watch is not old_watch
+        await await_until(launch._lost_watch, what="the replacement's watch ends")
+        assert calls == ["retired"]
+    finally:
+        old_watch.cancel()
+
+
 def test_a_lost_link_starts_the_watch_unless_its_relay_is_closing():
     from kiro_crew.remote_session.link import LOST
     from kiro_crew.remote_session.relay import WorkspaceRelay

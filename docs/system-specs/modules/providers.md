@@ -1336,7 +1336,9 @@ nothing. A link whose lease ran out without a "gone" answer, or a connection
 that failed before its link existed (its worker did not start), starts a watch
 (`report_lost`) that asks again on a backoff (30 s, doubling to 300 s) while
 that relay is still the launch's, for at most 30 minutes, so a gateway that was
-offline or a machine whose deletion shows late is still found gone. The launch
+offline or a machine whose deletion shows late is still found gone. Each relay
+gets its own watch: a replacement's loss starts one even while the replaced
+relay's watch is still waiting. The launch
 asks its provider, one
 question at a time, whether the machine is gone for good
 (`PersistentVmEnvironments.guest_gone`: the session's row no longer names it,
