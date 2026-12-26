@@ -12837,7 +12837,10 @@ widening, and no path outside the app's data directory.
 240 bytes and 16 segments, with no empty, `.` or `..` segment, no backslash, colon,
 control character or lone surrogate (a filesystem call cannot encode one, so it would
 raise in the alias pass), and no segment that starts or ends with a space or ends with a dot
-(Windows drops both, so `a.` would name `a`). At most 32 entries. `AppManifest.validate`
+(Windows drops both, so `a.` would name `a`). On Windows `AppManifest.validate` also refuses
+a device-name segment (`WINDOWS_DEVICE_STEMS`, `credential_masks.device_name_errors`);
+the sandbox's reading of the declaration does not, so no mask is dropped. At most 32
+entries. `AppManifest.validate`
 refuses a manifest with a bad entry, `signing_payload` covers a non-empty declaration
 (sorted; absent when empty, so an older signature still verifies), and `to_dict` and the
 built-in snapshot (`discovery._manifest_to_builtin_dict`) keep it.

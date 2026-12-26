@@ -367,6 +367,7 @@ async def test_existing_directory_name_is_refused(tmp_path: Path, mock_sel) -> N
 @pytest.mark.parametrize(
     "filename",
     [
+        "NUL .txt",
         "report?.txt",
         "a<b.txt",
         "trailing.",
@@ -375,6 +376,7 @@ async def test_existing_directory_name_is_refused(tmp_path: Path, mock_sel) -> N
         "nul.txt",
     ],
     ids=[
+        "reserved-name-before-a-space",
         "question-mark",
         "less-than",
         "trailing-dot",

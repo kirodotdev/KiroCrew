@@ -863,6 +863,41 @@ class TestPromptWriteHardening:
         assert _outcomes(mock_sel)[-1] == "bad_request"
         assert not (tmp_path / ".kiro" / "prompts" / "p.md").exists()
 
+    def test_create_refuses_a_name_that_opens_a_device(self, tmp_path, mock_sel, monkeypatch):
+        monkeypatch.setattr(_prompts_mod, "_DIR_FD_SUPPORTED", False)
+        monkeypatch.setattr(_prompts_mod.os, "fstat", lambda _fd: os.stat(os.devnull))
+
+        resp = asyncio.run(api_prompts_create(_create_request({"name": "nul", "content": "x"})))
+        assert resp.status == 400 and json.loads(resp.body)["code"] == "invalid_name"
+        assert _outcomes(mock_sel)[-1] == "bad_request"
+
+    @pytest.mark.parametrize("name", ["con", "CON", " CON ", "con.", "com1", "Lpt9"])
+    def test_create_refuses_a_windows_device_name_before_opening_it(
+        self, tmp_path, mock_sel, monkeypatch, name
+    ):
+        monkeypatch.setattr(_prompts_mod, "_IS_WINDOWS", True)
+        monkeypatch.setattr(_prompts_mod, "_DIR_FD_SUPPORTED", False)
+
+        def _refuse_open(*_a, **_k):
+            raise AssertionError("a device name reached the file system")
+
+        monkeypatch.setattr(_prompts_mod.Path, "open", _refuse_open)
+
+        resp = asyncio.run(api_prompts_create(_create_request({"name": name, "content": "x"})))
+        assert resp.status == 400 and json.loads(resp.body)["code"] == "invalid_name"
+        assert _outcomes(mock_sel)[-1] == "bad_request"
+
+    @pytest.mark.parametrize("name", ["com10", "con-1", "nul-md", "lpt0"])
+    def test_create_keeps_a_name_that_only_starts_like_a_device(
+        self, tmp_path, mock_sel, monkeypatch, name
+    ):
+        monkeypatch.setattr(_prompts_mod, "_IS_WINDOWS", True)
+        monkeypatch.setattr(_prompts_mod, "_DIR_FD_SUPPORTED", False)
+
+        resp = asyncio.run(api_prompts_create(_create_request({"name": name, "content": "x"})))
+        assert resp.status == 201
+        assert (tmp_path / ".kiro" / "prompts" / f"{name}.md").read_text() == "x"
+
     def test_create_keeps_enoent_as_write_failed_when_the_parent_is_gone(
         self, tmp_path, mock_sel, monkeypatch
     ):

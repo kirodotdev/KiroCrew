@@ -14,6 +14,7 @@ client could switch on. This suite pins the contract each branch keeps now:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -166,6 +167,16 @@ _CASES: list[tuple[str, str, str, dict[str, Any], Any, int, str, str]] = [
         409,
         "'a.md' already exists",
         "steering_exists",
+    ),
+    (
+        "create-opened-a-device",
+        "post",
+        "/api/steering",
+        {"json": {"name": "c.md", "content": "x", "source": "user"}},
+        _patch("_create_file_blocking", ("invalid_name", "")),
+        400,
+        "invalid steering path",
+        "invalid_steering_path",
     ),
     (
         "create-write-failed",
@@ -368,3 +379,11 @@ async def test_withheld_read_answers_the_unknown_key_body(
         )
         withheld = await (await client.get("/api/steering/user/a.md")).json()
     assert withheld == unknown
+
+
+def test_a_create_that_opens_a_device_is_not_reported_as_written(tmp_path, monkeypatch) -> None:
+    device = os.stat(os.devnull)
+    monkeypatch.setattr(steering_mod, "_DIR_FD_SUPPORTED", False)
+    monkeypatch.setattr(steering_mod.os, "fstat", lambda _fd: device)
+    err, _display = steering_mod._create_file_blocking(tmp_path / "nul.md", "x")
+    assert err == "invalid_name"

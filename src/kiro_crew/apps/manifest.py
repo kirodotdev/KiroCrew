@@ -1480,14 +1480,18 @@ class AppManifest:
             credentialMasks=list(  # noqa: N815
                 credential_masks.valid_entries(data.get(credential_masks.MANIFEST_KEY))
             ),
-            credential_masks_errors=credential_masks.declaration_errors(
-                data.get(credential_masks.MANIFEST_KEY)
-            ),
+            credential_masks_errors=[
+                *credential_masks.declaration_errors(data.get(credential_masks.MANIFEST_KEY)),
+                *credential_masks.device_name_errors(data.get(credential_masks.MANIFEST_KEY)),
+            ],
             agentReadOnlyDirs=list(  # noqa: N815
                 agent_readonly_dirs.valid_entries(data.get(agent_readonly_dirs.MANIFEST_KEY))
             ),
             agent_readonly_dirs_errors=[
                 *agent_readonly_dirs.declaration_errors(data.get(agent_readonly_dirs.MANIFEST_KEY)),
+                *credential_masks.device_name_errors(
+                    data.get(agent_readonly_dirs.MANIFEST_KEY), kind=agent_readonly_dirs.KIND
+                ),
                 *agent_readonly_dirs.mask_conflict_errors(
                     data.get(agent_readonly_dirs.MANIFEST_KEY),
                     data.get(credential_masks.MANIFEST_KEY),

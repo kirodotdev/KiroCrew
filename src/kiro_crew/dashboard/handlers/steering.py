@@ -1011,6 +1011,9 @@ def _create_file_blocking(target: Path, content: str) -> tuple[str | None, str]:
             # (O_EXCL already refuses an existing symlink, so this is safe where
             # O_NOFOLLOW is unavailable).
             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW, 0o600)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                os.close(fd)
+                return "invalid_name", display
             # newline="": steering documents round-trip through the editor, and
             # Windows newline translation on every save would accumulate carriage
             # returns (CRLF -> CR CR LF -> ...). Write exactly what was sent.
@@ -1513,6 +1516,17 @@ async def api_steering_create(request: web.Request) -> web.Response:
     if err == "exists":
         return web.json_response(
             {"error": f"'{rel}' already exists", "code": "steering_exists"}, status=409
+        )
+    if err == "invalid_name":
+        _sel().log_api_access(
+            caller=request.get("user", "dashboard"),
+            operation="steering.create",
+            outcome="denied",
+            source="dashboard",
+            resources=key,
+        )
+        return web.json_response(
+            {"error": "invalid steering path", "code": "invalid_steering_path"}, status=400
         )
     if err == "pathtoolong":
         # The name passed its own bound, but joined onto this project's folder the
