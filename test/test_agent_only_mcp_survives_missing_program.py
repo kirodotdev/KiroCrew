@@ -535,6 +535,21 @@ def test_a_user_disabled_kept_server_loses_its_unvouched_grant(tmp_path, monkeyp
         env.__exit__(None, None, None)
 
 
+def test_a_user_disabled_kept_server_is_no_drop(tmp_path, monkeypatch, caplog):
+    """The user turned it off, so a missing program is neither WARNed nor recorded."""
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    env, bin_dir, spec, kiro_global = _scenario(tmp_path, {}, {"notes": _entry("notes", off=True)})
+    try:
+        _exe(bin_dir, "agent-only-test-mcp").unlink()
+        with caplog.at_level("WARNING"):
+            _rebuild_after_edit(kiro_global, "u1")
+        assert _servers(spec)["notes"].get("disabled") is True
+        assert "notes" not in mcp_dropped_servers.load_dropped()
+        assert not [r for r in caplog.records if "Dropping MCP server 'notes'" in r.getMessage()]
+    finally:
+        env.__exit__(None, None, None)
+
+
 def test_a_missing_global_sharing_a_live_server_s_alias_leaves_it_mounted(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
     env, bin_dir, spec, kiro_global = _scenario(
@@ -582,5 +597,30 @@ def test_doctor_does_not_call_a_kept_entry_s_path_dead(tmp_path):
     gone = str(tmp_path / "gone" / "notes-mcp")
     data = {"mcpServers": {"notes": {"command": gone, "disabled": True, MISSING_KEY: True}}}
     # The rebuild keeps this path on purpose, so the doctor's own walk skips it.
-    assert spec_dead_paths(data, "kirocrew.json", skip_muted=True) == []
+    assert spec_dead_paths(data, "kirocrew.json", skip_missing=True) == []
     assert spec_dead_paths(data, "kirocrew.json") != []
+
+
+def test_doctor_does_not_repair_a_user_disabled_kept_entry_s_path(tmp_path):
+    """The rebuild keeps it with its last path, so a repair can never clear it."""
+    from kiro_crew.doctor_deadpath import check_dead_paths
+
+    gone = str(tmp_path / "gone" / "notes-mcp")
+    data = {"mcpServers": {"notes": {"command": gone, "disabled": True}}}
+    (tmp_path / "kirocrew.json").write_text(json.dumps(data), encoding="utf-8")
+    repairs: list[bool] = []
+    report = check_dead_paths(agents_dir=tmp_path, repair=lambda: repairs.append(True))
+    assert not repairs
+    assert not report.managed_dead and not report.has_findings
+
+
+def test_doctor_still_calls_a_user_disabled_server_s_path_dead(tmp_path):
+    """A custom agent's switched-off server is no kept entry: its dead path shows."""
+    from kiro_crew.doctor_deadpath import _walk_spec
+
+    gone = str(tmp_path / "gone" / "script.js")
+    spec = tmp_path / "custom.json"
+    data = {"mcpServers": {"notes": {"command": "node", "args": [gone], "disabled": True}}}
+    spec.write_text(json.dumps(data), encoding="utf-8")
+    walked = _walk_spec(spec)
+    assert walked is not None and [dp.path for dp in walked.dead] == [gone]

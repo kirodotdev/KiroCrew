@@ -1645,10 +1645,10 @@ def resolve_mcp_servers(
             # A server the user switched off is not a drop: nothing would start it,
             # so it is neither recorded nor WARNed, and its row never tells them to
             # install a program for a server they turned off. Off in ANY scope,
-            # keyed canonically, as the listing decides the row is off; the agent
-            # file's own entry is not read, because a mute a previous pass stamped
-            # there can outlive the user switching the server back on.
-            if mcp_entries_muted(
+            # keyed canonically, as the listing decides the row is off. The agent
+            # file's own entry counts only when kept: both rebuild mutes are lifted
+            # above, so a mute left there is the user's (or a dashboard sync stamp).
+            if (_kept and mcp_entry_is_muted(spec)) or mcp_entries_muted(
                 entry
                 for _label, _scope in _scopes
                 for key, entry in _scope.items()
