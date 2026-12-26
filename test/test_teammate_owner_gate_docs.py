@@ -1,9 +1,9 @@
 """Routes documented "Owner dashboard only" admit an admitted Shared Crew teammate.
 
 The owner gate (``is_owner_dashboard_request``) admits the dashboard owner and a Shared
-Crew teammate on every route ``is_owner_only_for_teammates`` does not list. The deny
-rule scope write, the decision-seam consent write and the MCP server write are on the
-owner gate, so their comments say so; the Terminal stays withheld. The header of
+Crew teammate on every route ``is_owner_only_for_teammates`` does not list. The MCP
+server write is on the owner gate, so its comment says so; the decision-seam consent
+write, the deny rule scope write and the Terminal stay withheld. The header of
 ``route_access.py`` defines both terms its entries use.
 """
 
@@ -23,12 +23,14 @@ from kiro_crew.shared_crew import teammate_access
 OWNER = "U0OWNER"
 
 OWNER_GATE_WRITES = (
-    ("PATCH", "/api/security/denied-commands/scope"),
-    ("PUT", "/api/decisions/consent"),
     ("PUT", "/api/mcp/servers/example"),
     ("DELETE", "/api/mcp/servers/example"),
 )
-TERMINAL = ("POST", "/api/terminal/example")
+WITHHELD = (
+    ("PUT", "/api/decisions/consent"),
+    ("POST", "/api/terminal/example"),
+    ("PATCH", "/api/security/denied-commands/scope"),
+)
 
 
 def _request(method: str, path: str, *, user: str = OWNER):
@@ -68,10 +70,13 @@ def test_owner_gate_refuses_another_dashboard_user() -> None:
     assert source_providers.is_owner_dashboard_request(request) is False
 
 
-def test_terminal_stays_withheld_from_a_teammate(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert teammate_access.is_owner_only_for_teammates(_request(*TERMINAL)) is True
+@pytest.mark.parametrize(("method", "path"), WITHHELD)
+def test_an_owner_only_route_stays_withheld_from_a_teammate(
+    method: str, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert teammate_access.is_owner_only_for_teammates(_request(method, path)) is True
     _force_teammate(monkeypatch)
-    assert source_providers.is_owner_dashboard_request(_request(*TERMINAL)) is False
+    assert source_providers.is_owner_dashboard_request(_request(method, path)) is False
 
 
 def _routes_header() -> str:

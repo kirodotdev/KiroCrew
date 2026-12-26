@@ -283,6 +283,14 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/desktop-agent-sessions/open", _deferred(_sessions, "api_desktop_agent_open_in_app")
     )
+    # Its drawing tools' legs, behind the same check of the caller.
+    _screen = "desktop_agent_screen_routes"
+    app.router.add_post(
+        "/api/desktop-agent-screen/draw", _deferred(_screen, "api_desktop_agent_screen_draw")
+    )
+    app.router.add_post(
+        "/api/desktop-agent-screen/clear", _deferred(_screen, "api_desktop_agent_screen_clear")
+    )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface

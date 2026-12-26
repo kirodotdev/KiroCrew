@@ -462,6 +462,8 @@ POST /api/deploy/destroy
 POST /api/deploy/profiles
 POST /api/deploy/recall
 POST /api/deploy/verify
+POST /api/desktop-agent-screen/clear
+POST /api/desktop-agent-screen/draw
 POST /api/desktop-agent-sessions/open
 POST /api/gateway/live-target/cutover
 POST /api/gateway/live-target/removal-lease

@@ -4979,8 +4979,10 @@ nothing at runtime notices when only one half lands:
   so an app agent's deny universe holds it before the app is installed. A domain in
   `mcp_tools.GIVEN_DOMAINS` needs none: `desktop_sessions`, whose three tools
   (`sessions_overview`, `sessions_find`, `open_in_app`) only the policy read of a desktop
-  agent chat gives (`desktop_tools`, below), is skipped on the full build, so no other
-  chat's helper loads it. The names-only build loads it and names all three.
+  agent chat gives (`desktop_tools`, below), and `desktop_screen` (`screen_draw`,
+  `screen_clear`), given the same way on a Mac only (`mcp_tools.given_domains`). Both are
+  skipped on the full build, so no other chat's helper loads them. The names-only build
+  loads them and names all five.
 - Its **handler** is an entry in that module's `HANDLERS` map, called as
   `handler(name, args)`. `dispatch()` finds it by name and
   `mcp_core._call_tool_inner` delegates to that.

@@ -5762,6 +5762,7 @@
       "add_a_file_from_your_computer_to_the_library": "Add a file from your computer to the library",
       "add_artifact_error_empty": "That file is empty, so there is nothing to add.",
       "add_artifact_error_not_text": "That file isn't UTF-8 text, so the library can't render it.",
+      "add_artifact_error_unconfirmed": "That file contains credentials, and removing it again couldn't be confirmed. Look for “{{name}}” in the library and delete it if it's there.",
       "add_artifact_error_redacted": "That file contains credentials, so it was not added — the library redacts them and the text would be corrupted. Remove the secret and try again.",
       "add_artifact_error_too_large": "That file is too large to add — the limit is {{limit}} MB.",
       "add_artifact_error_unfiled": "Added, but it couldn't be filed into this folder — you'll find it at the library root.",
@@ -11580,7 +11581,7 @@
         "accept_webhooks": "Accept webhooks",
         "accept_webhooks_hint": "When off, every webhook is refused. Connections and tokens are kept.",
         "connections": "Connections",
-        "connections_hint": "A connection lets a program on this computer send messages to one chat or Bot.",
+        "connections_hint": "A connection lets a program on this computer send messages to one chat or Bot. Each connection has a token: the password its program sends.",
         "new_connection": "New connection",
         "no_connections": "No connections yet",
         "target_chat": "Chat: {{name}}",
@@ -11699,6 +11700,9 @@
         "decisions_status_off": "Off",
         "decisions_status_too_slow": "Model too slow",
         "decisions_status_refused": "Not allowed",
+        "decisions_status_key_refused": "Key refused",
+        "decisions_status_quota_used": "Quota used up",
+        "decisions_status_no_key": "No key",
         "decisions_state_no_model": "On, but no model is chosen",
         "decisions_state_zero_share": "On, but the share is 0%",
         "decisions_state_moved": "On, but the address changed",
@@ -11709,6 +11713,9 @@
         "decisions_egress_not_running": "This model is not answering at the set address, so nothing is sent to it now. What follows applies once it does.",
         "decisions_browser_images_resume": "Screenshots are still turned on, so turning outlines on also lets screenshots be sent to a model that takes them.",
         "decisions_point_refused": "Your administrator does not allow this decision. Nothing is sent for it from dashboard chats.",
+        "decisions_failure_key_refused": "The model refused its key. Save a valid key, or pick another model.",
+        "decisions_failure_quota_used": "The model’s quota is used up. Wait until it renews, or pick another model.",
+        "decisions_failure_no_key": "The model has no key or sign-in. Add it, or pick another model.",
         "decisions_points_refused": "Your administrator does not allow every decision below. Nothing is sent from dashboard chats for a row that reads “Not allowed”.",
         "decisions_point_status_sentence": "{{what}} {{status}}",
         "decisions_global": "Shared settings",
@@ -13667,6 +13674,9 @@
     "why_reserved_prefix": "Only you can save keys that start with system.",
     "why_value_empty": "The value was empty or only spaces.",
     "why_work_state": "Task progress, like a PR waiting on review, stays in its own tool and isn't saved as a fact."
+  },
+  "sharedCrew": {
+    "owner_only": "Only this Crew's owner can change this."
   },
   "memoryRecall": {
     "at_start": "At session start",

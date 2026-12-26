@@ -245,7 +245,9 @@ channels, members, messages and reactions are views. WAL, a busy timeout and one
 file, so it takes no `server.lock`. It exits once the host named by
 `CHANNEL_HOST_PID` is gone, through the Slack server's watch
 (`kirocrew_channel_kit.owner.exit_with_parent`): on POSIX once that pid is no longer
-its parent, on Windows when a handle to that process signals.
+its parent, on Windows when a handle to that process signals. A Windows server
+whose host pid already names a process created after the server (or after its
+venv launcher) exits at once: the host is gone and Windows reused its pid.
 
 - **Keys.** The bot tools (`list_conversations`, `read_history`, `send_message`,
   `update_message`, `add_reaction`, `remove_reaction`) check membership against

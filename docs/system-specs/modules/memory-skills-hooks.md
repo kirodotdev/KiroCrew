@@ -11764,6 +11764,7 @@ deny blocked:
 | `operator-grants` | grant | the operator's `auto_approve_tools` patterns (for a shell call, against the command's segments, never the title), then the `auto_approve_tool_identities` grants against a verified identity only, unless a `confirm_tools` pattern names the call or the list is unknown |
 | `spec-builtin-grant` | grant | a built-in the KAS session's agent spec grants in `allowedTools` (or an unscoped `permissions` allow covers), which the projection kept at `ask` so it reaches this gate ([security](security.md)) |
 | `batch-guard-grant` | grant | an MCP tool the KAS agent spec auto-approves that KAS keeps at `ask` (a write the batch write guard holds, or a tool a PreToolUse hook holds) |
+| `desktop-drawing` | grant | `screen_draw` and `screen_clear` of `kirocrew-core` from the desktop agent's own chat on a Mac (`desktop_agent.draws_unasked`; [computer-use](computer-use.md)). No read, and no other tool or chat |
 | `read-only` | classify | the read-only classifier, except for an MCP call `confirm_tools` names (or any MCP call while the list is unknown) and a shell command that runs `git` at any command position (`readonly_bash.command_invokes_git`), which falls through to the surface's own approval; the only auto-approve under `classifier_only` |
 
 `classifier_only` skips every grant row (each grant body steps aside, after resolving the owner app as before). `gate_tier_problems` checks the table when

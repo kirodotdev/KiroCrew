@@ -1213,6 +1213,7 @@ That is why the transport gate exists, and why you should not dismantle it:
 
 ## See also
 
+- [Watches](event-watches.md): for a system that cannot call you, Kiro Crew checks it
 - [Security model](security-model.md#what-trust-and-yolo-ask): what Trust and YOLO still ask for
 - [Memory and learning](memory-and-learning.md): what Kiro Crew remembers otherwise
 - [Scheduled jobs](cron-and-scheduling.md): the same wake-up, on a clock

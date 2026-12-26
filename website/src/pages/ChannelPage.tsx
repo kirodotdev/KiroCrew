@@ -30,6 +30,7 @@ import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import ListDetailBack from '../components/ListDetailBack'
 import { fmtDateFields, fmtList } from '../i18n/format'
 import { showInvisible } from '../utils/invisibleText'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 // ── Types ──
 
 interface ChannelAgent {
@@ -737,6 +738,7 @@ const apiError = (err: unknown, fallback: string) => {
 }
 
 export default function ChannelPage() {
+  const closeHeld = useOwnerOnlyAction('session.delete')
   const [channels, setChannels] = useState<Channel[]>([])
   const [presets, setPresets] = useState<Preset[]>(FALLBACK_PRESETS)
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -1265,7 +1267,7 @@ export default function ChannelPage() {
                   ? <Loader2 className="lucide-inline animate-spin" aria-hidden="true" />
                   : <RotateCcw className="lucide-inline" />} {i18nT('pages.channelPage.clear_context_2')}
               </Btn>
-              <Btn onClick={async () => {
+              <Btn disabled={closeHeld} onClick={async () => {
                 if (confirmOpen) return
                 const channelId = channel.id
                 const ok = await askConfirm({
@@ -1291,7 +1293,7 @@ export default function ChannelPage() {
                 const keepsPane = selected !== null && selected !== channelId
                   && channelsRef.current.some(c => c.id === selected)
                 if (!keepsPane && !crewRoomOpenRef.current) closeDetail()
-              }} danger title={i18nT('pages.channelPage.close_channel')}>
+              }} danger title={closeHeld ? i18nT('sharedCrew.owner_only') : i18nT('pages.channelPage.close_channel')}>
                 <X className="lucide-inline" /> {i18nT('pages.channelPage.close')}
               </Btn>
             </div>

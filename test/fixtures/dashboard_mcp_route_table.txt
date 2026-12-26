@@ -71,6 +71,8 @@ GET /api/desktop-agent-sessions/overview api_desktop_agent_sessions_overview
 HEAD /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
 GET /api/desktop-agent-sessions/find api_desktop_agent_sessions_find
 POST /api/desktop-agent-sessions/open api_desktop_agent_open_in_app
+POST /api/desktop-agent-screen/draw api_desktop_agent_screen_draw
+POST /api/desktop-agent-screen/clear api_desktop_agent_screen_clear
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action

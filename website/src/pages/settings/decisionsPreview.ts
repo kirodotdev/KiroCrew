@@ -208,6 +208,11 @@ export const POINT_ACTIVE = 'active'
 export const POINT_NEEDS_SCOPE = 'needs_scope'
 /** Everything is granted, but the selected model answers slower than this point waits. */
 export const POINT_TOO_SLOW = 'too_slow'
+/**
+ * Everything is granted, but the model last failed: its key was refused, its quota is used up,
+ * or it has no key or sign-in. Each goes once it answers.
+ */
+export const POINT_FAILURES = ['key_refused', 'quota_used', 'no_key'] as const
 /** Nothing is sent: no consent, a moved endpoint, or a governance pin. */
 export const POINT_OFF = 'off'
 /** The administrator's policy refuses every request of this point, whatever is granted. */
@@ -219,7 +224,7 @@ export interface DecisionPointRow {
   id: string
   /** The keystone scope this point needs beyond consent itself, or `null`. */
   needsScope: string | null
-  /** One of the four statuses above. An id this build does not know reads as `off`. */
+  /** One of the statuses above. An id this build does not know reads as `off`. */
   status: string
   /**
    * Which lane would answer, on the one point that has two. `null` on every other
