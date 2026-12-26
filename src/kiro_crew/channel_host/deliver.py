@@ -633,6 +633,15 @@ async def deliver_to_session(
         )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
+    # The started turn (or queue card) reaches open dashboard tabs now, as every other
+    # caller of ``session_deliver.deliver`` publishes it; the turn itself publishes
+    # nothing until it ends, so without this a tab reads the chat as idle throughout.
+    # The save below decides whether the source may drop the message: a failed
+    # publish must not skip it, or the message would be delivered a second time.
+    try:
+        state.push_slots_update()
+    except Exception:  # noqa: BLE001 - the sidebar refresh is best-effort
+        logger.warning("channel host: publishing %r's slot list failed", session_key, exc_info=True)
     return await _saved(state, slot, session_key)
 
 

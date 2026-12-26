@@ -6514,8 +6514,9 @@ jobs:
       - name: Check the Crew API contract on a real gateway
         # Linux only: the contract does not differ by OS, and the step above is
         # what proves each OS boots. One gateway serves every contract case and
-        # one headless gateway serves the stock OpenAI client's cases, so this
-        # adds two boots. See test/e2e/crew_api_contract_spec.py.
+        # one headless gateway serves the stock OpenAI client's cases, and one
+        # serves a Bot home channel post's turn read over the dashboard socket, so
+        # this adds three boots. See test/e2e/crew_api_contract_spec.py.
         if: runner.os == 'Linux'
         env:
           KIROCREW_E2E: "1"
@@ -6527,6 +6528,7 @@ jobs:
           pytest -v -n0 --no-cov -p no:cacheprovider --timeout=420 \
             test/e2e/test_crew_api_contract.py \
             test/e2e/test_crew_api_openai_client.py \
+            test/e2e/test_bot_home_post_running_ws.py \
             | tee crew-api-contract.log
           # `pytest` exits 0 on a fully skipped module. The case count grows with
           # every operation, so the canary is "some passed and none skipped"

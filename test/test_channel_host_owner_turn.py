@@ -971,7 +971,11 @@ class TestQueuedBehindWaitingWork:
 
         monkeypatch.setattr(deliver, "_resolve_slot", resolve)
         monkeypatch.setattr(session_deliver, "drain_behind_waiting", no_drain)
-        state = SimpleNamespace(flush_slot_now=lambda slot: True, is_yolo_active=lambda: False)
+        state = SimpleNamespace(
+            flush_slot_now=lambda slot: True,
+            is_yolo_active=lambda: False,
+            push_slots_update=lambda: None,
+        )
         assert await deliver.deliver_to_session(
             lambda: state, "dashboard:chat-cov-1", "hi", trusted=trusted
         )

@@ -470,7 +470,9 @@ async def test_a_verified_home_post_is_not_held_by_the_launch_flag(
     # ``gateway --approval yolo``: every chat message is untrusted, and Workflows run.
     launch = SimpleNamespace(is_cli_launch=True)
     monkeypatch.setattr("kiro_crew.safety_override.safety_override", lambda: launch)
-    state = SimpleNamespace(flush_slot_now=lambda s: True, is_yolo_active=lambda: True)
+    state = SimpleNamespace(
+        flush_slot_now=lambda s: True, is_yolo_active=lambda: True, push_slots_update=lambda: None
+    )
     slot._lock = asyncio.Lock()
 
     def run(**k: Any) -> Any:

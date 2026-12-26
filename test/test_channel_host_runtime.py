@@ -1491,7 +1491,10 @@ class TestDeliverLookups:
         monkeypatch.setattr(deliver, "FLUSH_RETRY_FIRST_SECS", 0.0)
         closes = iter([slot, None])
         state = SimpleNamespace(
-            is_yolo_active=lambda: False, flush_slot_now=flush, get_slot=get_slot
+            is_yolo_active=lambda: False,
+            flush_slot_now=flush,
+            get_slot=get_slot,
+            push_slots_update=lambda: None,
         )
         assert await deliver.deliver_to_session(lambda: state, "dashboard:s", "hi")
 

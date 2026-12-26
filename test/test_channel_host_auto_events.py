@@ -1720,7 +1720,9 @@ def _idle_slot(monkeypatch: Any, queue: list[dict[str, Any]]) -> tuple[Any, list
     return slot, sent
 
 
-_IDLE_STATE = SimpleNamespace(is_yolo_active=lambda: False, flush_slot_now=lambda s: True)
+_IDLE_STATE = SimpleNamespace(
+    is_yolo_active=lambda: False, flush_slot_now=lambda s: True, push_slots_update=lambda: None
+)
 
 
 async def _admitted(key: str = "k") -> bool:

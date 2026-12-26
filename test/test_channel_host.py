@@ -37,6 +37,7 @@ def _state(**fields: Any) -> Any:
     """A dashboard state stand-in: YOLO is off unless a test turns it on."""
     fields.setdefault("is_yolo_active", lambda: False)
     fields.setdefault("flush_slot_now", lambda slot: None)
+    fields.setdefault("push_slots_update", lambda: None)
     return SimpleNamespace(**fields)
 
 
@@ -434,6 +435,32 @@ class TestDeliver:
         assert [(o.steer, o.untrusted) for o in calls] == [(False, True)]
         # The started turn's row is on disk before the source may drop the message.
         assert len(flushed) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_started_turn_is_published_and_a_failed_publish_still_saves(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import session_deliver
+
+        async def fake_deliver(state: Any, slot: Any, text: str, origin: Any, **kw: Any) -> str:
+            return session_deliver.DELIVERED_TURN
+
+        monkeypatch.setattr(session_deliver, "deliver", fake_deliver)
+        monkeypatch.setattr(
+            deliver,
+            "_resolve_slot",
+            _returning(SimpleNamespace(running=False, is_closing=False, key="dashboard:chat-1-a")),
+        )
+        order: list[str] = []
+
+        def push() -> None:
+            order.append("push")
+            raise TypeError("a slot field json cannot dump")
+
+        state = _state(push_slots_update=push, flush_slot_now=lambda s: order.append("save"))
+        # Published before the save, and the save still decides the answer.
+        assert await deliver.deliver_to_session(lambda: state, "dashboard:chat-1-a", "hi")
+        assert order == ["push", "save"]
 
     @pytest.mark.asyncio
     async def test_a_failed_save_is_retried_and_never_starts_a_second_turn(
