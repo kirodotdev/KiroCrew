@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -1779,6 +1780,92 @@ async def test_access_that_ends_while_the_answer_waits_for_the_write_sends_nothi
     # Nothing was written: the request is still owed, and the owner can answer it.
     assert [p["key"] for p in held()] == [key]
     assert retired == []  # its notice stays unread
+
+
+async def _held_prompt(kas, prompt: str, request_id: int) -> tuple[Any, str, Any]:
+    rt = driven(kas.router, parallel_state())
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    kas.router._step_runtime["sa"] = kas.router._run_runtime["w1"]
+    request = _permission_request() if prompt == "approval" else question_request()
+    kas.router.sink_for(rt).on_step_request(request_id, "sa", "session/request_permission", request)
+    held = kas.router.approvals if prompt == "approval" else kas.router.questions
+    await async_wait_until(held, timeout=FALLBACK_TIMEOUT_SECS)
+    return rt, held()[0]["key"], held
+
+
+async def _answer(kas, prompt: str, key: str, still: Any = None) -> None:
+    if prompt == "approval":
+        await kas.router.answer(key, "yes", still=still)
+    else:
+        await kas.router.answer_question(key, {"tc-9": "Postgres"}, still=still)
+
+
+@pytest.mark.parametrize("prompt", ["approval", "question"])
+async def test_an_answer_refused_at_the_write_is_logged_as_not_delivered(kas, prompt):
+    """The person's answer is logged before the send; refused at the write, a second
+    row on the same request id says nothing reached the step."""
+    rows: list[dict] = []
+    kas.router._audit = lambda **kw: rows.append(kw)
+    rt, key, _held = await _held_prompt(kas, prompt, 18)
+
+    with pytest.raises(router_mod.KasWorkflowError):
+        await _answer(kas, prompt, key, still=lambda: False)
+
+    assert rt.responses == []
+    await async_wait_until(lambda: len(rows) >= 2, timeout=FALLBACK_TIMEOUT_SECS)
+    answered, undelivered = rows[-2], rows[-1]
+    assert answered["outcome"] in ("approved", "accept")
+    assert (undelivered["outcome"], undelivered["metadata"]["reason"]) == (
+        "not_delivered",
+        "access_ended",
+    )
+    assert undelivered["request_id"] == answered["request_id"]
+
+
+@pytest.mark.parametrize("prompt", ["approval", "question"])
+async def test_an_answer_to_a_dead_session_is_logged_as_not_delivered(kas, prompt):
+    rows: list[dict] = []
+    kas.router._audit = lambda **kw: rows.append(kw)
+    rt, key, _held = await _held_prompt(kas, prompt, 20)
+    rt.alive = False
+
+    with pytest.raises(router_mod.KasWorkflowError):
+        await _answer(kas, prompt, key)
+
+    assert rt.responses == []
+    await async_wait_until(
+        lambda: rows and rows[-1]["outcome"] == "not_delivered", timeout=FALLBACK_TIMEOUT_SECS
+    )
+    assert rows[-1]["metadata"]["reason"] == "session_gone"
+
+
+@pytest.mark.parametrize("prompt", ["approval", "question"])
+async def test_an_answer_whose_drain_stalls_is_written_once_and_logged_unconfirmed(kas, prompt):
+    """The pipe took the frame, then its drain failed: the answer is not reported as
+    unanswered (nor sent again), and the log says its delivery is unconfirmed."""
+    rows: list[dict] = []
+    kas.router._audit = lambda **kw: rows.append(kw)
+    rt, key, held = await _held_prompt(kas, prompt, 19)
+    real = rt.send_response
+
+    async def stalled_after_the_write(request_id, result, **kwargs):
+        await real(request_id, result, **kwargs)
+        raise RuntimeError("stdin stalled while draining")
+
+    rt.send_response = stalled_after_the_write
+
+    await _answer(kas, prompt, key)
+
+    assert len(rt.responses) == 1
+    assert held() == []
+    await async_wait_until(
+        lambda: rows and rows[-1]["outcome"] == "delivery_unconfirmed",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert (rows[-1]["outcome"], rows[-1]["metadata"]["reason"]) == (
+        "delivery_unconfirmed",
+        "drain_stalled",
+    )
 
 
 async def test_a_teammates_refused_question_answer_changes_no_step_state(kas, monkeypatch):
