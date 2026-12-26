@@ -805,7 +805,9 @@ class PinnedDirectory:
         if IS_POSIX:
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
             return os.open(name, flags, dir_fd=self._fd)
-        return open_file_no_reparse(os.path.join(self._path, name), nonblocking=True)
+        return open_file_no_reparse(
+            os.path.join(self._path, name), nonblocking=True, links_only=self._links_only
+        )
 
     def _read_bytes(self, name: str, max_bytes: int | None = None) -> bytes:
         """The bytes of the regular file *name*, read through this pin.
