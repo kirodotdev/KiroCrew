@@ -1010,6 +1010,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "value, never text written in the chat.",
     ),
     (
+        "Crew API inbound webhooks",
+        "dashboard/crew_api_inbound_webhooks.py",
+        "/v1/crew/inbound-webhooks, to the machine owner. The only text from a chat it "
+        "serves is the title of the one a webhook sends to, which passes the chat list's "
+        "own title redaction: the exfiltration-URL scanner, then the credential scanner. The "
+        "label and the instruction are the owner's own text and are served as written; the "
+        "secret is served once, by the create and the rotate that made it.",
+    ),
+    (
         "Crew API chat change",
         "dashboard/crew_api_chat_edit.py",
         "The answer of PATCH /v1/crew/chats/{chat_id}, to the machine owner alone: the "
@@ -1282,6 +1291,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "text and the failure log never cross.",
     ),
     (
+        "An app's pods on its hosts",
+        "apps/host_pods_sdk.py",
+        "A pod's state, answers and failures on a host an app launched, through "
+        "`ctx.hosts.pod` and `pod_api` (App Kit seam level 109), on their way to the app. The "
+        "host job's error and log tails, a transport failure's detail and a bundle's note "
+        "pass `redacted_for_app` (through `hosts_sdk._redacted`), and a pod's API answer "
+        "passes `redacted_for_app` before the app reads it.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "
@@ -1403,5 +1421,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "belongs to, on their way to the browser through `GET /api/notifications/inbox`. "
         "Each text passes the chat display redactors (`_redact_for_display`) before "
         "it is cut to its cap.",
+    ),
+    (
+        "The KAS engine install and status lines",
+        "cli_kas.py",
+        "The engine mirror URL `kirocrew kas install` and `kirocrew kas status` "
+        "print to the terminal. Only the URL cut runs: scheme and host (`redact_url`) before "
+        "it is printed, as the installer's error paths already do, because a "
+        "private mirror can carry a token in its userinfo, path or query.",
     ),
 )

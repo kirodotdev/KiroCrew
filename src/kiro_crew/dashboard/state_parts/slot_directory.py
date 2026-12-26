@@ -310,6 +310,11 @@ class SlotOrigin:
     # (``handlers/computer_use_desktop_agent``), never from a request body. Computer
     # Use reads it as the desktop agent identity (``computer_use.desktop_agent``).
     DESKTOP_AGENT = "desktop_agent"
+    # A new chat an owner's webhook connection opens for each message
+    # (``webhook_delivery``). It follows its own Trust and YOLO as the owner's chats do
+    # (``deny_override.slot_takes_chat_mode``), and is not USER: no person opened it, so
+    # ``slots:user`` shows an app none of it.
+    WEBHOOK = "webhook"
 
 
 def request_slot_origin(app: str, *, cron_creator: str = "") -> str:

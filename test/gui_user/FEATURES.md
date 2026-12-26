@@ -267,7 +267,7 @@ Priorities: P0 10 · P1 37 · P2 151 · P3 55. Deduped from 387 raw records.
 
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
-| P2 | `settings-webhooks` | As an integrator, I want inbound webhook tokens and contexts, so that external systems can wake an agent. | `/settings/webhooks` | minimal | nightly | 4 |
+| P2 | `settings-webhooks` | As an integrator, I want to connect another program to a chat, a Bot or a new chat, so that its messages reach my agent. | `/settings/webhooks` | minimal | nightly | 4 |
 | P2 | `standalone-webhooks` | As an integrator, I want inbound webhook tokens, contexts and run history on one page, so that I can debug callbacks. | `/webhooks` | minimal | nightly | 4 |
 
 ## Chat channel integrations (`channels`)

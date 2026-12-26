@@ -92,11 +92,14 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorag
 import { forwardToMain } from '../../utils/filePopout'
 import { AWAY_ATTR } from '../../components/pressArm'
 import { settingsPath } from '../../components/settingsPath'
+import { CODE_PROVIDER_UNAVAILABLE } from '../../lib/sttProviders'
+import { speechProviderRefusal } from '../../lib/speechProviders'
 import { answerRestoredNotice } from '../../utils/questionAnswers'
 import { stopSpeaking } from '../chat/speakReply'
 import { speakRepliesOf } from '../../lib/autoSpeakSlots'
 import { desktopAgentFeed, type DesktopAgentFeed } from './desktopAgentSteps'
 import type { TrayFace } from './orbRuling'
+import { setDuplexPicked } from '../../lib/duplexVoice'
 import { useHandsFreeSession } from './useHandsFreeSession'
 import { afterFieldText } from './handsFree'
 import { i18nT } from '../../i18n/t'
@@ -289,7 +292,7 @@ export function useDesktopAgentPanel() {
   /** The field as a draft to keep past this document: the hands-free
    *  session's answer (`HandsFreeSession.draft`), which leaves out words no
    *  check has judged yet. */
-  const draftRef = useRef<() => string>(() => '')
+  const draftRef = useRef<(switchedOff?: boolean) => string>(() => '')
   // The words a previous document parked are this one's now, so no later
   // document takes them again; this one parks its own as it goes away. A page
   // shown again from the back/forward cache still holds them in its field.
@@ -304,21 +307,22 @@ export function useDesktopAgentPanel() {
       safeRemoveItem(UNSENT_NEW_CHAT_STORAGE_KEY)
     }
     take()
-    const park = () => {
-      const words = draftRef.current()
+    const park = (switchedOff?: boolean) => {
+      const words = draftRef.current(switchedOff)
       if (!words.trim()) return
       safeSetItem(UNSENT_WORDS_STORAGE_KEY, words)
       if (freshRef.current) safeSetItem(UNSENT_NEW_CHAT_STORAGE_KEY, '1')
     }
     const unpark = (e: PageTransitionEvent) => { if (e.persisted) take() }
-    window.addEventListener('pagehide', park)
+    const leave = () => park()
+    window.addEventListener('pagehide', leave)
     window.addEventListener('pageshow', unpark)
     return () => {
-      window.removeEventListener('pagehide', park)
+      window.removeEventListener('pagehide', leave)
       window.removeEventListener('pageshow', unpark)
       // The panel can also go while its page stays: its feature preview was turned off.
       goneRef.current = true
-      park()
+      park(true)
     }
   }, [])
   /** The words of a send still on its way, or empty: the Sending face shows
@@ -332,7 +336,7 @@ export function useDesktopAgentPanel() {
   /** The hands-free session closed because its capture would not start
    *  again, until the next listen. Apart from `error`: a capture's failure is
    *  not the run's, and the run's ending reads `error` (`DesktopAgentPage`). */
-  const [listeningEnded, setListeningEnded] = useState(false)
+  const [listeningEnded, setListeningEnded] = useState<boolean | 'longest'>(false)
   /** A send's answer came too late to say whether it was delivered. */
   const [unconfirmed, setUnconfirmed] = useState(false)
   const [micBlocked, setMicBlocked] = useState(false)
@@ -470,9 +474,17 @@ export function useDesktopAgentPanel() {
     setText,
     deliver: words => deliverRef.current(words),
     lastLine: () => feedRef.current.reply.trim().split('\n').filter(Boolean).at(-1) ?? '',
-    available: !state || state.available,
-    onLost: () => setListeningEnded(true),
+    available: !state || (state.available && state.preview && state.voice_input !== false),
+    onLost: longest => {
+      setListeningEnded(longest ? 'longest' : true)
+      // The gateway ended a provider's session: the next start goes by the choice that stands.
+      if (longest === false) void refetchState()
+    },
   })
+  // Only a hands-free session runs over it, and that needs Computer Use.
+  const duplexVoice = state?.duplex_voice ?? ''
+  const duplexUsable = state?.available === true
+  useLayoutEffect(() => setDuplexPicked(duplexVoice, duplexUsable), [duplexVoice, duplexUsable])
   const { isOpen: sessionOpen, close: closeSession, openSession, escape: sessionEscape, onEndpoint: sessionEndpoint, handBack: sessionHandBack, sameSession: sessionStamp } = handsFree
   draftRef.current = handsFree.draft
   /** The shortcut sent a capture while the field was off the screen. */
@@ -917,6 +929,14 @@ export function useDesktopAgentPanel() {
   const startsSession = useCallback(
     () => sttReadyRef.current && availableRef.current && streamingRef.current, [],
   )
+  const stateRef = useRef(read)
+  stateRef.current = read
+  /** The first State, which names who listens, and the speech settings are there. */
+  const known = read !== null && voice.sttKnown !== false
+  const knownRef = useRef(known)
+  knownRef.current = known
+  /** The start of listening waiting for them. */
+  const stateAskRef = useRef<number | null>(null)
   /** The start of listening waiting for macOS's microphone answer, if any. */
   const micAskRef = useRef<number | null>(null)
   /** A hands-free session listens, or a start that opens one is out. */
@@ -936,6 +956,11 @@ export function useDesktopAgentPanel() {
     // The mic button and the shortcut end a reply being read, in every mode.
     stopSpeaking()
     const asked = ++listenAskRef.current
+    if (!knownRef.current) {
+      stateAskRef.current = asked
+      if (!stateRef.current) void refetchState()
+      return
+    }
     micAskRef.current = asked
     const status = bridge ? await bridge.getMicStatus().catch(() => 'unknown' as const) : 'unknown'
     if (micAskRef.current === asked) micAskRef.current = null
@@ -946,6 +971,11 @@ export function useDesktopAgentPanel() {
       return
     }
     setMicBlocked(false)
+    // Voice works, and the State still says no: who may listen could not be read.
+    if (stateRef.current?.voice_input === false && sttReadyRef.current) {
+      setListeningEnded(true)
+      return
+    }
     // A session listens to the room, so it opens only while Computer Use is
     // on, and only on a stream, whose endpoints end each utterance; otherwise
     // this is one capture into the field, as with voice off.
@@ -957,7 +987,10 @@ export function useDesktopAgentPanel() {
     // Nothing that ends the listening while the microphone and its audio open
     // lets this one record (`endListening`, the Escape that hides the panel).
     void startVoice({ wanted: () => asked === listenAskRef.current })
-  }, [bridge, startVoice, focusField, openSession, startsSession])
+  }, [bridge, startVoice, focusField, openSession, startsSession, refetchState])
+  useEffect(() => {
+    if (known && stateAskRef.current === listenAskRef.current) void startListening()
+  }, [known, startListening])
 
   // The microphone is the panel's once its capture runs: every dashboard
   // window's dictation stops then, and not for a start that never recorded.
@@ -1125,11 +1158,20 @@ export function useDesktopAgentPanel() {
   // menu's Read aloud does. Each sentence is its own synthesis request, so the
   // hands-free echo rule compares what the microphone hears with the sentence
   // that plays, not with the sentences joined to it.
-  const speakReplies = state?.speak_replies === true
-  useEffect(() => (speakReplies && slot ? speakRepliesOf(slot, { clientFallback: true, bySentence: true }) : undefined), [speakReplies, slot])
+  // Off is off for this chat here, whatever Settings > Voice's auto-speak says.
+  const speakReplies = state?.speak_replies
+  const spoke = useRef(false)
+  useEffect(() => {
+    if (spoke.current && speakReplies === false) stopSpeaking()
+    spoke.current = speakReplies === true
+  }, [speakReplies])
+  useEffect(() => (speakReplies !== undefined && slot ? speakRepliesOf(slot, speakReplies ? { clientFallback: true, bySentence: true } : { silent: true }) : undefined), [speakReplies, slot])
 
   /** The way to voice input's setup once a voice start did not record, or ''. */
-  const voiceOff = voice.setup.open ? i18nT('desktopAgent.panel.voice_setup') : ''
+  const refused = voice.setup.reason === 'unavailable' ? voice.setup.providerNotice : null
+  const voiceOff = voice.setup.open ? i18nT(refused ? 'components.voiceDisabledModal.open_settings' : 'desktopAgent.panel.voice_setup') : ''
+  /** Why, when its provider cannot run: its own words, or ours when its check failed. */
+  const voiceRefused = voice.setup.open && refused ? { failed: refused.error, words: speechProviderRefusal(refused.error ? null : refused.reason, refused.error ? '' : refused.action?.label) } : null
 
   /** Settings > Voice, in the main window: this window keeps its one chat. Any
    *  pop-out channel reaches the main window's one applier (`appShell`), which
@@ -1142,6 +1184,7 @@ export function useDesktopAgentPanel() {
 
   // By the stream's code: the message is text in the language it failed in.
   const voiceModelMissing = voice.voice.errorCode === 'stt_model_missing'
+  const voiceNeedsSettings = voiceModelMissing || voice.voice.errorCode === CODE_PROVIDER_UNAVAILABLE
 
   return {
     state,
@@ -1172,17 +1215,20 @@ export function useDesktopAgentPanel() {
     setText,
     error: error || (controlFailed && live ? i18nT('desktopAgent.panel.action_failed') : ''),
     // A voice error showing already says why the listening stopped.
-    listeningEnded: listeningEnded && !voice.voice.error ? i18nT('desktopAgent.panel.listening_ended') : '',
+    listeningEnded: listeningEnded === true && !voice.voice.error ? i18nT('desktopAgent.panel.listening_ended') : '',
+    liveVoiceStopped: listeningEnded === 'longest' ? i18nT('desktopAgent.panel.live_voice_stopped') : '',
     unconfirmed,
     micBlocked,
     fieldAsked,
     voiceOff,
+    voiceRefused,
     openVoiceSettings,
     // With no speech model downloaded another try fails the same way, so the line
     // names the way out in place of the stream's "try again".
     voiceError: voiceModelMissing ? i18nT('components.voiceDisabledModal.model_not_downloaded_open_settings') : voice.voice.error,
-    /** The voice failed for that cause: the face offers Open settings, not Retry. */
-    voiceModelMissing,
+    /** The voice failed for that cause, or its provider cannot run until the person
+     *  signs in or sets it up: the face offers Open settings, not Retry. */
+    voiceNeedsSettings,
     feed,
     chatReady: own.showChat,
     chatFailure: own.failure,

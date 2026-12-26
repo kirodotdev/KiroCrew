@@ -456,6 +456,8 @@ class TestWebhookRequests:
             "rejected_capacity",
             "unauthorized",
             "disabled",
+            "delivered",
+            "undelivered",
         ],
     )
     def test_each_recorded_outcome_is_exactly_one_increment(self, rec, store, outcome):

@@ -9264,7 +9264,7 @@ so no capture reaches a live view. A failed read withholds.
 
 **The state and its frame.** Every route answers the `State`
 (`available`, `reason` of `""`, `not_macos` or `computer_use_off`, `screenshots`,
-`speak_replies`, `preview`, `slot`, `session_key`, `run`), with its disk reads off the
+`speak_replies`, `preview`, `duplex_voice`, `voice_input`, `slot`, `session_key`, `run`), with its disk reads off the
 loop. Each change of the run or its session pushes
 `{"type": "desktop_agent_state", "data": State}` to the host owner's sockets only
 (`deliver_ws_host_owners`, the envelope every owner frame uses); a teammate's socket
@@ -10250,8 +10250,9 @@ line under the row (`desktopAgent.open_ask_app_failed`), which the next click cl
 **The routes** (`dashboard/handlers/computer_use_desktop_agent.py`): `GET
 /api/computer-use/desktop-agent` (`desktop_agent.read`) and `POST .../summon`,
 `.../ask`, `.../stop`, `.../pause`, `.../resume`, `.../panel-input`, `.../addressed`,
-and `.../opened` (in `dashboard/handlers/desktop_agent_sessions_routes.py`, the
-panel's answer to an open), each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
+`.../opened` (in `dashboard/handlers/desktop_agent_sessions_routes.py`, the panel's
+answer to an open), and `.../voice` and `.../voice-provider` ("A duplex voice
+provider"), each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
 lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
@@ -10395,9 +10396,14 @@ opens, else one capture, and the error goes as that capture is asked for), so th
 reason's "try again" has its control; and Type instead, which switches to typing.
 With no speech model downloaded another try fails the same way, so `Open settings`
 (`components.voiceDisabledModal.open_settings`, `openVoiceSettings`: Settings > Voice in the
-main window) stands in Retry's place for that cause alone, and the line says the same way out
-(`model_not_downloaded_open_settings`). The cause is the stream's code, kept beside the error
-(`useVoiceInput`'s `errorCode`, `voiceModelMissing`), never its words, which stay in the
+main window) stands in Retry's place, and the line says the same way out
+(`model_not_downloaded_open_settings`). It stands there too when a registered speech provider
+cannot run now, such as with no sign-in: the line is then that provider's own reason and what to
+sign in to (stt-streaming.md, "A provider that cannot run now"). When the panel knows it before
+it listens, the same words are a status line over the button to Settings > Voice, which is then
+`Open settings` (`voiceRefused`). A check that failed is no reason of the provider's: the line is
+an `ErrorNotice` with the page's own words (`unavailable_no_reason`). The cause is the stream's code, kept beside the error
+(`useVoiceInput`'s `errorCode`, `voiceNeedsSettings`), never its words, which stay in the
 language it failed in. Under an
 ended run the same reason is the error line, with the same button under it (`VoiceWayOut`).
 Retry's keys go to Stop listening once the listening face shows (`useFocusCarry`,
@@ -10710,6 +10716,153 @@ as words a send gave back do, it sends nothing and brings the field into view wi
 keys, as a summons does; under a card with no run live the card stays in front of it. It is the only way to take the words: a press on the face
 only opens the run. The agent's own voice from the self-echo guard is kept the same
 way, begun while the voice played or in the tail.
+
+### A duplex voice provider
+
+One backend may hear the person and speak in one session. Core ships none: an edition
+registers it through the optional `SpeechProviderRegistry.duplex_providers()`
+(`platform-context.md`), read once at boot and kept for the life of the process
+(`speech_providers.duplex_providers`), and with none registered nothing is offered. The agent stays
+the one that thinks: it writes every word that is spoken, and who an utterance is for is
+decided as above.
+
+**The owner's choice** is one name in the keystone `duplex_voice_choice.json`
+(`computer_use/desktop_agent/voice_choice.py`), because whoever writes it decides who
+hears the microphone. `GET .../voice-provider` (`desktop_agent.voice_provider.read`)
+answers `{"chosen", "missing", "providers"}`, one capability row per registered
+provider, with its `description`: where the sound goes and what is kept, redacted, on
+one line of at most 200 characters and shown as plain text, and its optional
+`learn_more_url`, an https address of at most 300 characters, which the row links to as
+**Learn more** in the browser. Boot refuses a provider
+without one, since the owner can not decide without it. `PUT`
+(`desktop_agent.voice_provider`) `{"provider"}` picks one, or none for `""`, and ends
+the open sessions of any other. Picking needs the preview; dropping does not. 400 `invalid_provider`
+for a name nobody registered. It waits for the write, however long that takes, and answers,
+ends, pushes and audits what the write did. A pick asks its provider for its status first;
+once a later press came in meanwhile it writes nothing and answers with the choice that
+stands. One press at a time looks at that, writes and ends the sessions. **Turn off** waits for no provider. With no record, or one
+whose text is damaged, nobody is picked, and the owner picks again; one that can not be
+read is an error, 503 `duplex_choice_unread`. When the row's read
+fails, it shows an error with **Retry** and no button, also over what it showed before. The setup card's **Live conversation** row
+(`DuplexVoiceRow.tsx`) reads it and draws nothing when no provider is registered and
+none is recorded. Each provider has its name, a line that says when it hears the person,
+how that ends and that it speaks the replies with **Speak replies** on, its own sentence, and one button: **Use** and
+its name. The one in use has a check mark and reads "Acme Live is on", beside **Turn off**,
+whose accessible name has the provider's, since the card has another one. At a narrow width
+the button goes under the text, and a long name wraps. The row shows the
+record: each press writes it, and it is read again after that. A recorded provider this edition lacks is `missing`:
+the row names it as not available, says that it turns back on if it returns,
+and offers **Turn off** with its name. Nothing listens meanwhile, and the record stands: only the owner
+changes it. The `State`'s `duplex_voice`
+names the registered provider that is picked, or is empty; every push, and a reconnect,
+make an open row read the choice again.
+
+**The socket** `GET .../voice?provider=<name>` (`desktop_agent.voice`,
+`dashboard/handlers/desktop_agent_voice.py`) checks the origin, then takes the gate of
+the other desktop agent routes, then 503 `duplex_busy` past two sessions. What else it
+needs is told in an `error` frame, since a page reads no status off a refused handshake:
+`duplex_off` without Computer Use, the preview or voice input (`voice_input_on`:
+`stt.enabled`, and `stt.provider` not `off`), `duplex_provider_changed` when *name*, the
+provider the conversation opened with, is not the owner's choice now. The start and the
+end are audited, with no words. Its module loads with the first request.
+
+| The page sends | It gets |
+|---|---|
+| binary PCM, 16 kHz mono 16-bit | `ready`, `partial`, `final`, `endpoint`, `error`, as on `/api/ws/stt` |
+| `say {id, text}`: one sentence, at most 2,000 characters | `sentence {id, text}`: what is really read, cleaned and redacted; then `speech {id, audio, words?}`: a base64 WAV piece, the first with the provider's own words |
+| `interrupt`: nothing asked for so far plays | `said {id, reason}`: `done`, `interrupted` (the provider stopped it, and the reply goes on) or `fallback` |
+| `stop`: the microphone ended | the last `final`s, then the close |
+
+**What plays** (`dashboard/duplex_voice.py`). The sentence is redacted with the
+edition's own patterns, before and after its markup is taken out, then given to the
+provider, one at a time. Audio plays only for the sentence the provider has now, and
+only when the words it names are that sentence. Anything else it says is dropped. A
+sentence is `fallback`, for the text-to-speech provider, when its words differ, when it
+ends with no audio, or when no audio came in 1.5 s. The page hears that first, then the
+provider is stopped, and the next sentence waits for that stop. More words, or far more sound, than
+the sentence takes is cut and ends as `interrupted`, so no question in it waits for an
+answer; a first piece that long is `fallback`, since nothing was sent.
+
+**The same sentence** (`spoken_match.py`, pure and with no regex) compares texts, never
+meanings. The provider's text must be the cleaned sentence, character for character,
+after this alone: white space collapsed, typographic quotes and apostrophes made plain,
+the full stop or exclamation mark that ends the sentence missing (a question mark must
+be there), and a whole number as its English words. A number beside another number, an
+ordinal, "and" or "no" keeps its digits, since its words could be heard as others
+("twenty one failed" for `20 one failed`). An inner comma, a capital, an accent or a
+split word makes it another text, and an unexpected error is no match. Before that,
+`readable` keeps a sentence from the provider when it has more than words, whole numbers
+and sentence punctuation in it (a decimal, a time, a currency, a path, an operator, a
+bracket of any width, a prime, a sign drawn around a letter, a lookalike digit): its
+`fallback` comes at once. Of 420 measured turns, on a set that leans to numbers and
+paths, 123 (29%) go to text-to-speech.
+
+**An end.** A provider that ends, refuses audio, stalls inside a sentence for 5 s, or
+does not answer a call in 3 s ends the session with `error` `duplex_failed`, and so does one
+that raises as its session opens; at 5
+minutes it is `duplex_max_duration`. On every end the gateway stops reading the
+microphone first, then tells the page, then cleans up.
+
+**Who ends the listening.** A conversation has one recognizer from its start to its end:
+whatever the code, and when the socket breaks, the listening ends on the page and nothing
+is opened in its place.
+
+| What goes | A session starting, listening or reading a reply | Between two captures, or before the first |
+|---|---|---|
+| Computer Use, by the owner | `duplex_off` at once | `duplex_off` at the handshake |
+| Computer Use by policy, the preview, voice input | `duplex_off` within 2 s | the same |
+| The choice: another provider, or none | `duplex_provider_changed` at once by the row, within 2 s by hand | the named provider is refused, another is never put in its place |
+| The panel | its socket closes, and the session with it, a start still under way included | nothing is open |
+| The gateway | its socket closes, which is a failure | the grant is read from the record again |
+
+The check (`desktop_agent_voice._grant`) reads the files as they are, not the live
+snapshot, 1.5 s after the last answer. One that raises, meets a config or a choice it can not
+read, or does not answer in 5 s is `duplex_off`. So a change made by hand or by a policy ends
+the session within about 2 s; only while the disk itself does not answer can it take up to
+about 7 s, and the session then ends without an answer. The `State` carries the same: with a choice that can not be read its
+`voice_input` is false, so no conversation starts over anything. An older gateway sends no
+`voice_input`, which is not off. When the State says first that something is off, the page
+ends the conversation as at `duplex_off` and closes the socket at once, with the last sound unsent, and when the preview takes the panel away, its
+draft keeps the same words. A record that can not be written ends nothing, and the owner's press answers 500.
+
+**A normal stop.** `stop` makes the gateway call `end_audio()` and relay the last
+transcripts until the provider ends its events, for 3 s at most, then close. A provider
+that raises there, is not done in time, or sends `Ended` with a code other than `done` ends
+with `duplex_failed`. A grant that goes at any moment of it ends it with that grant's own
+code (audited `revoked`), so the page does not take the provider for a failed one. A gateway that stops meanwhile closes with 1001. At that frame, or at a close
+with another code than 1000, the page keeps the words it has, shows the capture's error once
+and opens nothing new. No audio, no word and no provider message is stored or logged.
+Pinned by `test_duplex_voice.py` and `test_spoken_match.py`, whose table holds what two public models said in 420 turns.
+
+**In the panel** (`website/src/lib/duplexVoice.ts`). A hands-free session keeps the
+provider picked as it opens. While one is picked and Computer Use is on, listening needs
+neither an available speech-to-text provider nor its streaming (`useDuplexListens`), only
+voice input on. An open session goes by what it opened with, not by what is picked since.
+A start before the first State, which names who listens, or before the speech settings waits
+for them. `voiceSessionSocket`
+stands where the speech-to-text socket stands, so the capture, the endpoints, the echo
+rule and the addressee check are unchanged. The playback queue (`voicePlayback.ts`)
+gives each sentence to the provider in its turn and plays the audio in its own queue; a
+`fallback` sentence goes to `/api/voice/synthesize` in its place, as the reply has it,
+whose markup that route takes out. A sentence starts only once the one before it has
+been heard to its end whenever the reader changes. **Speak replies** off is off for the
+panel's chat there, the dashboard's auto-speak or not (`silencesRepliesOf`), and turning
+it off ends what is being read. The echo rule reads the provider's words beside the
+written ones (`noteWords`). A stop clears the page's own audio first, then sends
+`interrupt` when a sentence is still with the provider. A session is not rolled while
+the provider has a sentence or its audio plays, up to `ROLL_LATEST_MS`.
+
+When the provider fails or its socket breaks, the capture hears it
+as a failure of its recognizer: the microphone is released, the sound not sent is dropped,
+the words in the field stay as a draft, and the voice error says what happened and how to go
+on (`live_voice_failed`, by the code in `sttProviders.ts`). At its longest time the session
+closes the same way with a status line and no failure (`live_voice_stopped`). In both cases the next
+conversations use speech-to-text until the choice changes or the page is loaded again
+(`skipped`), so a service that is down need not be turned off first. Computer Use off and on
+again is no change of choice. An end the owner made
+(`duplex_off`, `duplex_provider_changed`) reads "Listening stopped", the page reads the
+`State` again, and the next start uses what is picked then. A sentence heard in part is not read again; the later ones go to
+text-to-speech. Pinned by the `*duplex*` tests under `website/src`.
 
 ### The permissions card and the guide
 
@@ -11208,6 +11361,10 @@ Pinned by `test_desktop_agent_sessions.py`, `test_desktop_agent_sessions_state.p
 | `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
 | `dashboard/desktop_agent_sessions.py` | The desktop agent chat's session tools: which chat they answer (`desktop_chat_of`, `with_desktop_tools`), the roster from the owner's sidebar less the rows they never read, the overview and what an open names |
 | `dashboard/desktop_agent_sessions_find.py` | `sessions_find`: the field match over title, summary, folder and tags, and the dashboard's content search, ranked and given a reason |
+| `spoken_match.py` | Whether a duplex voice provider's words are the sentence core asked for |
+| `computer_use/desktop_agent/voice_choice.py` | The duplex voice provider the owner picked |
+| `dashboard/duplex_voice.py` | One duplex voice session: the frames and the two rules |
+| `dashboard/handlers/desktop_agent_voice.py` | The duplex voice socket and the choice routes |
 | `dashboard/handlers/desktop_agent_sessions_routes.py` | The three strict internal routes of the session tools, the `desktop_agent_open` frame and the desktop agent's tenth owner route, `.../opened`, the panel's answer |
 | `mcp_tools/catalog/desktop_sessions.py`, `mcp_tools/desktop_sessions.py` | The session tools' declarations, loaded only for a chat that has the tools (`mcp_tools.GIVEN_DOMAINS`), and their handlers |
 | `computer_use/settings_window_macos.py` | System Settings' largest on-screen layer-0 window, from one window-list pass that reads owner pid, layer and bounds only |

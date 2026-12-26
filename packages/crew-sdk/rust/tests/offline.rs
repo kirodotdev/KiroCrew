@@ -337,6 +337,45 @@ async fn chat_list_exposes_the_body_and_etag() {
 }
 
 #[tokio::test]
+async fn a_chat_closes_and_reopens() {
+    let fake = fake(vec![
+        json(
+            "200 OK",
+            serde_json::json!({
+                "object": "chat.closed", "id": "chat_1", "already_closed": false,
+                "closed_workers": ["chat_w"], "failed_workers": [],
+            }),
+        ),
+        json(
+            "200 OK",
+            serde_json::json!({"object": "chat.reopened", "id": "chat_1", "already_open": false}),
+        ),
+    ])
+    .await;
+    let crew = fake.crew();
+    let closed = api::close_chat(&crew, "chat_1", &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(closed.closed_workers, ["chat_w"]);
+    let back = api::reopen_chat(&crew, "chat_1", &Default::default())
+        .await
+        .unwrap();
+    assert!(!back.already_open);
+    let sent: Vec<String> = fake
+        .seen()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.target))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "POST /v1/crew/chats/chat_1/close",
+            "POST /v1/crew/chats/chat_1/reopen",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_success_off_the_spec_is_a_decode_error() {
     let fake = fake(vec![json("200 OK", serde_json::json!({"object": "list"}))]).await;
     let error = api::list_models(&fake.crew(), &Default::default())
@@ -685,6 +724,32 @@ async fn create_chat_sends_the_key_and_no_body_and_reads_the_201() {
     );
     assert_eq!(seen.header("idempotency-key"), Some("key-1"));
     assert_eq!(seen.body, "");
+}
+
+#[tokio::test]
+async fn create_inbound_webhook_sends_the_target_and_reads_the_token_of_the_201() {
+    let webhook = serde_json::json!({
+        "id": "wht_1", "object": "inbound_webhook", "label": "CI", "url": "http://crew.test/api/hooks/send",
+        "target": {"kind": "chat", "id": "chat_1", "label": null}, "instruction": "", "enabled": true,
+        "require_signature": false, "created_by": "owner", "created_at": 1, "last_used_at": null,
+        "expires_at": null, "rotated_at": null, "previous_token_expires_at": null
+    });
+    let answer =
+        serde_json::json!({"webhook": webhook, "token": "tok-new", "signing_secret": null});
+    let fake = fake(vec![json("201 Created", answer)]).await;
+    let sent = serde_json::json!({"label": "CI", "target": {"kind": "chat", "id": "chat_1"}});
+    let request: types::CreateInboundWebhookRequest = serde_json::from_value(sent).unwrap();
+    let made = api::create_inbound_webhook(&fake.crew(), &request, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(made.token, "tok-new");
+    assert_eq!(made.webhook.target.id.as_deref(), Some("chat_1"));
+    let seen = &fake.seen()[0];
+    assert_eq!(
+        (seen.method.as_str(), seen.target.as_str()),
+        ("POST", "/v1/crew/inbound-webhooks")
+    );
+    assert!(seen.body.contains("\"chat_1\""));
 }
 
 #[tokio::test]

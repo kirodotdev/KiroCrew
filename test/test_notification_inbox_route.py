@@ -596,6 +596,19 @@ async def test_a_question_item_carries_the_cards_brief_and_its_chat_context(
     assert item["context"]["last_reply"]["text"] == "Half done; I need a region."
 
 
+def test_the_last_reply_has_no_steering_ack():
+    from kiro_crew.dashboard.inbox_context import context_from_rows
+
+    ack = "[STEERING steer-47068f62-a04b-4682-be3e-f8a540fea666: I named the waiting step.]"
+    rows = [
+        {"role": "user", "content": "Put the banner live", "meta": {"human": True}},
+        {"role": "assistant", "content": f"It waits for your approval.\n\n{ack}"},
+    ]
+    assert context_from_rows(rows)["last_reply"]["text"] == "It waits for your approval."
+    rows[1]["content"] = ack
+    assert "last_reply" not in context_from_rows(rows)
+
+
 @pytest.mark.asyncio
 async def test_an_approval_item_says_why_and_what_follows_and_never_recommends(state, smart):
     task = await _coordinator(state, "cron:p1", slot="", tool_purpose="Delete the old build cache")

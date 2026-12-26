@@ -273,6 +273,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.cron_timeout_field import (  # noqa: F401
         timeout_secs_from_body,
     )
+    from kiro_crew.dashboard.external_turns import (  # noqa: F401
+        EXTERNAL_TURN_CODE,
+        external_turn_active,
+        external_turn_refusal,
+    )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         RouteGuard,
         _audit_member_scope_decision,

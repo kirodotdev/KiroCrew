@@ -31,7 +31,7 @@ const UNTIL = 1_000
 type Over = Record<string, unknown>
 const panelOf = ({ handsFree, ...over }: Over = {}): DesktopAgentPanel => ({
   ...fn, live: false, run: 'idle', stopping: false, sending: false, sendingWords: '', speaking: false, listening: false, text: '', mode: 'typing',
-  voiceError: null, voiceModelMissing: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, fieldInView: () => true, setText: () => {},
+  voiceError: null, voiceNeedsSettings: false, feed: { steps: [{}], reply: '' }, fieldRef: () => {}, fieldInView: () => true, setText: () => {},
   voice: { noteComposerValue: () => {}, noteUserInput: () => {} },
   handsFree: { open: false, holding: false, heard: null, heardUntil: UNTIL, level: 0, pulse: 0, takeHeard: fn.takeHeard, ...(handsFree as Over | undefined) }, ...over,
 }) as unknown as DesktopAgentPanel
@@ -57,7 +57,7 @@ const ROWS: Record<Act, Row> = {
   'use-voice': { face: 'pill', copy: field({}), live: field({}), does: fn.toggleMode, stale: field({ mode: 'voice' }) },
   type: { face: 'pill', copy: field({ mode: 'voice' }), live: field({ mode: 'voice' }), does: fn.toggleMode, stale: field({}) },
   retry: { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.' }, true), live: field({ mode: 'voice', voiceError: 'No.' }, true), does: fn.startInput },
-  'voice-settings': { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.', voiceModelMissing: true }, true), live: field({ mode: 'voice', voiceError: 'No.', voiceModelMissing: true }, true), does: fn.openVoiceSettings },
+  'voice-settings': { face: 'pill', copy: field({ mode: 'voice', voiceError: 'No.', voiceNeedsSettings: true }, true), live: field({ mode: 'voice', voiceError: 'No.', voiceNeedsSettings: true }, true), does: fn.openVoiceSettings },
   ask: { face: 'orb', copy: <RestOrb onOpen={fn.ask} />, live: <RestOrb onOpen={fn.ask} />, does: fn.ask },
   open: { face: 'pill', copy: <OrbButton label="Steps" onPress={fn.expand} act="open" testId="orb" />, live: <OrbButton label="Steps" onPress={fn.expand} act="open" testId="orb" />, does: fn.expand },
   close: { face: 'island', copy: head(RUNNING), live: head(RUNNING), does: fn.collapse, stale: mark(RUNNING) },

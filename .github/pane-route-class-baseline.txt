@@ -144,6 +144,8 @@ GET /api/chat/headroom
 GET /api/chat/slots/{slot}/work-item
 GET /api/computer-use/desktop-agent
 GET /api/computer-use/desktop-agent/settings-window
+GET /api/computer-use/desktop-agent/voice
+GET /api/computer-use/desktop-agent/voice-provider
 GET /api/connected-computers/devices
 GET /api/connected-computers/local/grants
 GET /api/connections/oauth/callback
@@ -170,6 +172,7 @@ GET /api/guide/agent/actions
 GET /api/guide/agent/language
 GET /api/guide/agent/status
 GET /api/hooks/agent/status
+GET /api/hosts/attached
 GET /api/knowledge/agent-scope
 GET /api/knowledge/embedding/status
 GET /api/knowledge/entities
@@ -243,6 +246,7 @@ GET /api/tasks/{task_id}/timeline
 GET /api/token/local
 GET /api/version
 GET /api/wakatime/oauth/callback
+GET /api/webhook-connections
 GET /api/work-ledger
 GET /api/work-ledger/accept-eval
 GET /api/work-ledger/brief
@@ -464,6 +468,10 @@ POST /api/guide/agent/cancel
 POST /api/guide/agent/observe
 POST /api/guide/agent/start
 POST /api/hooks/agent
+POST /api/hooks/send
+POST /api/hosts/attached
+POST /api/hosts/attached/{job_id}/check
+POST /api/hosts/attached/{job_id}/detach
 POST /api/instances/{id}/crew-turn
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
@@ -589,6 +597,9 @@ POST /api/terminal/sessions
 POST /api/update-message
 POST /api/update/approve
 POST /api/update/revalidate
+POST /api/webhook-connections
+POST /api/webhook-connections/remove
+POST /api/webhook-connections/rotate
 POST /api/work-ledger/rebuild
 POST /api/work-ledger/record
 POST /api/work-ledger/report
@@ -623,7 +634,9 @@ POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
 POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/chats
+POST /v1/crew/chats/{chat_id}/close
 POST /v1/crew/chats/{chat_id}/messages
+POST /v1/crew/chats/{chat_id}/reopen
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
 POST /v1/crew/memory/recall
@@ -658,6 +671,7 @@ PUT /api/apps/ops-mission-control/providers/{provider_id}/config
 PUT /api/apps/ops-mission-control/providers/{provider_id}/secret
 PUT /api/apps/ops-mission-control/settings
 PUT /api/apps/{name}/config
+PUT /api/computer-use/desktop-agent/voice-provider
 PUT /api/deploy/config
 PUT /api/deploy/profiles/{name}
 PUT /api/gateway/live-target/removal-lease

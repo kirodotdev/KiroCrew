@@ -650,7 +650,7 @@ registers it with the loop's child watcher (`after_init`). The watcher comes fro
 registered late) or an inactive watcher sends the spawn down the stock path, and
 that fallback logs one warning per process. The factory calls `set_event_loop` on
 the loop it builds, as `asyncio.run` does for its own loop; on 3.12 and 3.13 that is
-what attaches the macOS SIGCHLD watcher `_install_child_watcher` installs.
+what attaches the macOS kqueue watcher `_install_child_watcher` installs.
 
 The worker removes the wait for the child's exec, not the fork itself: CPython holds
 the GIL for the whole `fork()`, and on macOS (no `vfork`) a fork copies the gateway's

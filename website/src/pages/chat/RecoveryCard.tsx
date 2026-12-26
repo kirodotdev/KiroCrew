@@ -426,6 +426,7 @@ export type InjectKind =
   | 'subagent_health'
   | 'terminal_run'
   | 'approval_answered'
+  | 'webhook'
 
 /**
  * Whether each gateway-stamped inject kind OPENS a turn of its own, or
@@ -479,6 +480,8 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   // A person answered an approval card after its turn went on: a dispatch of its own, and
   // other requests can stand between it and the one that made the call.
   approval_answered: true,
+  // A message a program sent on a webhook connection: a dispatch of its own.
+  webhook: true,
 }
 
 /**

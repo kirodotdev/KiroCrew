@@ -1117,6 +1117,34 @@ member. The facade grows only in the code listed above as staying there.
 
 Per-thread JSONL files at `~/.kiro/crew/sessions/{safe_key}.jsonl`. First line is metadata, subsequent lines are messages with `role`, `content`, `ts`, `tools`, `source_thread`, `source_user`. A writer can also supply `cls` (presentation class) and `mid` — persisted as `meta.mid`, the same field shape the dashboard slot save writes, so a dual-write injector's durable copy carries the SAME delivery identity as its in-memory window copy and a bounded slot-detail read reconciles the two as one message instead of re-appending the injection. A writer may also pass `extra_meta` (`append` / `append_if_absent`), a dict of display fields merged into the row's `meta` — e.g. `{"turn_stats": …}` for the usage footer; the merge never overrides `mid` (`{**extra_meta, **{"mid": …}}`). The multi-row off-loop writer `append_rows_if_absent_off_loop` takes `row_meta`, a sequence aligned with its `rows` by index, applying each entry as that row's `extra_meta`. A row appended with neither `mid` nor a non-empty `extra_meta` carries no `meta` at all (the pre-id shape readers keep an id-less fallback for; existing transcripts are never migrated); supplying `extra_meta` alone writes a `meta` dict even without a `mid`.
 
+**A row that is not UTF-8 costs only itself.** Kiro Crew's writers escape non-ASCII,
+so a byte that is not UTF-8 comes from outside (an editor, a sync tool, a cut write).
+Every reader that parses rows decodes with `errors="replace"`: the full read
+(`_read_messages_locked` and its streamed form), `transcript_count.count_messages`, the
+page index's `_message_record` and the tail read. A bad byte inside a JSON string reads as
+U+FFFD; one that breaks the JSON makes the row skip like any malformed row. A multi-byte
+sequence never holds `0x0A`, so all of them see the same rows and the same count.
+Compaction (`rewrite_session`) and size rotation read the file the same way, and they
+write U+FFFD back where each byte was, so before either replaces a file that is not all
+UTF-8 it keeps the file's bytes, unchanged, in a synced owner-only copy in the chat's
+attachments folder (`<stem>.attachments/transcript.undecodable-<stamp>`,
+`history_rewrite.UNDECODABLE_COPY_INFIX`) and logs a warning naming the copy. That folder
+already goes with the chat: a delete takes it all-or-nothing with the transcript, a move to
+trash and a restore carry it, and Session Storage counts it; `/api/file-raw` serves only
+image types from it; the copy is refused when that folder is a link. A rewrite that does
+not land removes its copy. Both rewrites still refuse a file that is not all UTF-8 when
+`get_metadata_status` finds no metadata record on line 0 (`_require_readable_metadata`:
+unreadable, blank or a legacy row), since the line they write carries its `memory_mode`. A metadata-line write changes no row, so
+when line 0 is a whole metadata record it rebuilds that line and appends the rows' bytes
+unchanged (`history_projection._head_and_undecodable_rows`), `\r\n` ends included, and
+keeps no copy; any other such file still raises, as before. The Files tab's
+`read_file_change_messages` decodes a row the same way as the full read.
+`clear_closed` carries such rows through the same way. The cross-chat recent context
+(`recent_from_source`) still decodes a chat's first lines strictly and leaves out a chat
+they do not decode for, so a damaged privacy line never reads as open. The startup channel transcript migration leaves both
+files unmerged when either is not all UTF-8 or the orphan it would retire keeps such a
+copy, because its merge rewrites and retires rows.
+
 **Write-boundary redaction, and its one-way door.** Every row, whatever its `role`, is
 scrubbed by `_redact_at_write_boundary` on its way into the transcript, so the rule lives
 where the bytes are written rather than in any caller -- a conversation's dashboard tab and
@@ -3458,7 +3486,15 @@ archived instead of being permanently deleted:
   empty one, counts 0, recorded after one read of its header. One whose first line
   is a message or another record, or names no `reason`, has lost its header
   (`history_files.damaged_segment_header`): every read takes it for damaged, never for
-  discarded rows. Deleting a chat
+  discarded rows. A size rotation's readers give the newer segments before they stop at
+  a bad one. An edit of a rotated chat is refused over a segment with no header, and an
+  import names one it leaves out (an export logs it). The Crew Mode lock stays on for
+  good once archived rows are gone, retention included, when the chat has rotated
+  (`rotation_generation` past 0) or still has segments. A record alone never locks a
+  chat that has not rotated: the trash leaves a chat's record behind, and a new chat
+  that reuses the key reads it. Retention reads a segment
+  before it takes the chat's lock (under it on Windows) and checks the file's size and
+  mtime again under it. Deleting a chat
   removes its record, once the transcript is gone. One file lock, `archive/.rotated/.lock`, covers every write of a
   record and retention's note with the delete that follows, in all processes; a read
   that cannot get it writes no record, and retention keeps the segments until its next
@@ -3588,7 +3624,8 @@ writer:
   full save as a fresh incarnation after a delete); the full save's own heal
   stamps the slot's recorded identity. `_update_metadata_locked` splits the file
   by bytes, so an undecodable first line reaches this rewrite like one that is
-  not JSON while the rows after it still decode strictly, and it stages the
+  not JSON, while rows after it that are not UTF-8 are carried through byte for
+  byte (line 0 is rebuilt and their bytes appended unchanged), and it stages the
   result through `atomic_write`, which writes every byte, so a short write never
   publishes a prefix of the transcript. That whole-file path is the fallback:
   `_update_metadata_locked` first tries `history_rewrite.rewrite_head_streaming`,
@@ -3604,8 +3641,7 @@ writer:
   is byte-equal to the stored line re-serialized (the bytes a rewrite would
   publish) has its callback return `history_rewrite.KEEP_HEAD`: the rows are read
   through the same checks the copy makes, without writing them, and a body the
-  copy would refuse takes the whole-file path, which raises on it as a rewrite
-  does. Otherwise the merge writes nothing at all and returns True, so `require_write` callers and
+  copy would refuse takes the whole-file path, as a rewrite does. Otherwise the merge writes nothing at all and returns True, so `require_write` callers and
   `after_commit_under_lock` still see the fields as committed: opening a Bot chat
   and admitting a turn merge fields that are usually there already, and a copy of
   a long transcript under the session lock otherwise costs seconds per merge. A

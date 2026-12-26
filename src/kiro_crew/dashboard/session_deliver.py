@@ -41,6 +41,8 @@ ORIGIN_AUTOMATION = "automation"
 ORIGIN_CRON = "cron"
 ORIGIN_APP = "app"
 ORIGIN_RESOURCE = "resource"
+#: A message on a webhook connection (``dashboard.webhook_delivery``).
+ORIGIN_WEBHOOK = "webhook"
 #: Another session's ``session_send``: its row is a ``user`` row, written by the
 #: steer or the queue-or-run path like a typed message, and never the human stamp.
 ORIGIN_PEER = "peer"
@@ -110,6 +112,11 @@ class Origin:
     #: listed sender, a crew teammate, the host's note of such a post), or a session whose
     #: own turn takes none sent it (``outside_text.sender_is_outside``).
     outside_text: bool = False
+    #: The id of the webhook connection the text came on, so what it queued ends with it
+    #: (``dashboard.webhook_queue``).
+    connection: str = ""
+    #: When that call came in, before its token was checked.
+    admitted_at: float = 0.0
     #: The host owner's own words, verified by the gateway that posted them for the
     #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
     #: turn it starts now, or the running turn it steers, carries the owner's
@@ -177,8 +184,35 @@ def app(label: str) -> Origin:
     return Origin(ORIGIN_APP, label=label)
 
 
-def resource(server: str, subscription_id: str) -> Origin:
-    return Origin(ORIGIN_RESOURCE, label=server, subscription=subscription_id)
+#: Queue-entry meta of a resource wake made of a server's own text
+#: (``resource_wakes.build_delta_text``).
+RESOURCE_DELTA_META_KEY = "resourceDelta"
+
+
+def resource(server: str, subscription_id: str, *, delta: bool = False) -> Origin:
+    """A resource subscription's wake.
+
+    *delta* marks a server's own update text: its queue entry is outside text, so
+    the turn it starts takes no chat mode (``deny_override.opener_is_outside``).
+    """
+    return Origin(ORIGIN_RESOURCE, label=server, subscription=subscription_id, outside_text=delta)
+
+
+def webhook(
+    label: str, *, connection: str = "", admitted_at: float = 0.0, untrusted: bool = False
+) -> Origin:
+    """A message a program sent on the webhook connection called *label*.
+
+    *connection* is its id and *admitted_at* when the call came in. *untrusted*: an app
+    made it, so its turn takes no Trust or YOLO, as the app's own wake takes none.
+    """
+    return Origin(
+        ORIGIN_WEBHOOK,
+        label=label,
+        connection=connection,
+        admitted_at=admitted_at,
+        untrusted=untrusted,
+    )
 
 
 #: The key a steered wake's ``nudge`` holds its loop's config generation under. The
@@ -304,9 +338,10 @@ async def _deliver_idle(
     drain starts it, so it takes the checks every queued message takes before
     its turn: memory preparation still running, a Stop being resolved, a sign-in
     hold and an entry already waiting ahead of it. When one of them refuses, the
-    card waits for the next drain. When a sweep drops this message's entry while
-    another entry starts, the answer is :data:`DELIVERED_QUEUED`, so the caller
-    finds the entry gone from the queue as when nothing started. A slot that is
+    card waits for the next drain. When another entry starts, the answer is
+    :data:`DELIVERED_QUEUED`: this one still waits, or a sweep dropped it and the
+    caller finds it gone from the queue, as when nothing started. A webhook message a
+    sweep dropped answers :data:`NOT_DELIVERED`: its sender is told. A slot that is
     closing, was replaced while this waited for its lock, or receives the message
     during gateway shutdown takes nothing: its queued card would not survive this
     process, so the caller falls back as for a gone session.
@@ -341,10 +376,11 @@ async def _deliver_idle(
             # The slot list read the reservation as running; a drain that
             # started nothing has no task to publish the idle slot.
             state.push_slots_update()
-        own_entry_dropped = own_ids.isdisjoint(started_ids) and own_ids.isdisjoint(
-            item["id"] for item in slot._queue
-        )
-    return DELIVERED_TURN if started and not own_entry_dropped else DELIVERED_QUEUED
+    if started and not own_ids.isdisjoint(started_ids):
+        return DELIVERED_TURN
+    if origin.kind == ORIGIN_WEBHOOK and own_ids.isdisjoint(item["id"] for item in slot._queue):
+        return NOT_DELIVERED
+    return DELIVERED_QUEUED
 
 
 async def _deliver_running(
@@ -509,6 +545,40 @@ def _queue_entry(
         )
         _broadcast_queue_push(state, slot, qid)
         return DELIVERED_QUEUED
+    if origin.kind == ORIGIN_WEBHOOK:
+        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+        from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
+        from kiro_crew.dashboard.chat_utils_injected_rows import (
+            TEXT_INJECTED_META_KEY,
+            WEBHOOK_MESSAGE_KIND,
+        )
+        from kiro_crew.dashboard.slot_queue_repository import MAX_LIVE_QUEUE_ENTRIES
+        from kiro_crew.dashboard.webhook_queue import ADMITTED_META_KEY, CONNECTION_META_KEY
+        from kiro_crew.external_message_contract import with_out_of_memory
+
+        if len(slot._queue) >= MAX_LIVE_QUEUE_ENTRIES:
+            return QUEUE_FULL
+        # Both keys ride the entry onto the row the drain writes: the name the card
+        # shows, and the mark that keeps the row and its whole turn out of memory.
+        named = with_out_of_memory({"webhookLabel": origin.label})
+        # A program's text is not the person's: a ``$skill`` name or a local picture path
+        # in it stays text.
+        literal = {EXPANSIONS_OFF_META_KEY: True, TEXT_INJECTED_META_KEY: True}
+        entry_meta = {**named, **literal, **(admission or {})}
+        if origin.connection:
+            entry_meta[CONNECTION_META_KEY] = origin.connection
+            entry_meta[ADMITTED_META_KEY] = origin.admitted_at
+        if origin.untrusted:
+            entry_meta[CARD_ORIGIN_META_KEY] = True
+        qid = slot.queue_append(text, kind=WEBHOOK_MESSAGE_KIND, meta=entry_meta)
+        slot.append(
+            "queued",
+            text,
+            "msg msg-queued",
+            meta={"kind": WEBHOOK_MESSAGE_KIND, **named, "queueId": qid},
+        )
+        _broadcast_queue_push(state, slot, qid)
+        return DELIVERED_QUEUED
     if origin.kind == ORIGIN_RESOURCE:
         from kiro_crew.dashboard.chat_utils_injected_rows import (
             RESOURCE_WAKE_KIND,
@@ -522,8 +592,31 @@ def _queue_entry(
         # containment stamp, so the drain can build the row and re-check the stamp.
         identity = resource_inject_row(origin.label, origin.subscription)[2]
         identity.pop("injectKind")
+        from kiro_crew.dashboard.chat_delivery import (
+            COMMANDS_OFF_META_KEY,
+            EXPANSIONS_OFF_META_KEY,
+        )
+        from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+        from kiro_crew.dashboard.deny_override import OUTSIDE_TEXT_META_KEY
+
+        # Server-written text: its drained turn never runs it as a slash command,
+        # and a server's own text takes no chat mode.
+        marks: dict[str, Any] = {COMMANDS_OFF_META_KEY: True}
+        if origin.outside_text:
+            # ``$skill`` names and local image paths in server text stay literal:
+            # expansions off, and the text is injected, not the person's.
+            marks.update(
+                {
+                    OUTSIDE_TEXT_META_KEY: True,
+                    RESOURCE_DELTA_META_KEY: True,
+                    EXPANSIONS_OFF_META_KEY: True,
+                    TEXT_INJECTED_META_KEY: True,
+                }
+            )
         qid = slot.queue_append(
-            text, kind=RESOURCE_WAKE_KIND, meta={**identity, **(admission or {})}
+            text,
+            kind=RESOURCE_WAKE_KIND,
+            meta={**identity, **marks, **(admission or {})},
         )
         slot.append(
             "queued",

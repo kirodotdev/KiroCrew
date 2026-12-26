@@ -262,7 +262,6 @@ dashboard/display_verdicts.py::_persist
 dashboard/display_verdicts.py::_worker
 dashboard/display_verdicts.py::_written
 dashboard/dist_file_response.py::_UNOPENABLE_LAST_LOGGED
-dashboard/full_chat_waits.py::_READERS
 dashboard/handlers/__init__.py::_prompt_cache
 dashboard/handlers/_bounded_read.py::_pool
 dashboard/handlers/artifact_download.py::_stash

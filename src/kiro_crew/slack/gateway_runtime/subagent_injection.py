@@ -655,6 +655,7 @@ async def _route_subagent_to_tab(
     from kiro_crew.cron_turn_agents import report_agent_of
     from kiro_crew.dashboard.chat_runner import stamp_reported_agent
     from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
+    from kiro_crew.dashboard.external_turns import child_report_mark
     from kiro_crew.tracing import subagents as trace_subagents
 
     assert self.dashboard_state is not None
@@ -827,6 +828,7 @@ async def _route_subagent_to_tab(
                         meta={
                             SUBAGENT_COMPLETION_META_KEY: sub_meta,
                             TEXT_INJECTED_META_KEY: True,
+                            **child_report_mark(info),
                         },
                     )
                     # Its turn is judged as the cron turn's agent the run recorded.
@@ -897,6 +899,7 @@ async def _route_subagent_to_tab(
                         meta={
                             SUBAGENT_COMPLETION_META_KEY: sub_meta,
                             TEXT_INJECTED_META_KEY: True,
+                            **child_report_mark(info),
                         },
                     )
                     stamp_reported_agent(_injection_slot, _queue_id, report_agent_of(info))

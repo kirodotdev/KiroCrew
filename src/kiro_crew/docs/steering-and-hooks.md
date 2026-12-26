@@ -951,13 +951,14 @@ with the results.
 
 It takes `hook_id` and `context_summary`, both required, and returns the webhook
 URL (`/api/hooks/agent`), the session key (`hook:<hook_id>`), and the JSON body
-the caller should POST. Calls need a webhook token — created under Settings →
-Webhooks, shown once, then stored hashed; with none configured every call is
-refused with 401. Registration is refused outright in Incognito and Temporary
+the caller should POST. Calls need a webhook token of the older kind — created
+under Settings → Webhooks → Advanced, shown once, then stored hashed; with none
+configured every call is refused with 401. Registration is refused outright in Incognito and Temporary
 sessions, because the resume context it saves is persistent by definition.
 
-See [inbound webhooks](inbound-webhooks.md) for tokens, signatures and run
-history.
+To wake the same chat with its conversation intact, the agent makes a connection
+with `webhook_connection` instead: see [inbound webhooks](inbound-webhooks.md),
+which also covers tokens, signatures and run history.
 
 ## The prompt library
 
