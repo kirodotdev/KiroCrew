@@ -28,6 +28,14 @@ Two properties make the verdict trustworthy:
   phase ``call`` raised by an assertion; a collection or setup fault, or any other
   exception mid-test, is inconclusive, and the report names each one.
 
+A revert can also make tests hang or crawl.  Every run bounds each test: the baseline
+by the suite's own per-test timeout, a mutated run by a multiple of the slowest
+baseline test.  A mutated run also stops starting tests at a multiple of the
+baseline's own time.  A test that reaches its bound is an error, like any exception
+that is not an assertion, and so is a stop, so such a revert costs about a minute
+rather than the whole run's ceiling and reads inconclusive unless an assertion
+caught it.
+
 Operates on committed state.  A dirty changed file is refused rather than
 silently proving a snapshot the caller cannot see.
 
@@ -63,6 +71,7 @@ Exit:   0 PROVEN | 20 NOT_PROVEN | 21 INCONCLUSIVE | 10 NOTHING_TO_PROVE
 import argparse
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -108,6 +117,7 @@ _REPORTER_PLUGIN = """
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -120,11 +130,69 @@ _counts = {
     "error_details": [],
     "error_phases": [],
     "errors_not_shown": 0,
+    "timed_out": 0,
+    "slowest_secs": 0.0,
+    "wall_secs": 0.0,
+    "stopped": False,
 }
 
 # Enough to say why a run is inconclusive without copying a whole broken suite.
 _MAX_ERROR_DETAILS = 20
 _MAX_ERROR_CHARS = 300
+
+_session = None
+_started = 0.0
+_secs_by_test = {}
+
+
+def _env_secs(name):
+    try:
+        secs = float(os.environ.get(name, ""))
+    except ValueError:
+        return None
+    return secs if secs > 0 else None
+
+
+# A revert that slows or hangs one test usually does the same to every test on that
+# code path, each waiting out its own bound. A run past its budget stops after the
+# test in flight: what ran is kept, and the stop itself is an error, so the revert
+# reads inconclusive unless an assertion caught it.
+_RUN_BUDGET = _env_secs("PROVE_RUN_BUDGET")
+# The most a test may take in a mutated run, a timeout marker of its own included.
+_TEST_TIMEOUT_CAP = _env_secs("PROVE_TEST_TIMEOUT_CAP")
+
+
+def pytest_sessionstart(session):
+    global _session, _started
+    _session = session
+    _started = time.monotonic()
+
+
+def _marker_secs(marker):
+    value = marker.kwargs.get("timeout", marker.args[0] if marker.args else None)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def pytest_collection_modifyitems(items):
+    # A test's own timeout marker outranks --timeout, so a longer one is capped here;
+    # 0 or less means no timeout at all, which is capped too, and so is func_only,
+    # which leaves a hang in setup or teardown unbounded.
+    if _TEST_TIMEOUT_CAP is None:
+        return
+    for item in items:
+        marker = item.get_closest_marker("timeout")
+        if marker is None:
+            continue
+        secs = _marker_secs(marker)
+        whole = not marker.kwargs.get("func_only")
+        if whole and secs is not None and 0 < secs <= _TEST_TIMEOUT_CAP:
+            continue
+        method = marker.kwargs.get("method", marker.args[1] if len(marker.args) > 1 else None)
+        kept = {} if method is None else {"method": method}
+        item.add_marker(pytest.mark.timeout(_TEST_TIMEOUT_CAP, **kept), append=False)
 
 
 def _error_text(report):
@@ -202,24 +270,55 @@ if _WATCHED:
 # so counting that would manufacture proof out of a broken call.  pytest.fail()
 # and an unmet pytest.raises() both surface as Failed and ARE deliberate test
 # judgements, so they count.
-_ASSERT_EXC = tuple(
-    t for t in (AssertionError, getattr(pytest.fail, "Exception", None)) if t is not None
-)
+_FAILED = getattr(pytest.fail, "Exception", None)
+_ASSERT_EXC = tuple(t for t in (AssertionError, _FAILED) if t is not None)
+
+
+def _timed_out(excinfo):
+    # pytest-timeout ends a test that outlives its bound by raising pytest.fail from its
+    # SIGALRM handler: the same exception a deliberate pytest.fail raises, so it is told
+    # apart by the handler's frame in the traceback. A hang is no assertion.
+    if excinfo is None or _FAILED is None or not issubclass(excinfo.type, _FAILED):
+        return False
+    tb = excinfo.tb
+    while tb is not None:
+        code = tb.tb_frame.f_code
+        if code.co_name == "timeout_sigalrm" and code.co_filename.endswith("pytest_timeout.py"):
+            return True
+        tb = tb.tb_next
+    return False
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
+    if report.failed and _timed_out(call.excinfo):
+        report.prove_timed_out = True
     if report.when == "call" and report.failed:
         excinfo = call.excinfo
         report.prove_assertion = bool(
-            excinfo is not None and issubclass(excinfo.type, _ASSERT_EXC)
+            excinfo is not None
+            and issubclass(excinfo.type, _ASSERT_EXC)
+            and not _timed_out(excinfo)
         )
 
 
+def _note_duration(report):
+    secs = _secs_by_test.get(report.nodeid, 0.0) + float(getattr(report, "duration", 0.0) or 0.0)
+    _secs_by_test[report.nodeid] = secs
+    _counts["slowest_secs"] = max(_counts["slowest_secs"], secs)
+
+
 def pytest_runtest_logreport(report):
-    if report.when == "call":
+    _note_duration(report)
+    if getattr(report, "prove_timed_out", False):
+        if report.when == "call":
+            _counts["tests_run"] += 1
+        _counts["errors"] += 1
+        _note_error(report, "timeout")
+        _counts["timed_out"] += 1
+    elif report.when == "call":
         _counts["tests_run"] += 1
         # A strict xfail that unexpectedly PASSES is reported failed at phase
         # call, but nothing asserted the reverted bug -- counting it would
@@ -235,6 +334,21 @@ def pytest_runtest_logreport(report):
         # setup/teardown fault: the test never reached its assertion.
         _counts["errors"] += 1
         _note_error(report, report.when)
+    if (
+        report.when == "teardown"
+        and _RUN_BUDGET is not None
+        and _session is not None
+        and time.monotonic() - _started > _RUN_BUDGET
+        and not _counts["stopped"]
+        and _items_left(report.nodeid)
+    ):
+        _counts["stopped"] = True
+        _session.shouldstop = "prove: the run passed its time budget"
+
+
+def _items_left(nodeid):
+    items = getattr(_session, "items", None) or []
+    return bool(items) and items[-1].nodeid != nodeid
 
 
 def pytest_collectreport(report):
@@ -244,6 +358,12 @@ def pytest_collectreport(report):
 
 
 def pytest_sessionfinish(session):
+    _counts["wall_secs"] = time.monotonic() - _started
+    if _counts["stopped"]:
+        # The tests not run might have caught the revert, so the stop is no verdict.
+        _counts["errors"] += 1
+        if "budget" not in _counts["error_phases"]:
+            _counts["error_phases"].append("budget")
     with open(os.environ["PROVE_REPORT"], "w", encoding="utf-8") as fh:
         json.dump(_counts, fh)
 """
@@ -267,6 +387,20 @@ DEFAULT_BASE = "refs/remotes/origin/main"
 # files; a run that reaches this bound is reported as an environment fault
 # rather than silently read as a verdict.
 PYTEST_TIMEOUT_SECS = 900
+
+# Per-test bound of the baseline run: the suite's own ``--timeout`` in setup.cfg, which
+# the addopts override would otherwise drop, so the baseline judges each test as CI does.
+BASELINE_TEST_TIMEOUT_SECS = 120
+
+# A revert can make a test wait forever (a writer thread that died, a lock never
+# released) or wait out a bounded deadline in every test. A mutated run bounds each
+# test by how long the slowest test took at baseline, and the whole run by how long
+# the baseline took, each with headroom and a floor, so either costs about a minute
+# rather than the whole run's ceiling.
+MUTATED_TEST_TIMEOUT_FACTOR = 5
+MUTATED_TEST_TIMEOUT_FLOOR_SECS = 20
+MUTATED_RUN_BUDGET_FACTOR = 3
+MUTATED_RUN_BUDGET_FLOOR_SECS = 60
 
 # Longest stderr tail a run keeps on disk: the last non-empty line is all that is read.
 _MAX_STDERR_TAIL_CHARS = 300
@@ -678,12 +812,39 @@ def split_hunks(patch: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def mutated_test_timeout(slowest_baseline_secs: float) -> int:
+    """The per-test bound of a mutated run, from the slowest test of the baseline run."""
+    scaled = math.ceil(slowest_baseline_secs * MUTATED_TEST_TIMEOUT_FACTOR)
+    return max(MUTATED_TEST_TIMEOUT_FLOOR_SECS, scaled)
+
+
+def mutated_run_budget(baseline_wall_secs: float) -> int:
+    """Seconds after which a mutated run stops starting tests, from the baseline's own."""
+    scaled = math.ceil(baseline_wall_secs * MUTATED_RUN_BUDGET_FACTOR)
+    return max(MUTATED_RUN_BUDGET_FLOOR_SECS, scaled)
+
+
 def run_pytest(
-    worktree: Path, test_files: list[str], report: Path, watched: Sequence[str] = ()
+    worktree: Path,
+    test_files: list[str],
+    report: Path,
+    watched: Sequence[str] = (),
+    test_timeout: int = BASELINE_TEST_TIMEOUT_SECS,
+    run_budget: Optional[int] = None,
 ) -> Optional[int]:
     """Run only *test_files* in *worktree*, writing a JSON count file to *report*.
 
     Returns pytest's exit code, or None if it exceeded the time bound.
+
+    *test_timeout* is pytest-timeout's per-test bound. A test that reaches it is an
+    error, never an assertion. With *run_budget*, a mutated run: a timeout marker
+    longer than *test_timeout* is capped to it, and the run starts no test once it has
+    run *run_budget* seconds, which the reporter records as an error.
+
+    shortcut: pytest-timeout's thread method (the only one without SIGALRM, and one a
+    test's marker can ask for) ends the whole process at the bound, which leaves no
+    report and reads as an environment fault; read the timeout from the test's own
+    output there if that case turns up.
 
     *watched* are paths relative to *worktree*; the report names each one a test opened
     (``read_opened``). They go to the reporter in a file, not in the environment, because
@@ -720,6 +881,7 @@ def run_pytest(
         "_prove_reporter",
         "-n0",
         "--override-ini=addopts=--ignore=build/private",
+        f"--timeout={test_timeout}",
         *test_files,
     ]
     env = {
@@ -728,6 +890,8 @@ def run_pytest(
         "PYTHONPATH": str(plugin_dir),
         "PROVE_REPORT": str(report),
         "PROVE_WATCHED": str(watch_list) if watched else "",
+        "PROVE_TEST_TIMEOUT_CAP": str(test_timeout) if run_budget else "",
+        "PROVE_RUN_BUDGET": str(run_budget) if run_budget else "",
     }
     try:
         r = _bounded_run.run(
@@ -770,7 +934,8 @@ def raise_unless_a_test_failed(code: int, report: Path) -> None:
         said = f": {tail}" if tail else ""
         raise EnvironmentError(
             f"pytest exited {code} under {sys.executable} without writing a usable report{said}; "
-            "if pytest or pytest-xdist is missing there, run prove.py with the interpreter "
+            "if pytest, pytest-xdist or pytest-timeout is missing there, run prove.py with "
+            "the interpreter "
             "of the checkout's environment"
         ) from None
     if not failures and not errors and code != _PYTEST_TESTS_FAILED:
@@ -794,6 +959,17 @@ def read_outcome(report: Path) -> tuple[int, int, int]:
     except (OSError, ValueError) as exc:
         raise EnvironmentError(f"pytest wrote no usable report at {report}: {exc}") from exc
     return int(data["failures"]), int(data["errors"]), int(data["tests_run"])
+
+
+def read_secs(report: Path, key: str) -> float:
+    """A duration the run that wrote *report* recorded: ``slowest_secs`` is the slowest
+    test, setup to teardown, and ``wall_secs`` the whole session."""
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0.0
+    secs = data.get(key, 0.0)
+    return float(secs) if isinstance(secs, (int, float)) else 0.0
 
 
 def read_failed_ids(report: Path) -> list[str]:
@@ -864,6 +1040,8 @@ _ERROR_PHASES = {
     "setup": "in setup",
     "call": "at call with an exception that is not an assertion",
     "teardown": "in teardown",
+    "timeout": "with a test that outlived its timeout",
+    "budget": "and the run stopped at its time budget with tests not run",
 }
 
 
@@ -1234,6 +1412,8 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                 "tests": tests,
             }
         read_by_a_test = set(read_opened(baseline_report))
+        test_timeout = mutated_test_timeout(read_secs(baseline_report, "slowest_secs"))
+        run_budget = mutated_run_budget(read_secs(baseline_report, "wall_secs"))
 
         results: list[dict[str, Any]] = []
         for idx, (label, reverted_paths, mutation) in enumerate(mutations):
@@ -1242,7 +1422,9 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                 raise EnvironmentError(f"could not revert {label}: {applied.stderr.strip()}")
 
             report = tmp / f"mutated-{idx}.json"
-            code = run_pytest(worktree, tests, report)
+            code = run_pytest(
+                worktree, tests, report, test_timeout=test_timeout, run_budget=run_budget
+            )
             if code is None:
                 raise ProveTimeout(f"mutated run exceeded {PYTEST_TIMEOUT_SECS}s")
 
@@ -1257,7 +1439,16 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                 # in a row is still named, and a test that catches an intermittent bug
                 # must catch it in both runs; add runs if either shows up on a Proof line.
                 confirm_report = tmp / f"mutated-{idx}-again.json"
-                if run_pytest(worktree, tests, confirm_report) is None:
+                if (
+                    run_pytest(
+                        worktree,
+                        tests,
+                        confirm_report,
+                        test_timeout=test_timeout,
+                        run_budget=run_budget,
+                    )
+                    is None
+                ):
                     raise ProveTimeout(f"confirming run exceeded {PYTEST_TIMEOUT_SECS}s")
                 # A test that errors here never reached its assertion, so its revert is
                 # judged inconclusive rather than uncaught.
