@@ -98,7 +98,9 @@ from typing import Any, Dict, List, Tuple
 
 from aiohttp import web
 
+from kiro_crew import env_windows_path
 from kiro_crew.dashboard.handlers.kiro_prerequisite import _is_dashboard_owner
+from kiro_crew.env import extend_process_path, rescan_node_all_bin_dirs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -210,6 +212,8 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
             list(state.missing_components) if state.installed == MISSING else []
         ),
         "install_command": state.install_command,
+        # A tool that command needs and this host lacks; MISSING-only.
+        "install_tool_missing": state.install_tool_missing if state.installed == MISSING else "",
         # Text for an install no one command performs; MISSING-only, never copyable.
         "install_instructions": state.install_instructions if state.installed == MISSING else "",
         # The release a resolving binary runs when it is not the verified one
@@ -232,12 +236,12 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         # Apart from ``selectable``, which HIDES a row: a refused harness is shown
         # with its reason and a dead Use button.
         "sandbox_refusal": _sandbox_refusal(state.backend),
-        # ``sign_in_remedy`` is rendered VERBATIM by the panel and is
-        # deliberately untranslated. A per-harness sign-in string that went
-        # through i18n would be a per-harness edit to thirteen locale files
-        # by construction, and the harness that shipped selectable first is
-        # exactly the one nobody would remember to add -- so an untranslated
-        # remedy that is present beats a translated one that is missing.
+        # ``sign_in_remedy`` is a finished English sentence. The panel renders
+        # it as sent unless the catalog holds that exact English (its
+        # ``serverCopy.ts``). A per-harness sign-in string in i18n is a
+        # per-harness edit to thirteen locale files by construction, and a
+        # harness nobody adds rows for must still show its remedy -- so an
+        # untranslated remedy that is present beats a translated one that is missing.
         #
         # Two fields, because two are read. The panel renders the remedy and
         # branches on ``signs_in_separately``; the entitlement source's
@@ -249,8 +253,8 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         },
         # The card. Every line is keyed by a machine id whose LABEL is the
         # panel's, phrased once per capability -- the opposite trade from
-        # ``sign_in_remedy`` above, and the reason it can be translated at
-        # all: a capability label is reused by every harness, so a new
+        # ``sign_in_remedy`` above, and the reason it is translated for every
+        # harness: a capability label is reused by every harness, so a new
         # harness costs no locale edit while a new LINE costs thirteen.
         **card_payload(state.backend),
     }
@@ -409,7 +413,8 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
     written into this process's probe cache on every request, so the check is what
     bounds that dict to the ids the build knows.
 
-    The clear happens HERE, inline on the event loop, and only the probe is offloaded.
+    The clear happens HERE, inline on the event loop; the folder scan before it and
+    the probe after it are offloaded.
     Reversing that is a defect rather than a preference: readers on the spawn path
     have no ``await`` between their check and their read, so they are atomic against
     other loop tasks and NOT against a worker thread. See
@@ -440,7 +445,7 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         ACP_BACKENDS_KNOWN,
         STORED_BACKEND_KIRO,
     )
-    from kiro_crew.agent_sdk import forget_for_recheck
+    from kiro_crew.agent_sdk import MISSING, forget_for_recheck
 
     if backend == STORED_BACKEND_KIRO:
         backend = ACP_BACKEND_KIRO
@@ -448,6 +453,27 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": _UNKNOWN_BACKEND_MESSAGE, "code": _CODE_UNKNOWN_BACKEND},
             status=400,
+        )
+
+    # Before the clear, so a poll that lands after it reads the new list too.
+    await asyncio.to_thread(rescan_node_all_bin_dirs)
+
+    # Windows: a harness installed after this gateway started is on the PATH saved
+    # in the registry, not on the one this process copied at start. Its new folders
+    # are appended (``env_windows_path``) before the clear, so the re-probe and the
+    # next spawn search them. The read is offloaded; the ``os.environ`` write is not.
+    saved_path = await asyncio.to_thread(env_windows_path.persisted_path_additions)
+    if saved_path:
+        try:
+            extend_process_path("", prepared=saved_path)
+        except (OSError, ValueError):
+            # Windows refuses a joined PATH over its length limit and keeps the old one.
+            saved_path = None
+    if saved_path is None:
+        logger.warning(
+            "Check again could not read the PATH Windows saved for this user; it searches "
+            "the PATH the gateway started with. Quit the terminal or desktop app that started "
+            "Kiro Crew, then start Kiro Crew again."
         )
 
     # On the loop, before the offload: the clear must not run in the worker thread.
@@ -478,6 +504,11 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
                 )
                 marker_write_failed = True
 
+    error_code = "setup_marker_write_failed" if marker_write_failed else ""
+    if saved_path is None and row["installed"] == MISSING:
+        # Not a verdict: the folder the install added may be the one not searched.
+        error_code = "saved_path_read_failed"
+
     caller = str(request.get("user") or "")
     audit_caller = str(request.get("app") or caller or "unknown")
 
@@ -485,10 +516,10 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         sel().log_api_access(
             caller=audit_caller,
             operation=_AUDIT_RECHECK_OPERATION,
-            outcome="error" if marker_write_failed else "success",
+            outcome="error" if error_code else "success",
             source="dashboard",
             resources=backend or "kiro",
-            error=("setup_marker_write_failed" if marker_write_failed else ""),
+            error=error_code,
         )
 
     # AFTER the work, not before it. Auditing first would record a success for a
@@ -503,6 +534,14 @@ async def api_acp_backend_recheck(request: web.Request) -> web.Response:
         # The answer is already computed and is what the operator asked for.
         logger.debug("Could not audit ACP backend re-check", exc_info=True)
 
+    if error_code == "saved_path_read_failed":
+        return web.json_response(
+            {
+                "error": "Could not check for a new install. Quit the terminal or desktop app that started Kiro Crew, then start Kiro Crew again.",
+                "code": "saved_path_read_failed",
+            },
+            status=503,
+        )
     if marker_write_failed:
         # The fresh probe row rides along on the failure: the re-probe itself
         # succeeded and only the marker write did not, so a client that dropped

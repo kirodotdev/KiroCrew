@@ -13,7 +13,7 @@
  * aria-hidden, which hides its pill from the role query). The test opens that
  * fold first, then reads the two pills.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { render, screen, act, waitFor, fireEvent } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -101,6 +101,18 @@ function makeStore(messages: Msg[]) {
   })
 }
 
+// ChatPage lazy-loads these parts. A chunk's first load is a transform that can outlast
+// the test that asked for it, and its late resolve is an update outside act in whichever
+// test is running then. Loaded once here, a part resolves within a few ticks, and each
+// render settles them inside act with this same call.
+const loadLazyParts = () => Promise.all([
+  import('../pages/chat/page/UnrestoredTabsNotice'),
+  import('../components/SessionEnvironmentChip'),
+  import('../components/SessionAutomationPopover'),
+  import('../pages/chat/ThinkingTip'),
+])
+beforeAll(async () => { await loadLazyParts() })
+
 async function renderWith(messages: Msg[]) {
   detail.messages = messages
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -116,6 +128,7 @@ async function renderWith(messages: Msg[]) {
     )
   })
   await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
+  await act(async () => { await loadLazyParts() })
 }
 
 /** The tool pills' own disclosure buttons: aria-expanded buttons wrapping the
@@ -144,6 +157,11 @@ describe('ChatPage tool-row disclosure identity (#8204 render site)', { timeout:
     const fold = await screen.findByRole('button', { name: 'Worked through 2 steps' })
     fireEvent.click(fold)
     await waitFor(() => expect(pills().length).toBe(2))
+    // A new tool row slides open, and the slide's end is a state update. Let both
+    // land before the clicks: a row clips its overflow only while it slides.
+    await waitFor(() => {
+      for (const pill of pills()) expect(pill.closest('[style*="overflow: hidden"]')).toBeNull()
+    })
     const [a, b] = pills()
     expect(a.getAttribute('aria-expanded')).toBe('false')
     expect(b.getAttribute('aria-expanded')).toBe('false')

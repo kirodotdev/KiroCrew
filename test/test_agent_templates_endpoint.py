@@ -39,6 +39,7 @@ from kiro_crew.dashboard.handlers.agents import (
     default_template_eligible,
 )
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
+from kiro_crew.event_watch.store import WatchStore
 from kiro_crew.webhooks import token_store
 
 # An AWS key ID is an Identifier with the structured detectors on, so the
@@ -101,7 +102,7 @@ def _write(agents_dir, filename: str, **spec) -> None:
 
 
 def _seed_config(agents: dict[str, str] | None = None, default: str = "") -> None:
-    cfg = KiroCrewConfig()
+    cfg = KiroCrewConfig.load()
     cfg.agents = {crew: KiroCrewAgentConfig(kiro_agent=t) for crew, t in (agents or {}).items()}
     if default:
         cfg.default_agent = default
@@ -361,14 +362,20 @@ async def test_roster_masks_package_controlled_strings_like_the_sibling_rosters(
     ]
 
 
+# What names the agent: a one-off token, and a connection that opens a new chat.
+_WEBHOOK_PINS = [
+    {"agent": "reviewer"},
+    {"target": {"kind": "new", "id": "reviewer", "label": "reviewer"}},
+]
+
+
 @pytest.mark.asyncio
-async def test_roster_counts_a_webhook_agent_pin_as_a_reference(agents_dir):
+@pytest.mark.parametrize("pin", _WEBHOOK_PINS)
+async def test_roster_counts_a_webhook_agent_pin_as_a_reference(agents_dir, pin):
     """A webhook token's ``agent`` is what its calls run; gone, they are refused."""
     _write(agents_dir, "reviewer.json")
     _seed_config()
-    _raw, _secret, entry = token_store().create(
-        "ci-hook", require_signature=False, agent="reviewer"
-    )
+    _raw, _secret, entry = token_store().create("ci-hook", require_signature=False, **pin)
     resp = await api_agent_templates(_request("GET"))
     rows = {r["name"]: r for r in (await _body(resp))["templates"]}
     assert rows["reviewer"]["used_by"] == [
@@ -916,12 +923,30 @@ async def test_delete_counts_a_binding_that_lives_only_in_the_overlay(agents_dir
 
 
 @pytest.mark.asyncio
-async def test_delete_refuses_while_a_webhook_names_the_template(agents_dir):
+async def test_delete_refuses_while_a_watch_opens_chats_on_the_template(agents_dir):
     _write(agents_dir, "reviewer.json")
     _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
-    _raw, _secret, entry = token_store().create(
-        "ci-hook", require_signature=False, agent="reviewer"
+    row = WatchStore().create(
+        label="Requests",
+        source="github",
+        params={"repo": "example/app"},
+        target={"kind": "new", "id": "reviewer", "label": "reviewer"},
+        instruction="",
+        interval=300,
     )
+    resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
+    assert resp.status == 409
+    assert (await _body(resp))["references"] == [
+        {"kind": "webhook", "id": row["id"], "label": "Requests"}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pin", _WEBHOOK_PINS)
+async def test_delete_refuses_while_a_webhook_names_the_template(agents_dir, pin):
+    _write(agents_dir, "reviewer.json")
+    _seed_config({"pr-bot": "kirocrew"}, default="pr-bot")
+    _raw, _secret, entry = token_store().create("ci-hook", require_signature=False, **pin)
     resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
     assert resp.status == 409
     assert (await _body(resp))["references"] == [

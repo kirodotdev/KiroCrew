@@ -310,6 +310,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # standalone single-user owner; a governing policy can pin it off. Data row only —
     # CONTRACT_VERSION and the evaluator are untouched (mirrors theme_persona).
     "capabilities.theme_install": ScopeSpec(CAPABILITY, capability_default=True),
+    # A Bot's own goal and milestone changes applied without the owner's card,
+    # for the Bots whose owner listed them in ``agents.<name>.self_apply``
+    # (``dashboard.handlers.member_self_apply``). Default True: the owner's
+    # per-Bot list is the opt-in; a governing policy can pin it off, and every
+    # Bot's change is then a card again. Data row only (mirrors theme_install).
+    "capabilities.bot_self_apply": ScopeSpec(CAPABILITY, capability_default=True),
     # The anonymous heartbeat (``beacon.py``) and official-app install receipt
     # (``apps/install_receipt.py``) are the repo's only default-on egress family.
     # Both use fixed anonymous payloads and the same effective consent gate. A

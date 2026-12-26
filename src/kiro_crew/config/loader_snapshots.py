@@ -252,7 +252,7 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
             # runs off the loop and reads every spec, and the bounded gate would
             # send each one to the resolver pool again.
             data = parse_agent_spec_text(safe_read_file(str(af), canonical_gate=True), af)
-        except (ValueError, OSError) as exc:
+        except (ValueError, RecursionError, OSError) as exc:
             # Its agent may be one this scan now leaves out; the scan is partial.
             _SCAN_STATE.complete = False
             skipped.append(af.stem)
@@ -262,8 +262,8 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
         # Skip stray non-object JSON a user may have dropped in the dir. The
         # filename stem is only trusted AFTER the file parses as an agent config:
         # naming an unparseable file dispatchable would hand kiro-cli a name it
-        # cannot load, and it would fall back to its own default silently — the
-        # same invisible mismatch this whole change removes.
+        # cannot load, and it would fall back to its own default silently, an
+        # invisible mismatch.
         if not isinstance(data, dict):
             continue
         # Trust the config's DECLARED `name`, not the filename. `kiro-cli agent
@@ -301,7 +301,7 @@ def _scan_materialized_index(agents_dir: Path) -> tuple[frozenset[str], dict[str
             dropped += 1
             continue
         kept[stem] = name
-    # Scoped by the directory scanned: ``refresh_materialized_agents`` now scans
+    # Scoped by the directory scanned: ``refresh_materialized_agents`` scans
     # TWO directories (user-level, then the mate scope) per refresh, each with
     # its own independent bound/drop count. Without this scope, the two scans'
     # reports would clobber one shared dedup slot and an unchanged user-level
@@ -1287,9 +1287,10 @@ def published_autocompact_pct() -> float:
 # :meth:`KiroCrewConfig.load`, for the same reason as the three snapshots above:
 # its read path runs on the event loop. ``kiro_crew.cron._job_tz`` is reached
 # from ``CronService._on_timer``'s due-scan for EVERY cron-expression job that
-# does not carry its own zone -- so a config stat/read/validate here was a
-# per-tick gateway stall (the ``no-blocking-call-on-event-loop`` rule), paid
-# again by ``get_local_tz`` on the prompt-assembly and dashboard-handler paths.
+# does not carry its own zone -- so a config stat/read/validate here would be a
+# per-tick gateway stall (the ``no-blocking-call-on-event-loop`` rule), and
+# ``get_local_tz`` would pay it again on the prompt-assembly and dashboard-handler
+# paths.
 #
 # Ordered by ticket, like the compaction threshold and unlike the alias table:
 # this value decides WHEN a job fires, so an out-of-order publish leaving an

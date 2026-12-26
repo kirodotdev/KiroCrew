@@ -108,6 +108,9 @@ REQ_CARD_RAW_RESTORE = "card_raw_restore"
 REQ_CARD_KEY_RESULTS_APPLY = "card_key_results_apply"
 
 _SLOT_QUERY_MAX = 256
+#: The owner action card kinds whose press a Shared Crew teammate may be refused
+#: (``owner_actions.cards.teammate_refusal``).
+_OWNER_ACTION_CARD_KINDS = frozenset({catalog.KIND_OWNER_ACTION, catalog.KIND_OWNER_ACTION_GRANT})
 _BODY_MAX = 1024 * 1024
 _QUERY_MAX = 200
 #: Routes whose memory line names the value before and after the change.
@@ -969,6 +972,19 @@ async def api_cards_cancel(request: web.Request) -> web.Response:
         body = await _json_body(request)
         store = _store(request)
         rec = store.get(request.match_info["card_id"])
+        if rec["kind"] in _OWNER_ACTION_CARD_KINDS and not _is_host_owner_browser(request):
+            from kiro_crew.owner_actions.cards import teammate_refusal
+
+            # A Decline is an answer too: one only the machine owner gives stays theirs.
+            refusal = teammate_refusal(request.app["state"], rec)
+            if refusal:
+                _audit(
+                    str(request.get("user") or "unknown"),
+                    "cards.decline",
+                    "denied",
+                    "not the host owner",
+                )
+                return _deny(403, "owner_only", refusal)
         revert = store.snapshot(rec)
         store.cancel(rec, body.get("revision"))
         published = await _publish(request, rec, revert)
@@ -1373,18 +1389,43 @@ async def _run_card_step(
     route: tuple[str, str],
     card_id: str,
 ) -> web.StreamResponse:
-    if not _is_owner_browser(request):
+    from kiro_crew.owner_actions.cards import GRANT_OWNER_ONLY
+    from kiro_crew.shared_crew.teammate_access import (
+        is_shared_crew_teammate,
+        may_ask_bot_undo,
+        principal_id_of,
+        teammate_may_run_plan,
+    )
+
+    def _owner_only(why: str = "") -> web.StreamResponse:
         _audit(str(request.get("user") or "unknown"), "cards.apply", "denied", "not the owner")
-        return _deny(403, "owner_only", "only the dashboard owner can confirm a change card")
+        why = why or "only the dashboard owner can confirm a change card"
+        return _deny(403, "owner_only", why)
+
+    op = (request.headers.get(HEADER_CARD_OP) or "").strip().lower()
+    own_card_only = not _is_owner_browser(request)
+    if own_card_only and not (op == catalog.OP_UNDO and may_ask_bot_undo(request)):
+        return _owner_only()
     state = request.app["state"]
     store = card_store_for(state)
-    op = (request.headers.get(HEADER_CARD_OP) or "").strip().lower()
     body, ok = await _read_body(request)
     if not ok:
         return _deny(400, "invalid_body", "the request body is not JSON")
     try:
         await store.warm()
         rec = store.get(card_id)
+        person = principal_id_of(request)
+        own_card = bool(person) and rec.get("applied_by") == person
+        if own_card_only and not own_card:
+            return _owner_only()
+        # Asked before the first step: a plan whose later step only the owner may take
+        # would otherwise stop halfway, with the earlier steps already done.
+        if is_shared_crew_teammate(request) and not teammate_may_run_plan(
+            (rec.get("plan") or {}).get(op), op, own_card=own_card
+        ):
+            if rec.get("kind") == catalog.KIND_OWNER_ACTION_GRANT:
+                return _owner_only(GRANT_OWNER_ONLY)
+            return _owner_only()
         # A card is kept for a day, and the ceiling is read at boot, so a card raised
         # under one policy can be pressed under another. The press of an import
         # card is the moment an agent is created, so the gate is asked again here,
@@ -1409,6 +1450,7 @@ async def _run_card_step(
             revision=request.headers.get(HEADER_CARD_REVISION),
             op=op,
             index=request.headers.get(HEADER_CARD_STEP),
+            principal_id=person,
         )
     except CardError as exc:
         return _refusal(exc)
@@ -1440,6 +1482,18 @@ async def _run_card_step(
         await store.flush()
         _audit(str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner")
         return _deny(403, "owner_only", "only the owner of these bots can send their memories")
+    if rec["kind"] in _OWNER_ACTION_CARD_KINDS and not _is_host_owner_browser(request):
+        from kiro_crew.owner_actions.cards import teammate_refusal
+
+        refusal = teammate_refusal(state, rec)
+        if refusal:
+            # The card stays for the machine owner to answer.
+            store.abort_step(rec)
+            await store.flush()
+            _audit(
+                str(request.get("user") or "unknown"), "cards.apply", "denied", "not the host owner"
+            )
+            return _deny(403, "owner_only", refusal)
     try:
         if index == 0:
             try:
@@ -1460,9 +1514,7 @@ async def _run_card_step(
                     return unsaved
                 return _refusal(exc)
             if op == catalog.OP_APPLY:
-                if cards.canonical(cards.comparable_state(rec["kind"], current)) != cards.canonical(
-                    cards.comparable_state(rec["kind"], rec["before"])
-                ):
+                if not unchanged_since_preview(rec, current):
                     store.abort_step(rec)
                     unsaved = await _published_or_refusal(request, rec, revert)
                     if unsaved is not None:
@@ -1519,8 +1571,10 @@ async def _run_card_step(
                         exc.status, exc.code, "the change card could not be saved; nothing changed"
                     )
                 )
-            # Every owner view learns the step runs before it does, so none offers
-            # a press over it; the step's end publishes its result.
+        if mutates or not plan_step.get("repeat"):
+            # Every owner view learns the step runs before it does, so none offers a
+            # press over it or reads a slow read (the launch check) as a stopped apply;
+            # a poll's waiting line says so already. The step's end publishes its result.
             await send_card_update(state, store.public(rec))
         handler_started = True
         request[_REQ_CARD_STEP_RAN] = True
@@ -1568,20 +1622,9 @@ async def _run_card_step(
         if rec["status"] == cards.STATUS_PARTIAL:
             await _complete(request, rec, partial=True)
         return await _published_or_refusal(request, rec, revert) or resp
-    evidence = catalog.extract_evidence(
-        rec["kind"], op, index, data if isinstance(data, dict) else None
+    outcome = record_step_result(
+        store, rec, op=op, index=index, data=data, pre_write=request.get(REQ_CARD_PRE_WRITE)
     )
-    pre_write = request.get(REQ_CARD_PRE_WRITE)
-    if (
-        op == catalog.OP_APPLY
-        and rec["kind"] == catalog.KIND_CREWMATE_KEY_RESULTS
-        and isinstance(pre_write, list)
-        and isinstance(rec.get("before"), dict)
-    ):
-        # The records the write itself replaced (read under its lock), so the
-        # Undo derived from ``before`` puts back what was there at Apply.
-        rec["before"] = {**rec["before"], cards.KR_RECORDS_KEY: pre_write}
-    outcome = store.record_success(rec, op=op, index=index, evidence=evidence)
     survivors: list[str] = []
     if outcome == "done" and op == catalog.OP_UNDO:
         survivors = await cards.undo_survivors(
@@ -1661,6 +1704,46 @@ async def _run_card_step(
     return resp
 
 
+def unchanged_since_preview(rec: dict[str, Any], current: Any) -> bool:
+    """Whether *current* (``cards.read_state``) still reads as the card's preview did.
+
+    The check before an Apply's first write, shared by the owner's card step and a
+    Bot's own applied change (``handlers.member_self_apply``).
+    """
+    return cards.canonical(cards.comparable_state(rec["kind"], current)) == cards.canonical(
+        cards.comparable_state(rec["kind"], rec["before"])
+    )
+
+
+def record_step_result(
+    store: CardStore,
+    rec: dict[str, Any],
+    *,
+    op: str,
+    index: int,
+    data: Any,
+    pre_write: Any,
+) -> str:
+    """Record one step's successful write on *rec*; ``record_success``'s outcome.
+
+    *data* is the write's answer, from which the step's evidence is taken; *pre_write*
+    the records a key-results write replaced, read under its own lock
+    (:data:`REQ_CARD_PRE_WRITE`), so the Undo derived from ``before`` puts back what
+    was there at Apply. Shared by the owner's card step and a Bot's own applied change.
+    """
+    evidence = catalog.extract_evidence(
+        rec["kind"], op, index, data if isinstance(data, dict) else None
+    )
+    if (
+        op == catalog.OP_APPLY
+        and rec["kind"] == catalog.KIND_CREWMATE_KEY_RESULTS
+        and isinstance(pre_write, list)
+        and isinstance(rec.get("before"), dict)
+    ):
+        rec["before"] = {**rec["before"], cards.KR_RECORDS_KEY: pre_write}
+    return store.record_success(rec, op=op, index=index, evidence=evidence)
+
+
 async def _published_or_refusal(
     request: web.Request, rec: dict[str, Any], revert: dict[str, Any]
 ) -> web.Response | None:
@@ -1668,6 +1751,8 @@ async def _published_or_refusal(
     try:
         await _publish(request, rec, revert)
     except CardError as exc:
+        # *rec* is back to what disk holds: a view told a read runs hears it ended.
+        await send_card_update(request.app["state"], _store(request).public(rec))
         return _refusal(exc)
     return None
 
@@ -1707,19 +1792,33 @@ async def _abandon_step(
     store = _store(request)
     store.abort_step(rec)
     await store.flush()
+    # A view told the step runs hears it withdrawn, rather than running until a re-read.
+    await send_card_update(request.app["state"], store.public(rec))
 
 
-async def _complete(request: web.Request, rec: dict[str, Any], *, partial: bool) -> None:
-    """Read what the change made and derive the undo plan from it."""
-    store = card_store_for(request.app["state"])
-    applied = catalog.applied_write_count(rec["plan"]["apply"], len(rec["evidence"]))
+async def read_after(request: web.Request, rec: dict[str, Any], evidence: list[Any]) -> Any:
+    """What *rec*'s change left, read after its write; ``{}`` when it cannot be read."""
     try:
-        after = await cards.read_state(
-            rec["kind"], rec["params"], rec["evidence"], state=request.app["state"], app=request.app
+        return await cards.read_state(
+            rec["kind"], rec["params"], evidence, state=request.app["state"], app=request.app
         )
     except Exception:
         logger.debug("post-apply read failed for card %s", rec["id"], exc_info=True)
-        after = {}
+        return {}
+
+
+async def _complete(
+    request: web.Request, rec: dict[str, Any], *, partial: bool, after: Any = None
+) -> None:
+    """Read what the change made and derive the undo plan from it.
+
+    *after*, when given, is that read already made (:func:`read_after`): the caller
+    then records the step and completes the card with no await in between.
+    """
+    store = card_store_for(request.app["state"])
+    applied = catalog.applied_write_count(rec["plan"]["apply"], len(rec["evidence"]))
+    if after is None:
+        after = await read_after(request, rec, rec["evidence"])
     if rec["kind"] == catalog.KIND_SECRET_SAVE and rec["evidence"]:
         # The save reported the revision it wrote, under the vault's lock; the
         # read above could already see a value another tab saved over it.

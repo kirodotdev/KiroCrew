@@ -177,3 +177,45 @@ def test_the_report_adds_the_usage_rows_in_the_shape_main_gave(rows, usage) -> N
     provider_run._append(run.id, ".results.jsonl", rows)
     built = report.build(run, provider_run.read_results(run.id), suite=SUITE.to_dict())
     assert built["providers"][0]["efficiency"]["provider_usage"] == usage
+
+
+def test_a_unit_redone_after_a_pause_and_cut_keeps_its_first_attempt(monkeypatch, tmp_path):
+    """A pause after a whole unit's rows landed, before its checkpoint, resumes into it again;
+    the budget cuts that redo, which bills its calls but writes no rows over the first."""
+    with fixture_provider(monkeypatch, tmp_path / "provider.json") as served:
+        client, billed = _billed_client(served, monkeypatch)
+        request = {"suite": "longmemeval", "providers": [FIXTURE_ID], "k": [1, 5], "mode": "answer"}
+        request |= {"limit_instances": None, "max_llm_calls": 4}  # u0, then one query of its redo
+        options = provider_run.RunOptions.from_request(request)
+        run = provider_run.BenchRun(id=provider_run.new_run_id(), options=options, caller="owner")
+        corpus = _corpus(2)
+        real_append_unit, paused, task = provider_run._append_unit, [], []
+
+        def append_unit(*args, **tags):
+            real_append_unit(*args, **tags)
+            if tags.get("unit") == "u0" and not paused:
+                paused.append(tags)  # the write landed; the gateway stops the task
+                task[0].get_loop().call_soon_threadsafe(task[0].cancel)
+
+        async def answer(prompt: str) -> str:
+            return "yes"
+
+        async def bench(target):
+            task[:] = [asyncio.current_task()]
+            return await provider_run.run_bench(
+                run, corpus, SUITE, {FIXTURE_ID: target}, reader=answer, judge=answer
+            )
+
+        monkeypatch.setattr(provider_run, "_append_unit", append_unit)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(bench(ProviderTarget(client, run.id, suite="longmemeval")))
+        assert paused and run.state == "paused" and run.checkpoint == {"provider": 0, "unit": 0}
+        run = asyncio.run(
+            bench(ProviderTarget(served.fixture.run_copy(), run.id, suite="longmemeval"))
+        )
+        assert run.state == "budget_exhausted", run.error
+        built = report.build(run, provider_run.read_results(run.id), suite=SUITE.to_dict())
+        reported = built["providers"][0]["efficiency"]["provider_usage"].get("llm_calls")
+        assert reported == len(billed), f"report says {reported} calls; {len(billed)} billed"
+        rows = [r["q"] for r in provider_run._read_lines(run.id, ".results.jsonl")]
+        assert rows.count("u0:q0") == 1 and not [w for w in run.warnings if "budget" in w]

@@ -1,4 +1,5 @@
-"""The dependency-install spawns of an app backend cannot read the gateway's secrets.
+"""The dependency-install spawns of an app backend cannot read the gateway's secrets
+or the audit signing key.
 
 ``npm install`` (lifecycle scripts such as ``postinstall``) and ``pip install -r`` (source
 builds run setup code) execute third-party code, exactly like the backend itself. Each
@@ -25,6 +26,7 @@ from apps_backend_coverage_helpers import _capture_popen, _manifest, _record_run
 
 import kiro_crew.apps.backend as bmod
 from kiro_crew.config.paths import config_dir
+from kiro_crew.sel import sel_hmac_key_path
 
 
 def _seed_secret_files() -> tuple[str, ...]:
@@ -67,6 +69,7 @@ class TestTheInstallSpawnsHideTheSecretFiles:
         assert len(npm) == 1, calls
         for path in secrets:
             assert path in npm[0], f"{path} is readable by npm install"
+        assert str(sel_hmac_key_path()) in npm[0], "the audit signing key is readable by npm"
 
     def test_the_pip_install_spawn_hides_every_secret_file(
         self, spawn_root: Any, monkeypatch: pytest.MonkeyPatch
@@ -85,6 +88,7 @@ class TestTheInstallSpawnsHideTheSecretFiles:
         assert len(pip) == 1, calls
         for path in secrets:
             assert path in pip[0], f"{path} is readable by pip install"
+        assert str(sel_hmac_key_path()) in pip[0], "the audit signing key is readable by pip"
 
     def test_the_interpreter_probe_spawn_hides_every_secret_file(
         self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
@@ -109,6 +113,7 @@ class TestTheInstallSpawnsHideTheSecretFiles:
         assert len(seen) == 1, "the probe never reached the sandbox wrap"
         for path in secrets:
             assert path in seen[0], f"{path} is readable by the interpreter probe"
+        assert str(sel_hmac_key_path()) in seen[0], "the audit signing key is readable by the probe"
 
 
 _PROXY_SECRET = "KIROCREW_PROXY_SECRET"
@@ -126,6 +131,8 @@ class TestTheNpmInstallEnvHoldsNoBackendOnlySecret:
         monkeypatch.setattr(bmod, "_find_node_binary", lambda: "/usr/bin/node")
         monkeypatch.setattr(bmod, "_find_npm_binary", lambda: "/usr/bin/npm")
         monkeypatch.setattr(bmod, "_loopback_gateway_origin", lambda: "http://127.0.0.1:4321")
+        # The origin (and so its proof) is injected only for an owner-enabled app.
+        monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
         monkeypatch.setattr(token_auth, "replace_legacy_app_secret", lambda _name: "s3cret")
         install_envs: list[dict[str, str]] = []
 

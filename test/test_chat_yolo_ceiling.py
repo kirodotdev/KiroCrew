@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 from test_chat_yolo import OTHER, SESSION, _boot, _slot, home  # noqa: F401  (home: fixture)
 
+from kiro_crew import platform_compat
 from kiro_crew import safety_override as so
 from kiro_crew.dashboard import chat_yolo
 
@@ -278,6 +279,7 @@ class TestACeilingInstallRefusesTheChatsYoloAuto:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: now[0])
         monkeypatch.setattr(so, "resolve_configured_duration", lambda: (60, False))
         _boot()
         chat_yolo.set_available(True)
@@ -300,6 +302,7 @@ class TestACeilingInstallRefusesTheChatsYoloAuto:
         monkeypatch.setattr(
             chat_yolo, "time", SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
         )
+        monkeypatch.setattr(platform_compat, "deadline_now", lambda: now[0])
         monkeypatch.setattr(so, "resolve_configured_duration", lambda: (60, False))
         _boot()
         chat_yolo.set_available(True)

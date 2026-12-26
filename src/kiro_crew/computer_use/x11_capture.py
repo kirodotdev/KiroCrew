@@ -148,8 +148,7 @@ def encode_jpeg(
     """Encode a 32-bit frame as JPEG; return the bytes and the encoded size.
 
     The long edge is cut to *max_px*, held inside the screenshot bounds every
-    driver uses, and never enlarged. Quality is held to 1..95, as the
-    downloaded driver's conversion does.
+    driver uses, and never enlarged. Quality is held to 1..95.
     """
     from PIL import Image
 

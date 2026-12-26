@@ -178,10 +178,26 @@ describe('CrewScheduleList rows', () => {
     expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
   })
 
+  it('does not report a run held by the usage limit as failed', () => {
+    setup([job({ id: 'h', name: 'held one', last_run_ts: NOW - 60, last_status: 'error', last_error: 'Usage limit reached', usage_limit_held: true })])
+    expect(rowByName('held one')).not.toHaveTextContent('failed')
+    expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
+  })
+
   it('does not report a run the user cancelled as failed', () => {
     setup([job({ id: 'c', name: 'cancelled one', last_run_ts: NOW - 60, last_status: 'error', last_error: 'Cancelled by user after 4s' })])
     expect(rowByName('cancelled one')).not.toHaveTextContent('failed')
     expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
+  })
+
+  it('names a run stopped at its time limit as timed out, not failed', () => {
+    setup([
+      job({ id: 't', name: 'hanger', enabled: false, user_paused: false, last_run_ts: NOW - 60, last_status: 'error', last_error: 'Timed out after 120s', consecutive_failures: 5 }),
+      job({ id: 'f', name: 'crasher', last_run_ts: NOW - 60, last_status: 'error', last_error: 'command failed (exit_code=1)' }),
+    ])
+    expect(rowByName('hanger')).toHaveTextContent('· timed out')
+    expect(rowByName('hanger')).not.toHaveTextContent('· failed')
+    expect(rowByName('crasher')).toHaveTextContent('· failed')
   })
 
   it('shows the next run only for an enabled schedule with a future time', () => {

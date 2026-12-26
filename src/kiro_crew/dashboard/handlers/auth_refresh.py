@@ -25,6 +25,7 @@ from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
     _get_state,
     generate_refresh_token,
+    grace_clock_now,
     prunable_foreign_port_cookies,
     refresh_cookie_name,
     refresh_cookie_path,
@@ -58,6 +59,7 @@ from kiro_crew.dashboard.token_auth import (
 )
 from kiro_crew.sel import sel as _sel_fn
 from kiro_crew.shared_crew.identity import viewer_principal
+from kiro_crew.shared_crew.teammate_rules import owner_only_actions
 
 logger = logging.getLogger(__name__)
 
@@ -411,8 +413,7 @@ async def api_auth_me(request: web.Request) -> web.Response:
     # happens later), so ``token_accepted`` alone says a pasted token
     # authenticated while the owner gate keeps denying it. Imported
     # inside the function because this module sits on the auth path and its
-    # owner is a 7900-line handler module; the name is the one
-    # ``aws_control`` already gates on.
+    # owner is a 7900-line handler module.
     owner_ok = False
     try:
         from kiro_crew.dashboard.handlers.source_providers import (
@@ -444,6 +445,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
             # carries a token, a subject or an expiry -- both are one bit about
             # the request the caller just made.
             "owner_ok": owner_ok,
+            # What this caller may not do because only the owner may
+            # (``shared_crew.teammate_rules``), so the dashboard offers no control
+            # the gateway would refuse. Empty for the machine owner.
+            "owner_only_actions": [] if owner_ok else owner_only_actions(),
             # The viewer's Shared Crew principal, as the auth middleware derived
             # it (``shared_crew.identity``): id, kind and display label only.
             # Unknown when no verified evidence named a person.
@@ -484,6 +489,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
 
     client_ip = _client_ip(request)
     now = time.time()
+    mono_now = grace_clock_now()
 
     # Per-IP rate limit. Defense-in-depth against an attacker pumping
     # rotations with a stolen refresh cookie.
@@ -602,7 +608,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
     # Reuse detection: if this jti is already consumed AND it is NOT
     # within the multi-tab grace window, treat as theft and revoke.
     if state.is_consumed(jti):
-        cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+        cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
         if not cached:
             # A duplicate that lands while this jti's own rotation is still being written
             # is the benign race, not reuse: the replacement is installed only once the
@@ -612,7 +618,7 @@ async def api_auth_refresh(request: web.Request) -> web.Response:
             pending = await asyncio.to_thread(
                 state.await_pending_rotation, chain_id, jti, client_ip
             )
-            cached = state.grace_replacement(chain_id, jti, client_ip, now=now)
+            cached = state.grace_replacement(chain_id, jti, client_ip, now=now, mono_now=mono_now)
             if not cached and (pending or not state.is_consumed(jti)):
                 _audit(user_id, "refresh_token_use", "rotation_in_flight", chain_id)
                 return web.json_response(

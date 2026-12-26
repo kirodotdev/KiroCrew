@@ -64,6 +64,12 @@ describe('parseStoredSidebarWidth', () => {
 
 
 describe('sidebarPaintWidth', () => {
+  it('reserves the shell insets at the drag and paint ceiling', () => {
+    const room = { winW: 951, railW: 74, chatMin: 320, insetX: 84 }
+    expect(sidebarRoomWidth(room)).toBe(473)
+    expect(sidebarPaintWidth({ ...room, stored: 557 })).toBe(473)
+    expect(sidebarPaintWidth({ ...room, stored: 557, insetX: 0 })).toBe(557)
+  })
   it('paints a width that fits the window exactly as stored', () => {
     expect(sidebarPaintWidth({ stored: 900, winW: 1600, railW: 236, chatMin: 320 })).toBe(900)
     expect(sidebarPaintWidth({ stored: SIDEBAR_MAX, winW: 1956, railW: 236, chatMin: 320 })).toBe(SIDEBAR_MAX)

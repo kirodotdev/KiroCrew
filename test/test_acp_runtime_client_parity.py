@@ -9,6 +9,7 @@ the spawn environment scrub, and tool-purpose extraction.
 import asyncio
 import errno
 import sys
+import threading
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -1060,6 +1061,8 @@ async def test_runtime_spawn_scrubs_sensitive_env_on_default_auto(monkeypatch):
     monkeypatch.setattr(runtime_mod, "cgroup_scope_argv", lambda argv: argv)
     monkeypatch.setattr(runtime_mod, "augmented_path", lambda p: p)
     monkeypatch.setattr(runtime_mod, "resolve_krb5_ccname", lambda env: None)
+    # The fake socket path is not on disk: keep the host's own agent out of it.
+    monkeypatch.setattr(client_mod, "_resolve_ssh_auth_sock", lambda env: None)
     monkeypatch.setattr(runtime_mod, "create_subprocess_limited", _fake_exec)
 
     rt = AcpRuntime(sandbox_mode="auto")  # default tier
@@ -1091,6 +1094,59 @@ async def test_runtime_spawn_scrubs_sensitive_env_on_default_auto(monkeypatch):
         assert env.get("SSH_AUTH_SOCK") == "/tmp/fake-agent.sock"
     assert env.get("KIROCREW_UNRELATED_KEEPME") == "keep-this-value"
     assert env.get("KIROCREW_RUNTIME_PYTHON") == runtime_mod.sys.executable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forwarded", [True, False])
+async def test_runtime_spawn_finds_the_agent_socket_only_when_forwarded(monkeypatch, forwarded):
+    """A gateway started without SSH_AUTH_SOCK (a service) hands the runtime's child
+    the agent socket the client spawn would find, off the loop, when the wrap's
+    verdict forwards it. A withheld spawn never looks for one."""
+    import kiro_crew.acp.runtime as runtime_mod
+
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    live = "/run/user/4242/live-agent.sock"
+    searched_on: list[threading.Thread] = []
+
+    def _find_socket(env):
+        searched_on.append(threading.current_thread())
+        env["SSH_AUTH_SOCK"] = live
+
+    captured: dict[str, object] = {}
+
+    class _StopSpawn(Exception):
+        pass
+
+    async def _fake_exec(*_args, **kwargs):
+        captured["env"] = kwargs.get("env")
+        raise _StopSpawn()
+
+    async def resolve_kiro_bin(*, environ=None, home=None):
+        return "/fake/kiro"
+
+    client_mod = _spawn_client_mod()
+    monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", resolve_kiro_bin)
+    monkeypatch.setattr(client_mod, "_resolve_ssh_auth_sock", _find_socket)
+    monkeypatch.setattr(runtime_mod, "_forward_ssh_auth_sock", lambda mode, hidden: forwarded)
+    monkeypatch.setattr(runtime_mod, "wrap_argv", lambda argv, mode, **_kw: (argv, None))
+    monkeypatch.setattr(runtime_mod, "cgroup_scope_argv", lambda argv: argv)
+    monkeypatch.setattr(runtime_mod, "augmented_path", lambda p: p)
+    monkeypatch.setattr(runtime_mod, "resolve_krb5_ccname", lambda env: None)
+    monkeypatch.setattr(runtime_mod, "create_subprocess_limited", _fake_exec)
+
+    rt = AcpRuntime(sandbox_mode="auto")
+    with pytest.raises(_StopSpawn):
+        await rt.spawn()
+
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert rt._ssh_auth_sock_forwarded is forwarded
+    if forwarded:
+        assert env.get("SSH_AUTH_SOCK") == live
+        assert searched_on and threading.current_thread() not in searched_on
+    else:
+        assert searched_on == []
+        assert "SSH_AUTH_SOCK" not in env
 
 
 class TestToolPurposeExtraction:
@@ -1142,3 +1198,44 @@ class TestToolPurposeExtraction:
         assert (
             extract_tool_purpose({"__tool_use_purpose": "", "__toolUsePurpose": "real"}) == "real"
         )
+
+    @pytest.mark.parametrize(
+        ("event", "reason"),
+        [
+            ({"raw_tool_params": {"command": "ls", "description": " List them "}}, "List them"),
+            (
+                {"raw_tool_params": {"description": "List them"}, "tool_purpose": "Find it"},
+                "Find it",
+            ),
+            ({"raw_tool_params": {"command": "ls"}}, ""),
+            ({"raw_tool_params": None}, ""),
+            # Not a shell: the description is what the call acts on.
+            ({"raw_tool_params": {"description": "A blank page"}, "is_shell": False}, ""),
+        ],
+    )
+    def test_an_approval_reads_a_shell_description_as_the_reason(self, event, reason):
+        from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+        from kiro_crew.agent_sdk.tool_input import stated_reason
+
+        assert (
+            stated_reason(AcpEvent(kind=EVENT_PERMISSION_REQUEST, **{"is_shell": True, **event}))
+            == reason
+        )
+
+    def test_the_reason_goes_through_the_hosts_credential_policy(self):
+        import dataclasses
+
+        from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+        from kiro_crew.agent_sdk.tool_input import stated_reason
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.platform import build_default_context, set_context
+
+        class _HostPolicy:
+            def redact(self, text: str) -> str:
+                return text.replace("house-badge-77", "[REDACTED]")
+
+        base = build_default_context(KiroCrewConfig())
+        set_context(dataclasses.replace(base, credentials=_HostPolicy()))
+        said = {"description": "Sign in with house-badge-77"}
+        event = AcpEvent(kind=EVENT_PERMISSION_REQUEST, is_shell=True, raw_tool_params=said)
+        assert stated_reason(event) == "Sign in with [REDACTED]"

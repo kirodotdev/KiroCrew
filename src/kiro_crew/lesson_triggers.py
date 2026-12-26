@@ -224,7 +224,7 @@ def _command_segments(tokens: list[str]) -> list[tuple[list[str], list[str]]]:
     return [s for s in segments if s[0]]
 
 
-def _prefix_match(text: str, pattern: str) -> bool:
+def _prefix_match(text: str, pattern: str, *, one_command: bool = False) -> bool:
     # The pattern is read the way the command is, so ``~`` expands on both sides: as the
     # shell reads them when both fit the simple grammar, else both by ``_raw_tokens``,
     # which can cut a quoted value at a blank, so nothing is stepped over there.
@@ -232,10 +232,13 @@ def _prefix_match(text: str, pattern: str) -> bool:
         tokens, want_tokens, step_over = _lex(text), _lex(pattern), True
     except ValueError:  # outside the simple grammar, or an unclosed quote
         tokens, want_tokens, step_over = _raw_tokens(text), _raw_tokens(pattern), False
-    # A pattern of several commands meets as many commands in a row, each by its start.
+    # A pattern of several commands meets as many commands in a row, each by its start,
+    # unless *one_command* lets only a pattern of one command meet.
     want = [words for words, _ in _command_segments(want_tokens)]
     line = _command_segments(tokens)
     n = len(want)
+    if one_command and n > 1:
+        return False
     # A pattern that itself starts with an assignment still meets the command as written.
     return n > 0 and any(
         all(
@@ -253,7 +256,9 @@ def _text_match(kind: str, text: str, pattern: str, shell_line: bool) -> bool:
     if shell_line:
         return _prefix_match(text, pattern)
     # Any other argument, a path say, also meets a value its text starts with as written.
-    return text.startswith(pattern) or _prefix_match(text, pattern)
+    # There ``;`` and ``&`` can be part of the value, so a value of several commands meets
+    # only that way.
+    return text.startswith(pattern) or _prefix_match(text, pattern, one_command=True)
 
 
 def _arg_text(tool_input: Mapping[str, Any], key: str) -> str | None:

@@ -243,8 +243,8 @@ SCOPE = "Security Scope Review"
 FOUR_BLOCKED = {
     "events": [_force(_sha(c)) for c in "12345"],
     "checks": {
-        _sha("1"): [(SCOPE, "failure"), ("GPT 6.1 Review", "success")],
-        _sha("2"): [("GPT 6.1 Review", "failure")],
+        _sha("1"): [(SCOPE, "failure"), ("GPT 6.2 Review", "success")],
+        _sha("2"): [("GPT 6.2 Review", "failure")],
         _sha("3"): [("Opus 5.5 Review", "failure")],
         _sha("4"): [("Design Review", "failure")],
     },
@@ -273,7 +273,7 @@ CLEARED = {
         _force(_sha("4")),
     ],
     "checks": {
-        _sha("2"): [("GPT 6.1 Review", "failure"), ("GPT 6.1 Review", "success")],
+        _sha("2"): [("GPT 6.2 Review", "failure"), ("GPT 6.2 Review", "success")],
         _sha("3"): [(SCOPE, "failure")],
     },
 }
@@ -425,7 +425,7 @@ class TestTheCountRunsAgainstStubbedReads:
     def test_the_current_head_is_never_counted(self, tmp_path: Path):
         history = {
             "events": [_force(_sha(c)) for c in "123"] + [_review(_sha("3"))],
-            "checks": {h: [("GPT 6.1 Review", "failure")] for h in map(_sha, "123")},
+            "checks": {h: [("GPT 6.2 Review", "failure")] for h in map(_sha, "123")},
         }
 
         result, prompt, _calls, _git = self._run(tmp_path, history)
@@ -509,7 +509,7 @@ class TestTheSecurityFenceSurvivesThePushBudgetText:
         if bash is None:
             pytest.skip("the fence executes only under Bash")
         script = _step_script(_workflow("codex-review.yml"), ADJ_EXTRACT)
-        start = script.index('if grep -qE -- "$CHAIN_RE"') + len("if ")
+        start = script.index('if grep -qiE -- "$CHAIN_RE"') + len("if ")
         cond = script[start : script.index("; then", start)]
         env = _step_env("codex-review.yml", ADJ_EXTRACT)
         item = tmp_path / "item.md"

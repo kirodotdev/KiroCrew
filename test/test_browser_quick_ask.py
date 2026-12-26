@@ -93,6 +93,7 @@ class FakePage:
         self.inserts: list[tuple[int, str]] = []
         self.passed = False
         self.closed = False
+        self.view = [0, 0]
         self.region: list[float] | None = [100, 150, 500, 400]
         self._seq = 100
 
@@ -188,6 +189,8 @@ class FakePage:
                     return {"result": {"objectId": f"m:{node}"}}
                 # Else the top document's walker world, or a child session's: the
                 # refs the walker made there (the same map the tests fill in).
+            elif "visualViewport.pageLeft" in params["expression"]:
+                return {"result": {"value": self.view}}
             elif "contextId" in params:  # the sign-in takeover's region read
                 return {"result": {"value": {"region": self.region, "vw": 1280, "vh": 800}}}
             ref = re.search(r"get\('(e\d+)'\)", params["expression"])
@@ -603,7 +606,9 @@ async def test_an_answered_ask_is_not_replaced_before_its_poll_reads_it() -> Non
     hub, _rec, ask = await _asked(
         page, {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
     )
+    before = hub.page_mark(KEY)
     assert (await _answer({"ask_id": ask.id, "action": "confirm"}))[0] == 200
+    assert hub.page_mark(KEY) != before, "a late yes for the page before is not for this one"
     again = await browser_ask.run_ask(
         hub, KEY, {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
     )
@@ -1040,6 +1045,77 @@ async def _asked_again(hub: lh.LiveHub, page: FakePage) -> tuple[None, None, Any
     return None, None, hub.get(KEY).ask  # type: ignore[union-attr]
 
 
+async def _hand_back() -> None:
+    hub = lh.get_live_hub()
+    rec = hub.recorder
+    app, _wire = _app()
+    hub.attach_recorder(rec)
+    async with TestClient(TestServer(app)) as client:
+        status, _out = await _post(client, "/api/browser/input/release", {"session_key": KEY})
+    assert status == 200
+
+
+@pytest.mark.parametrize(
+    "args, moved",
+    [
+        (CREDS, False),
+        (CREDS, True),
+        ({"kind": "credentials", "reason": "Sign in"}, False),
+        ({"kind": "text", "targets": ["text=e3"], "reason": "Name"}, False),
+        ({"kind": "otp", "targets": ["otp=e3"], "reason": "Code", "digits": 6}, False),
+        (HUMAN, False),
+    ],
+)
+async def test_handing_back_the_cards_own_takeover_ends_the_ask(
+    args: dict[str, Any], moved: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(browser_ask, "ASK_WAIT_S", 0.0)
+    page = FakePage()
+    _login(page)
+    page.add("e9", tag="iframe")
+    hub, rec, ask = await _asked(page, dict(args))
+    # Nobody holds the browser: a stray release leaves the ask open.
+    await _hand_back()
+    assert not ask.outcome
+    # "Not now", then the card's own Take over: the ask itself claimed nothing.
+    assert await hub.claim(KEY) is True
+    assert (await _poll(ask.id))["done"] is False
+    if moved:  # they submitted the form too
+        page.frame.update(url="https://github.com/", loaderId="L2")
+    await _hand_back()
+    assert not hub.in_control(KEY)
+    assert lh.live_event(hub.get(KEY))["ask"] is None  # type: ignore[arg-type]
+    assert await _poll(ask.id) == {"done": True, "outcome": "passed"}
+    asked = [e["ask"] for _k, e in rec.events if e.get("ask")]
+    assert (asked[-1]["action"], asked[-1]["outcome"]) == ("hand_back", "passed")
+
+
+async def test_a_hand_back_past_the_deadline_is_timed_out() -> None:
+    page = FakePage()
+    _login(page)
+    hub, _rec, ask = await _asked(page, dict(CREDS))
+    assert await hub.claim(KEY) is True
+    ask.deadline = 0.0
+    await _hand_back()
+    # Settled by the release itself, before any poll looks at the clock.
+    assert ask.outcome == "timed_out"
+    assert not hub.in_control(KEY)
+
+
+async def test_a_hand_back_never_answers_a_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(browser_ask, "ASK_WAIT_S", 0.0)
+    page = FakePage()
+    page.add("e2", tag="button", text="Buy")
+    hub, _rec, ask = await _asked(
+        page, {"kind": "confirm", "targets": ["action=e2"], "reason": "Buy", "summary": "Pay"}
+    )
+    assert await hub.claim(KEY) is True
+    await _hand_back()
+    assert not hub.in_control(KEY)
+    assert (await _poll(ask.id))["done"] is False
+    assert page.clicks() == []
+
+
 async def test_human_check_page_moved_during_takeover_is_origin_changed() -> None:
     page = FakePage()
     page.add("e9", tag="iframe")
@@ -1217,6 +1293,8 @@ def test_an_ask_with_no_reason_is_told_the_reason_is_missing() -> None:
 def test_passed_says_to_check_the_page_before_calling_it_signed_in() -> None:
     text = tool._ask_text("passed")
     assert "does not mean the sign-in succeeded" in text and "snapshot" in text
+    # A hand-back says so too when the person got nowhere ("Didn't work").
+    assert "or that they entered, submitted or finished anything" in text
 
 
 def test_the_description_carries_the_ask_param_table() -> None:

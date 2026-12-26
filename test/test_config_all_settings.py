@@ -515,6 +515,8 @@ _REPLACED_SAVES = [
     ("skills.auto_similarity_threshold", 1.5),
     ("resource_limits.cpu_weight", 0),
     ("resource_limits.cpu_weight", 10001),
+    ("resource_limits.max_processes", 2**32),
+    ("resource_limits.max_memory_mb", 2**44),
     ("resource_limits.scope_memory_high_pct", 101),
     ("resource_limits.slice_reclaim_trigger_pct", 100),
 ]
@@ -881,14 +883,14 @@ async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None
         "mode": "control",
         "settingId": "memory.pinned-memory",
     }
-    status, body = await _send({"path": path, "value": "enforce"})
+    status, body = await _send({"path": path, "value": "off"})
     assert status == 200, body
-    assert _stored(tmp_config)["memory"]["pinned_memory"] == "enforce"
+    assert _stored(tmp_config)["memory"]["pinned_memory"] == "off"
 
     status, body = await _send({"path": path, "unset": True})
     assert status == 200, body
     assert "pinned_memory" not in _stored(tmp_config)["memory"]
-    assert KiroCrewConfig.load().memory.pinned_memory == "off"
+    assert KiroCrewConfig.load().memory.pinned_memory == "enforce"
     # Unset together with if_unset stays refused, as for a schema-derived key.
     status, body = await _send({"path": path, "unset": True, "if_unset": True})
     assert status == 400 and "unset is not allowed" in body["error"]
@@ -945,12 +947,12 @@ def test_a_theme_route_link_names_a_real_settings_control() -> None:
 
 
 def test_a_preview_flag_links_to_feature_previews() -> None:
-    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.webhooks"]) == {
+    assert all_settings.descriptor(_BY_PATH["dashboard.feature_previews.artifact_deploy"]) == {
         "mode": "control",
         "page": {"tab": "developer", "sub": "feature-previews"},
     }
     # Its curated rule (the Feature Previews toggle's writer) stays; no generic one is added.
-    assert all_settings.generic_spec("dashboard.feature_previews.webhooks") is None
+    assert all_settings.generic_spec("dashboard.feature_previews.artifact_deploy") is None
 
 
 @pytest.mark.parametrize(

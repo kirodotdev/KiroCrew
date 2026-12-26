@@ -51,6 +51,31 @@ def test_a_successful_or_missing_session_new_answer_quotes_nothing() -> None:
     assert readback.session_new_error(b"", _SESSION_ID) == ""
 
 
+def test_a_marker_module_is_the_same_file_whatever_its_case() -> None:
+    """The plugin reports __file__'s on-disk case; the sealed path is normcased.
+
+    Windows folds the case (``/Sealed/Agent.py`` -> ``\\sealed\\agent.py``); Linux
+    and macOS keep the spelling, as ``os.path.normcase`` does there.
+    """
+    marker = {"module": "/Sealed/Agent.py", "plugin": strands_mod.STRANDS_GATE_NAME}
+    assert strands_mod._same_file_marker(marker) == {
+        "module": os.path.normcase("/Sealed/Agent.py"),
+        "plugin": strands_mod.STRANDS_GATE_NAME,
+    }
+    assert strands_mod._same_file_marker(None) is None
+
+
+def test_a_marker_module_is_folded_without_being_resolved(monkeypatch) -> None:
+    """The child writes the marker, so the gateway never opens the path it names."""
+
+    def _no_resolve(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("the marker's module path was resolved")
+
+    monkeypatch.setattr(strands_mod.pi_mod, "_same_file_spelling", _no_resolve)
+    unc = r"\\attacker\share\agent.py"
+    assert strands_mod._same_file_marker({"module": unc}) == {"module": os.path.normcase(unc)}
+
+
 def test_an_error_carrying_a_credential_is_withheld() -> None:
     stdout = _answer(_SESSION_ID, {"message": f"bad key {github_classic()}"})
 

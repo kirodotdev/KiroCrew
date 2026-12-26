@@ -494,6 +494,8 @@ export default function ArtifactDetailPageCanvas({
                     connected={connected}
                     connecting={gatewayConnecting}
                     stacked
+                    // The column stays mounted, hidden, while it holds a draft.
+                    shortcut={column === 'comments'}
                   />
                 ) : undefined}
                 pendingSubmitIds={boundSlot ? pendingCommentIds : undefined}

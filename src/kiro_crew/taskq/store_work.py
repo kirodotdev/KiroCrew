@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Callable, Sequence
 
 from .store_vocab import TaskStoreUnavailable, _typed_read
 
@@ -41,6 +41,8 @@ class WorkRow:
     updated_at: float
     record_json: str
     payload_json: str | None
+    #: Request bytes this row counts against its person's storage limit.
+    request_bytes: int = 0
 
 
 def _row(r: sqlite3.Row) -> WorkRow:
@@ -55,6 +57,7 @@ def _row(r: sqlite3.Row) -> WorkRow:
         updated_at=float(r["updated_at"]),
         record_json=str(r["record_json"]),
         payload_json=None if r["payload_json"] is None else str(r["payload_json"]),
+        request_bytes=int(r["request_bytes"]),
     )
 
 
@@ -77,8 +80,8 @@ def work_insert_or_get(self: TaskStore, row: WorkRow) -> tuple[WorkRow, bool]:
                 return _row(existing), False
             conn.execute(
                 "INSERT INTO accepted_work(work_id, scope, budget_key, session_key, state, "
-                "revision, accepted_at, updated_at, record_json, payload_json) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "revision, accepted_at, updated_at, record_json, payload_json, request_bytes) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     row.work_id,
                     row.scope,
@@ -90,6 +93,7 @@ def work_insert_or_get(self: TaskStore, row: WorkRow) -> tuple[WorkRow, bool]:
                     row.updated_at,
                     row.record_json,
                     row.payload_json,
+                    row.request_bytes,
                 ),
             )
             conn.execute("COMMIT")
@@ -206,7 +210,10 @@ def work_purge(self: TaskStore, *, states: Sequence[str], updated_before: float)
 
 
 def storage_charge(self: TaskStore, budget_key: str, delta: int, *, at: float) -> int:
-    """Add *delta* bytes (never below zero) to *budget_key*'s ledger; returns the total."""
+    """Add *delta* bytes (never below zero) to *budget_key*'s ledger; returns the total.
+
+    Admission does not read this ledger: :func:`storage_bytes` sums the kept rows.
+    """
     with self._lock:
         conn = self._c()
         try:
@@ -227,18 +234,41 @@ def storage_charge(self: TaskStore, budget_key: str, delta: int, *, at: float) -
             raise TaskStoreUnavailable(f"storage ledger write failed: {exc}") from exc
 
 
+def release_work_bytes(store: TaskStore, matches: Callable[[str], bool]) -> None:
+    """Stop counting the bytes of every row whose session key *matches*; the rows stay.
+
+    A helper over *store*, not a ``TaskStore`` member. Runs on the store's writer thread.
+    """
+    with store._lock:
+        conn = store._c()
+        try:
+            rows = conn.execute("SELECT DISTINCT session_key FROM accepted_work").fetchall()
+            keys = [(r[0],) for r in rows if matches(str(r[0]))]
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany("UPDATE accepted_work SET request_bytes=0 WHERE session_key=?", keys)
+            conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            store._rollback(conn)
+            raise TaskStoreUnavailable(f"storage release failed: {exc}") from exc
+
+
 @_typed_read
 def storage_bytes(self: TaskStore, budget_key: str) -> int:
+    """The request bytes *budget_key*'s kept rows count."""
     with self._lock:
         row = (
             self._c()
-            .execute("SELECT bytes FROM principal_storage WHERE budget_key=?", (budget_key,))
+            .execute(
+                "SELECT COALESCE(SUM(request_bytes), 0) FROM accepted_work WHERE budget_key=?",
+                (budget_key,),
+            )
             .fetchone()
         )
-    return int(row[0]) if row is not None else 0
+    return int(row[0])
 
 
 __all__ = [
+    "release_work_bytes",
     "storage_bytes",
     "storage_charge",
     "WorkRow",

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         set_lessons_changed_hook,
         set_pending_consumed_hook,
         set_pending_staged_hook,
+        set_skill_drafting_hook,
     )
 
 
@@ -144,6 +145,7 @@ def _register_pending_skill_hooks(state: DashboardState) -> None:
     ``skills`` because candidates are staged by whichever loader instance the producer holds
     (consolidation uses the ContextBuilder's; dashboard requests build their
     own), so a per-instance callback would miss the consolidation path.
+    Also broadcasts ``skills.drafting_changed`` as skill detection starts and ends.
     """
     try:
         # Capture the gateway loop: the hook fires from whatever thread staged
@@ -179,6 +181,7 @@ def _register_pending_skill_hooks(state: DashboardState) -> None:
                                 "skills", title, body, payload, url=review_url, actions=actions
                             )
                             note.no_sound = True
+                            note.waits_on_person = True
                             state.notification_bus.push(note)
                         except NotificationValidationError:
                             # Dropped, as notify() drops an invalid note; the queue
@@ -243,6 +246,16 @@ def _register_pending_skill_hooks(state: DashboardState) -> None:
                 logger.debug("pending-skill notification resolve failed", exc_info=True)
 
         set_pending_consumed_hook(_on_pending_skill_consumed)
+
+        def _on_skill_drafting(active: bool) -> None:
+            # Same thread contract as the hooks above; a client re-reads the queue on it.
+            loop = state.serving_loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(
+                    lambda: state.broadcast_ws("skills.drafting_changed", {"active": active})
+                )
+
+        set_skill_drafting_hook(_on_skill_drafting)
     except Exception:
         logger.debug("Could not register pending-skill staged hook", exc_info=True)
 

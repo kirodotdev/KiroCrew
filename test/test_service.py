@@ -196,9 +196,9 @@ class TestLinuxUnitRendering:
         # `in unit` check for the prefix passes even if the flag is dropped,
         # because the prefix is still a substring of the shorter line.
         assert 'ExecStart="/home/u/.toolbox/bin/kirocrew" gateway --no-open' in unit
-        # `always`, not `on-failure`: the stale-asset watchdog exits the
-        # gateway cleanly so the supervisor relaunches a fresh install, and
-        # on-failure never restarts an exit 0 (gateway stranded for hours).
+        # `always`, not `on-failure`: a SIGTERM from outside systemd ends the
+        # gateway with 0, and on-failure never restarts an exit 0 (gateway
+        # stranded for hours).
         assert "Restart=always" in unit
         assert "Restart=on-failure" not in unit
         assert "RestartSec=10" in unit
@@ -299,6 +299,25 @@ class TestLinuxUnitRendering:
 
         service_block = unit.split("[Service]", 1)[1].split("[Install]", 1)[0]
         assert "LimitCORE=0" in service_block.splitlines()
+
+    @pytest.mark.parametrize("user_scope", [False, True])
+    def test_render_unit_turns_the_journal_level_prefix_off(self, monkeypatch, user_scope):
+        """With the prefix on, a logged line that starts with ``<N>`` sets its own
+        journal priority. The gateway never writes that prefix itself."""
+        from kiro_crew.service import linux as svc_linux
+
+        monkeypatch.setenv("USER", "tester")
+        gid_result = MagicMock(returncode=0, stdout="amazon\n", stderr="")
+        with patch(
+            "kiro_crew.service.common.shutil.which",
+            return_value="/home/u/.toolbox/bin/kirocrew",
+        ), patch(
+            "kiro_crew.service.linux.subprocess.run", return_value=gid_result
+        ):
+            unit = svc_linux.render_unit(user_scope=user_scope)
+
+        service_block = unit.split("[Service]", 1)[1].split("[Install]", 1)[0]
+        assert "SyslogLevelPrefix=no" in service_block.splitlines()
 
     def test_render_unit_carries_the_session_bus_environment(self, monkeypatch):
         """A system unit inherits no login-session env, so pods (systemd --user
@@ -1355,21 +1374,18 @@ class TestLinuxServiceWritesUtf8:
 
     def _capture_staged_bytes(self, call, contents: str) -> bytes:
         """Run ``call(contents)`` with the privileged step stubbed, and return
-        the raw bytes of the temp file it staged.
+        the raw bytes it hands ``install`` on standard input.
 
-        The bytes must be read from inside the stub: both writers unlink the
-        temp file in a ``finally``, so by the time the call returns there is
-        nothing left to inspect.
+        Both writers pipe the text (`install ... /dev/stdin <dest>`), so the
+        bytes are the ``input`` encoded with the ``encoding`` the call names.
         """
         import subprocess
-        from pathlib import Path
 
         staged: dict[str, bytes] = {}
 
         def _fake_run(argv, *a, **kw):
-            # The staged temp path is the second-to-last argv entry for both
-            # writers (`install -m MODE -o root -g root <tmp> <dest>`).
-            staged["raw"] = Path(argv[-2]).read_bytes()
+            assert argv[-2] == "/dev/stdin", argv
+            staged["raw"] = kw["input"].encode(kw["encoding"])
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
         with (

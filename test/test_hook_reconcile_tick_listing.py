@@ -23,8 +23,29 @@ from kiro_crew.apps import manager_lookup
 from kiro_crew.apps.hooks_integration import manifest_declares_hooks
 from kiro_crew.testing.wait import async_wait_until
 
-#: Two shipped apps that declare hooks and grant families, as on a full gateway.
-ENABLED = ("auto-improvement", "aws-control")
+
+def _hooked(name: str) -> dict[str, Any]:
+    """A stand-in built-in that declares a hook and grant families, ``members`` included.
+
+    No app that ships declares a hook, so the listing gets its hooked apps from here."""
+    return {
+        "name": name,
+        "version": "1.0.0",
+        "displayName": "Hooked stand-in",
+        "description": "A built-in that declares a hook and grant families.",
+        "author": "kirocrew",
+        "backend": {"hooks": {"on_startup": "backend.crew:on_startup"}},
+        "permissions": {
+            "api": [f"/api/apps/{name}/*"],
+            "events": ["notification"],
+            "members": True,
+            "agentTurns": True,
+        },
+    }
+
+
+#: Two built-in apps that declare hooks and grant families, as on a full gateway.
+ENABLED = ("aaa-hooked", "bbb-hooked")
 #: A shipped app that declares no hooks, enabled too.
 HOOKLESS = "workflows"
 
@@ -35,7 +56,8 @@ def _grant_keys(row: dict[str, Any]) -> set[str]:
 
 
 @pytest.fixture
-def home(app_home):
+def home(app_home, monkeypatch):
+    monkeypatch.setattr(apps_manager, "_BUILTIN_APPS", [_hooked(name) for name in ENABLED])
     apps_manager.register_builtin_apps()
     for name in (*ENABLED, HOOKLESS):
         apps_manager.enable_app(name)
@@ -155,6 +177,14 @@ def _spy_builder_keys(monkeypatch: pytest.MonkeyPatch, keys: dict[str, set[str]]
 def test_only_the_per_family_grant_rows_are_left_out(home, monkeypatch):
     """The keys left out are exactly what the builders returned, for an enabled app and
     for a disabled one (``ENABLED[1]`` is disabled here for that)."""
+    from kiro_crew.apps import builtin_adoption
+
+    # No app that ships is a pinned one any more, so one gets its adoption row from here.
+    monkeypatch.setattr(
+        builtin_adoption,
+        "adoption_row",
+        lambda name, *_args, **_kwargs: {"state": "pending"} if name == ENABLED[0] else None,
+    )
     apps_manager.disable_app(ENABLED[1])
     light = apps_manager.list_apps(grant_rows=False)  # before any full listing
     returned: dict[str, set[str]] = {}
@@ -326,8 +356,8 @@ def test_a_grant_row_cannot_replace_the_manifest(home, monkeypatch):
     monkeypatch.setattr(members_grant, "members_grant_row", clashing)
     rows = {r["name"]: r for r in apps_manager.list_apps()}
 
-    assert rows["auto-improvement"]["manifest"] != {"replaced": True}
-    assert manifest_declares_hooks(rows["auto-improvement"])
+    assert rows["aaa-hooked"]["manifest"] != {"replaced": True}
+    assert manifest_declares_hooks(rows["aaa-hooked"])
 
 
 @pytest.mark.asyncio

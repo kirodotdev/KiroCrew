@@ -562,6 +562,22 @@ Six prompt constants, two lifted from the upstream protocol:
 - `_format_side_history(slot)` — renders prior side turns for session
   cold-start recovery.
 
+### `dashboard/side_turn_usage.py`
+
+- `persist_side_turn_usage(provider, session_key, slot, kiro_agent, t0)` — the
+  usage row of a side turn and of a reply-thread turn, written right after
+  `stream_and_collect` returns and before the answer is stored. It reads the
+  turn's billing back off the provider (`provider_last_turn_usage`) and calls
+  `persist_token_record_async` with the metric samples on, keyed by the turn's
+  own session (`side:<slot>:<gen>`, `thread:<slot>:<mid>`), the resolved agent
+  (never the derived read-only spec name), the slot's app and trigger `other`.
+  A turn cancelled before its stream returns, or whose stream raises or runs out
+  of prompt-busy retries, writes no row. Once the stream has returned (a stop the
+  harness ends as `cancelled` included), the row is written even if storing the
+  answer then fails. The write is shielded, as the main chat's is, so a Side Chat
+  stop that lands during it still ends the turn as a stop and the row is still
+  written.
+
 ### `dashboard/handlers/side.py`
 
 Eight aiohttp route handlers (`api_side_state`, `api_side_open`, `api_side_turn`,
@@ -635,8 +651,10 @@ native read runs outside the gate, and the guarantee holds because it is a
 read. kiro-cli trusts it only inside the session cwd; a read outside it raises
 a permission request. So the derived spec also adds `deniedPaths` under
 `toolsSettings` `grep`, `glob` and one read key (`read`, else `fs_read`), built from
-`security.sandbox_credential_targets()` (the list the claude side session
-denies), and kiro-cli refuses those reads itself even inside the cwd
+`security.sandbox_credential_targets()` and, on Windows, each profile-folder store
+under a moved `%APPDATA%` or `%LOCALAPPDATA%` as the environment names it (fully
+qualified), and each one where that folder resolves to, both from one root lookup
+(`security.credential_rule_targets()`, the list the claude side session denies), and kiro-cli refuses those reads itself even inside the cwd
 (`side_readonly_spec.credential_denied_paths`). FAIL CLOSED: a turn whose spec
 cannot be derived or published is refused with a coded error
 (`ReadOnlySpecError.code`: `unsafe_name`, `base_spec_missing`,
@@ -807,8 +825,9 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
   either, so it does not cover a native read in a side turn.
 - Inline `permissions.deny` rules fence the host's sensitive paths from the read
   tools: `Read(//<target>)` and `Read(//<target>/**)` for every entry of
-  `security.sandbox_credential_targets()`, the set the sandbox mask denies
-  (`acp/client_claude_session._claude_side_read_deny_rules`). Claude Code checks a deny rule from
+  `security.sandbox_credential_targets()`, the set the sandbox mask denies, and of
+  each Windows profile-folder store as configured and where its folder resolves, both from one root lookup
+  (`security.credential_rule_targets()`, `acp/client_claude_session._claude_side_read_deny_rules`). Claude Code checks a deny rule from
   any source before an allow rule, applies Read rules to Grep and Glob (best
   effort, in its own words), and denies a symlink whose target a rule matches,
   so an inherited allow rule or
@@ -1259,6 +1278,7 @@ Backend invariants are covered by `test/test_side.py`:
 | A claude read tool is proven by its adapter stamp | `test_read_only_policy_approves_a_claude_read_tool`, `test_read_only_policy_rejects_a_claude_search_kind`, `test_read_only_policy_rejects_a_claude_builtin_name_with_a_server`, `test_read_only_policy_denies_a_claude_web_tool_an_operator_denied` (`test/test_llm_helpers_tool_gate.py`); `test_a_claude_permission_event_names_the_read_builtin_its_frame_stamped`, `test_a_claude_frame_without_its_stamp_is_not_named_by_its_title`, `test_a_main_chat_claude_permission_event_names_no_builtin` (`test/test_harness_tool_names.py`); `test_only_a_side_read_only_session_names_a_claude_read_builtin` (`test/test_acp_session_mcp_client_seam.py`) |
 | goose side turns run on their own goose home and prove only the builtin pair | `test_side_readonly_goose.py`; `test_side_turn_on_goose_runs_read_only_on_its_own_goose_home`, `test_side_tools_answers_what_a_side_turn_runs` (`test/test_side_turn_confinement.py`); `test_a_goose_turn_runs_read_only_on_its_own_goose_home` (`test/test_chat_threads.py`) |
 | A spec PreToolUse guard is asked before the read-only gate on a side or reply-thread turn | `test/test_side_thread_turn_spec_gate.py`: `test_a_read_only_turn_asks_its_sessions_guard`, `test_a_kas_turn_runs_the_users_hook_file_guard_not_the_base_specs`, `test_a_guard_a_dashboard_profile_does_not_let_run_refuses_the_call` |
+| A completed side or reply-thread turn writes one usage row keyed by its own session, with only its own credits, a Side Chat stop during the write included | `test/test_side_thread_turn_usage_row.py`: `test_a_reply_thread_turn_writes_its_usage_row`, `test_each_side_chat_turn_writes_its_own_usage_row`, `test_a_stop_during_the_usage_write_still_writes_the_row` |
 
 Busy-send invariants live in `test/test_side_steer_queue.py`:
 

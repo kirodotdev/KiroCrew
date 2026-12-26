@@ -142,10 +142,24 @@ export interface DesktopAgentState {
   reason: string
   screenshots: boolean
   speak_replies: boolean
+  /** The gateway's answer for the Ask Kiro Crew feature preview. */
+  preview: boolean
+  /** The duplex voice provider the owner picked, by name. Absent with none. */
+  duplex_voice?: string
+  /** False while transcription is switched off, or who may listen could not be read. An older gateway does not say. */
+  voice_input?: boolean
   /** The current desktop chat, empty when there is none yet. */
   slot: string
   session_key: string
   run: DesktopAgentRun
+}
+
+/** The duplex voice providers this edition has (none in core), and the one the owner picked. */
+export interface DuplexVoiceChoice {
+  chosen: string
+  /** The label of a recorded provider this edition lacks. Nothing hears the microphone for it. */
+  missing?: string
+  providers: unknown
 }
 
 /** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
@@ -179,8 +193,6 @@ export interface ComputerUseLiveRefusal {
 export type ComputerUseSetupState =
   | 'disabled'
   | 'not_configured'
-  | 'installing'
-  | 'install_failed'
   | 'validating'
   | 'ready'
   | 'temporarily_unavailable'
@@ -191,11 +203,8 @@ export type ComputerUseSetupState =
  *  on: that stays the keystone enable behind `PUT /api/computer-use/config`. The
  *  private desktop's Start and Stop write only its own keystone key. */
 export type ComputerUseSetupAction =
-  | 'install'
   | 'verify'
-  | 'restart_driver'
   | 'reset'
-  | 'use_builtin_driver'
   | 'start_private_desktop'
   | 'stop_private_desktop'
 
@@ -222,7 +231,7 @@ export interface ComputerUsePrivateDesktop {
 }
 
 export interface ComputerUseSetupStep {
-  id: 'install' | 'session' | 'verify' | 'ready'
+  id: 'verify' | 'ready'
   status: 'done' | 'current' | 'pending' | 'failed' | 'not_applicable'
 }
 
@@ -236,7 +245,7 @@ export type ComputerUseSessionCause = 'nobody_signed_in' | 'other_user_at_consol
 export interface ComputerUseSetupDoc {
   state: ComputerUseSetupState
   platform: 'macos' | 'windows' | 'linux' | 'unknown'
-  driver: { kind: 'upstream' | 'native' | 'none'; version: string; installed: boolean; healthy: boolean }
+  driver: { kind: 'native' | 'none'; installed: boolean }
   /** `cause` says why a session was refused, from a closed set ("" otherwise). */
   session: { kind: 'x11' | 'wayland' | 'windows_interactive' | 'session0' | 'aqua' | 'none'; detail: string; cause: ComputerUseSessionCause | '' }
   capabilities: {
@@ -251,12 +260,9 @@ export interface ComputerUseSetupDoc {
   steps: ComputerUseSetupStep[]
   /** One plain sentence saying what the user should do next, or empty. */
   user_action: string
-  progress: { last_step: string }
   /** What is wrong now (failure states only); null otherwise. Failure reasons
    *  never travel in `limitations`, which holds standing platform limits. */
   problem?: { code: string; message: string; recoverable: boolean } | null
-  /** How the system stopped the upstream driver at launch ("" when it did not). */
-  blocked?: string
   /** Present only on a Linux gateway where the private desktop applies. */
   private_desktop?: ComputerUsePrivateDesktop
 }
@@ -273,12 +279,12 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     getComputerUseSetup: () => get('/api/computer-use/setup').then(j) as Promise<ComputerUseSetupDoc>,
     runComputerUseSetupAction: (action: ComputerUseSetupAction) =>
       post('/api/computer-use/setup', { action }).then(j) as Promise<ComputerUseSetupDoc>,
-    // The owner's live view, posted under this tab's own id so one tab closing leaves
-    // another watching. A refusal (403: the view or Computer Use is off, or the caller
+    // The owner's live view, posted under the card's own client id (this tab's id by
+    // default) so one card or tab that stops watching leaves another watching. A refusal (403: the view or Computer Use is off, or the caller
     // is not the owner; 404: no such session) comes back with its code, not as an
-    // error, because the panel keeps showing the relayed screenshots then.
-    computerUseLiveVisibility: async (sessionKey: string, visible: boolean): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
-      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client: TAB_ID })
+    // error, because the card keeps showing the relayed screenshots then.
+    computerUseLiveVisibility: async (sessionKey: string, visible: boolean, client: string = TAB_ID, run?: string): Promise<ComputerUseLiveVisibility | ComputerUseLiveRefusal> => {
+      const r = await post('/api/computer-use/live/visibility', { session_key: sessionKey, visible, client, ...(run ? { run } : {}) })
       if (r.status === 403 || r.status === 404) {
         const body: unknown = await r.json().catch(() => null)
         const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined
@@ -286,9 +292,9 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
       }
       return await j(r) as ComputerUseLiveVisibility
     },
-    /** The panel painted frame `seq` of `stream`; the gateway sends the next one after this. */
-    computerUseLiveAck: (sessionKey: string, stream: string, seq: number) =>
-      post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
+    /** The card painted frame `seq` of `stream`; the gateway sends the next one after this. */
+    computerUseLiveAck: (sessionKey: string, stream: string, seq: number, run?: string) =>
+      post('/api/computer-use/live/ack', { session_key: sessionKey, stream, seq, ...(run ? { run } : {}) }).then(j) as Promise<{ ok: boolean; acked: boolean }>,
     // The desktop agent (owner only, macOS only). `ask` readies the desktop chat
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.
@@ -312,6 +318,12 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     /** Tell the gateway the person just pressed a key or the pointer in the panel, so
      *  the run does not read that input as a takeover of the app it drives. */
     noteDesktopAgentPanelInput: () => post('/api/computer-use/desktop-agent/panel-input', {}).then(j) as Promise<{ ok: true }>,
+    /** The panel's answer to a `desktop_agent_open` frame: whether the app showed it. */
+    desktopAgentOpened: (id: string, opened: boolean) =>
+      post('/api/computer-use/desktop-agent/opened', { id, opened }).then(j) as Promise<{ ok: true }>,
+    getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
+    setDuplexVoiceChoice: (provider: string) =>
+      put('/api/computer-use/desktop-agent/voice-provider', { provider }).then(j) as Promise<{ chosen: string }>,
     /** Whether an utterance the voice session heard was meant for the agent. Every
      *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
      *  utterance nobody judged is not taken. */

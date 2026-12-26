@@ -12,9 +12,14 @@ route fetches that one document over the instance's forward and nothing else:
 * the pane capability it came from, its forward (port and generation) and its
   peer must all still hold, and the doc capability lives 5 minutes;
 * the remote's own CSP is kept (the document's restrictive policy), never the
-  pane CSP, and there is no ``Access-Control-Allow-Origin``.
+  pane CSP, and there is no ``Access-Control-Allow-Origin``;
+* every GET spends one request from the pane capability's bucket
+  (``instance_pane_bounds``), so a document is no way around the pane's request
+  bound; past it the answer is a plain ``429`` with ``Retry-After: 1``.
 
-Every failure is the same plain 404, as at the pane relay.
+A doc capability that does not hold, a WebSocket and a path it does not cover
+all get the same plain 404, so the status is no oracle for which; a cross-site
+``Origin`` gets ``403`` and the request bound ``429``.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.handlers_instances_gate import _audit
 from kiro_crew.dashboard.instance_pane_body_redaction import (
@@ -117,7 +123,15 @@ async def _valid_doc(request: web.Request, doc_cap: str) -> tuple[DocCapability 
     forward_path = _decode_tail(raw_tail)
     if forward_path is None or not entry.covers(forward_path, request.rel_url.raw_query_string):
         return None, "other path"
-    if await _mint_peer_key(request) != entry.peer:
+    peer = await _mint_peer_key(request)
+    # Both lives are judged again on a clock read after that await: a host that slept
+    # through the peer read may have outlived the doc capability or its pane capability.
+    now = platform_compat.deadline_now()
+    if now >= entry.expires_at:
+        return None, "unknown or expired"
+    if not store.is_live_digest(entry.pane_digest, now=now):
+        return None, "pane capability gone"
+    if peer != entry.peer:
         return None, "peer mismatch"
     mgr = getattr(request.app["state"], "instances_manager", None)
     status = mgr.status(entry.instance_id) if mgr is not None else None
@@ -148,6 +162,28 @@ async def api_instance_doc_relay(request: web.Request) -> web.StreamResponse:
     if origin is not None and origin != "null":
         _audit("pane_relay_doc_serve", "denied", request_id=entry.instance_id, error="origin")
         return web.Response(status=403)
+    # A document a pane capability hands out spends from that pane's bucket, so the
+    # redirect is no way around the pane's request bound. A request the checks
+    # above refuse spends nothing.
+    bounds = get_store(request.app).bounds_for_digest(entry.pane_digest)
+    if bounds is None:
+        logger.debug("pane doc relay: refused (pane capability gone)")
+        _audit(
+            "pane_relay_doc_serve",
+            "denied",
+            request_id=entry.instance_id,
+            error="pane capability gone",
+        )
+        return web.Response(status=404)
+    if not bounds.take_request():
+        # Only the first refusal of a spell is audited, so a flood writes no audit
+        # line per request.
+        if bounds.first_refusal():
+            _audit(
+                "pane_relay_doc_serve", "denied", request_id=entry.instance_id, error="rate bound"
+            )
+        logger.debug("pane doc relay: request rate bound reached")
+        return web.Response(status=429, headers={"Retry-After": "1", "Cache-Control": "no-store"})
 
     mgr = request.app["state"].instances_manager
     extra = _relay_forwarded_header()

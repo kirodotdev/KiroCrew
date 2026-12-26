@@ -633,7 +633,8 @@ def test_gateway_shutdown_consults_listener_guard_exit_code() -> None:
     assert (shutdown_exit_code(None) or listener_guard_exit_code(guard)) == (
         LISTENER_LOST_EXIT_CODE
     )
-    # A stale-asset shutdown keeps its own code; the guard never masks it.
+    # The watchdog term's reserved code, were it ever non-zero, is not
+    # masked by the guard.
     assert (STALE_ASSET_EXIT_CODE or listener_guard_exit_code(guard)) == STALE_ASSET_EXIT_CODE
     # A healthy guard contributes nothing, so a clean shutdown still exits 0.
     assert (shutdown_exit_code(None) or listener_guard_exit_code(None)) == 0

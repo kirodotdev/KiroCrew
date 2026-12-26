@@ -3,6 +3,9 @@
 ``POST /api/chat/folders/cleanup`` lists (dry run) or deletes every folder whose
 subtree holds no live session and no setting the person chose. These tests pin
 which rows it takes, which it spares, and that only the person may call it.
+The last class pins who may delete at all, on this route and on the single
+``DELETE /api/chat/folders/{id}``: a dashboard session that is not the owner's
+may not.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from chat_test_helpers import store_unlistable
 
 from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.chat_folder_cleanup import api_chat_folders_cleanup, removable_folder_ids
+from kiro_crew.dashboard.chat_folders import api_chat_folder_delete
 from kiro_crew.dashboard.folder_repository import FolderRepository
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.history import ConversationLog
@@ -181,14 +185,21 @@ def _state(
 
 
 def _app(
-    state: DashboardState, *, app_scope: str = "", member: str = "", user: str = OWNER
+    state: DashboardState, *, app_scope: str | None = "", member: str = "", user: str = OWNER
 ) -> web.Application:
+    """The two delete routes behind a stand-in for token auth's claims.
+
+    ``app_scope=""`` is a dashboard session (the owner's, or an allowlist
+    link's); a name is an app; ``None`` leaves the claim absent, as token auth
+    does for an internal caller acting as the person.
+    """
     app = web.Application()
     app["state"] = state
 
     @web.middleware
     async def _scope(request: web.Request, handler: Any) -> Any:
-        request["app"] = app_scope
+        if app_scope is not None:
+            request["app"] = app_scope
         request["user"] = user
         if member:
             request["member_chat_principal"] = member
@@ -196,6 +207,7 @@ def _app(
 
     app.middlewares.append(_scope)
     app.router.add_post("/api/chat/folders/cleanup", api_chat_folders_cleanup)
+    app.router.add_delete("/api/chat/folders/{id}", api_chat_folder_delete)
     return app
 
 
@@ -794,15 +806,6 @@ class TestRootClosesItsSessions:
         assert body["deleted"] == ["busy", "lead"]
 
     @pytest.mark.asyncio
-    async def test_a_non_owner_session_may_still_delete_empty_folders(self) -> None:
-        # The owner gate covers closing only; an empty-folder delete stays as on main.
-        state = _state(_slot("chat-1-1", "lead"))
-        async with TestClient(TestServer(_app(state, user=NON_OWNER))) as client:
-            resp = await client.post("/api/chat/folders/cleanup", json={"ids": ["goal", "worker"]})
-            assert resp.status == 200
-            assert (await resp.json())["deleted"] == ["goal", "worker"]
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("root", ["sub", "radar"])
     async def test_a_root_inside_a_bot_home_closes_none_of_its_sessions(
         self, monkeypatch: pytest.MonkeyPatch, root: str
@@ -1046,3 +1049,143 @@ class TestAStoreThatCannotBeListedDeletesNothing:
         assert {"radar", "sub"} <= _ids(state)
         filed = [r["folder_id"] for r in state.conversation_log.list_sessions_indexed()]
         assert filed == ["sub"]
+
+
+#: A Shared Crew teammate's subject. The owner gate admits a teammate.
+TEAMMATE = "U0TEAMMATE"
+
+#: Every way the two routes are asked to delete, or to list what would go.
+_DELETE_CALLS = [
+    pytest.param("DELETE", "/api/chat/folders/travel", None, id="delete-empty"),
+    pytest.param("DELETE", "/api/chat/folders/repo", None, id="delete-configured"),
+    pytest.param("DELETE", "/api/chat/folders/work", None, id="delete-with-subfolders"),
+    pytest.param("DELETE", "/api/chat/folders/travel?if_empty=true", None, id="delete-if-empty"),
+    pytest.param("DELETE", "/api/chat/folders/nope", None, id="delete-unknown-id"),
+    pytest.param("POST", "/api/chat/folders/cleanup", {"dry_run": True}, id="dry-run"),
+    pytest.param(
+        "POST",
+        "/api/chat/folders/cleanup",
+        {"dry_run": True, "include_top_level": True},
+        id="dry-run-top-level",
+    ),
+    pytest.param(
+        "POST", "/api/chat/folders/cleanup", {"dry_run": True, "root": "work"}, id="dry-run-root"
+    ),
+    pytest.param("POST", "/api/chat/folders/cleanup", {"ids": ["goal", "worker"]}, id="real-run"),
+    pytest.param(
+        "POST",
+        "/api/chat/folders/cleanup",
+        {"include_top_level": True, "ids": ["travel"]},
+        id="real-run-top-level",
+    ),
+    pytest.param("POST", "/api/chat/folders/cleanup", {"root": 5}, id="malformed-root"),
+]
+
+
+class TestOnlyTheOwnerDeletesFolders:
+    """A dashboard session that is not the owner's deletes and lists no folder."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "path", "body"), _DELETE_CALLS)
+    async def test_a_dashboard_session_that_is_not_the_owner_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: Any
+    ) -> None:
+        # A channel allowlist link has the owner's empty app claim but another
+        # subject. It may not edit a folder's steering_dirs, so it may not
+        # remove the folder either.
+        audit = MagicMock()
+        monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+        state = _state(_slot("chat-1-1", "lead"))
+        before = [dict(f) for f in state._folders]
+        async with TestClient(TestServer(_app(state, user=NON_OWNER))) as client:
+            resp = await client.request(method, path, json=body)
+            assert resp.status == 403
+            # The whole answer: no folder id, and no word on whether one exists.
+            assert await resp.json() == {
+                "error": "owner authorization required",
+                "code": "owner_only",
+            }
+        assert state._folders == before
+        assert state._slots["chat-1-1"].folder_id == "lead"
+        state.push_slots_update.assert_not_called()
+        row = audit.log_api_access.call_args.kwargs
+        operation = "chat.folder_delete" if method == "DELETE" else "chat.folder_cleanup"
+        assert (row["caller"], row["operation"], row["outcome"]) == (NON_OWNER, operation, "denied")
+
+    @pytest.mark.asyncio
+    async def test_it_deletes_no_folder_inside_a_bot_home_either(self) -> None:
+        # The person's browser may delete an empty folder inside a Bot's home.
+        # That branch answers before the app checks, so the gate is ahead of it.
+        state = _bot_state()
+        before = [dict(f) for f in state._folders]
+        async with TestClient(TestServer(_app(state, user=NON_OWNER))) as client:
+            for fid in ("sub", "radar"):
+                resp = await client.delete(f"/api/chat/folders/{fid}")
+                assert resp.status == 403
+                assert (await resp.json())["code"] == "owner_only"
+        assert state._folders == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("method", "path", "body"), _DELETE_CALLS)
+    async def test_an_owner_session_from_before_the_owner_was_set_must_sign_in_again(
+        self, method: str, path: str, body: Any
+    ) -> None:
+        # The machine-local bootstrap subject, on an install that has since
+        # been given an owner: the refusal says to sign in again.
+        state = _state(_slot("chat-1-1", "lead"))
+        before = [dict(f) for f in state._folders]
+        async with TestClient(TestServer(_app(state, user="local-app"))) as client:
+            resp = await client.request(method, path, json=body)
+            assert resp.status == 401
+            assert (await resp.json())["code"] == "stale_session_reauth"
+        assert state._folders == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("user", "app_scope"),
+        [
+            pytest.param(OWNER, "", id="owner"),
+            pytest.param(TEAMMATE, "", id="shared-crew-teammate"),
+            pytest.param("local-app", None, id="internal-caller"),
+        ],
+    )
+    async def test_the_owner_a_teammate_and_an_internal_caller_delete_as_before(
+        self, monkeypatch: pytest.MonkeyPatch, user: str, app_scope: str | None
+    ) -> None:
+        # The teammate is told apart by claims the Shared Crew gate publishes;
+        # the stand-in keeps the real table of routes a teammate does not get.
+        monkeypatch.setattr(
+            "kiro_crew.shared_crew.teammate_access.is_shared_crew_teammate",
+            lambda request: request.get("user") == TEAMMATE,
+        )
+        state = _state(_slot("chat-1-1", "lead"))
+        async with TestClient(TestServer(_app(state, user=user, app_scope=app_scope))) as client:
+            resp = await client.delete("/api/chat/folders/travel")
+            assert resp.status == 200
+            dry = await client.post("/api/chat/folders/cleanup", json={"dry_run": True})
+            assert dry.status == 200
+            assert (await dry.json())["ids"] == ["goal", "worker"]
+            real = await client.post("/api/chat/folders/cleanup", json={"ids": ["goal", "worker"]})
+            assert real.status == 200
+            assert (await real.json())["deleted"] == ["goal", "worker"]
+        assert _ids(state) == {"work", "busy", "lead", "repo", "slack"}
+
+    @pytest.mark.asyncio
+    async def test_the_owner_still_deletes_an_empty_folder_inside_a_bot_home(self) -> None:
+        state = _bot_state()
+        async with TestClient(TestServer(_app(state))) as client:
+            resp = await client.delete("/api/chat/folders/sub")
+            assert resp.status == 200
+        assert _ids(state) == {"radar"}
+
+    @pytest.mark.asyncio
+    async def test_an_app_keeps_its_own_refusal(self) -> None:
+        # A caller with an app claim is not judged by the owner gate: it gets
+        # the answer the app rules already gave it.
+        state = _state()
+        before = _ids(state)
+        async with TestClient(TestServer(_app(state, app_scope="issue-radar"))) as client:
+            resp = await client.delete("/api/chat/folders/travel")
+            assert resp.status == 403
+            assert (await resp.json())["code"] == "folder_not_owned"
+        assert _ids(state) == before

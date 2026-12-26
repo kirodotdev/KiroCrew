@@ -13,18 +13,22 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    on a scheduled patrol tick. Read that item in its own call, before and apart
    from any send or decide: an action batched with the read runs on the state
    from before the read. **A wake that names a `done` item is the one
-   exception:** go straight to step 3, whose call reads that item's bar itself
-   and returns the worker's report beside the verdict, so a read first only
-   costs you a turn.
+   exception:** skip that item's own read and go to step 3, whose call reads
+   that item's bar itself and returns the worker's report beside the verdict.
+   The whole-board read below still applies to that turn.
 
    A wake line with `deliverable new=<n> seq=<a>-<b>` means the worker saved a
    file or link the person asked for. Read the item, take the `deliverables`
    rows whose `seq` is in that range, and hand each to the person now, in the
    place they asked. The worker is still running; do not answer it.
 
-   Read the `stale`, `orphaned`, `acceptance_concrete` and
-   `report_undelivered` flags every cycle; the full read (no `compact`) is for
-   a `done` item's bar. What each flag means and what you do about it, and
+   Read the whole board (`state=open`, `compact=true`, then each id in
+   `omitted_items` by `item_id`) every turn you get, and its `stale`, `orphaned`,
+   `awaits_person`, `acceptance_concrete` and `report_undelivered` flags with it;
+   the full read (no `compact`) is for a `done` item's bar. Act in that same turn
+   on every `stale` row and every report you have not answered, whatever woke
+   you: a wake names only the item it is about. A row that reads
+   `awaits_person: true` waits on a person: an ask you recorded still stands. What each flag means and what you do about it, and
    what each read returns: `<this skill's dir>/references/ledger-fields.md`.
 
 ## Step 2: steers and `needs_human`

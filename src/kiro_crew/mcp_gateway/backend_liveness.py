@@ -16,7 +16,7 @@ Instance fields written: ``_dead_reason``, ``_gateway_ending``, ``_gone_broadcas
 
 Instance fields read: ``_inbox_lock``, ``_init_done_event``,
 ``_last_ping_response_mono``, ``_shutdown_lock``, ``_stderr_tail``, ``_stub_inboxes``,
-``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``stdin``.
+``pool_key``, ``process``, ``refcount``, ``reports_inflight``, ``start_id``, ``stdin``.
 """
 
 from __future__ import annotations
@@ -24,10 +24,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS
+from kiro_crew.mcp_gateway import resolve_once as _resolve_once
 from kiro_crew.mcp_gateway.backend_leases import _RESOURCES_SUBSCRIBE_METHOD
 from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
@@ -98,6 +100,10 @@ PROGRESS_WEDGE_CEILING_SECS = 900.0
 # the last lines, where a traceback names its cause, can still be unread when
 # the death is seen. Bounded because a forked child can hold the pipe open.
 _STDERR_DRAIN_WAIT_SECS = 0.5
+
+# Pause between drains of an exited root's tree. A failure after shutdown's timeout
+# schedules no retry, so the stop can outlast that timeout by one pause and one pass.
+_EXITED_TREE_RETRY_SECS = 0.05
 
 
 def _is_heartbeat_id(msg_id: Any) -> bool:
@@ -357,9 +363,10 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
     Returns one of:
 
     * ``"gone"``   -- the OS has already reaped the subprocess
-      (``process.returncode is not None``), or a liveness ping write hit
-      a broken pipe. Marked dead; every attached stub receives a
-      synthetic error via :meth:`_broadcast_backend_gone`.
+      (``process.returncode is not None``), a liveness ping write hit
+      a broken pipe, or a backend with nothing in flight has a closing
+      stdin. Marked dead; every request still waiting gets a synthetic
+      error via :meth:`_broadcast_backend_gone`.
     * ``"idle"``   -- no stubs attached (``refcount == 0``). LEFT ALONE:
       the idle-sweep owns eviction of these on its own timer. Recycling
       idle-but-healthy backends here would over-reap them, killing
@@ -371,11 +378,12 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
       of ping freshness. Shared backends (kirocrew-core) host long tools
       like ``wait`` (60-1800s) and ``spawn_sub_agents``; recycling them on
       request age alone kills healthy-but-slow backends.
-    * ``"alive"``  -- everything else. A best-effort JSON-RPC ``ping`` is
-      written under the reserved :data:`HEARTBEAT_PING_ID`; the response is
-      swallowed in :meth:`_route_backend_line`. A failed ping write
-      (broken pipe) is itself a liveness failure and downgrades to
-      ``"gone"``.
+    * ``"alive"``  -- everything else. While a request is in flight a
+      best-effort JSON-RPC ``ping`` is written under the reserved
+      :data:`HEARTBEAT_PING_ID`; the response is swallowed in
+      :meth:`_route_backend_line`. A failed ping write (broken pipe) is
+      itself a liveness failure and downgrades to ``"gone"``. A backend
+      with nothing in flight and an open stdin is sent nothing.
     """
     # 1. Process already reaped by the OS.
     if self.process.returncode is not None:
@@ -489,7 +497,17 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
     if self._warned_slow_ids:
         self._warned_slow_ids &= set(self._pending_requests.keys())
 
-    # 4. Alive: probe with a reserved-id ping.
+    # 4. Alive: probe with a reserved-id ping, only while a request is in
+    # flight (the wedge rule above reads the reply only then). An idle backend
+    # gets no traffic: a server that answers an expired sign-in by starting a
+    # new one would otherwise do it on every sweep. A closed stdin is read off
+    # the transport, with nothing written.
+    if not self._pending_requests:
+        if self.stdin.is_closing():
+            self._dead_reason = "heartbeat found stdin closed"
+            await self._broadcast_backend_gone(self._dead_reason)
+            return "gone"
+        return "alive"
     try:
         await _write_json_line(
             self.stdin,
@@ -522,6 +540,117 @@ async def _cancel_background_tasks(self: Backend) -> None:
             setattr(self, attr, None)
 
 
+async def _wait_root_exit(process: asyncio.subprocess.Process, timeout: float) -> None:
+    """Wait for the root's return code; ``asyncio.TimeoutError`` if there is none in time.
+
+    ``process.wait()`` alone can also wait for the pipes, which a helper may hold open.
+    So on POSIX no kill by pid follows for a root that has exited: its pid may be a
+    stranger's by then. On Windows such a helper must reach the tree kill.
+    """
+    if platform_compat.IS_WINDOWS:
+        await asyncio.wait_for(process.wait(), timeout=timeout)
+        return
+    deadline = time.monotonic() + timeout
+    waiter = asyncio.ensure_future(process.wait())
+    try:
+        while process.returncode is None and not waiter.done():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise asyncio.TimeoutError
+            await asyncio.wait({waiter}, timeout=min(left, _EXITED_TREE_RETRY_SECS))
+        if process.returncode is None:
+            waiter.result()
+    finally:
+        waiter.cancel()
+
+
+def _exited_root_group(backend: Backend) -> Optional[int]:
+    """The POSIX process group *backend*'s exited root left members in, else None.
+
+    ``spawn_backend`` starts the root in a session of its own, so its pid is the
+    group's id, and the kernel does not reuse a pid while a group carries it. A live
+    process under the reaped root's pid therefore means the group emptied and the
+    number is someone else's now. ``start_id`` is not asked for: a launcher that
+    exits at once can be reaped before the spawn reads one. A group of zombies
+    only, which a container whose init reaps nothing keeps, is empty.
+
+    On Linux a standing group is read from all of /proc, so a coroutine calls this,
+    and :func:`_kill_exited_group`, through ``asyncio.to_thread``.
+    """
+    if platform_compat.IS_WINDOWS or backend.process.returncode is None:
+        return None
+    pid = backend.process.pid
+    if platform_compat.pid_exists(pid):
+        return None
+    for _scan in range(2):  # one scan misses a server whose launcher forks it and exits meanwhile
+        if not platform_compat.pgroup_exists(pid):
+            return None
+        # None off Linux, where pgroup_exists has already told zombies apart.
+        if platform_compat.linux_pgroup_members(pid) != {}:
+            return pid
+    return None
+
+
+def _kill_exited_group(backend: Backend) -> bool:
+    """SIGKILL and audit what *backend*'s exited root left in its group.
+
+    The group's number is never signalled: once the group empties, the kernel may
+    give it to a stranger between any check and a ``killpg``. The members are found
+    by the ``KIROCREW_SPAWN_INSTANCE`` of this spawn, and each is signalled through
+    a pidfd alone (``signal_orphaned_spawn_group``). That vouch is Linux-only; on
+    other hosts, and for a member that dropped the token or whose pidfd is refused,
+    nothing is signalled and the kill is audited as failed.
+
+    True when a signal was sent and nothing is left running.
+    """
+    pgid = _exited_root_group(backend)
+    if pgid is None:
+        return False
+    killed: dict[int, Optional[str]] = {}
+    for _pass in range(2):  # the kill's own scan can miss a handed-over server too
+        vouched, signalled = _resolve_once._kill_group_until_empty(
+            pgid, backend.backend_generation_id, pinned_only=True
+        )
+        killed.update(signalled)
+        left = _exited_root_group(backend) is not None
+        if vouched or not left:
+            break
+    if not killed and not left:
+        return False  # emptied since the check
+    failure = "members not vouched for, or not stopped, were left running" if left else ""
+    logger.warning(
+        "backend pid=%s exited and left processes in its group: %s",
+        pgid,
+        failure or "killed",
+    )
+    try:
+        SecurityEventLog().log_api_access(
+            caller="gatewayd",
+            operation="mcp-gateway.backend-exited-group-kill",
+            outcome="failed" if left else "killed",
+            source="gateway",
+            resources=f"pgid={pgid} server={backend.pool_key.server_name}",
+            error=failure,
+        )
+    except Exception:  # pragma: no cover — audit must never break teardown
+        logger.debug("SEL audit for exited backend group kill failed", exc_info=True)
+    return not left
+
+
+async def _end_exited_group(backend: Backend, deadline: float) -> None:
+    """Give what the exited root left until *deadline*, then SIGKILL it.
+
+    The caller has closed stdin: a wrapped server that inherited it leaves on the EOF.
+    """
+    if await asyncio.to_thread(_exited_root_group, backend) is None:
+        return
+    while time.monotonic() < deadline:
+        await asyncio.sleep(_EXITED_TREE_RETRY_SECS)
+        if await asyncio.to_thread(_exited_root_group, backend) is None:
+            return
+    await asyncio.to_thread(_kill_exited_group, backend)
+
+
 async def recycle_if_idle(self: Backend) -> bool:
     """Kill this backend if refcount == 0 (Scope B fallback).
 
@@ -541,6 +670,14 @@ async def recycle_if_idle(self: Backend) -> bool:
             self.refcount,
         )
         return False
+    if self.process.returncode is not None and not platform_compat.IS_WINDOWS:
+        # The root is gone, but the server it wrapped or a helper may still run the
+        # cancelled work. The death stays the backend's own, so no reason is
+        # recorded here: whoever sees it next names it. Only here is there an await
+        # before the kill: a live backend could gain a stub during one.
+        with contextlib.suppress(Exception):
+            self.stdin.close()
+        return await asyncio.to_thread(_kill_exited_group, self)
     # No consumers left — hard kill the backend process
     if self.is_alive:
         pid = self.process.pid
@@ -622,7 +759,8 @@ async def recycle_if_idle(self: Backend) -> bool:
 
 async def shutdown(self: Backend, timeout: float = 5.0) -> None:
     """Close stdin, wait for the process to exit, escalate to SIGKILL
-    after ``timeout`` seconds. Idempotent and safe to call from
+    after ``timeout`` seconds. What an exited root left in its process group
+    gets the same EOF, deadline and SIGKILL. Idempotent and safe to call from
     multiple call-sites concurrently (``_shutdown_lock``).
     """
     async with self._shutdown_lock:
@@ -634,18 +772,62 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                     # death. An eviction drops the backend right after this,
                     # before the heartbeat could name it.
                     await self._report_backend_exit(f"exit rc={self.process.returncode}")
+                if not platform_compat.IS_WINDOWS:
+                    # Group or not: a server in its own session may read this stdin.
+                    with contextlib.suppress(Exception):
+                        self.stdin.close()
+                    await _end_exited_group(self, time.monotonic() + timeout)
+                if platform_compat.IS_WINDOWS and self.start_id is not None:
+                    # Windows has no process group to outlive the root, so the
+                    # children it left (npx's cmd.exe and node) are reached only
+                    # from the root's process object, which asyncio still holds
+                    # while they keep a pipe open. Pinned to start_id, so a
+                    # reused pid is never signalled. POSIX: _end_exited_group.
+                    deadline = time.monotonic() + timeout
+                    while True:
+                        try:
+                            drained = await asyncio.to_thread(
+                                platform_compat.kill_process_tree_pinned,
+                                self.process.pid,
+                                self.start_id,
+                                platform_compat.SIGKILL,
+                            )
+                        except (OSError, ValueError) as exc:
+                            # OSError: a tree the drain could not confirm gone;
+                            # ValueError: one of its pid or handle checks refused.
+                            # A failed pass keeps its pinned handles, so the next
+                            # call on this identity resumes from them.
+                            failure = str(exc)
+                        else:
+                            # False with no pin pending: an unverified root, left
+                            # untouched. With one: retiring its tracking raised.
+                            if drained or not platform_compat.windows_tree_cleanup_pending(
+                                self.process.pid, self.start_id
+                            ):
+                                break
+                            failure = "the tree ended but retiring its tracking failed"
+                        if time.monotonic() >= deadline:
+                            logger.warning(
+                                "backend pid=%s exited; cleaning up the processes it left "
+                                "did not complete: %s",
+                                self.process.pid,
+                                failure,
+                            )
+                            break
+                        await asyncio.sleep(_EXITED_TREE_RETRY_SECS)
             finally:
                 await self._cancel_background_tasks()
             return
         # Marked before stdin closes, and kept when this is cancelled: the
         # server exits on that EOF whether or not anything still waits here.
         self._gateway_ending = True
+        deadline = time.monotonic() + timeout
         try:
             self.stdin.close()
         except Exception:  # pragma: no cover — stdin may already be closed
             pass
         try:
-            await asyncio.wait_for(self.process.wait(), timeout=timeout)
+            await _wait_root_exit(self.process, timeout)
         except asyncio.TimeoutError:
             logger.warning(
                 "backend pid=%s did not exit within %.1fs after stdin close; "
@@ -677,12 +859,13 @@ async def shutdown(self: Backend, timeout: float = 5.0) -> None:
                 except ProcessLookupError:
                     pass
             try:
-                await asyncio.wait_for(self.process.wait(), timeout=2.0)
+                await _wait_root_exit(self.process, 2.0)
             except asyncio.TimeoutError:
                 logger.error(
                     "backend pid=%s survived SIGKILL (uninterruptible sleep?)",
                     self.process.pid,
                 )
+        await _end_exited_group(self, deadline)
         await self._cancel_background_tasks()
         if self._dead_reason is None:
             self._dead_reason = f"shutdown rc={self.process.returncode}"

@@ -1,0 +1,4 @@
++1
+The owner-action-grants leaf joins _CREW_SECRET_LEAVES in paths_lists.py: it holds the
+owner's standing owner-action grants and their spent uses, so no agent file tool may read
+them or write an older copy back. One leaf with its reason on the same line.

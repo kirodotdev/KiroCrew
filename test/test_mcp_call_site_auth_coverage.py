@@ -77,6 +77,7 @@ _SOURCES = (
     _SRC / "mcp_secrets.py",
     _SRC / "kas_connection_bridge.py",
     _SRC / "mcp_dashboard.py",
+    _SRC / "remote_turn.py",
     _SRC / "mcp_shared.py",
     _SRC / "mcp_shared_policy.py",
     _SRC / "mcp_listing_relay.py",

@@ -1,6 +1,6 @@
 """App bridge tests: the materialized app agent configs.
 
-Builtin agent naming and declaration, user-edit preservation, the neutralize merge, prompt
+Agent declaration, user-edit preservation, the neutralize merge, prompt
 containment, template rendering, pruning, write-before-delete, snapshot upkeep and refresh
 I/O failures.
 """
@@ -22,39 +22,6 @@ from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, install_app
 from kiro_crew.apps.manifest import AppManifest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-class TestBuiltinAgentNamesAreNamespaced:
-    """Builtin app agents must not squat a generic global agent name.
-
-    kiro-cli resolves an agent by the ``name`` field inside the JSON, not the link
-    filename, so names are one flat global namespace; the unique app id prefix avoids
-    collisions.
-    """
-
-    def _builtin_dirs(self):
-
-        import kiro_crew.apps.builtins as builtins_pkg
-
-        root = Path(builtins_pkg.__file__).parent
-        return [p for p in root.iterdir() if (p / "app.json").is_file()]
-
-    def test_every_declared_agent_name_is_app_id_prefixed(self):
-        checked = 0
-        for app_dir in self._builtin_dirs():
-            manifest = json.loads((app_dir / "app.json").read_text(encoding="utf-8"))
-            app_id = manifest.get("name") or app_dir.name
-            for rel in manifest.get("agents") or []:
-                agent_file = app_dir / rel
-                assert agent_file.is_file(), f"{app_id}: declared agent missing: {rel}"
-                name = json.loads(agent_file.read_text(encoding="utf-8")).get("name", "")
-                assert name == app_id or name.startswith(f"{app_id}-"), (
-                    f"{app_id}: agent name {name!r} is not app-id-prefixed — it would "
-                    f"collide with any other install claiming that global name"
-                )
-                checked += 1
-        # A guard that passes on an empty sample is worthless.
-        assert checked, "no shipped builtin declares an agent -- the guard is vacuous"
 
 
 class TestUserAgentEditsSurviveRefresh:
@@ -156,7 +123,10 @@ class TestUserAgentEditsSurviveRefresh:
         }
 
     def test_every_template_key_is_a_decided_key(self) -> None:
-        """Nothing in a shipped agent template may sit outside the two buckets.
+        """Nothing in an agent template may sit outside the two buckets.
+
+        No built-in app ships a template, so the App Kit examples, which app authors
+        copy, are the ones read here.
 
         The failure mode is silent: a new template key that is neither owned nor
         a known preference lands in "preserved forever" by default — so a later
@@ -178,9 +148,9 @@ class TestUserAgentEditsSurviveRefresh:
             "welcomeMessage",
             "skills",
         }
-        root = _REPO_ROOT / "src/kiro_crew/apps/builtins"
-        templates = sorted(root.glob("*/agents/*.json"))
-        assert templates, "no builtin ships an agent template -- the guard is vacuous"
+        roots = ("src/kiro_crew/apps/builtins", "docs/app-kit/examples")
+        templates = sorted(t for r in roots for t in (_REPO_ROOT / r).glob("*/agents/*.json"))
+        assert templates, "no agent template left to read -- the guard is vacuous"
         for tpl in templates:
             keys = set(json.loads(tpl.read_text(encoding="utf-8")))
             undecided = keys - _FRAMEWORK_OWNED_AGENT_KEYS - preferences
@@ -299,11 +269,7 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
 
         register_builtin_apps()
         packaged = _get_builtins_dir()
-        # Driven from the packaged DIRS, keyed by each manifest's own name. The
-        # registry keys by app name (`dev-fleet`) while the package dir uses
-        # underscores (`dev_fleet`), so reading names off `iterdir()`
-        # conflated the two: the assertion only held for a builtin needing no
-        # normalising, and which one came first was filesystem order.
+        # Driven from the packaged DIRS, keyed by each manifest's own name.
         checked = []
         for d in sorted(packaged.iterdir()):
             manifest = d / "app.json"
@@ -318,10 +284,24 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
             checked.append(name)
 
         assert checked, "no registered packaged builtins found — test would be vacuous"
-        # The hyphenated case is the one that regressed silently; pin it so a
-        # future refactor cannot drop the normalisation while every
-        # underscore-free builtin still passes.
-        assert any("-" in n for n in checked), f"expected a hyphenated builtin, got {checked}"
+
+    def test_resource_root_for_a_hyphenated_builtin_is_its_underscored_package(
+        self, app_env, monkeypatch, tmp_path
+    ):
+        """The registry keys by app name (`my-app`) while the package dir uses
+        underscores (`my_app`). No shipped app has such a name, so one is planted."""
+        from kiro_crew.apps import execution
+        from kiro_crew.apps.bridges import _app_resource_root
+
+        shipped = (tmp_path / "shipped").resolve()
+        (shipped / "my_app").mkdir(parents=True)
+        (shipped / "my_app" / "app.json").write_text('{"name": "my-app"}', encoding="utf-8")
+        monkeypatch.setattr(execution, "_BUILTINS_DIR", shipped)
+        execution.invalidate_shipped_builtin_apps()
+        try:
+            assert _app_resource_root("my-app") == shipped / "my_app"
+        finally:
+            execution.invalidate_shipped_builtin_apps()
 
 
 class TestNeutralizeEntryShape:

@@ -145,3 +145,12 @@ test("initGpuPolicy: applies all switches on an RDP host, none on a workstation"
   assert.equal(initGpuPolicy({ appendSwitch: (n) => desk.push(n), env: { SESSIONNAME: "Console" }, argv: [] }).disabled, false);
   assert.deepEqual(desk, []);
 });
+test("shouldDisableGpu: a switch after `--` (link text on a Windows launch) is not read", () => {
+  const exe = "C:\\KiroCrew\\KiroCrew.exe";
+  assert.equal(shouldDisableGpu({ env: {}, argv: [exe, "--", "kirocrew://chat?sid=a", "--disable-gpu"] }), false);
+  const rdp = { SESSIONNAME: "RDP-Tcp#1" };
+  assert.equal(shouldDisableGpu({ env: rdp, argv: [exe, "--", "kirocrew://x", "--enable-gpu"] }), true);
+  // Switches before `--` work as before.
+  assert.equal(shouldDisableGpu({ env: {}, argv: [exe, "--disable-gpu", "--", "kirocrew://chat?sid=a"] }), true);
+  assert.equal(shouldDisableGpu({ env: rdp, argv: [exe, "--enable-gpu", "--", "kirocrew://x"] }), false);
+});

@@ -23,6 +23,32 @@ _DESCENDANT_KILL_SECS = 5.0
 _PKG_TREE_REMEDY = "sudo chown -R root:wheel /usr/local/sessionmanagerplugin"
 
 
+#: The gateway's uid in :func:`_owned_by_another_account`, and the other account's.
+_GATEWAY_UID = 1000
+_OTHER_UID = 1501
+
+
+def _owned_by_another_account(monkeypatch, *trees: Path) -> None:
+    """The gateway runs as :data:`_GATEWAY_UID` and owns every file and folder, except
+    each of *trees* and all in it, which :data:`_OTHER_UID` owns (``os.stat`` says so)."""
+    real_stat = os.stat
+    roots = [os.path.realpath(tree) for tree in trees]
+
+    def _stat(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        if isinstance(path, int) or kwargs.get("dir_fd") is not None:
+            return st
+        text = os.fspath(path)
+        seen = os.path.realpath(text) if kwargs.get("follow_symlinks", True) else text
+        inside = any(os.path.commonpath([root, os.path.abspath(seen)]) == root for root in roots)
+        fields = list(st)
+        fields[4] = _OTHER_UID if inside else _GATEWAY_UID
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", _stat)
+    monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
+
+
 def _pkg_tree_refusal() -> ssm.PluginRefusal:
     """A plugin refused inside AWS's install tree, with its known ownership fix."""
     return ssm.PluginRefusal(
@@ -462,11 +488,18 @@ class TestSessionManagerPluginProbe:
             f"  {_PKG_TREE_REMEDY}",
         ]
 
-    def test_a_refusal_with_no_known_fix_still_installs(self, monkeypatch):
+    def test_a_refusal_with_no_known_fix_still_installs(self, monkeypatch, tmp_path):
         """A refused copy outside AWS's tree (a second account's Homebrew) can be
         shadowed by a fresh AWS install, so the installer still runs."""
+        # Both paths are the test's own: the rule resolves them and stats AWS's tree,
+        # and a macOS runner's real /opt/homebrew link leads into an AWS tree another
+        # account owns, which is the "no install" case.
+        brew_bin = tmp_path / "opt-homebrew-bin"
+        brew_bin.mkdir()
+        (brew_bin / "session-manager-plugin").write_text("")
+        monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(tmp_path / "sessionmanagerplugin"))
         refusal = ssm.PluginRefusal(
-            path="/opt/homebrew/bin/session-manager-plugin",
+            path=str(brew_bin / "session-manager-plugin"),
             reason="executable is owned by another user (uid 1501)",
             remedy_command="",
         )
@@ -550,9 +583,8 @@ class TestSessionManagerPluginProbe:
         link = link_dir / "session-manager-plugin"
         link.symlink_to(binary)
         monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
-        # The files belong to the test user; a gateway running as a different
-        # uid sees them as owned by a third account.
-        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+        # Only the tree belongs to a third account: the command alone clears that.
+        _owned_by_another_account(monkeypatch, prefix)
         monkeypatch.setattr(ssm.platform, "system", lambda: "Darwin")
 
         reason = "executable parent is owned by another user (uid 1501)"
@@ -586,6 +618,46 @@ class TestSessionManagerPluginProbe:
 
         assert ssm._plugin_ownership_remedy(str(binary), reason) == ""
 
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    @pytest.mark.parametrize("aws_link", [True, False], ids=["aws-link", "cask-link"])
+    def test_no_chown_when_the_folder_holding_the_link_is_refused_too(
+        self, monkeypatch, tmp_path, aws_link
+    ):
+        """The command makes only AWS's tree root-owned. With the folder that holds the
+        link owned by the other account too, it would leave the plugin refused, so the
+        step for another account's file is given instead. No install is offered over
+        that tree: not for AWS's own link, nor for a Homebrew cask's link into it."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        link = link_dir / "session-manager-plugin"
+        link.symlink_to(binary)
+        if aws_link:
+            monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_LINK", str(link))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        _owned_by_another_account(monkeypatch, prefix, link_dir)
+
+        def _no_install(*_a, **_k):
+            raise AssertionError("an install puts the same refused tree back")
+
+        monkeypatch.setattr(ssm, "_session_manager_plugin_install_plan", _no_install)
+
+        refusal = ssm.session_manager_plugin_refusal()
+        assert refusal is not None
+        assert refusal.remedy_command == ""
+        message = ssm.session_manager_plugin_unavailable_message()
+        assert "sudo chown" not in message
+        owned = f"executable parent is owned by another user (uid {_OTHER_UID})"
+        assert f"{os.path.realpath(link_dir)}: {owned}" in message
+        assert message.endswith(ssm.REFUSAL_NEXT_STEP["other_owner"])
+        assert ssm.reinstall_cannot_clear_refusal() is True
+        assert ssm.install_session_manager_plugin().ok is False
+
     @staticmethod
     def _aws_package_install(monkeypatch, tmp_path) -> tuple[Path, Path]:
         """AWS's package layout with the plugin dir as the resolver's install dir."""
@@ -613,10 +685,10 @@ class TestSessionManagerPluginProbe:
         remedy's category match cannot drift apart."""
         from kiro_crew import github_runner
 
-        prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        prefix, _binary = self._aws_package_install(monkeypatch, tmp_path)
         monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
         monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
-        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+        _owned_by_another_account(monkeypatch, prefix)
 
         refusal = ssm.session_manager_plugin_refusal()
         assert refusal is not None
@@ -765,8 +837,9 @@ class TestSessionManagerPluginProbe:
         assert f"{os.path.realpath(binary)}: executable {owned}" in message
         for folder in (link_dir, prefix, prefix / "bin"):
             assert f"{os.path.realpath(folder)}: executable parent {owned}" in message
-        # What main already said is kept as it was.
-        assert f"and rerun: sudo chown -R root:wheel {prefix}" in message
+        # The command makes only that tree root-owned, which leaves the others refused.
+        assert "sudo chown" not in message
+        assert message.endswith(ssm.REFUSAL_NEXT_STEP["other_owner"])
         # Only a lone refused file shown at its own path is left out: shown as the
         # link, the message names neither the file nor its path.
         refusal = ssm.session_manager_plugin_refusal()
@@ -931,7 +1004,7 @@ class TestSessionManagerPluginProbe:
         monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
         monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
         monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
-        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+        _owned_by_another_account(monkeypatch, prefix)
         monkeypatch.setattr(ssm.platform, "system", lambda: "Darwin")
 
         def _refuse(candidate):
@@ -974,7 +1047,7 @@ class TestSessionManagerPluginProbe:
         monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(brew_dir), str(link_dir)))
         monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
         monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
-        monkeypatch.setattr(os, "geteuid", lambda: binary.stat().st_uid + 1)
+        _owned_by_another_account(monkeypatch, prefix)
         monkeypatch.setattr(ssm.platform, "system", lambda: "Darwin")
 
         def _refuse(candidate):

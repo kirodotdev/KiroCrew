@@ -11,6 +11,7 @@ routes go here.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import re
 from collections.abc import Iterable
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
 import kiro_crew.dashboard.handlers as _h
 from kiro_crew.context_assembly.replay import REPLAY_ROLES
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
+from kiro_crew.dashboard.crew_tool_data import line_without_tool_data, rows_without_tool_data
 from kiro_crew.dashboard.handlers._shared import (
     SESSION_SEARCH_TEXT_FIELDS,
     guard_owner_surface_routes,
@@ -62,7 +64,6 @@ from kiro_crew.history_search import (
     SearchRows,
     _has_user_content,
     search_candidate_cap,
-    search_coverage,
     semantic_incomplete,
 )
 from kiro_crew.messaging.link import _in_namespace
@@ -532,9 +533,17 @@ def _app_search(
     q: str,
     limit: int,
     folders: FolderScope | None = None,
+    window: int = 0,
 ) -> list[dict]:
-    """*q* ranked over only the transcripts *request_app* owns. Blocking; off the loop."""
-    return log.search_sessions(q, limit, keys=_AppOwnedKeys(log, request_app), folders=folders)
+    """*q* ranked over only the transcripts *request_app* owns. Blocking; off the loop.
+
+    The newest scan window only: an older *window* answers no rows and no ``scan``,
+    since judging ownership past the newest window reads every transcript's owner
+    marker.
+    """
+    return log.search_sessions(
+        q, limit, keys=_AppOwnedKeys(log, request_app), folders=folders, window=window
+    )
 
 
 async def api_sessions_search(request: web.Request) -> web.Response:
@@ -554,6 +563,12 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         scan window is taken (:meth:`~kiro_crew.history.ConversationLog.search_sessions`).
         A session with no folder never matches, and an unknown or empty id
         matches nothing. Opt-in: without it the search is unscoped.
+      - ``window``: which scan window to score, 0 (the default) for the newest
+        ``session.search_scan_window`` sessions, N for the N-th window past them
+        (keyword ranking only). Invalid values read as 0. The reply's ``scan``
+        carries ``start``, how many eligible sessions precede the window. An app
+        caller has the newest window only: an older one answers no rows, so a
+        ``scan`` on an app's ``title:`` search is informational, not an offer.
 
     Returns ``{sessions}`` — same metadata shape as:func:`api_sessions`.
     Session titles may be LLM-generated and are redacted before return.
@@ -568,6 +583,14 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         limit = max(1, min(int(request.query.get("limit", "50")), 200))
     except (TypeError, ValueError):
         limit = 50
+    # Imported here: a module-level name of this owner is a line in the sessions facade.
+    from kiro_crew.config.sections_limits import SEARCH_WINDOW_INDEX_MAX
+
+    # A window past the store's oldest session reads nothing and answers no rows.
+    try:
+        window = min(max(int(request.query.get("window", "0")), 0), SEARCH_WINDOW_INDEX_MAX)
+    except (TypeError, ValueError):
+        window = 0
     request_app = str(request.get("app") or "")
     exclude_incognito = not request_app and _wants_incognito_excluded(request)
     folders: FolderScope | None = None
@@ -587,24 +610,31 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         # The ownership filter runs inside the ranking, before the limit cap, so
         # other sessions' matches cannot crowd the app's off the page.
         log = state.conversation_log
-        sessions = await asyncio.to_thread(_app_search, log, request_app, q, limit, folders)
+        sessions = await asyncio.to_thread(_app_search, log, request_app, q, limit, folders, window)
         _audit_app_allow(request_app, "session_search", f"sessions={len(sessions)}")
     elif exclude_incognito:
         sessions = await asyncio.to_thread(
-            _search_excluding_incognito, state.conversation_log, q, limit, folders
+            _search_excluding_incognito,
+            state.conversation_log,
+            q,
+            limit,
+            folders=folders,
+            window=window,
         )
     else:
         sessions = await asyncio.to_thread(
-            state.conversation_log.search_sessions, q, limit, folders=folders
+            state.conversation_log.search_sessions, q, limit, folders=folders, window=window
         )
         # The dashboard's own search ranks open tabs first. Only this arm marks
         # them: an app caller and a remote crew read get the rows unchanged.
         _mark_open_sessions(sessions, state)
+    from kiro_crew.search_shown_text import installed_text, rules_added
+
     for s in sessions:
         for field in SESSION_SEARCH_TEXT_FIELDS:
             value = s.get(field)
             if value:
-                s[field] = redact(value)
+                s[field] = installed_text(value) if rules_added() else redact(value)
     if not request_app:
         # The spans of each excerpt the query matched, found by the gate's own needles, so
         # the page marks what matched and not the typed words. Imported here: a module-level
@@ -614,11 +644,15 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         mark_rows(sessions, q)
     headers = {INCOGNITO_EXCLUDED_HEADER: "1"} if exclude_incognito else None
     body: dict[str, object] = {"sessions": sessions}
-    coverage = search_coverage(sessions)
-    if coverage is not None:
-        # Present only when the scan window left sessions out, so the list can
-        # say its results come from the newest sessions alone.
-        body["scan"] = {"searched": coverage[0], "total": coverage[1]}
+    # Imported here for the same line-cap reason as ``mark_rows`` above.
+    from kiro_crew.search_coverage import search_scan
+
+    scan = search_scan(sessions)
+    if scan is not None:
+        # Present when the scan window left older sessions out, so the list can
+        # say its results come from the newest ones and offer the next window, and
+        # for every older window, so the list can label the range it read.
+        body["scan"] = scan
     if semantic_incomplete(sessions):
         # Present only while the meaning index is still being built, so the list
         # can say a missing hit may still arrive (RFC 8.3). No count: see SearchRows.
@@ -658,7 +692,12 @@ def _guarded_tail_wanted(request: web.Request) -> int:
 
 
 def _search_excluding_incognito(
-    log: ConversationLog, q: str, limit: int, folders: FolderScope | None = None
+    log: ConversationLog,
+    q: str,
+    limit: int,
+    folders: FolderScope | None = None,
+    may_read: Callable[[str], bool] | None = None,
+    window: int = 0,
 ) -> SearchRows:
     """Ranked search rows with every restricted session excluded, judged under lock.
 
@@ -681,10 +720,23 @@ def _search_excluding_incognito(
     the ranking already read it under the transcript lock through the derivation
     guard, and the keyword extractor would centre it on a word the chunk need not
     hold. The row is still re-judged here like any other.
-    """
-    from kiro_crew.history_search import split_title_scope
 
-    candidates = log.search_sessions(q, search_candidate_cap(q), folders=folders)
+    *may_read* narrows the rows further: asked of a row's key in that same lock hold, so
+    what it reads of the file is the incarnation the snippet comes from.
+    """
+    from kiro_crew.history_search import EXCERPT_LATER, same_chat, split_title_scope
+    from kiro_crew.search_shown_text import WITHHELD, rules_added
+
+    added = rules_added()  # an excerpt then costs a read of the chat: only for rows kept
+    # Restricted rows are dropped below, so they take no window slot either.
+    candidates = log.search_sessions(
+        q,
+        search_candidate_cap(q),
+        snippets=EXCERPT_LATER if added else True,
+        folders=folders,
+        window=window,
+        visible_only=True,
+    )
     # The snippet looks for what the ranking searched: a leading ``title:`` term
     # only narrows the window (``search_sessions``), so it is not a content needle.
     scope = split_title_scope(q)
@@ -694,6 +746,8 @@ def _search_excluding_incognito(
         searched=getattr(candidates, "searched", 0),
         eligible=getattr(candidates, "eligible", 0),
         semantic=getattr(candidates, "semantic", None),
+        start=getattr(candidates, "start", 0),
+        size=getattr(candidates, "size", 0),
     )
     for row in candidates:
         if len(out) >= limit:
@@ -705,11 +759,16 @@ def _search_excluding_incognito(
             with log._locked(key):
                 if transcript_withholds_derivation(log, key):
                     continue
+                if may_read is not None and not may_read(key):
+                    continue
                 if row.get("match") == "meaning":
                     snippet = row.get("snippet") or ""
                 else:
                     snippet = log._content_snippet(key, snippet_q) if row.get("snippet") else ""
+                if snippet and added and not same_chat(log, row):
+                    snippet = WITHHELD
         except HistoryLockTimeout:
+            out.held.append(key)
             continue
         if snippet:
             row["snippet"] = snippet
@@ -778,7 +837,9 @@ async def api_session_detail(request: web.Request) -> web.Response:
                 # for and not the transcript's size.
                 guarded = await asyncio.to_thread(log.derive_recent, key, tail, REPLAY_ROLES)
             else:
-                guarded = await asyncio.to_thread(log.derive_messages, key)
+                guarded = rows_without_tool_data(
+                    await asyncio.to_thread(log.derive_messages_full, key)
+                )
         except TranscriptBusy:
             # Before TranscriptWithheld: Busy is its subclass, and a busy lock is
             # "cannot vouch right now", not a refusal.
@@ -788,7 +849,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
             )
         except TranscriptWithheld:
             return web.json_response([], headers={INCOGNITO_EXCLUDED_HEADER: "1"})
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, OSError):
             return _detail_corpus_unreadable(key)
         return web.json_response(guarded, headers={INCOGNITO_EXCLUDED_HEADER: "1"})
     if request_app:
@@ -798,32 +859,50 @@ async def api_session_detail(request: web.Request) -> web.Response:
             messages = await asyncio.to_thread(_app_owned_messages, log, request_app, key)
         except HistoryLockTimeout:
             return _app_transcript_busy()
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, OSError):
             return _detail_corpus_unreadable(key)
         if messages is None:
             return _app_not_found(
                 request_app, "session_detail", f"session={key}", _NOT_TRANSCRIPT_OWNER
             )
         _audit_app_allow(request_app, "session_detail", f"session={key}")
-        return web.json_response(messages)
+        return web.json_response(rows_without_tool_data(messages))
     # read_messages() opens and parses the transcript on a cache miss, which for
     # the multi-MB sessions a long-lived store accumulates is 100-300 ms of
     # blocking file IO — on the event loop, stalling every other request. Off the
     # loop, like every other conversation_log read of the session routes
     # (list_sessions, get_metadata, session_mtime, search_sessions, delete_session).
+    # The whole conversation: size rotation's archived head, then the live rows,
+    # under one lock hold. A lock timeout raises ``HistoryLockTimeout``, an archive
+    # that cannot be listed ``OSError``.
+    from kiro_crew.history_files import transcript_lock_stems
+
+    def _whole_transcript() -> list[dict]:
+        # Unlocked first, so no lock sidecar is created for a session that is not there.
+        if not log.has_log(key):
+            return []
+        with log.locked_stems(transcript_lock_stems(key)):
+            # Again in the hold: a retired transcript leaves its archive, which alone is no chat.
+            return log._read_messages_with_rotated_head(key) if log.has_log(key) else []
+
     try:
-        messages = await asyncio.to_thread(state.conversation_log.read_messages, key)
-    except UnicodeDecodeError:
+        messages = await asyncio.to_thread(_whole_transcript)
+    except HistoryLockTimeout:
+        return web.json_response(
+            {"error": "transcript is being written; retry", "code": "transcript_busy"},
+            status=503,
+        )
+    except (UnicodeDecodeError, OSError):
         return _detail_corpus_unreadable(key)
-    return web.json_response(messages)
+    return web.json_response(rows_without_tool_data(messages))
 
 
 def _detail_corpus_unreadable(key: str) -> web.Response:
-    """The 503 for a transcript that is not valid UTF-8, so no shorter list is served."""
+    """The 503 for a transcript (or its archive) that cannot be read, so no shorter list is served."""
     # Imported here so the sessions facade does not mirror one more public name.
     from kiro_crew.dashboard.chat_utils import history_corpus_unreadable
 
-    logger.warning("session detail: transcript %s is not valid UTF-8", key)
+    logger.warning("session detail: transcript %s or its archive cannot be read", key)
     return history_corpus_unreadable()
 
 
@@ -957,20 +1036,24 @@ async def api_session_archive_read(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid archive name"}, status=400)
 
     def _read_capped(p: Path, limit: int = 250_000) -> str:
-        with p.open(encoding="utf-8") as f:
-            data = f.read(limit)
+        # What the owner's Crew API alone reads of a row is taken out before the rows are
+        # counted. It is a small part of a row, so twice the limit is enough to read.
+        with p.open(encoding="utf-8", errors="surrogateescape") as f:
+            data = f.read(2 * limit)
+        data = "".join(line_without_tool_data(line) for line in io.StringIO(data))[:limit]
         # Truncate at last newline to keep NDJSON valid.
         if len(data) == limit:
             nl = data.rfind("\n")
             if nl > 0:
                 data = data[: nl + 1]
+        data.encode("utf-8")  # Raises for damage in what is served, not past it.
         return data
 
     try:
         raw = await asyncio.to_thread(_read_capped, resolved)
     except FileNotFoundError:
         return web.json_response({"error": "not found"}, status=404)
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, UnicodeError) as exc:
         logger.warning("Failed to read archive %s: %s", name, exc)
         return web.json_response({"error": "unreadable archive"}, status=422)
     # Archives contain LLM output; redact credentials and exfiltration URLs before serving.

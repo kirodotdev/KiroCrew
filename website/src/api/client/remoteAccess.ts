@@ -166,6 +166,9 @@ export interface RemoteControlState {
   requested: boolean
   locked: boolean
   running: boolean
+  /** The relay's id for this Crew's endpoint, which a relay admin maps a Slack channel to.
+   *  Present only while connected. */
+  endpoint_id?: string
   /** Not connected yet but on its way (starting, or waiting for a host token): no restart needed. */
   connecting?: boolean
   /** On, but this gateway runs no relay client (turned on since it started), or config names

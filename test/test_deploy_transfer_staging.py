@@ -44,9 +44,10 @@ def test_both_staging_leaves_carry_one_disposition(leaf) -> None:
 
 
 def test_the_root_names_no_app() -> None:
-    from kiro_crew.apps.builtins import BUILTIN_NAMES
+    from wheel_copy_limit_sources import shipped_pin_names
 
-    names = {spelling for n in BUILTIN_NAMES for spelling in (n, n.replace("_", "-"))}
+    names = {spelling for n in shipped_pin_names() for spelling in (n, n.replace("-", "_"))}
+    assert names
     assert not any(name in staging.STAGING_DIR_LEAF for name in names)
 
 

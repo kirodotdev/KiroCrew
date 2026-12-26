@@ -645,7 +645,7 @@ class TestRouteWiring:
         assert "/api/computer-use/config" not in _STRICT_INTERNAL_API_PATHS
 
     def test_the_frame_ingress_is_a_strict_internal_path(self):
-        """The PiP ingress is machine-only too.
+        """The live-view frame ingress is machine-only too.
 
         Its body is a frame of the operator's own desktop and its only caller is
         this gateway's own capture thread, so a cookie fall-through would let any

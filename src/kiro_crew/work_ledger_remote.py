@@ -55,6 +55,7 @@ from kiro_crew.work_ledger_records import (
 from kiro_crew.work_ledger_rules import (
     _require_artifacts,
     _require_choice,
+    _require_deliverables,
     _require_pr,
     _require_text,
 )
@@ -78,7 +79,9 @@ from kiro_crew.work_vocab import (
     WORK_MAX_INSTANCE_ID_CHARS,
     WORK_MAX_PEER_SLOT_CHARS,
     WORK_REASON_STATUSES,
+    coerce_deliverables,
     coerce_retired_bindings,
+    merge_peer_deliverables,
     verdict_after_report,
 )
 
@@ -715,6 +718,8 @@ def apply_remote_report(
     reason: Any = None,
     reported_at: Any,
     peer_event_id: Any = None,
+    deliverables: Any = None,
+    keep_deliverables: int | None = None,
 ) -> dict[str, Any]:
     """Write one ingested peer report: the worker's fields, stamped *reported_at*.
 
@@ -723,12 +728,18 @@ def apply_remote_report(
     against it; ``received_at`` is the hub's own clock at filing, which the
     quiet-window rules measure from. *peer_event_id*, the peer's own id for the
     report, is the hub event's id verbatim, so filing the same peer event again
-    adds no line.
+    adds no line. *deliverables* is the peer copy's rows the item has not taken, each
+    added under the hub's next ``seq`` and naming the item's ``worker_instance_id``
+    (:func:`~kiro_crew.work_vocab.merge_peer_deliverables`), and the item keeps the
+    first *keep_deliverables* rows of that list, newest first (all by default; none
+    leaves the item's list as it was).
     """
     checked_status = _require_choice(status, WORKER_STATUSES, "status", CODE_INVALID_STATUS)
     checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary", required=False)
     checked_artifacts = _require_artifacts(artifacts)
     checked_pr = _require_pr(pr)
+    checked_deliverables = coerce_deliverables(deliverables)
+    _require_deliverables([row["ref"] for row in checked_deliverables])
     checked_reason: str | None = None
     if reason is not None:
         checked_reason = _require_choice(reason, BLOCKED_REASONS, "reason", CODE_INVALID_VALUE)
@@ -774,6 +785,13 @@ def apply_remote_report(
         item.artifacts = checked_artifacts
         if checked_pr is not None:
             item.pr = checked_pr
+        merged = merge_peer_deliverables(
+            item.deliverables, checked_deliverables, item.worker_instance_id
+        )
+        rows = merged[:keep_deliverables]
+        # A report never clears the list, so none kept leaves it as it was.
+        if rows:
+            item.deliverables = rows
         item.last_report_at = stamp
         # The hub's own clock, for the quiet-window rules: the peer's stamp above
         # is on another machine's clock and stays only as the ingest key.

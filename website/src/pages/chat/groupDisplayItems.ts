@@ -2,9 +2,15 @@ import type { ChatMessage } from '../../types'
 import type { DisplayItem, TurnItem } from './types'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { isNoteRow } from '../../lib/noteContract'
+import { isStopEvent, stopCardStoppedTurn } from '../../lib/stopEvent'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import { injectOpensTurn } from './RecoveryCard'
 import { liveWakeStart, wakeTurnStartingAt, type LiveWake, type WakeOrigin } from './backgroundTasks/wakeRows'
+
+/** The role a call's MCP App is drawn under in a crewmate's chat
+ *  (`crewmateLiveCards`). `ChatMessageList` keeps such a row out of every turn
+ *  block: moving it into one remounts the iframe, which reloads the app. */
+export const CREWMATE_MCP_APP_ROLE = 'crewmate_mcp_app'
 
 /** Roles that fold into a collapsible group in the turn view. Thinking is NOT
  *  here: it carries real content and renders as its own standalone block (a
@@ -199,6 +205,16 @@ export const isTurnEnd = (msg: ChatMessage): boolean =>
   msg.role === 'assistant' &&
   !!(msg.meta as Record<string, unknown> | undefined)?.turn_stats
 
+/** How a row ends a run turn. `final`: the row the gateway marked as the turn's last,
+ *  whatever its kind (`meta.turn_end`, `_mark_turn_end`), or a Stop that ended it; nothing
+ *  takes that turn up again. `resumable`: a reply with its footer and no mark, which a
+ *  `recovery` below it still resumes. Null for any other row. An error row alone says
+ *  nothing: one is also written while a turn goes on (a call the host declined), before
+ *  the turn is taken up again (a lost connection), and by the page itself (a message that
+ *  was not sent). */
+export const endsRunTurn = (msg: ChatMessage): 'final' | 'resumable' | null =>
+  msg.meta?.turn_end === true || (isStopEvent(msg) && stopCardStoppedTurn(msg.meta)) ? 'final' : isTurnEnd(msg) ? 'resumable' : null
+
 /** A `recovery` inject: the runner resuming the SAME turn after it ended
  *  abnormally (`build_recovery_requeue`), not a prompt of its own. */
 export const isRecoveryInjection = (msg: ChatMessage): boolean =>
@@ -273,12 +289,12 @@ function answerEndIndex(items: readonly TurnItem[]): number {
  * same again: its answer is about a workflow run, not the fan-out; and so is a
  * `heartbeat` prompt, whose answer is about the heartbeat task. A `resource`
  * wake is a server-delivered turn about an outside change, not part of the
- * sub-agent work being folded.
+ * sub-agent work being folded; a `webhook` message is another program's turn.
  *
  * `recovery` is deliberately NOT here: a tool-stall recovery inside a fan-out is
  * a continuation of the very work being folded.
  */
-const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health'])
+const FOREIGN_INJECT_KINDS = new Set(['cron', 'user_replay', 'mcp_app', 'workflow', 'heartbeat', 'resource', 'subagent_health', 'terminal_run', 'approval_answered', 'webhook'])
 const isForeignInjection = (msg: ChatMessage): boolean => {
   if (msg.role !== 'inject') return false
   if (isNoteRow(msg)) return true
@@ -741,6 +757,16 @@ export function stripAppEnvelope(content: string): string {
   return content
     .replace(/^\[MCP app message from ".*"\]\n/, '')
     .replace(/\n\[End of MCP app message\]$/, '')
+}
+
+/** The sender's own message out of a webhook connection's row: the frame
+ *  `webhook_connections.frame_message` puts around it is not the sender's. Its header (the
+ *  name, the lines addressed to the agent, the connection's own instruction) holds no blank
+ *  line, so the first one ends it. Display only, like {@link stripAppEnvelope}: what kind of
+ *  row it is comes from `injectKind`. */
+export function stripWebhookFrame(content: string): string {
+  const framed = /^\[Webhook message from "[^\n]*"\]\n(?:[^\n]+\n)+\n([\s\S]*)\n\[End of webhook message\]$/.exec(content)
+  return framed ? framed[1] : content
 }
 
 /** Map message index → displayItems index, for scroll-to-match and the turn minimap. */

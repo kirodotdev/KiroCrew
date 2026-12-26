@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { NotificationsPanel } from '../pages/settings/NotificationsPanel'
 import { __resetForTests, playPreset, presetForKind, loadSoundSettings } from '../hooks/useNotificationSound'
+import { SMART_NOTIFICATION_CACHE_KEY } from '../utils/smartNotification'
 
 // The rail mounts one item at a time. The primary toggle, volume and "Test
 // sound" live on the Sound item (the default here); the per-category grid on
@@ -308,6 +309,41 @@ describe('NotificationsPanel', () => {
     expect(btn.disabled).toBe(true)
     fireEvent.click(btn)
     expect(playPreset).not.toHaveBeenCalled()
+  })
+
+  it("names Smart notification's sound on each row that plays it, and only while it is on", () => {
+    const off = render(<NotificationsPanel />, 'percategory')
+    const row = (name: RegExp) => screen.getByRole('combobox', { name })
+    expect(row(/^Cron/).textContent).toBe('Use default')
+    expect(screen.queryByText(/^Smart notification is on/)).toBeNull()
+    off.unmount()
+
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ enabled: true, volume: 0.35, perCategory: { all: 'chime', cron: 'pop' } }))
+    render(<NotificationsPanel />, 'percategory')
+    expect(row(/^Approvals and questions/).textContent).toBe('Knock (Smart notification)')
+    // A stopped dictation waits on nobody, so it keeps the sound of the Default row, which says so.
+    expect(row(/^Interrupted dictation/).textContent).toBe('Use default')
+    expect(screen.getByText(/^Smart notification is on, so only Interrupted dictation plays this sound/)).toBeTruthy()
+    // Going back to it from a row's own sound plays it.
+    fireEvent.click(row(/^Cron/))
+    fireEvent.click(screen.getByRole('option', { name: 'Knock (Smart notification)' }))
+    expect(loadSoundSettings().perCategory.cron).toBeUndefined()
+    expect(playPreset).toHaveBeenLastCalledWith('knock', 0.35)
+  })
+
+  it('says "Use default" with Smart notification on when the Default row is silent, because the row is too', () => {
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ enabled: true, volume: 0.35, perCategory: { all: 'none' } }))
+    render(<NotificationsPanel />, 'percategory')
+    expect(screen.getByRole('combobox', { name: /^Cron/ }).textContent).toBe('Use default')
+  })
+
+  it("Test sound plays Smart notification's sound while it is on", () => {
+    localStorage.setItem(SMART_NOTIFICATION_CACHE_KEY, '1')
+    render(<NotificationsPanel />)
+    fireEvent.click(screen.getByRole('button', { name: 'Test sound' }))
+    expect(playPreset).toHaveBeenCalledWith('knock', 0.35)
   })
 
   it('approval-row preview matches runtime (presetForKind): plays pulse with no override', () => {

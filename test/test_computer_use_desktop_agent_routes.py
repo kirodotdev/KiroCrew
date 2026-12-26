@@ -35,10 +35,7 @@ from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_slot_origin
-from kiro_crew.shared_crew.teammate_access import (
-    COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES,
-    is_owner_only_for_teammates,
-)
+from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import await_until
 
@@ -55,13 +52,16 @@ ROUTES = (
     ("POST", f"{BASE}/addressed"),
     ("GET", f"{BASE}/settings-window"),
 )
-ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True)
+ON = mod.Facts(computer_use_on=True, screenshots=False, speak_replies=True, preview=True)
 OFF = mod.Facts(computer_use_on=False)
 STATE_KEYS = {
     "available",
     "reason",
     "screenshots",
     "speak_replies",
+    "preview",
+    "duplex_voice",
+    "voice_input",
     "slot",
     "session_key",
     "run",
@@ -120,6 +120,12 @@ def _quiet_audit(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     _floor_monkeypatch.setattr(
         "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **_: None)
     )
+
+
+@pytest.fixture(autouse=True)
+def _preview(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The feature preview on, as every test but its own needs it."""
+    _floor_monkeypatch.setattr(mod, "preview_on", lambda: True)
 
 
 class _Facts:
@@ -277,7 +283,6 @@ async def test_a_teammate_is_refused(held, facts, monkeypatch, method: str, path
 
 @pytest.mark.asyncio
 async def test_the_teammate_row_covers_every_route() -> None:
-    assert COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES == (BASE,)
     for method, path in ROUTES:
         assert is_owner_only_for_teammates(make_mocked_request(method, path))
 
@@ -605,6 +610,41 @@ async def test_an_ask_while_a_summon_reads_seats_no_app_from_before_it(
     assert panel.agent.front == NOTES_FRONT
 
 
+@pytest.mark.asyncio
+async def test_a_read_answers_for_an_open_only_when_it_is_asked(panel: _Panel) -> None:
+    _status, body = await panel.call("GET", BASE)
+    assert "open" not in body
+    _status, body = await panel.call("GET", f"{BASE}?open=gone")
+    assert body["open"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("front", [None, NOTES_FRONT, "a refused title"])
+async def test_every_ask_carries_the_routing_rule_once(panel: _Panel, monkeypatch, front) -> None:
+    """The first ask, the next one in the same chat and one in a new chat; also when the
+    window title is refused and the entry is seated without it."""
+    if front == "a refused title":
+        front = mod.FrontApp("Terminal", "com.apple.Terminal", window_title=SAMPLE_SLACK_BOT_TOKEN)
+    panel.agent.front = front
+    slots = []
+    for body in ({}, {}, {"new": True}):
+        _s, asked = await panel.call("POST", f"{BASE}/ask", body)
+        slot = panel.state._slots[asked["slot"]]
+        assert slot._origin == "desktop_agent", "the origin the three tools are listed for"
+        entries = [str(e["content"]) for e in slot._pending_context]
+        assert "\n".join(entries).count(mod.DESKTOP_AGENT_SESSIONS_ROUTING) == 1
+        slots.append(asked["slot"])
+        panel.agent.hold.stop("person")
+    assert slots[0] == slots[1] != slots[2]
+
+
+def test_the_routing_rule_asks_for_the_persons_language() -> None:
+    rule = mod.DESKTOP_AGENT_SESSIONS_ROUTING
+    assert "tell the person in their own language, with session titles unchanged" in rule
+    assert "never the computer_* tools on the Kiro Crew window" in rule
+    assert "For a closed chat use search_chat_history" in rule
+
+
 def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     long_title = "w" * 300
     text = mod.request_entry_text(
@@ -618,7 +658,8 @@ def test_the_request_entry_names_the_app_window_and_screen_mode() -> None:
     assert window.startswith("a b ") and len(window) == mod.TITLE_MAX_CHARS
     assert window.endswith("…")
     assert lines[4] == f"Screen: {mod.SCREEN_SCREENSHOTS_ON}"
-    assert len(lines) == 5
+    assert lines[5:] == [mod.DESKTOP_AGENT_SESSIONS_ROUTING, mod.DESKTOP_AGENT_DRAWING]
+    assert "when the person asks" in lines[6] and "for no other answer" in lines[6]
 
 
 def test_the_request_entry_with_no_app_says_unknown() -> None:

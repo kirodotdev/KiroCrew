@@ -269,6 +269,9 @@ def _load_floor_part(stem: str):
 
 # The guard runner both conftests' guard sets are built on; not a part of either.
 _load_floor_part("per_test_guards")
+# The test helpers' write guard, loaded under the name they import, so the run's
+# registered folders are the ones the helpers see.
+_real_data_home = _load_floor_part("real_data_home")
 for _stem in _FLOOR_PARTS:
     _load_floor_part(_stem)
 
@@ -413,6 +416,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _restore_logger_levels,
     _resume_crew_log_eager_fold,
     _retire_crew_log_eager_fold,
+    release_module_tracebacks,
 )
 
 # Host seams and process singletons pinned for every test.
@@ -1165,6 +1169,10 @@ def pytest_runtest_teardown(item, nextitem):
     )
     _restore_session_cwd()
     yield
+    try:
+        release_module_tracebacks(item, nextitem)
+    except Exception as exc:  # noqa: BLE001 - a memory aid must not skip the checks below
+        warnings.warn(f"[traceback release] failed: {exc!r}", stacklevel=1)
     _forget_crew_log_slot_index()
     _publish_runner_timeout(None)
     try:
@@ -1618,7 +1626,7 @@ def _isolate_tempfile_base(tmp_path_factory):
     * A test that patches ``tempfile.gettempdir`` or passes its own ``dir=`` still
       wins, as it should.
     """
-    # Resolve pytest's basetemp FIRST, and discard the value: the call is what matters.
+    # Resolve pytest's basetemp FIRST: the call is what matters, and helpers may write there.
     # pytest computes basetemp lazily from `tempfile.gettempdir()` on first use, so
     # forcing it now pins it OUTSIDE the redirect below. Skip this and pytest's whole
     # basetemp lands INSIDE the run's temp root, where the teardown here would delete
@@ -1627,7 +1635,7 @@ def _isolate_tempfile_base(tmp_path_factory):
     # to every temp path in the suite, straight into the Windows 260-character cap and
     # the macOS AF_UNIX 104-byte cap. That ordering was previously accidental: an
     # unrelated fixture 300 lines above happened to call `mktemp` first.
-    tmp_path_factory.getbasetemp()
+    _real_data_home.register(tmp_path_factory.getbasetemp())
     previous_tempdir = tempfile.tempdir
     previous_env = {name: os.environ.get(name) for name in _TMP_ENV_VARS}
     parent = pathlib.Path(tempfile.gettempdir())

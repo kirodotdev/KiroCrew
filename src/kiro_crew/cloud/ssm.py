@@ -28,11 +28,12 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from kiro_crew import github_runner, platform_compat, terminal_safe
 from kiro_crew.cloud import aws
@@ -141,12 +142,14 @@ def run_command(
     *,
     run_as: str = "ec2-user",
     total_wait: int = _CMD_TOTAL_WAIT,
+    poll_secs: float = _CMD_POLL_INTERVAL,
 ) -> CommandResult:
     """Run a shell ``command`` on the instance via SSM and return its output.
 
     Uses ``AWS-RunShellScript``; wraps the command in ``sudo -u <run_as> -i`` so
     it runs as the KiroCrew user with a login shell (PATH, home). Blocks until
-    the invocation completes or ``total_wait`` elapses.
+    the invocation completes or ``total_wait`` elapses, reading the invocation every
+    *poll_secs* (at least one second).
 
     ``run_as`` is charset-validated (Unix username shape) even though every
     caller uses the default today — this is the SSM command chokepoint, so the
@@ -155,21 +158,7 @@ def run_command(
     if not _USERNAME_RE.match(run_as):
         raise aws.AWSError(f"invalid run_as user: {run_as!r}", action="ssm:SendCommand")
     wrapped = _wrap_remote_command(command, run_as)
-    send = aws.checked_json(
-        [
-            "ssm",
-            "send-command",
-            "--instance-ids",
-            instance_id,
-            "--document-name",
-            "AWS-RunShellScript",
-            "--parameters",
-            f"commands={_json_str_list([wrapped])}",
-        ],
-        profile,
-        region,
-        action="ssm:SendCommand",
-    )
+    send = _send_command(instance_id, wrapped, profile, region)
     command_id = ""
     if isinstance(send, dict):
         command_id = send.get("Command", {}).get("CommandId", "")
@@ -177,7 +166,7 @@ def run_command(
         raise aws.AWSError("ssm send-command returned no CommandId", action="ssm:SendCommand")
 
     deadline = total_wait
-    waited = 0
+    waited = 0.0
     while True:
         rc, out, err = aws.run_aws(
             [
@@ -214,8 +203,9 @@ def run_command(
         # "InvocationDoesNotExist" briefly after send — keep polling.
         if waited >= deadline:
             return CommandResult(status="TimedOut", stdout="", stderr=err, exit_code=-1)
-        _sleep(_CMD_POLL_INTERVAL)
-        waited += _CMD_POLL_INTERVAL
+        interval = max(1.0, float(poll_secs))
+        _sleep(interval)
+        waited += interval
 
 
 def build_port_forward_argv(
@@ -564,43 +554,55 @@ def _is_aws_pkg_link(path: str) -> bool:
     return path == _AWS_PKG_PLUGIN_LINK and _inside_aws_pkg_tree(path)
 
 
-def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
-    """``sudo chown -R root:<group> <prefix>`` when a third account owns AWS's install tree.
+def _aws_tree_other_owned(candidate: str, reason: str) -> bool:
+    """True when a third account owns part of AWS's install tree that *candidate* resolves into.
 
-    Offered only when *reason* is the provenance check's third-account ownership
-    refusal (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a
-    root-owned tree clears: a root gateway, the strict policy and a world-writable
-    component are refused for reasons ``chown`` does not touch), the candidate
-    resolves inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some
-    directory or file on the way from that prefix to the binary is owned by an
-    account that is neither root nor the gateway user: exactly the state a stock
-    AWS ``.pkg`` install leaves, and one that making the tree root-owned clears.
-    Anything else returns "" and the caller shows only the reason, rather than a
-    command that would not fix it.
+    That is: *reason* is the provenance check's third-account ownership refusal
+    (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a root-owned
+    tree clears: a root gateway, the strict policy and a world-writable component
+    are refused for reasons ``chown`` does not touch), the candidate resolves
+    inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some directory or file on the way
+    from that prefix to the binary is owned by an account that is neither root
+    nor the gateway user: exactly the state a stock AWS ``.pkg`` install leaves.
     """
     if _classify_refusal(reason)[0] != "other_owner":
-        return ""
+        return False
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None:
-        return ""
+        return False
     try:
         prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
         real = Path(os.path.realpath(candidate))
     except OSError:
-        return ""
+        return False
     if prefix not in real.parents:
-        return ""
+        return False
     allowed = {0, geteuid()}
     chain = [prefix, *[p for p in reversed(real.parents) if prefix in p.parents], real]
-    for component in chain:
-        try:
-            owner = component.stat().st_uid
-        except OSError:
+    try:
+        return any(component.stat().st_uid not in allowed for component in chain)
+    except OSError:
+        return False
+
+
+def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
+    """``sudo chown -R root:<group> <prefix>`` when that alone clears the refusal.
+
+    Offered for :func:`_aws_tree_other_owned` only when every file and folder the
+    check refuses on the way (:func:`_refused_components`) is the prefix or inside
+    it, refused for its owner: a folder outside it, such as the ``/usr/local/bin``
+    that holds the link, stays refused after the command. Anything else returns ""
+    and the caller shows the step instead, rather than a command that would not fix it.
+    """
+    if not _aws_tree_other_owned(candidate, reason):
+        return ""
+    prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+    for path, why in _refused_components(candidate, reason):
+        inside = Path(path) == prefix or prefix in Path(path).parents
+        if not inside or _classify_refusal(why)[0] != "other_owner":
             return ""
-        if owner not in allowed:
-            group = "wheel" if platform.system() == "Darwin" else "root"
-            return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
-    return ""
+    group = "wheel" if platform.system() == "Darwin" else "root"
+    return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
 
 
 _CLI_CONNECT_RETRY = "rerun `kirocrew cloud connect`"
@@ -700,7 +702,8 @@ def reinstall_cannot_clear_refusal() -> bool:
     version does nothing); and any refusal of :data:`_AWS_PKG_PLUGIN_LINK`, which
     the install puts back in the same folder. A refused copy elsewhere (a
     second account's Homebrew, or its link into AWS's tree) can still be
-    shadowed by a fresh AWS install, so the install offer stays for it.
+    shadowed by a fresh AWS install, so the install offer stays for it, except
+    a link into a tree a third account owns (:func:`_aws_tree_other_owned`).
     """
     refusal = session_manager_plugin_refusal()
     return refusal is not None and _install_cannot_clear(refusal)
@@ -709,6 +712,9 @@ def reinstall_cannot_clear_refusal() -> bool:
 def _install_cannot_clear(refusal: PluginRefusal) -> bool:
     """The rule of :func:`reinstall_cannot_clear_refusal`, for *refusal*."""
     if refusal.remedy_command or _is_aws_pkg_link(refusal.path):
+        return True
+    # Also when the ownership command is held back for a refused folder outside the tree.
+    if _aws_tree_other_owned(refusal.path, refusal.reason):
         return True
     return refusal.code == "world_writable" and _inside_aws_pkg_tree(refusal.path)
 
@@ -863,14 +869,15 @@ def open_port_forward(
 ) -> subprocess.Popen:
     """Spawn a background SSM port-forward. Returns the live child process.
 
-    *target* is an EC2/SSM-managed instance id, which is what both callers here
-    pass: the dashboard tunnel and the device-code callback tunnel. The Fargate
-    lane shares :func:`build_port_forward_argv` but not this function -- the
+    *target* is an EC2/SSM-managed instance id, which is what all three callers
+    here pass: the dashboard tunnel, the device-code callback tunnel and the
+    token hand-over's short forward (``ssm_handout.take``). The Fargate lane
+    shares :func:`build_port_forward_argv` but not this function -- the
     instances layer spawns and supervises its own child, whose stdio and teardown
     are documented where that child lives rather than described from here. Only
-    one thing is claimed about the pair, and a test pins it: the human-action gate
-    below is reached from this function alone, so it covers these two tunnels and
-    no Fargate forward.
+    one thing is claimed about the three, and a test pins it: the human-action
+    gate below is reached from this function alone, so it covers these forwards
+    and no Fargate forward.
 
     The caller owns the process (terminate it to close the tunnel). Not routed
     through :func:`cloud.aws.run_aws` because the session streams for its whole
@@ -1448,7 +1455,11 @@ def _session_manager_plugin_install_plan(
         url, sha256 = _plugin_artifact(
             "linux_arm64" if arch == "arm64" else "linux_64bit", package_path.name
         )
-        installer = shutil.which("dnf") or shutil.which("yum")
+        # sudo looks a bare name up through its own secure_path but runs an absolute
+        # path as given, so the path handed to it comes from the fixed system folders,
+        # never from PATH: a dnf in ~/.local/bin would otherwise run as root.
+        trusted_bin = platform_compat.trusted_system_bin
+        installer = trusted_bin("dnf") or trusted_bin("yum")
         if installer:
             commands = [["sudo", installer, "install", "-y", str(package_path)]]
         else:
@@ -1549,6 +1560,50 @@ def _install_error(argv: list[str], err: str) -> str:
     command = " ".join(argv)
     detail = err.strip().splitlines()[-1] if err.strip() else "installer returned non-zero"
     return f"`{command}` failed: {detail}"
+
+
+#: The longest ``--parameters`` value passed on a Windows command line. Windows refuses
+#: a command line over 32,767 characters, and a pod verb's script (the host job inside
+#: it) is longer; above this the parameters go in a file the CLI reads (``file://``).
+#: Linux and macOS take an argument this long, so they pass it inline as before.
+INLINE_PARAMETERS_MAX = 8000
+#: Whether this gateway's command line is the short Windows one.
+SHORT_COMMAND_LINE = os.name == "nt"
+
+
+def _send_command(instance_id: str, wrapped: str, profile: str, region: str) -> Any:
+    """``ssm send-command`` of *wrapped*, its parameters inline or, when too long for a
+    Windows command line, from a file.
+
+    The file is this user's alone (``mkstemp`` in a folder of its own), shown to the
+    sandboxed CLI and deleted once the call returns.
+    """
+    base = [
+        "ssm",
+        "send-command",
+        "--instance-ids",
+        instance_id,
+        "--document-name",
+        "AWS-RunShellScript",
+        "--parameters",
+    ]
+    inline = f"commands={_json_str_list([wrapped])}"
+    if not SHORT_COMMAND_LINE or len(inline) <= INLINE_PARAMETERS_MAX:
+        return aws.checked_json([*base, inline], profile, region, action="ssm:SendCommand")
+    folder = tempfile.mkdtemp(prefix="kchp-ssm-")
+    try:
+        fd, path = tempfile.mkstemp(suffix=".json", dir=folder)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"commands": [wrapped]}, handle)
+        return aws.checked_json(
+            [*base, "file://" + path],
+            profile,
+            region,
+            action="ssm:SendCommand",
+            visible_dirs=(folder,),
+        )
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _json_str_list(items: list[str]) -> str:

@@ -68,6 +68,35 @@ pub struct Approval {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "Amendment, 2026-12-23, proposed: whether the engine named the call and `tool_call_id` leaves it out. False when it is given or the engine named none. Null when nothing is held of the request."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(transparent)]
+pub struct ApprovalCallTruncated(pub ::std::option::Option<bool>);
+impl ::std::ops::Deref for ApprovalCallTruncated {
+    type Target = ::std::option::Option<bool>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApprovalCallTruncated> for ::std::option::Option<bool> {
+    fn from(value: ApprovalCallTruncated) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::std::option::Option<bool>> for ApprovalCallTruncated {
+    fn from(value: ::std::option::Option<bool>) -> Self {
+        Self(value)
+    }
+}
 #[doc = "`ApprovalDecidedBy`"]
 #[derive(
     :: serde :: Deserialize,
@@ -266,6 +295,91 @@ impl ::std::str::FromStr for ApprovalObject {
         }
     }
 }
+#[doc = "`ApprovalOption`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ApprovalOption {
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[doc = "allow_once, allow_always, reject_once or reject_always. Open set."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub kind: ::std::option::Option<::std::string::String>,
+    #[doc = "The engine's text for the option, redacted. Null when it gave none, or for its size."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub label: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2026-12-23, proposed: the options the engine offered with the request, in its order. For display only: the decision route takes `allow` or `deny`, never an option id. Null when the engine offered none or it is not known. At most 1,024 options and 16,384 bytes of JSON. That bound protects the gateway's memory: what one waiting approval holds, and what the chat stream holds of it. The largest of 136 lists recorded from 12 engines takes 326 bytes. Past it the first option that allows and the first that rejects are kept, by their `kind`, a one-time one first; long labels are null, the longest first and those of these two last; then other options are left out from the end. A list too large to redact, by the limits of `McpCallItemCrew.input`, and one the stream has no room for (its limit for the long fields of a turn, in `McpCallItemCrew.input`) give only the kinds of these two. In a list that was cut, the `kind` of these two is the one the gateway answers them as when the engine gave none. When no option is left the list is null and `options_truncated` is true, never empty."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(transparent)]
+pub struct ApprovalOptions(pub ::std::option::Option<::std::vec::Vec<ApprovalOption>>);
+impl ::std::ops::Deref for ApprovalOptions {
+    type Target = ::std::option::Option<::std::vec::Vec<ApprovalOption>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApprovalOptions>
+    for ::std::option::Option<::std::vec::Vec<ApprovalOption>>
+{
+    fn from(value: ApprovalOptions) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::std::option::Option<::std::vec::Vec<ApprovalOption>>>
+    for ApprovalOptions
+{
+    fn from(value: ::std::option::Option<::std::vec::Vec<ApprovalOption>>) -> Self {
+        Self(value)
+    }
+}
+#[doc = "Amendment, 2026-12-23, proposed: whether an option, an id or a label was left out of `options` for its size. True with null `options` when none of them could be kept. False when the engine offered none. Null when nothing is held of the request."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(transparent)]
+pub struct ApprovalOptionsTruncated(pub ::std::option::Option<bool>);
+impl ::std::ops::Deref for ApprovalOptionsTruncated {
+    type Target = ::std::option::Option<bool>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ApprovalOptionsTruncated> for ::std::option::Option<bool> {
+    fn from(value: ApprovalOptionsTruncated) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::std::option::Option<bool>> for ApprovalOptionsTruncated {
+    fn from(value: ::std::option::Option<bool>) -> Self {
+        Self(value)
+    }
+}
 #[doc = "Only these four values are used. When a turn is cancelled, the approval it was waiting on becomes expired with reason turn_cancelled. Known values: pending, allowed, denied, expired. Open set: a later server may send others."]
 #[derive(
     :: serde :: Deserialize,
@@ -324,6 +438,13 @@ pub struct Artifact {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub content: ::std::option::Option<::std::string::String>,
+    #[doc = "Names the current content. Returned with a read of the current content, a create and a change of content; never for an artifact linked to a file. Send it back as expected_token."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub content_token: ::std::option::Option<::std::string::String>,
     pub created_at: Timestamp,
     #[serde(
         default,
@@ -1314,6 +1435,27 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub background: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_close: ::std::option::Option<bool>,
+    #[doc = "Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed)."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_create: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_edit: ::std::option::Option<bool>,
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -1333,6 +1475,13 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub fork: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub inbound_webhooks: ::std::option::Option<bool>,
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -1351,6 +1500,13 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub mid_turn_question: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub tool_call_details: ::std::option::Option<bool>,
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -1401,6 +1557,75 @@ pub struct CapabilitiesLimits {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "What a close did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatClosed {
+    #[doc = "True when the chat was closed before this request, which then changed nothing."]
+    pub already_closed: bool,
+    #[doc = "The ids of the workers that closed with the chat. A worker the chat list does not show closes too and is not named."]
+    pub closed_workers: ::std::vec::Vec<::std::string::String>,
+    #[doc = "The ids of the workers that could not be closed. Each is still open; close it by its own id."]
+    pub failed_workers: ::std::vec::Vec<::std::string::String>,
+    #[doc = "The chat's id. It stays the same while the chat is closed and once it is reopened."]
+    pub id: ::std::string::String,
+    pub object: ChatClosedObject,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatClosedObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatClosedObject {
+    #[serde(rename = "chat.closed")]
+    ChatClosed,
+}
+impl ::std::convert::TryFrom<&str> for ChatClosedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatClosedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatClosedObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatClosed => f.write_str("chat.closed"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatClosedObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.closed" => Ok(Self::ChatClosed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
 #[doc = "`ChatInstance`"]
 #[derive(
     :: serde :: Deserialize,
@@ -1424,7 +1649,7 @@ pub struct ChatInstance {
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
 #[doc = "One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
 pub struct ChatItemList {
     pub data: ::std::vec::Vec<ChatItemListDataItem>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -1438,7 +1663,7 @@ pub struct ChatItemList {
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
 #[doc = "`ChatItemListDataItem`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(untagged)]
 pub enum ChatItemListDataItem {
     MessageItem(MessageItem),
@@ -1567,6 +1792,210 @@ impl ::std::str::FromStr for ChatListObject {
         }
     }
 }
+#[doc = "What became of a message sent to a chat. Amendment, 2026-12-23, proposed."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatMessage {
+    #[doc = "The chat the message was sent to."]
+    pub chat: ::std::string::String,
+    #[doc = "The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream."]
+    pub id: ::std::string::String,
+    pub object: ChatMessageObject,
+    #[doc = "The turn the message started or joined, the id in response.created of GET /v1/crew/chats/{chat_id}/stream; null when no turn is known."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub response_id: ::std::option::Option<::std::string::String>,
+    #[doc = "An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later."]
+    pub status: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatMessageObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatMessageObject {
+    #[serde(rename = "chat.message")]
+    ChatMessage,
+}
+impl ::std::convert::TryFrom<&str> for ChatMessageObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatMessageObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatMessageObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatMessage => f.write_str("chat.message"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatMessageObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.message" => Ok(Self::ChatMessage),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "The message to send. Amendment, 2026-12-23, proposed."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessageRequest {
+    #[doc = "The message, as typed in the dashboard. Not only white space."]
+    pub text: ChatMessageRequestText,
+}
+#[doc = "The message, as typed in the dashboard. Not only white space."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct ChatMessageRequestText(::std::string::String);
+impl ::std::ops::Deref for ChatMessageRequestText {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ChatMessageRequestText> for ::std::string::String {
+    fn from(value: ChatMessageRequestText) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for ChatMessageRequestText {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatMessageRequestText {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for ChatMessageRequestText {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for ChatMessageRequestText {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ChatMessageRequestText {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatReopened {
+    #[doc = "True when the chat was open before this request, which then changed nothing."]
+    pub already_open: bool,
+    #[doc = "The chat's id, the one it had before it was closed."]
+    pub id: ::std::string::String,
+    pub object: ChatReopenedObject,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatReopenedObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatReopenedObject {
+    #[serde(rename = "chat.reopened")]
+    ChatReopened,
+}
+impl ::std::convert::TryFrom<&str> for ChatReopenedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatReopenedObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatReopenedObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatReopened => f.write_str("chat.reopened"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatReopenedObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.reopened" => Ok(Self::ChatReopened),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
 #[doc = "One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed)."]
 #[derive(
     :: serde :: Deserialize,
@@ -1583,7 +2012,13 @@ pub struct ChatSummary {
     #[doc = "The live slot's creation time, including for a hydrated legacy chat; null when that time is unavailable or invalid."]
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub created_at: ::std::option::Option<Timestamp>,
-    #[doc = "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. Only the chat list, the chat events of the instance stream and the `chat` parameter of GET /v1/crew/events accept it."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub crew: ::std::option::Option<ChatSummaryCrew>,
+    #[doc = "Opaque and the same for every caller and every grant, across restarts. It does not reverse to the gateway's own key for the chat. It stays the same when the chat is closed and reopened. Only the chat list, the chat events of the instance stream, the `chat` parameter of GET /v1/crew/events, the machine owner's routes under /v1/crew/chats/{chat_id} and the target of an inbound webhook accept it."]
     pub id: ::std::string::String,
     #[doc = "The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances."]
     pub instance: ::std::string::String,
@@ -1603,9 +2038,28 @@ pub struct ChatSummary {
     pub parent_id: ::std::option::Option<::std::string::String>,
     #[doc = "An open set; a client reads a value it does not know as idle. needs_approval: a tool call waits for the user's answer. needs_input: the agent asked a question. needs_choice: the agent's reply ends with options. running: a turn runs. idle: none of these. When more than one holds, the first in this order."]
     pub status: ::std::string::String,
-    #[doc = "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet."]
+    #[doc = "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved."]
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub title: ::std::option::Option<ChatSummaryTitle>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2026-12-23, proposed: filled only for the machine owner in the answer of PATCH /v1/crew/chats/{chat_id}. No other route gives it, the chat list included."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatSummaryCrew {
+    #[doc = "True while a running turn still uses the language model it started with; `llm` starts with the next turn."]
+    pub deferred: bool,
+    #[doc = "The language model the chat is set to, as its agent engine names it; an empty string when the chat follows the default."]
+    pub llm: ::std::string::String,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -1655,7 +2109,7 @@ impl ::std::str::FromStr for ChatSummaryObject {
         }
     }
 }
-#[doc = "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with no title yet."]
+#[doc = "Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a path, a name or an identifier from them. Null while the grant's chat_titles is off, for a chat with no title yet, and to a Shared Crew teammate for a title that may have been cut before it was saved."]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
 #[serde(transparent)]
 pub struct ChatSummaryTitle(::std::string::String);
@@ -1906,7 +2360,7 @@ pub struct ConversationCrew {
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
 #[doc = "`ConversationItem`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(untagged)]
 pub enum ConversationItem {
     MessageItem(MessageItem),
@@ -1935,7 +2389,7 @@ impl ::std::convert::From<McpApprovalRequestItem> for ConversationItem {
     }
 }
 #[doc = "Paged list. Page by id cursor: the next page passes `after=last_id`."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
 pub struct ConversationItemList {
     pub data: ::std::vec::Vec<ConversationItem>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -2197,6 +2651,77 @@ pub struct CreateArtifactRequest {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "Create a Bot from one of the App's own agents. The request cannot carry prompt text, tools or a model."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateBotRequest {
+    #[doc = "The new Bot's name, held to the dashboard's Bot name rules."]
+    pub name: CreateBotRequestName,
+    #[doc = "The name of one of the App's own agents, as its agent file declares it."]
+    pub template: ::std::string::String,
+}
+#[doc = "The new Bot's name, held to the dashboard's Bot name rules."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct CreateBotRequestName(::std::string::String);
+impl ::std::ops::Deref for CreateBotRequestName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<CreateBotRequestName> for ::std::string::String {
+    fn from(value: CreateBotRequestName) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for CreateBotRequestName {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 80usize {
+            return Err("longer than 80 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateBotRequestName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for CreateBotRequestName {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for CreateBotRequestName {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CreateBotRequestName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "`CreateCommentRequest`"]
 #[derive(
     :: serde :: Deserialize,
@@ -2318,7 +2843,7 @@ pub struct CreateEntryGrantRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub chat_titles: ::std::option::Option<bool>,
-    #[doc = "The app's name as the owner wants to read it in the grant list."]
+    #[doc = "The app's name as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character); any other name is 400 invalid_request (accepted amendment, 2026-12-22)."]
     pub client_name: CreateEntryGrantRequestClientName,
     #[doc = "Left out, 90 (proposal)."]
     #[serde(
@@ -2331,7 +2856,7 @@ pub struct CreateEntryGrantRequest {
     #[doc = "Scopes that need no entitlement, except bots:chat and bots:wake. An entry grant cannot hold either yet; a body that asks for one is 400 invalid_request and makes nothing."]
     pub scopes: ::std::vec::Vec<CreateEntryGrantRequestScopesItem>,
 }
-#[doc = "The app's name as the owner wants to read it in the grant list."]
+#[doc = "The app's name as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character); any other name is 400 invalid_request (accepted amendment, 2026-12-22)."]
 #[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
 #[serde(transparent)]
 pub struct CreateEntryGrantRequestClientName(::std::string::String);
@@ -2546,6 +3071,245 @@ impl ::std::str::FromStr for CreateFileRequestPurpose {
         }
     }
 }
+#[doc = "A grant for an app on another machine (kind entry), or, as an accepted amendment of 2026-12-22, the owner's own credential for a program there (kind owner_remote)."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(untagged)]
+pub enum CreateGrantRequest {
+    EntryGrantRequest(CreateEntryGrantRequest),
+    OwnerRemoteGrantRequest(CreateOwnerRemoteGrantRequest),
+}
+impl ::std::convert::From<CreateEntryGrantRequest> for CreateGrantRequest {
+    fn from(value: CreateEntryGrantRequest) -> Self {
+        Self::EntryGrantRequest(value)
+    }
+}
+impl ::std::convert::From<CreateOwnerRemoteGrantRequest> for CreateGrantRequest {
+    fn from(value: CreateOwnerRemoteGrantRequest) -> Self {
+        Self::OwnerRemoteGrantRequest(value)
+    }
+}
+#[doc = "`CreateInboundWebhookRequest`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInboundWebhookRequest {
+    #[doc = "What the agent is told about these messages, before each one."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub instruction: ::std::option::Option<CreateInboundWebhookRequestInstruction>,
+    pub label: CreateInboundWebhookRequestLabel,
+    #[doc = "Whether a message must also be signed. The answer then holds a signing secret."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub require_signature: ::std::option::Option<bool>,
+    pub target: CreateInboundWebhookRequestTarget,
+}
+#[doc = "What the agent is told about these messages, before each one."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct CreateInboundWebhookRequestInstruction(::std::string::String);
+impl ::std::ops::Deref for CreateInboundWebhookRequestInstruction {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<CreateInboundWebhookRequestInstruction> for ::std::string::String {
+    fn from(value: CreateInboundWebhookRequestInstruction) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for CreateInboundWebhookRequestInstruction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 2000usize {
+            return Err("longer than 2000 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateInboundWebhookRequestInstruction {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for CreateInboundWebhookRequestInstruction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for CreateInboundWebhookRequestInstruction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CreateInboundWebhookRequestInstruction {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`CreateInboundWebhookRequestLabel`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct CreateInboundWebhookRequestLabel(::std::string::String);
+impl ::std::ops::Deref for CreateInboundWebhookRequestLabel {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<CreateInboundWebhookRequestLabel> for ::std::string::String {
+    fn from(value: CreateInboundWebhookRequestLabel) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for CreateInboundWebhookRequestLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        if value.chars().count() > 64usize {
+            return Err("longer than 64 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateInboundWebhookRequestLabel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for CreateInboundWebhookRequestLabel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for CreateInboundWebhookRequestLabel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CreateInboundWebhookRequestLabel {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`CreateInboundWebhookRequestTarget`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateInboundWebhookRequestTarget {
+    #[doc = "chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists; left out, the default agent. An agent that is a Bot is refused: use bot."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub id: ::std::option::Option<::std::string::String>,
+    pub kind: CreateInboundWebhookRequestTargetKind,
+}
+#[doc = "`CreateInboundWebhookRequestTargetKind`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum CreateInboundWebhookRequestTargetKind {
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "bot")]
+    Bot,
+    #[serde(rename = "new")]
+    New,
+}
+impl ::std::convert::TryFrom<&str> for CreateInboundWebhookRequestTargetKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateInboundWebhookRequestTargetKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for CreateInboundWebhookRequestTargetKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Chat => f.write_str("chat"),
+            Self::Bot => f.write_str("bot"),
+            Self::New => f.write_str("new"),
+        }
+    }
+}
+impl ::std::str::FromStr for CreateInboundWebhookRequestTargetKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat" => Ok(Self::Chat),
+            "bot" => Ok(Self::Bot),
+            "new" => Ok(Self::New),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
 #[doc = "Dashboard bell only; the panel always labels it \"from <app name>\" and the app cannot change that label. Channels such as Slack need the owner."]
 #[derive(
     :: serde :: Deserialize,
@@ -2744,10 +3508,193 @@ impl<'de> ::serde::Deserialize<'de> for CreateNotificationRequestTitle {
             })
     }
 }
+#[doc = "`CreateOwnerRemoteGrantRequest`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct CreateOwnerRemoteGrantRequest {
+    #[doc = "The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request."]
+    pub client_name: CreateOwnerRemoteGrantRequestClientName,
+    #[doc = "Left out, 30."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub expires_in_days: ::std::option::Option<::std::num::NonZeroU64>,
+    pub kind: CreateOwnerRemoteGrantRequestKind,
+    pub scopes: ::std::vec::Vec<CreateOwnerRemoteGrantRequestScopesItem>,
+}
+#[doc = "The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct CreateOwnerRemoteGrantRequestClientName(::std::string::String);
+impl ::std::ops::Deref for CreateOwnerRemoteGrantRequestClientName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<CreateOwnerRemoteGrantRequestClientName> for ::std::string::String {
+    fn from(value: CreateOwnerRemoteGrantRequestClientName) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for CreateOwnerRemoteGrantRequestClientName {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        if value.chars().count() > 80usize {
+            return Err("longer than 80 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateOwnerRemoteGrantRequestClientName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for CreateOwnerRemoteGrantRequestClientName {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for CreateOwnerRemoteGrantRequestClientName {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for CreateOwnerRemoteGrantRequestClientName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+#[doc = "`CreateOwnerRemoteGrantRequestKind`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum CreateOwnerRemoteGrantRequestKind {
+    #[serde(rename = "owner_remote")]
+    OwnerRemote,
+}
+impl ::std::convert::TryFrom<&str> for CreateOwnerRemoteGrantRequestKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateOwnerRemoteGrantRequestKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for CreateOwnerRemoteGrantRequestKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::OwnerRemote => f.write_str("owner_remote"),
+        }
+    }
+}
+impl ::std::str::FromStr for CreateOwnerRemoteGrantRequestKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "owner_remote" => Ok(Self::OwnerRemote),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`CreateOwnerRemoteGrantRequestScopesItem`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum CreateOwnerRemoteGrantRequestScopesItem {
+    #[serde(rename = "responses:write")]
+    ResponsesWrite,
+    #[serde(rename = "approvals:answer")]
+    ApprovalsAnswer,
+    #[serde(rename = "bots:manage")]
+    BotsManage,
+    #[serde(rename = "owner:read")]
+    OwnerRead,
+}
+impl ::std::convert::TryFrom<&str> for CreateOwnerRemoteGrantRequestScopesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for CreateOwnerRemoteGrantRequestScopesItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for CreateOwnerRemoteGrantRequestScopesItem {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ResponsesWrite => f.write_str("responses:write"),
+            Self::ApprovalsAnswer => f.write_str("approvals:answer"),
+            Self::BotsManage => f.write_str("bots:manage"),
+            Self::OwnerRead => f.write_str("owner:read"),
+        }
+    }
+}
+impl ::std::str::FromStr for CreateOwnerRemoteGrantRequestScopesItem {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "responses:write" => Ok(Self::ResponsesWrite),
+            "approvals:answer" => Ok(Self::ApprovalsAnswer),
+            "bots:manage" => Ok(Self::BotsManage),
+            "owner:read" => Ok(Self::OwnerRead),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
 #[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CreateResponseRequest {
-    #[doc = "Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified."]
+    #[doc = "Returns queued at once. A run started by a delegated credential, background or not, holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified."]
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -2782,7 +3729,7 @@ pub struct CreateResponseRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub metadata: ::std::option::Option<Metadata>,
-    #[doc = "For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found."]
+    #[doc = "For a delegated credential: the template id of the app's capability bundle, <client_id>/<bundle.agent.id>, or a bot id in the grant's bots. The owner may also pass a template name. Anything else gets 404 model_not_found. Accepted amendment, 2026-12-22: a remote owner credential may pass any Bot or template name, as the owner may."]
     pub model: ::std::string::String,
     #[doc = "Either this or conversation; if both are given they must point to the same conversation, else 400."]
     #[serde(
@@ -3516,7 +4463,7 @@ pub struct ErrorError {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub latest_seq: ::std::option::Option<i64>,
-    #[doc = "Only on concurrency_limit and on a wake's rate_limited: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes. Open set: a later server may send others."]
+    #[doc = "Only on concurrency_limit and on a wake's rate_limited or wake_queue_full: which limit was hit. event_streams: too many event streams, and the client should close the ones it does not use; turns: running and queued turns are both full, and the client should retry after Retry-After; bot_wakes: this grant's wakes of this Bot in this hour are used up; grant_wakes: this grant's total wakes in this hour are used up. On the owner's own wake (createOwnerBotWake, amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713): bot_wakes is the wakes of this Bot in the last 5 minutes, and waiting_wakes is the wakes that already wait for this Bot. Open enum: later limits use this field too, and a client treats a value it does not know as turns. Known values: event_streams, turns, bot_wakes, grant_wakes, waiting_wakes. Open set: a later server may send others."]
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -3609,7 +4556,7 @@ pub struct Event {
     pub response: ::std::option::Option<::std::string::String>,
     #[doc = "Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss."]
     pub seq: i64,
-    #[doc = "Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started. Open set: a later server may send others."]
+    #[doc = "Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others."]
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
     /// Fields the spec does not list, as the server sent them.
@@ -4031,7 +4978,7 @@ pub struct Grant {
     )]
     pub grant_type: ::std::option::Option<::std::string::String>,
     pub id: ::std::string::String,
-    #[doc = "remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry. Open set: a later server may send others."]
+    #[doc = "remote: issued by the Kiro authorization service; local: local authorization, issued by this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when the owner turned an installed App on; no request can choose it. Its client_id is the App's name. owner_remote (accepted amendment, 2026-12-22): the owner's own credential for a program on another machine, made with POST /v1/crew/owner/grants on this machine only. entry (proposed amendment, 2026-12-14): made by this gateway when the host owner gave an app on another machine a grant with POST /v1/crew/owner/grants; its client_id is ent_ and 16 random characters, and its token is honoured on the entry port only. Known values: remote, local, installed, entry, owner_remote. Open set: a later server may send others."]
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -4099,6 +5046,9 @@ pub struct Grant {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub wake_limits: ::std::option::Option<WakeLimits>,
+    #[doc = "The work folders the owner gave a local grant and has not taken back with PATCH, as given; empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -4138,10 +5088,13 @@ pub struct GrantApp {
     PartialEq,
 )]
 pub struct GrantBots {
-    #[doc = "With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only)."]
+    #[doc = "With mode selected, the Bots this app created that it may use as well, none of them ticked by the user (read only). Present only when there are any (amendment, 2026-12-22, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub app_created_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "With mode selected, the bot ids the user ticked; empty means no Bot may be used. With the other modes, the Bots currently in the range (read only). Left out for an owner_remote grant (accepted amendment, 2026-12-22)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
-    #[doc = "selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). Known values: selected, app_created, all. Open set: a later server may send others."]
+    #[doc = "selected: the ones the user ticked; app_created: only the ones this app created; all: every Bot (a restricted range: the consent page lists each Bot by name, and when a Bot added later enters the range the instance stream sends a notice). An owner_remote grant is always all, with no such page or notice: its scopes alone say what it may do with a Bot (accepted amendment, 2026-12-22). Known values: selected, app_created, all. Open set: a later server may send others."]
     pub mode: ::std::string::String,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
@@ -4409,6 +5362,9 @@ pub struct GrantRequest {
     #[doc = "Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)"]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub granted_scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub granted_workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub id: ::std::string::String,
     #[doc = "The group this record belongs to. Stored on every record; today it has one fixed value."]
     pub namespace: GrantRequestNamespace,
@@ -4427,6 +5383,9 @@ pub struct GrantRequest {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub requested_entitlements: ::std::option::Option<::std::vec::Vec<Entitlement>>,
     pub requested_scopes: ::std::vec::Vec<::std::string::String>,
+    #[doc = "The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub requested_workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sample_titles: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
@@ -4633,6 +5592,9 @@ pub struct GrantRequestDecision {
     #[doc = "Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Only with approve: the work folders to give, a subset of requested_workspace_roots with no repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never given by default. Each must be an existing directory now (400 mount_not_found) reached through no symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder that holds the installed Apps' own work folders, <workspace root>/apps (403 mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working directory only while the same directory is at that path: one moved, replaced or turned into a link gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 #[doc = "`GrantRequestDecisionDecision`"]
 #[derive(
@@ -5024,7 +5986,7 @@ pub struct GrantSelf {
     pub scopes: ::std::vec::Vec<::std::string::String>,
     #[doc = "After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others."]
     pub status: ::std::string::String,
-    #[doc = "The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed)."]
+    #[doc = "The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has the folders the owner gave it in the decision, each while the same directory is at its path (work folder amendment, 2026-12-20, proposed)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     /// Fields the spec does not list, as the server sent them.
@@ -5043,6 +6005,9 @@ pub struct GrantSelf {
     PartialEq,
 )]
 pub struct GrantSelfBots {
+    #[doc = "With mode selected, the Bots this app created that it may use as well, none of them ticked by the user. Present only when there are any (amendment, 2026-12-22, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub app_created_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "Known values: selected, app_created, all. Open set: a later server may send others."]
@@ -5197,7 +6162,206 @@ pub struct GrantUsage7dItem {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
-#[doc = "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others."]
+#[doc = "A token that sends text to one place, without the token itself (amendment, 2026-12-25, proposed)."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct InboundWebhook {
+    #[doc = "Unix seconds."]
+    pub created_at: i64,
+    #[doc = "owner: the owner made it. chat: an agent made it for its own chat, for a limited time. app: an installed app made it for a chat or a Bot of its own; an approval in the turns it starts waits for the owner, whatever the chat's Trust or YOLO says. Known values: owner, chat, app. Open set: a later server may send others."]
+    pub created_by: ::std::string::String,
+    #[doc = "False while the owner has it off; a message is then refused."]
+    pub enabled: bool,
+    #[doc = "When the token stops working. Null when it does not expire."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub expires_at: ::std::option::Option<i64>,
+    pub id: ::std::string::String,
+    #[doc = "What the agent is told about these messages, before each one. Empty when there is none."]
+    pub instruction: ::std::string::String,
+    #[doc = "The name the owner gave it. A message in the chat shows it."]
+    pub label: ::std::string::String,
+    #[doc = "When the token was last accepted."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub last_used_at: ::std::option::Option<i64>,
+    pub object: InboundWebhookObject,
+    #[doc = "Until when the token before the last rotate also works."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub previous_token_expires_at: ::std::option::Option<i64>,
+    #[doc = "Whether a message must also be signed with the signing secret."]
+    pub require_signature: bool,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub rotated_at: ::std::option::Option<i64>,
+    pub target: InboundWebhookTarget,
+    #[doc = "Where a program sends to, at the address this request reached Kiro Crew at."]
+    pub url: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`InboundWebhookList`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct InboundWebhookList {
+    pub data: ::std::vec::Vec<InboundWebhook>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub first_id: ::std::option::Option<::std::string::String>,
+    pub has_more: bool,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub last_id: ::std::option::Option<::std::string::String>,
+    pub object: InboundWebhookListObject,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`InboundWebhookListObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum InboundWebhookListObject {
+    #[serde(rename = "list")]
+    List,
+}
+impl ::std::convert::TryFrom<&str> for InboundWebhookListObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for InboundWebhookListObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for InboundWebhookListObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::List => f.write_str("list"),
+        }
+    }
+}
+impl ::std::str::FromStr for InboundWebhookListObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "list" => Ok(Self::List),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`InboundWebhookObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum InboundWebhookObject {
+    #[serde(rename = "inbound_webhook")]
+    InboundWebhook,
+}
+impl ::std::convert::TryFrom<&str> for InboundWebhookObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for InboundWebhookObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for InboundWebhookObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::InboundWebhook => f.write_str("inbound_webhook"),
+        }
+    }
+}
+impl ::std::str::FromStr for InboundWebhookObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "inbound_webhook" => Ok(Self::InboundWebhook),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "The answer of a create and of a rotate. Nothing returns the two secrets again."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct InboundWebhookSecrets {
+    #[doc = "Null unless require_signature is true."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub signing_secret: ::std::option::Option<::std::string::String>,
+    #[doc = "Sent as Authorization Bearer to the webhook's url. Keep it as a password is kept."]
+    pub token: ::std::string::String,
+    pub webhook: InboundWebhook,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The one place an inbound webhook sends to."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct InboundWebhookTarget {
+    #[doc = "chat: the chat_ id GET /v1/crew/chats lists. bot: the Bot id GET /v1/crew/bots lists. new: the agent, by the id GET /v1/models lists. Null when the chat is not listed now or no Bot has the name any more, so a message is refused until it is back, and for a new chat that uses the default agent."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[doc = "chat: one dashboard chat. bot: the Bot's own chat. new: a new chat for each message. Known values: chat, bot, new. Open set: a later server may send others."]
+    pub kind: ::std::string::String,
+    #[doc = "The name of the chat, Bot or agent, redacted as the chat list redacts a title."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub label: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -5597,7 +6761,7 @@ impl ::std::convert::From<McpApprovalResponseInput> for InputItem {
     }
 }
 #[doc = "Paged list. Page by id cursor: the next page passes `after=last_id`."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
 pub struct InputItemList {
     pub data: ::std::vec::Vec<ConversationItem>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -5983,7 +7147,7 @@ impl ::std::str::FromStr for ListEnvelopeObject {
         }
     }
 }
-#[doc = "The id is the instance-wide approval id."]
+#[doc = "The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet. Accepted amendment, 2026-12-22: a remote owner credential gets `name` and `arguments` as the owner does."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -6008,11 +7172,54 @@ pub struct McpApprovalRequestItem {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub arguments: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub crew: ::std::option::Option<McpApprovalRequestItemCrew>,
     pub id: ::std::string::String,
     pub name: ::std::string::String,
     pub server_label: ::std::string::String,
     #[serde(rename = "type")]
     pub type_: McpApprovalRequestItemType,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2026-12-23, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/stream. No other route gives them."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct McpApprovalRequestItemCrew {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub options: ::std::option::Option<ApprovalOptions>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub options_truncated: ::std::option::Option<ApprovalOptionsTruncated>,
+    #[doc = "The `crew.tool_call_id` of the call that waits on this approval. Null when the engine named none, and when another call of the turn was already seen whose id redacts to the same text, as it could not say which call it is for. Null too past the first 512 calls of the turn, for an id over 1,024 bytes, and for a long one when the turn has no room for it."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tool_call_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub tool_call_id_truncated: ::std::option::Option<ApprovalCallTruncated>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -6126,16 +7333,8 @@ impl ::std::str::FromStr for McpApprovalResponseInputType {
         }
     }
 }
-#[doc = "Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as \"internal tool\". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools."]
-#[derive(
-    :: serde :: Deserialize,
-    :: serde :: Serialize,
-    Clone,
-    Debug,
-    Eq,
-    Hash,
-    PartialEq,
-)]
+#[doc = "Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as \"internal tool\". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's live output (POST /v1/responses; the stored response keeps no tool item) the machine owner gets the same texts as in the chat items. Tool and approval texts there are also redacted as reply text is, whatever the dashboard's redaction setting, before they are cut or counted; a cut never splits a redaction marker. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and \"internal tool\" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB together, counted as the bytes of their JSON text as written (ASCII, with every other character escaped), the most reply a stored response keeps; a text past it is cut and ends with \" [cut]\", the mark counted too, or is empty when no room is left. Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused. Accepted amendment, 2026-12-22 - a remote owner credential (RFC, \"Remote owner credential\") gets the live output of its own turns as the owner does."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
 pub struct McpCallItem {
     #[doc = "Summary."]
     #[serde(
@@ -6158,25 +7357,53 @@ pub struct McpCallItem {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub output: ::std::option::Option<::std::string::String>,
     pub server_label: ::std::string::String,
+    #[doc = "Amendment, 2026-12-18, proposed: in a turn's output, `in_progress` while the call runs, `completed` once its result came, `incomplete` when the turn ended first. Known values: in_progress, completed, incomplete. Open set: a later server may send others."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub status: ::std::option::Option<::std::string::String>,
     #[serde(rename = "type")]
     pub type_: McpCallItemType,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
-#[doc = "Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them."]
-#[derive(
-    :: serde :: Deserialize,
-    :: serde :: Serialize,
-    Clone,
-    Debug,
-    Default,
-    Eq,
-    Hash,
-    PartialEq,
-)]
+#[doc = "Amendment, 2026-12-17, proposed: fields added by Crew, filled only for the machine owner in GET /v1/crew/chats/{chat_id}/items and, `ts` left out, in GET /v1/crew/chats/{chat_id}/stream. No other route gives them. Amendment, 2026-12-23, proposed: `kind` to `output_bytes` are what the engine said of the call, under the names and values the Agent Client Protocol gives them. The chat's items give only `kind` and `status`: a saved chat keeps no more, so there `input` to `output_bytes` are always null, and only the stream of the running turn gives them. In the stream `input_truncated`, `diffs_truncated` and `locations_truncated` tell why a field is null: true when the engine gave more than is shown, false when nothing is left out, so a null beside it was never given, and all three null when the gateway holds no details of the call. A field the engine did not give is null, and so are `kind` and `status` for a call saved before they were kept: nothing is guessed from a text. Every text of them is redacted in full, whatever the owner's redaction setting. In the stream an item shows what was known when it was added, and again when it was done; of what the engine says of a call after its result, only the `kind` and the `status` are given, in the items."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, Eq, PartialEq)]
 pub struct McpCallItemCrew {
-    #[doc = "Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn."]
+    #[doc = "Only in the stream. The edits the call made or proposes, redacted together. At most 1,024 of them. One that does not fit keeps its path, without its texts, and so do all when the texts do not fit the bound of the turn that `input` names. Null when the engine gave none, or when the paths do not fit that bound either."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub diffs: ::std::option::Option<::std::vec::Vec<ToolCallDiff>>,
+    #[doc = "Only in the stream. Whether an edit, a path or a text the engine gave is left out of `diffs`. False when it gave no edit. Null when the gateway holds no details of the call."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub diffs_truncated: ::std::option::Option<bool>,
+    #[doc = "Only in the stream; null in the chat's items, where the item's `arguments` still gives the input as text. The call's input object, redacted value by value and key by key. A part the redactor could not settle, or that is part of a private key written over several values, is left out, with \"[REDACTED: redaction unavailable]\" in its place. Null with `input_truncated` true when the input is too large to keep, over 1,000,000 bytes of JSON, 10,000 keys and values or 32 levels, or cannot be shown redacted. In the stream also when it does not fit beside the long fields the turn's calls already have, with the options of its approvals, in 8,388,608 bytes. Each long field is weighed on its own, the smallest of a call first."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub input: ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[doc = "Only in the stream. Whether the engine gave an input object that `input` leaves out whole, for its size or because it could not be shown redacted. False when it gave no input object. Null when the gateway holds no details of the call."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub input_truncated: ::std::option::Option<bool>,
+    #[doc = "The kind of tool: read, edit, delete, move, search, execute, think, fetch, switch_mode or other. Open set. One over 64 characters is cut and ends in \"…\", and so is one that takes over 128 bytes with the status in the chat's file. Null only when the engine gave none or the gateway holds none."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub kind: ::std::option::Option<::std::string::String>,
+    #[doc = "Only in the stream. The files the call works on, redacted together. At most 1,024 of them and 262,144 bytes; one past that, or with a path over 4,096 characters, is left out. Null when the engine gave none, when none can stay, when they are too large to redact, by the limits of `input`, and when they do not fit the bound of the turn that `input` names."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub locations: ::std::option::Option<::std::vec::Vec<ToolCallLocation>>,
+    #[doc = "Only in the stream. Whether a file or a line the engine gave is left out of `locations`. False when it gave no files. Null when the gateway holds no details of the call."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub locations_truncated: ::std::option::Option<bool>,
+    #[doc = "Only in the stream. The size in UTF-8 bytes of the output text the engine sent, after it is redacted in full, whatever the owner's redaction setting, and before the gateway cuts it. Images are not counted. Null when it is not known, and when the engine marked that output as cut."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub output_bytes: ::std::option::Option<u64>,
+    #[doc = "Only in the stream. Whether the tool's output was cut before it was kept, by the engine or by the gateway. Null when there is no output yet, and when it is not known."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub output_truncated: ::std::option::Option<bool>,
+    #[doc = "The call's status as the engine last gave it. `failed` is only here: the item's own `status` says whether the call ended, not how. A call that was denied, cancelled or interrupted keeps the last status the engine gave it, which can be pending or in_progress after the turn ended. Null when the last word the engine gave is none of these. Known values: pending, in_progress, completed, failed. Open set: a later server may send others."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<::std::string::String>,
+    #[doc = "Amendment, 2026-12-17, proposed; also in the chat stream since the amendment of 2026-12-23, proposed. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. It is redacted like the fields below, so the stream, the items and an approval give one call the same id. When two calls of a turn have ids that redact to the same text, `kind` to `output_bytes` are null for both from then on, and what an event of the stream already said of the first call is not taken back. They are null too for a call past the first 512 of its turn, and for one whose id is over 1,024 bytes."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tool_call_id: ::std::option::Option<::std::string::String>,
     #[doc = "Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none."]
@@ -6976,7 +8203,7 @@ impl ::std::str::FromStr for NotificationObject {
     }
 }
 #[doc = "`OutputItem`"]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(untagged)]
 pub enum OutputItem {
     MessageItem(MessageItem),
@@ -7087,6 +8314,12 @@ pub struct OwnerApproval {
     pub conversation: ::std::option::Option<::std::string::String>,
     #[doc = "When the gateway gave the id."]
     pub created_at: i64,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub crew: ::std::option::Option<OwnerApprovalCrew>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub decided_at: ::std::option::Option<i64>,
     #[doc = "Who answered through this API, never a token. Null while pending, for an ending made elsewhere (the dashboard, a Stop), and on every record from before a gateway restart (it is not kept on disk). State reflects the saved ending, with a saved pending row reading expired after a restart."]
@@ -7170,6 +8403,20 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub deny_override_family: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when the refused command cannot be undone. The high-risk row's reason."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deny_override_irreversible: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers this one call only."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deny_override_once_only: ::std::option::Option<::std::string::String>,
     #[doc = "The rule's reason."]
     #[serde(
         default,
@@ -7184,6 +8431,13 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub deny_override_rule: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers the rule's kind for the rest of the chat's session. 1 for the rule's family or rule for this one rule, then each other scope it covers, as in session_allow."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deny_override_session_only: ::std::option::Option<::std::string::String>,
     #[doc = "The id the job gave the request. It can recur; instance names this request."]
     pub id: ::std::string::String,
     pub instance: ::std::string::String,
@@ -7201,6 +8455,13 @@ pub struct OwnerApprovalBackgroundRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub run_task_id: ::std::option::Option<::std::string::String>,
+    #[doc = "Set when an allow covers this kind of call for the rest of the chat's session. Names each scope it covers, one a line, a cloud service as it is and a Bot limit after \"limit:\". Opens with 1 when none is a cloud service."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_allow: ::std::option::Option<::std::string::String>,
     #[doc = "Names the high-risk row the call matched, set when a person must confirm it."]
     #[serde(
         default,
@@ -7226,6 +8487,30 @@ pub struct OwnerApprovalBackgroundRequest {
     pub task_index: ::std::option::Option<i64>,
     #[doc = "When the request was raised, in Unix seconds."]
     pub ts: f64,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2026-12-23, proposed: fields added by Crew. Kept in memory only, so each is null on a record from before a gateway restart."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerApprovalCrew {
+    #[doc = "The id GET /v1/crew/chats lists the chat of the request under. Null when no chat raised it, and when the list leaves the chat out or the chat was cleared or closed since."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub chat: ::std::option::Option<::std::string::String>,
+    pub options: ApprovalOptions,
+    pub options_truncated: ApprovalOptionsTruncated,
+    #[doc = "The engine's id of the tool call that waits on this approval, the `crew.tool_call_id` of its mcp_call item. Null when the engine named none, for a request no chat turn raised, and when another call of the turn was already seen whose id redacts to the same text. Null too past the first 512 calls of the turn, and for an id over 1,024 bytes."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub tool_call_id: ::std::option::Option<::std::string::String>,
+    pub tool_call_id_truncated: ApprovalCallTruncated,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -8180,6 +9465,112 @@ pub struct OwnerBotGoals {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerBotRegister {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub approval_mode: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub description: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub display_name: ::std::option::Option<::std::string::String>,
+    #[doc = "The agent the Bot boots from. Required when the Bot is created. A remote owner credential is the exception and may not send it (accepted amendment, 2026-12-22)."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub kiro_agent: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub model: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub reasoning_effort: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_color: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub source: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub triggers: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workspace: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`OwnerBotRegistered`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotRegistered {
+    #[doc = "true when this call made the Bot."]
+    pub created: bool,
+    #[doc = "The new Bot's immutable identity. Only on a create."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub member_id: ::std::option::Option<::std::string::String>,
+    #[doc = "The Bot's config name."]
+    pub name: ::std::string::String,
+    #[doc = "The Bot's slug, the path value of its other Owner routes."]
+    pub slug: ::std::string::String,
+    #[doc = "The create's warnings, as POST /api/agents answers them. Only on a create, when there are any."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub warnings: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
 #[doc = "`OwnerBotRemoved`"]
 #[derive(
     :: serde :: Deserialize,
@@ -8195,6 +9586,77 @@ pub struct OwnerBotRemoved {
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotWake`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotWake {
+    #[doc = "The Bot's name, as bot in bot.turn.completed."]
+    pub bot: ::std::string::String,
+    pub id: ::std::string::String,
+    pub object: OwnerBotWakeObject,
+    #[serde(rename = "ref")]
+    pub ref_: ::std::string::String,
+    pub slug: ::std::string::String,
+    #[doc = "started when the Bot was idle and its turn starts now; queued when the ref waits, because the Bot is busy, stopped or paused. Known values: started, queued. Open set: a later server may send others."]
+    pub status: ::std::string::String,
+    #[doc = "How many refs wait for this Bot, this one included; 0 when status is started."]
+    pub waiting: i64,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerBotWakeObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerBotWakeObject {
+    #[serde(rename = "bot.wake")]
+    BotWake,
+}
+impl ::std::convert::TryFrom<&str> for OwnerBotWakeObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerBotWakeObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerBotWakeObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::BotWake => f.write_str("bot.wake"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerBotWakeObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "bot.wake" => Ok(Self::BotWake),
+            _ => Err("invalid value".into()),
+        }
+    }
 }
 #[doc = "One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
@@ -8829,6 +10291,28 @@ pub struct RecallResultResultsItem {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "`RenewGrantRequest`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct RenewGrantRequest {
+    #[doc = "Days from now until the grant ends. Left out, 30."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub expires_in_days: ::std::option::Option<::std::num::NonZeroU64>,
+}
 #[doc = "Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct Response {
@@ -8906,6 +10390,19 @@ pub struct ResponseConversation {
 pub struct ResponseCrew {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ignored_parameters: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. The ids POST /v1/crew/chats/{chat_id}/messages answered for the messages this turn took, all of them, in order; empty when it took none. No other route gives it."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub message_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "How many tool calls and approvals the turn made that the live output leaves out, because the turn passed the most tool items one answer gives. Present only when not zero, and only in the live answer; the response is then `incomplete` with reason `tool_call_limit`, unless the turn failed, was cancelled or hit another limit first. A stored response holds no count."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub omitted_tool_items: ::std::option::Option<u64>,
+    #[doc = "Amendment, 2026-12-23, proposed: only in GET /v1/crew/chats/{chat_id}/stream. Why the engine ended the turn, in its own word: end_turn, max_tokens, max_turn_requests, refusal or cancelled (open set). Null while the turn runs, and when the engine gave no reason, as when the gateway ended the turn itself."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub stop_reason: ::std::option::Option<::std::string::String>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -9045,7 +10542,7 @@ impl ::std::str::FromStr for ResponseStatus {
         Ok(Self(value.to_string()))
     }
 }
-#[doc = "SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know."]
+#[doc = "SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. The text the `message` items carry is the turn's reply as earlier builds gave it. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`. `sequence_number` increases but can jump: in the stream of `POST /v1/responses` it jumps to 2097152 at the first event that a stream of the reply alone does not send (a tool call or an approval); a turn with neither is numbered from 0 to its end, and all text with no tool item between it is one `message` item. A response keeps its reply alone, so `GET /v1/responses/{id}?stream=true` sends the reply's events, and a `starting_after` past its last event, as a cursor taken after that jump is, gets the whole reply stream again from `response.created`, ending with the terminal event: the client drops the text it gathered and rebuilds it. Amendment, 2026-12-23, proposed: an app's access is judged before each write of its live stream and of the stream `GET /v1/responses/{id}?stream=true` sends. One write holds the events that are ready, up to 64 KiB, or one larger event alone, and waits for no more. When the access was taken away the rest is not sent: one `error` event with the code and message of the app's next request ends the stream. Access taken away while a write is on its way lets at most that write out."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ResponseStreamEvent {
     #[serde(
@@ -9137,6 +10634,28 @@ pub struct ResponseStreamEvent {
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`RotateInboundWebhookRequest`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct RotateInboundWebhookRequest {
+    #[doc = "How long the previous token also works."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub overlap_seconds: ::std::option::Option<i64>,
 }
 #[doc = "`Schedule`"]
 #[derive(
@@ -9446,6 +10965,47 @@ impl ::std::convert::From<McpTool> for Tool {
         Self::McpTool(value)
     }
 }
+#[doc = "Amendment, 2026-12-23, proposed: one edit of a tool call, redacted. Both texts are null when the edits of the call are over 262,144 bytes together and this one did not fit, or when the edits are too large to redact together, by the limits of `McpCallItemCrew.input`. `path` is null then too when it cannot be shown to be safe, or is over 4,096 characters. `diffs_truncated` of the call is true whenever any of this is left out."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ToolCallDiff {
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub new_text: ::std::option::Option<::std::string::String>,
+    #[doc = "Null beside a `new_text` for a file the edit makes."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub old_text: ::std::option::Option<::std::string::String>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub path: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2026-12-23, proposed: one file a tool call works on, its path redacted."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ToolCallLocation {
+    #[doc = "The line as the engine counts it."]
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub line: ::std::option::Option<u64>,
+    pub path: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
 #[doc = "Changing content creates a new version."]
 #[derive(
     :: serde :: Deserialize,
@@ -9470,6 +11030,13 @@ pub struct UpdateArtifactRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub description: ::std::option::Option<::std::string::String>,
+    #[doc = "The content_token of the read this content was made from. When the content changed since, the answer is 409 artifact_conflict and nothing is written. Goes with content only. Without it, the content is replaced whatever it is now."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub expected_token: ::std::option::Option<::std::string::String>,
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -9481,6 +11048,34 @@ pub struct UpdateArtifactRequest {
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2026-12-23, proposed: exactly one field, the one thing to change."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateChatRequest {
+    #[doc = "The language model, an id the chat's agent engine knows. An empty string follows the default."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub llm: ::std::option::Option<::std::string::String>,
+    #[doc = "The chat's new name, 1 to 200 characters once the spaces around it are removed, with no control character. A longer one is refused, not cut."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub title: ::std::option::Option<::std::string::String>,
 }
 #[doc = "`UpdateConversationRequest`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
@@ -9541,6 +11136,9 @@ pub struct UpdateGrantRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub wake_limits: ::std::option::Option<WakeLimits>,
+    #[doc = "The new full list; it may only drop work folders the grant holds. Naming one it does not hold is 403 insufficient_scope, and the grant is not changed; an installed App's grant is 422 capability_unavailable. A conversation made in a dropped folder is refused from its next turn with 403 workspace_not_granted (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 #[doc = "Bots can be removed only with mode selected; changing the mode needs a new consent."]
 #[derive(
@@ -9838,7 +11436,7 @@ pub enum UpdateScheduleSpec {
         timezone: ::std::option::Option<::std::string::String>,
     },
 }
-#[doc = "Filled when token counts are known; otherwise the whole field is null, never 0."]
+#[doc = "Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript)."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -9865,7 +11463,7 @@ impl ::std::convert::From<::std::option::Option<UsageInner>> for Usage {
         Self(value)
     }
 }
-#[doc = "Filled when token counts are known; otherwise the whole field is null, never 0."]
+#[doc = "Holds only what the engine reported; null when it reported nothing or when the figures cannot be read, never 0. An engine that bills in credits may report only credits, and the token counts are then absent; the openai clients read usage.input_tokens as None (Python) or undefined (JavaScript)."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,

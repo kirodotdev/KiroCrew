@@ -13,6 +13,10 @@ no file-change chip. The shapes read here are the live ones:
   ``{file_path, edits}``; deepseek's ``write`` sends claude's ``Write`` shape;
 * claude ``NotebookEdit`` ``{notebook_path, cell_id, new_source, cell_type, edit_mode}``
   and MiMo Code ``notebook_edit`` ``{notebook_path, cell_id, new_source}``;
+* Antigravity ``edit_file`` ``{TargetFile, TargetContent, ReplacementContent,
+  StartLine, EndLine, AllowMultiple, Instruction, Description}``, its edit of an
+  existing file (its ``create_file`` asks under one id and writes under another,
+  ``acp/antigravity_new_file_ask.py``, so it is not read here);
 * Copilot CLI ``apply_patch``, whose ``rawInput`` is the patch text itself;
 * opencode ``apply_patch`` ``{patchText}`` and MiMo Code's ``{patch_text}``, the
   same patch text as the call's only argument.
@@ -54,6 +58,21 @@ _HARNESS_WRITE_SHAPES: tuple[tuple[str, frozenset[str]], ...] = (
     (
         "notebook_path",
         frozenset({"notebook_path", "cell_id", "new_source", "cell_type", "edit_mode"}),
+    ),
+    (
+        "TargetFile",
+        frozenset(
+            {
+                "TargetFile",
+                "TargetContent",
+                "ReplacementContent",
+                "StartLine",
+                "EndLine",
+                "AllowMultiple",
+                "Instruction",
+                "Description",
+            }
+        ),
     ),
 )
 

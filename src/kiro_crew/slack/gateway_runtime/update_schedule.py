@@ -550,6 +550,8 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
         # Time a night spent looking again, taken off the next full check's wait so
         # the looks do not push the regular check later.
         looked = 0.0
+        # When this check began: the wait logs a night whose window ended during it.
+        checked_from = update_overnight._wall()
         try:
             await self._check_for_updates()
             # A staging build put off for now (busy, memory still preparing) keeps
@@ -583,7 +585,9 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
             # The short retry, inside the same night: the window stays this night's.
             window_end = await update_overnight.retry_in_window(delay, window_end)
             continue
-        window_end = await update_overnight.sleep_until_next(delay, handled=handled)
+        window_end = await update_overnight.sleep_until_next(
+            delay, handled=handled, since=checked_from
+        )
 
 
 async def _check_for_updates(self: GatewayOrchestrator) -> None:

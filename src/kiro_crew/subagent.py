@@ -118,6 +118,7 @@ from kiro_crew.context_management import (
     apply_completion_keep,
     evict_completed_agents,
 )
+from kiro_crew.credential_cut import cut_head
 from kiro_crew.dashboard.side_readonly_spec import readonly_base_name
 from kiro_crew.effort import effort_settings_key, model_supports_effort
 from kiro_crew.executors import maintenance_executor, subprocess_executor
@@ -380,6 +381,7 @@ from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     _resolved_model_of,
     _route_unpinned_start,
     _spawn_effective_model,
+    _spawn_pin_out_of_scope,
     _subagent_default_effort,
     _subagent_default_model,
     _task_kind_pins_model,
@@ -400,6 +402,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _MAX_CONCURRENT,
     _MAX_CREDITS,
     _MAX_SPAWN_DEPTH,
+    _NEXT_TASK_NOTE,
     _ON_DONE_TIMEOUT,
     _PRESSURE_EPISODE_MAX_GAP_SECS,
     _PRESSURE_HOLD_PRUNE_FACTOR,
@@ -548,6 +551,7 @@ from kiro_crew.subagent_persistence import (  # noqa: F401 - read_tombstone reso
 )
 from kiro_crew.subagent_wait_reasons import (  # noqa: F401 - re-exported: the gate and handlers read them from this namespace
     DEFERRED_QUEUED_REASONS,
+    LANE_SHARE_DETAIL,
     MEMORY_PRESSURE_DETAIL,
     MEMORY_PRESSURE_NEVER_STARTED,
     MEMORY_PRESSURE_RECHECK_SECS,
@@ -555,7 +559,9 @@ from kiro_crew.subagent_wait_reasons import (  # noqa: F401 - re-exported: the g
     QUEUED_REASON_LOW_MEMORY,
     QUEUED_REASON_MEMORY_PRESSURE,
     QUEUED_WAIT_EXPIRED_TEXT,
+    queued_wait_expired_text,
 )
+from kiro_crew.unscoped_agents import unscoped_agent_running  # noqa: F401 - read by host_memory
 from kiro_crew.validation import _AGENT_NAME_RE, is_registered_agent_name
 
 # Standalone ClaudeCodeProvider removed (KiroACP-only). Name kept as None so the
@@ -780,6 +786,7 @@ _COMPONENT_GLOBAL_BINDINGS = (
     redact_credentials,
     redact_exfiltration_urls,
     run_in_embed_pool,
+    cut_head,
     sel,
     settle_delivered_batch,
     single_completion_meta,

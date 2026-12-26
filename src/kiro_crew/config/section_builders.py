@@ -137,6 +137,8 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    CRON_MAX_WORKERS_MAX,
+    CRON_MAX_WORKERS_MIN,
     CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
@@ -146,6 +148,7 @@ from kiro_crew.config.service_sections import (
     TaskRunnerConfig,
     WatchdogConfig,
     WorkLedgerConfig,
+    normalize_low_battery_pct,
     normalize_on_battery,
 )
 from kiro_crew.effort import is_valid_effort
@@ -219,7 +222,12 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
 
 def _build_cron_config(cron_data: dict) -> CronConfig:
     section = SectionReader(CronConfig, cron_data)
-    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
+    return CronConfig(
+        sign_in_notice=section.read("sign_in_notice", _safe_bool),
+        max_workers=section.read(
+            "max_workers", _safe_int, CRON_MAX_WORKERS_MIN, CRON_MAX_WORKERS_MAX
+        ),
+    )
 
 
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:
@@ -256,17 +264,45 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
 
 def _build_power_config(power_data: dict) -> PowerConfig:
     section = SectionReader(PowerConfig, power_data)
-    return PowerConfig(on_battery=normalize_on_battery(section.get("on_battery")))
+    return PowerConfig(
+        on_battery=normalize_on_battery(section.get("on_battery")),
+        low_battery_pct=normalize_low_battery_pct(section.get("low_battery_pct")),
+    )
+
+
+def _positive_window(value: object, default: float) -> float:
+    """A watchdog probe window: a positive number, else the field default.
+
+    Unlike the silence timers below, these windows have no "0 = off" reading:
+    the dispatch loop keeps waiting only while the idle time is within the
+    window, so a stored 0 or negative is a zero-second window that probes
+    (``session/cancel``) every silent model wait once ``check_after_secs``
+    passes, instead of disabling the probe the way 0 does for its sibling
+    fields. Fall back to the shipped default rather than clamp to a floor,
+    so an operator who meant "off" gets the documented window, not an
+    immediate probe. ``SectionReader.read`` reports the substitution because
+    the caller passes ``unclamped=_safe_float``.
+    """
+    result = _safe_float(value, default)
+    return result if result > 0 else default
 
 
 def _build_watchdog_config(watchdog_data: dict) -> WatchdogConfig:
     section = SectionReader(WatchdogConfig, watchdog_data)
     return WatchdogConfig(
         check_after_secs=section.read("check_after_secs", _safe_float),
-        stale_window_secs=section.read("stale_window_secs", _safe_float),
-        tool_stall_suspect_secs=section.read("tool_stall_suspect_secs", _safe_float),
-        tool_stall_hard_cap_secs=section.read("tool_stall_hard_cap_secs", _safe_float),
-        model_silent_probe_secs=section.read("model_silent_probe_secs", _safe_float),
+        stale_window_secs=section.read(
+            "stale_window_secs", _positive_window, unclamped=_safe_float
+        ),
+        tool_stall_suspect_secs=section.read(
+            "tool_stall_suspect_secs", _positive_window, unclamped=_safe_float
+        ),
+        tool_stall_hard_cap_secs=section.read(
+            "tool_stall_hard_cap_secs", _positive_window, unclamped=_safe_float
+        ),
+        model_silent_probe_secs=section.read(
+            "model_silent_probe_secs", _positive_window, unclamped=_safe_float
+        ),
         remote_flat_probe_secs=section.read("remote_flat_probe_secs", _safe_float),
         builtin_tool_silence_secs=section.read("builtin_tool_silence_secs", _safe_float),
         mcp_network_silence_secs=section.read("mcp_network_silence_secs", _safe_float),
@@ -397,6 +433,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
             "consolidation_write_child_process", _safe_bool
         ),
         repeated_failures_notice=section.read("repeated_failures_notice", _safe_bool),
+        show_lesson_sweep_notice=section.read("show_lesson_sweep_notice", _safe_bool),
         recall_pool_processes=section.read("recall_pool_processes", _safe_int, 0, 8),
         recall_pool_worker_max_mb=section.read(
             "recall_pool_worker_max_mb", _safe_int, 256, 1024 * 1024

@@ -12,11 +12,10 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import asyncio
-
     from kiro_crew.slack.gateway import (
         MODEL_REFUSED_REASON,
         STRUCTURAL_TERMINAL_REASON,
@@ -268,7 +267,16 @@ async def _fire_dashboard_nudge(
         _fired_sentinel = loop.stop_sentinel_path
         _fired_generation = loop.config_generation
         msg = await compose_nudge_body(_fired_message, _fired_sentinel, loop.slot_key)
-        tagged = f"{nudge_cycle_header(loop)}\n{msg}"
+        # Every item still waiting on the conductor, on every turn a loop on its
+        # thread delivers, for as long as it waits: a loop that drives the thread
+        # also skips its heartbeat (``goal_reminder._monitor_loop_drives``), so the
+        # list rides here instead. Into this whole turn only, never the steer
+        # below: a steer carries the one wake's news into a turn the conductor is
+        # already spending on something else. Below the cycle header, which stays
+        # the turn's first line for the readers that mark it automation.
+        _needs_you = await self._work_ledger_needs_you(loop, wake_message)
+        _body = f"{_needs_you}\n\n{msg}" if _needs_you else msg
+        tagged = f"{nudge_cycle_header(loop)}\n{_body}"
         if _wake_text:
             # The news FIRST, then the standing patrol instruction. Without this
             # the delivered turn carried the cycle header and the loop's own
@@ -766,6 +774,35 @@ async def _work_ledger_wake_text(self: GatewayOrchestrator, loop: NudgeLoop) -> 
     from kiro_crew import ledger_wake
 
     return ledger_wake.wake_turn_text(briefs)
+
+
+async def _work_ledger_needs_you(
+    self: GatewayOrchestrator, loop: NudgeLoop, wake_message: str | None = None
+) -> str:
+    """The ``[needs you]`` list for the ledger *loop*'s turn answers to, or ``""``.
+
+    A gated work-ledger watch's own target; a plain prompt loop or another gated
+    watch, the ledger of the thread it runs on (``ledger_attention.block_for_thread``),
+    which is empty for a thread that conducts none. A structured monitor
+    (``wake_message`` set) gets none: it does not skip the heartbeat, which carries
+    the list on its own turn. Structural rows only (``ledger_attention.render``
+    without titles), for the reason :func:`kiro_crew.ledger_wake.wake_brief` gives.
+    Read off the event loop: it lists the ledger and asks the resolvers about every
+    open item.
+    """
+    service = self.autonudge_svc
+    if service is None or wake_message is not None:
+        return ""
+    from kiro_crew import ledger_attention
+
+    if self._work_ledger_wake_loop(loop, wake_message):
+        target = str(getattr(loop.monitor, "target", "") or "")
+        return await asyncio.to_thread(
+            ledger_attention.block_for, target, titles=False, service=service
+        )
+    return await asyncio.to_thread(
+        ledger_attention.block_for_thread, loop.slot_key, titles=False, service=service
+    )
 
 
 async def _steer_work_ledger_wake(

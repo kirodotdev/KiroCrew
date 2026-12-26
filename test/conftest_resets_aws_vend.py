@@ -32,7 +32,7 @@ def _fresh_aws_vend_state():
         server, path = getattr(listener, "_server", None), getattr(listener, "_path", "")
         if listener is None or (server is None and not path):
             return
-        listener._server, listener._path = None, ""
+        listener._server, listener._path, listener._dashboard = None, "", None
         try:
             # Closing is synchronous and safe on a loop the test already closed.
             if server is not None:

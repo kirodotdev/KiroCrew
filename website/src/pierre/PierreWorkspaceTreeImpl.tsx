@@ -21,6 +21,7 @@ import type {
 import { FileTree, useFileTree } from '@pierre/trees/react'
 import { FileDiff, FolderDot, FolderLock, FolderOpen, Undo2 } from 'lucide-react'
 import { ApiError } from '../api/apiError'
+import { asFrontRead } from '../api/readGate'
 import ErrorNotice from '../components/ErrorNotice'
 import FileRowMenu, { type FileRowMenuNode } from '../components/FileRowMenu'
 import { MOVE_UNDO_MS } from '../components/MoveUndoBar'
@@ -247,7 +248,12 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
   // focus, and becoming enabled again re-reads a stale query once.
   const { data: baseTree, dataUpdatedAt: baseTreeUpdatedAt } = useQuery({
     queryKey: ['project-tree', projectDir],
-    queryFn: () => client.tree(projectDir),
+    // Nothing is drawn until the first read lands, so it goes ahead of the background re-reads at
+    // the read gate (api/readGate); the poll under a drawn tree keeps the ordinary line.
+    queryFn: ({ client: cache, queryKey }) => {
+      const read = () => client.tree(projectDir)
+      return cache.getQueryData(queryKey) === undefined ? asFrontRead(read) : read()
+    },
     enabled: !!projectDir && active,
     // No poll while the read is failing: the tree read runs under a deadline, so a
     // wedged gateway would otherwise be re-walked every interval for as long as the tree
@@ -293,7 +299,12 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
   const folderQueries = useQueries({
     queries: (mode === 'all' ? loadedFolders : []).map(folder => ({
       queryKey: ['project-tree', projectDir, 'dir', folder],
-      queryFn: () => client.tree(projectDir, folder) as Promise<FolderListing>,
+      // Fronted like the whole tree: the read a person opening the folder waits on goes ahead; the
+      // re-read each tree poll starts under the drawn folder keeps the ordinary line.
+      queryFn: ({ client: cache, queryKey }) => {
+        const read = () => client.tree(projectDir, folder) as Promise<FolderListing>
+        return cache.getQueryData(queryKey) === undefined ? asFrontRead(read) : read()
+      },
       enabled: !!projectDir && active,
       retry: false,
       staleTime: 10_000,

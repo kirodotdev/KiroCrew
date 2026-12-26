@@ -1445,6 +1445,7 @@ class TestDrift:
             "channels:write.invites",
             "chat:write.customize",
             "code_channels:manage",
+            "groups:history",
             "groups:write.invites",
             "pins:write",
         )
@@ -1452,12 +1453,14 @@ class TestDrift:
     def test_switch_turned_off_reports_extra_scopes_only(self) -> None:
         got = _probe(_FakeClient(_scopes(_CC) + ",emoji:read"), frozenset())
         assert got.status == scope_probe.STATUS_UP_TO_DATE
-        # emoji:read is the user's own addition, not drift.
+        # emoji:read is the user's own addition, not drift. This probe is handed
+        # every known scope; manifest_status leaves groups:history out of them.
         assert got.extra_scopes == (
             "canvases:write",
             "channels:write.invites",
             "chat:write.customize",
             "code_channels:manage",
+            "groups:history",
             "groups:write.invites",
             "pins:write",
         )
@@ -1634,6 +1637,26 @@ class TestDrift:
         assert got["install"]["missing_scopes"] == [] and scope not in got["required_scopes"]
         assert got["install"]["extra_scopes"] == ([] if threads else [scope])
 
+    @pytest.mark.parametrize("holds", [False, True], ids=["new-app", "older-app"])
+    def test_private_channel_history_is_neither_missing_nor_a_leftover(
+        self, monkeypatch: pytest.MonkeyPatch, holds: bool
+    ) -> None:
+        # The default manifest does not ask for groups:history. An app without
+        # it is up to date, and an app that holds it reads its private channels
+        # with it, so it is never offered for removal.
+        import slack_sdk.web.async_client as sdk
+
+        scope = slack_manifest.PRIVATE_HISTORY_SCOPE
+        base = slack_manifest.requirements(frozenset()).bot_scopes
+        assert scope not in base and scope in slack_manifest.requirements(_CC).bot_scopes
+        granted = base | {scope} if holds else base
+        monkeypatch.setattr(
+            sdk, "AsyncWebClient", lambda **kw: _FakeClient(",".join(sorted(granted)))
+        )
+        got = asyncio.run(scs.manifest_status(loader.KiroCrewConfig(), "xoxb-test", refresh=True))
+        assert got["install"]["status"] == scope_probe.STATUS_UP_TO_DATE
+        assert got["install"]["missing_scopes"] == [] and got["install"]["extra_scopes"] == []
+
 
 class TestStatusReadKeepsARemovedToken:
     def test_the_status_read_does_not_put_back_a_token_the_watcher_removed(
@@ -1691,20 +1714,19 @@ def test_the_switch_description_counts_the_scopes_it_adds(catalog: Path) -> None
 @pytest.mark.parametrize("catalog", _HAND_WRITTEN, ids=lambda p: p.name)
 def test_the_slack_mcp_details_count_the_user_scopes_it_asks_for(catalog: Path) -> None:
     # Same rule as Code channels: the number in the copy follows the manifest.
-    # It is the user scopes the manifest lists with the switch on (they replace
-    # the older list), and it lives in the row's "What this adds" disclosure;
-    # the description itself stays in plain words and states no number. The
-    # second number is how many of them are new to an app without the switch,
-    # the same count the update panel's Slack tools box titles itself with.
+    # It is the user scopes the manifest lists with the switch on, and it lives
+    # in the row's "What this adds" disclosure; the description itself stays in
+    # plain words and states no number. Without the switch the manifest asks
+    # for no user scope, so every one of them is new and the copy says so once.
     on = slack_manifest.requirements(frozenset({slack_manifest.SLACK_MCP})).user_scopes
     off = slack_manifest.requirements(frozenset()).user_scopes
-    count, new = len(on), len(on - off)
+    assert off == frozenset()
+    count = len(on)
     copy = json.loads(catalog.read_text(encoding="utf-8"))["pages"]["settings"]["slackPanel"][
         "slackCode"
     ]
     details = copy["slack_mcp_details"]
     assert re.findall(r"\d+", details) == [
-        str(count),
-        str(new),
-    ], f"{catalog.name}: {details!r} should say {count} ({new} new) and no other number"
+        str(count)
+    ], f"{catalog.name}: {details!r} should say {count} and no other number"
     assert re.findall(r"\d+", copy["slack_mcp_desc"]) == [], catalog.name

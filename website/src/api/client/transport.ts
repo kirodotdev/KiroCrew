@@ -20,6 +20,8 @@
  * exists here because one core endpoint owns one benign denial, and an edition
  * has no business opting out of a journal entry for a route it does not own.
  */
+import type { DeadlineOptions } from '../../lib/withDeadline'
+
 export interface ClientTransport {
   get: (url: string, sessionKey?: string, signal?: AbortSignal) => Promise<Response>
   post: (
@@ -97,6 +99,8 @@ export interface ClientTransport {
   jCrewPeerFolders: (r: Response) => ReturnType<Response['json']>
   /** The same two opt-outs for the sidebar's chat-slots poll (see client.ts). */
   jInstanceChatSlots: (r: Response) => ReturnType<Response['json']>
+  /** The same two opt-outs, plus the crew's own 503 `channels_unavailable` while it boots, for the Channels page's crew room polls (see client.ts). */
+  jCrewPeerRooms: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the sign-in link status read's 404 `not_found` (see client.ts). */
   jMobileLinkStatus: (r: Response) => ReturnType<Response['json']>
   /** The shared `X-Session-Key: dashboard:ui` header, for a raw `fetch` that must still carry it. */
@@ -115,5 +119,6 @@ export interface ClientTransport {
     outer: AbortSignal | undefined,
     endpoint: string,
     attempt: (signal: AbortSignal) => Promise<T>,
+    options?: DeadlineOptions,
   ) => Promise<T>
 }

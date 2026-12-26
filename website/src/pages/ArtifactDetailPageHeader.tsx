@@ -346,7 +346,7 @@ export function ArtifactDetailPageHeader({
         )}
         subtitle={i18nT('pages.artifactDetailPage.artifact_slug', { slug: artifact.slug })}
       />
-      <div className="px-4 md:px-6 py-2 flex flex-wrap items-center gap-2">
+      <div className="pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 py-2 flex flex-wrap items-center gap-2">
         {!popout && (
           <Btn onClick={async () => {
             // A canvas saves itself, so `dirty` never covers it: send what is

@@ -8,6 +8,7 @@
  * The header shows the mate's identity; the X close button is rendered by
  * DialogContent itself.
  */
+import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { Loader2, ChevronRight, Wrench, Plug, BookOpen, ScrollText, FileText, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -25,6 +26,7 @@ import CrewAvatarButton from './CrewAvatarButton'
 import { retiredCueFrom, motionsFrom, soundsFrom } from '../../lib/crewAvatarState'
 import { DescriptionField, DisplayNameField, Field, WorkspaceField, WorkspaceModal, ModelField, EffortField, SessionColorField, TriggersField, memberMemoryState } from './crewFields'
 import ErrorNotice from '../ErrorNotice'
+import TruncatedText from '../TruncatedText'
 import { useDialogConfirm } from './useDialogConfirm'
 import { effortLabel } from '../../lib/effort'
 import { crewCapabilitiesApi, crewCapabilitiesKey, crewWorkerKitKey, capabilityKey, type CapabilityRow, type CapabilityPreview, type CapabilityDraft, type CapabilityView } from '../../api/crewCapabilities'
@@ -221,7 +223,7 @@ function BandKindGroup({
                   </p>
                 ) : (
                   <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                    <span className="min-w-0 flex-1 truncate text-[12px] text-text" title={r.id}>{bandRowLabel(r)}</span>
+                    <TruncatedText full={r.id} className="min-w-0 flex-1 text-[12px] text-text">{bandRowLabel(r)}</TruncatedText>
                     {secondary && <span className="min-w-0 flex-1 truncate text-[11px] text-muted">{secondary}</span>}
                   </div>
                 )}
@@ -493,6 +495,7 @@ export default function CrewEditorNextDialog({
   }, [ctl.editing, ctl.open])
   // Read-only capability view of the agent template this crewmate is built on.
   // Same source the classic Capabilities pane reads; here it is display-only.
+  const deleteHeld = useOwnerOnlyAction('bot.delete')
   const capsQuery = useQuery({
     queryKey: ctl.open ? crewCapabilitiesKey(ctl.editing) : ['crew-capabilities', '__closed__'],
     queryFn: () => crewCapabilitiesApi.get(ctl.editing),
@@ -1237,7 +1240,7 @@ export default function CrewEditorNextDialog({
                       <p className="text-[12px] text-muted">
                         {i18nT('crewEditorNext.webhooks_frame')}
                       </p>
-                      <CrewWebhookSection crew={editingAgent} onNavigateAway={guardedNavigate} />
+                      <CrewWebhookSection crew={editingAgent && { ...editingAgent, slug: memberId }} onNavigateAway={guardedNavigate} />
                     </fieldset>
                   </div>
                 </div>
@@ -1369,6 +1372,7 @@ export default function CrewEditorNextDialog({
                         </span>
                       )}
                     </div>
+                    {deleteHeld && <span className="text-[12px] text-muted">{i18nT('sharedCrew.owner_only')}</span>}
                     {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
                     <div ref={confirmRef} className="flex items-center gap-2">
                       {confirmDelete ? (
@@ -1381,7 +1385,7 @@ export default function CrewEditorNextDialog({
                           </Btn>
                         </>
                       ) : (
-                        <Btn danger className="border-border-strong bg-bg-elevated" onClick={() => setConfirmDelete(true)} disabled={sheetBusy} data-testid="next-delete-crew" {...uiLocation('agents.delete')}>
+                        <Btn danger className="border-border-strong bg-bg-elevated" onClick={() => setConfirmDelete(true)} disabled={sheetBusy || deleteHeld} data-testid="next-delete-crew" {...uiLocation('agents.delete')}>
                           {i18nT('pages.kiroCrewAgentsPage.delete_crew')}
                         </Btn>
                       )}

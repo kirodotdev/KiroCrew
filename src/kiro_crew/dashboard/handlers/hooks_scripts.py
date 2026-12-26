@@ -34,6 +34,8 @@ from kiro_crew.validation import sanitize_string
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.hooks")
 
+_MAX_HOOK_TEST_CONTEXT_CHARS = 10000
+
 
 def _sel():
     """Late-binding _sel() for test monkeypatch compatibility."""
@@ -357,8 +359,8 @@ async def api_hook_test(request: web.Request) -> web.Response:
     assert body is not None  # (dict, None) on success
     raw_context = body.get("context", "test")
     context = sanitize_string(raw_context)
-    if len(context) > 10000:  # Max context length for hook test
-        context = context[:10000]
+    if len(context) > _MAX_HOOK_TEST_CONTEXT_CHARS:
+        context = context[:_MAX_HOOK_TEST_CONTEXT_CHARS]
     # Mirror ScriptHookStore.fire()'s per-event stdin payload so the FULL
     # context reaches the hook here exactly as it does on a live fire. The env
     # var KIROCREW_HOOK_CONTEXT is capped at 500 chars in run_script_hook for

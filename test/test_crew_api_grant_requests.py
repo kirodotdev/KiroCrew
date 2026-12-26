@@ -4,6 +4,7 @@ made through local authorization, and an app cannot answer its own."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -616,6 +617,7 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "memory": None,
         "chat_titles": None,
         "memory_global": False,
+        "workspace_roots": [],
         "status": "active",
         "pause": None,
         "rate_limit_per_minute": 600,
@@ -867,10 +869,25 @@ async def test_a_decision_exceeding_the_body_limit_is_refused(client, bots):
     padded = {"decision": "approve", "bots": ["scout"] * 1000}
     answered = await client.post(_decision(request_id), json=padded, headers=AS_OWNER)
     assert answered.status == 400
-    assert (await answered.json())["error"]["message"] == (
-        "the body is missing its length or too large"
-    )
+    assert (await answered.json())["error"]["message"] == "the body is too large"
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+@pytest.mark.asyncio
+async def test_a_chunked_decision_is_read_and_capped_on_the_bytes_received(client, bots):
+    request_id = await _ask_for_bots(client)
+
+    async def chunked(body: bytes):
+        yield body
+
+    headers = {**AS_OWNER, "Content-Type": "application/json"}
+    over = json.dumps({"decision": "approve", "bots": ["scout"] * 1000}).encode()
+    answered = await client.post(_decision(request_id), data=chunked(over), headers=headers)
+    assert (await answered.json())["error"]["message"] == "the body is too large"
+    assert [r["status"] for r in client.store.pending()] == ["pending"]
+    denied = chunked(json.dumps({"decision": "deny"}).encode())
+    answered = await client.post(_decision(request_id), data=denied, headers=headers)
+    assert answered.status == 200
 
 
 @pytest.mark.asyncio
@@ -1162,3 +1179,31 @@ async def test_a_memory_setting_nobody_knows_answers_nothing(client, memory):
     _valid("Error", body)
     assert body["error"]["code"] == "invalid_request"
     assert [r["status"] for r in client.store.pending()] == ["pending"]
+
+
+@pytest.mark.asyncio
+async def test_the_owner_gives_a_work_folder_the_app_asked_for(client, tmp_path_factory):
+    folder = os.path.realpath(tmp_path_factory.mktemp("work-folder"))
+    asked = await client.get(
+        "/oauth/authorize",
+        params=[*ASK.items(), ("workspace_roots", folder)],
+        headers={"Accept": "application/json"},
+    )
+    request_id = str((await asked.json())["request_id"])
+    shown = await (await client.get(f"{LIST}/{request_id}", headers=AS_OWNER)).json()
+    assert shown["requested_workspace_roots"] == [folder]
+    other = await client.post(
+        _decision(request_id),
+        json={"decision": "approve", "workspace_roots": [folder + "-other"]},
+        headers=AS_OWNER,
+    )
+    assert (other.status, (await other.json())["error"]["code"]) == (400, "invalid_request")
+    given = await client.post(
+        _decision(request_id),
+        json={"decision": "approve", "workspace_roots": [folder]},
+        headers=AS_OWNER,
+    )
+    body = await given.json()
+    assert given.status == 200, body
+    _valid("GrantRequest", body)
+    assert body["granted_workspace_roots"] == [folder]

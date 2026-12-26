@@ -140,6 +140,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # secret, and the exchange answers an access token.
         ("POST", "/v1/crew/owner/grants"),
         ("POST", "/v1/crew/token"),
+        # Inbound webhooks (crew_api_inbound_webhooks), as /api/webhooks/tokens below.
+        ("POST", "/v1/crew/inbound-webhooks"),
+        ("POST", "/v1/crew/inbound-webhooks/{webhook_id}/rotate"),
+        ("DELETE", "/v1/crew/inbound-webhooks/{webhook_id}"),
         # The embed page (crew_api_embed): sign-in answers a one-time code and the
         # session exchange answers the embed credential.
         ("POST", "/embed/sign-in"),
@@ -262,6 +266,15 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
         ("DELETE", "/api/webhooks/tokens/{token_id}"),
+        ("POST", "/api/webhooks/tokens/{token_id}/rotate"),
+        # Event watches: one can hold a command the instance's gateway runs, and a tool
+        # call to a server it holds the credentials of.
+        ("GET", "/api/watches"),
+        ("POST", "/api/watches"),
+        ("GET", "/api/watches/tools"),
+        ("POST", "/api/watches/test"),
+        ("PATCH", "/api/watches/{watch_id}"),
+        ("DELETE", "/api/watches/{watch_id}"),
         # Shared-crew SSM / Tailscale invites and credentials.
         ("POST", "/api/shared-crew/ssm/invites"),
         ("DELETE", "/api/shared-crew/ssm/invites/{invite_id}"),
@@ -284,6 +297,8 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/kas-login/poll"),
         # Saving a KIRO_API_KEY persists a credential the remote signs in with.
         ("POST", "/api/kas-login/api-key"),
+        # Saving the Kiro API key the remote's pods sign in with persists one too.
+        ("POST", "/api/pods/sign-in"),
         # Defense in depth for the routes that return or establish a credential
         # the remote otherwise gates on ``is_direct_local_request`` (the relay now
         # marks its upstream request RELAYED so that gate fails closed, but these
@@ -558,6 +573,7 @@ OWNER_ONLY_READS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/webex/config"),
         ("GET", "/api/wecom/config"),
         ("GET", "/api/feishu/config"),
+        ("GET", "/api/webhooks"),
         ("GET", "/api/cards/pending"),
         ("GET", "/api/mcp-gateway/servers/launch"),
         ("GET", "/api/mcp-gateway/status"),
@@ -617,6 +633,63 @@ def is_credential_route(method: str, path: str) -> bool:
     (``_DENY_OWNER_WRITE``) and its default deny are the relay's own.
     """
     return _may_reach(_LISTED_PATTERNS, method, path)
+
+
+#: Every write an app driving its own test pod may send, with the only body fields it
+#: may name: send a message (to a new slot key, it opens the chat, counted as no
+#: person's session), retitle a chat, set the pod's approval mode
+#: (YOLO, Trust, Reads, Normal: the owner's ruling). Each route's other fields and
+#: every other write set the pod up or administer it, and a pod runs with its owner's
+#: home, so none of them is here: closing a chat (it can remove a worker's checkout),
+#: stop and interrupt (on a cron slot they cancel the job), Continue (it releases Pause
+#: all), any approval or question answer (a standing grant, a browser site grant, a
+#: background job's request), a message's set-up fields (a theme persona's consent, an
+#: agent, a mode), and the create route itself, which counts every chat it opens as a
+#: person's session and takes a project or work item.
+POD_WRITE_FIELDS: dict[tuple[str, str], frozenset[str]] = {
+    ("POST", "/api/chat"): frozenset({"message", "slot"}),
+    ("PATCH", "/api/chat/slots/{slot}/title"): frozenset({"title"}),
+    ("POST", "/api/chat/mode"): frozenset({"mode", "slot"}),
+    # YOLO for the whole pod: ``/api/chat/mode`` refuses ``yolo`` while YOLO is off in
+    # the pod's Settings, the default, and this is the one route that turns it on.
+    ("POST", "/api/chat/yolo-scope"): frozenset({"scope"}),
+}
+
+#: The one YOLO scope ``POST /api/chat/yolo-scope`` may set: the whole pod. Off and per
+#: chat are the owner's (per-chat YOLO does not reach an agent-origin turn).
+POD_YOLO_SCOPES = frozenset({"gateway"})
+
+#: The approval modes ``POST /api/chat/mode`` may set.
+POD_APPROVAL_MODES = frozenset({"normal", "trust_reads", "trust", "yolo"})
+
+#: One path segment as the pod's router reads it literally: no encoding, and not the dot
+#: segments ``.`` or ``..``, while a key that only starts with a dot (``.smoke``) is one.
+_SEGMENT = r"(?!\.\.?(?:/|\Z))[A-Za-z0-9_.:\-]+"
+
+
+def _literal_pattern(canonical: str) -> re.Pattern[str]:
+    literals = re.split(r"\{[^{}]*\}", canonical)
+    return re.compile(r"\A" + _SEGMENT.join(re.escape(part) for part in literals) + r"\Z")
+
+
+_POD_WRITE_PATTERNS = tuple(
+    (method, canonical, _literal_pattern(canonical))
+    for method, canonical in sorted(POD_WRITE_FIELDS)
+)
+
+
+def pod_write_route(method: str, path: str) -> tuple[str, str] | None:
+    """The ``(METHOD, canonical)`` of :data:`POD_WRITE_FIELDS` that *path*, taken
+    literally, is, or ``None``.
+
+    The path is matched as it will be sent: exact method and case, no query, each
+    ``{token}`` one plain segment, so a trailing slash, a dot segment, an encoded byte or
+    a repeated slash matches nothing. What is checked is what is dispatched.
+    """
+    for listed, canonical, pattern in _POD_WRITE_PATTERNS:
+        if listed == method and pattern.match(path):
+            return listed, canonical
+    return None
 
 
 def is_owner_only_read(method: str, path: str) -> bool:

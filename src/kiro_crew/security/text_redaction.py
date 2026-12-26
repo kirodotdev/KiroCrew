@@ -61,9 +61,29 @@ def redact_with_findings(text: str) -> tuple[str, list[str], list[str]]:
     return pass_compose.compose(text)
 
 
-def redact(text: str) -> str:
-    """Apply all redaction passes (exfiltration URLs + credentials)."""
-    return redact_with_findings(text)[0]
+def redact(text: str, *, escaped_quotes: bool = False) -> str:
+    """Apply all redaction passes (exfiltration URLs + credentials).
+
+    ``escaped_quotes`` is for a cron's run text: a script or command cron's output, failure
+    reason and ``notify()`` text, which its Last Error, run history and notifications show,
+    and the job name and reason ``cron_failure._scrubbed`` reads for a failure, auto-pause or
+    interrupted-run notice (an agent turn's exception alert keeps its own redaction, job name
+    included).
+    There a quoted value after a credential label is read on past a quote its own quoting
+    escapes, so the value is masked whole
+    (:data:`~kiro_crew.security.redaction_structured.known_key.ESCAPED_QUOTES`). Every other
+    caller reads a quoted value to its first quote.
+    """
+    if not escaped_quotes:
+        return redact_with_findings(text)[0]
+    # Lazy: the structured detectors load on first use, as redaction.py loads them.
+    from .redaction_structured.known_key import ESCAPED_QUOTES
+
+    reading = ESCAPED_QUOTES.set(True)
+    try:
+        return redact_with_findings(text)[0]
+    finally:
+        ESCAPED_QUOTES.reset(reading)
 
 
 #: The letters of one short plain word closing a sentence ("settled.", "they've.").
@@ -233,8 +253,14 @@ def _complete_token_match_crossing(
 
 
 def _batch_spans(buf: str) -> list[tuple[int, int]]:
-    """The spans the batch credential plan replaces in ``buf``, in text order."""
-    spans, _warnings, _rules = _submodule("redaction")._credential_redaction_plan(buf)
+    """The spans the batch credential plan replaces in ``buf``, in text order, read as the
+    stream reads its window (:meth:`StreamRedactor._redact_window`) at any length."""
+    redaction = _submodule("redaction")
+    suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
+    try:
+        spans, _warnings, _rules = redaction._credential_redaction_plan(buf)
+    finally:
+        redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
     return [(start, end) for start, end, _tag in spans]
 
 
@@ -818,8 +844,12 @@ class StreamRedactor:
     def flush(self) -> str:
         """Redact and return the buffered remainder; clears the buffer."""
         # What a dropped unit's continuation still holds is a stretch read past after it
-        # (``compat.discard_run``), which no chunk went on from.
-        if self._discarding or (self._engine_tail and not self._buf):
+        # (``compat.discard_run``), which no chunk went on from, or the end of the JSON
+        # string a held value's drop drops (``model.HELD_TAILS``), which goes with it.
+        held_drops = _submodule("redaction_structured.model").HELD_TAILS
+        if self._discarding or (
+            self._engine_tail and (not self._buf or self._engine_tail in held_drops)
+        ):
             self._buf = ""
             self._discarding = False
             self._discard_kind = None

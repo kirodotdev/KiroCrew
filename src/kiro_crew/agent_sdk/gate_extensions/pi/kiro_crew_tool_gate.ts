@@ -622,12 +622,13 @@ export default async function (pi: ExtensionAPI) {
     // Synchronous from the streaming check above to pi's steering queue: pi
     // converts a custom message to a user message for the model, and nothing
     // awaits before it is queued, so it is queued before this handler returns
-    // and pi reads the queue.
+    // and pi reads the queue. Not displayed: pi still hands it to the model, and
+    // pi-acp 0.0.36 sends a displayed one to the client as reply text.
     pi.sendMessage(
       {
         customType: STEER_MARKER,
         content: [{ type: "text", text: next.text }],
-        display: true,
+        display: false,
         details: { seq: next.seq },
       },
       { deliverAs: "steer" },

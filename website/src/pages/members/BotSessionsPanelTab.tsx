@@ -31,7 +31,7 @@ import { useEscapeLayerAfterHandlers } from '../../hooks/useEscapeLayerAfterHand
 import { escapeStoppedSpeech } from '../../utils/speechStopKey'
 import { api } from '../../api/client'
 import { useAppDispatch, useAppSelector } from '../../store'
-import { addSlotOptimistic, updateSlot } from '../../store/dashboardSlice'
+import { addSlotOptimistic, selectSlotListRestoring, updateSlot } from '../../store/dashboardSlice'
 import { slotRowByKey } from '../../store/slotIndex'
 import { CREW_GROUP_LABEL_KEY, CREW_GROUP_TONE, WAKE_APP_UNKNOWN, WAKE_RESULT_KEY, crewRouteNotServed, crewWorkerGroupOfRow, isWakeKey, wakeResultTone } from '../../lib/crewWorkers'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
@@ -40,6 +40,7 @@ import { coordinatorTarget, nativeTarget } from '../../types/approvalTarget'
 import { ApprovalInputText } from '../../components/ApprovalInputText'
 import { COMMAND_WRAP, CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
 import { SoftConfirmWarning } from '../../components/chat-input/SoftConfirmCard'
+import { allowLabel, asNamed } from '../../components/chat-input/sessionAllow'
 import { Btn } from '../../components/ui'
 import MateSessionsList, { MATE_SESSIONS_POLL_MS, MateSessionRecap, mateRecapQueryKey, recapGone, useMateSessionWorkers } from './MateSessionsList'
 import { useSlotActivity } from './useSlotActivity'
@@ -80,6 +81,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   const { t } = useTranslation()
   // Read only while a link waits; the list and the open session share this answer.
   const { listed, workers } = useMateSessionWorkers(linkKey ? root : '', liveSlots)
+  const listRestoring = useAppSelector(selectSlotListRestoring)
   const listedLink = !!linkKey && workers.some(w => w.key === linkKey)
   // A key the list does not name is asked of its own recap route: the list leaves
   // out closed sessions past its page and its read can fail, while the recap
@@ -88,7 +90,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   const recap = useQuery({
     queryKey: mateRecapQueryKey(root, linkKey || ''),
     queryFn: () => api.crewWorkerRecap(root, linkKey || ''),
-    enabled: !!linkKey && !listedLink && slotsLoaded && !listed.isPending && !listed.isFetching,
+    enabled: !!linkKey && !listedLink && slotsLoaded && !listRestoring && !listed.isPending && !listed.isFetching,
     staleTime: 0,
     refetchInterval: q => (recapGone(q.state.error) ? false : MATE_SESSIONS_POLL_MS),
   })
@@ -222,6 +224,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
   // root stamp and the project): a just-reopened session is listed first as an
   // optimistic row with no project, and a shell opened then would start in the
   // wrong directory.
+  const listRestoring = useAppSelector(selectSlotListRestoring)
   const framed = slotsLoaded ? liveSlots.find(s => s.key === sessionKey) : undefined
   const cwdRef = useRef<string | undefined>(framed?.project || undefined)
   cwdRef.current = framed?.project || undefined
@@ -280,7 +283,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
           onFocus={() => setPaneFocused(true)} />
       </RunInTerminalScope.Provider>
     )
-  } else if (!slotsLoaded) {
+  } else if (!slotsLoaded || listRestoring) {
     body = <p className="m-0 p-4 text-[13px] text-muted">{t('pages.membersPage.recap_loading')}</p>
   } else {
     body = (
@@ -408,7 +411,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
     if (busy || settled || !target) return
     setBusy(true)
     setFailed(false)
-    try { await api.decideApproval(target, action) } catch (err) {
+    try { await api.decideApproval(asNamed(target, approval.session_allow), action) } catch (err) {
       if (isTerminalApprovalRefusal(err)) setSettled(true)
       else setFailed(true)
     }
@@ -426,7 +429,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
           <pre className={`m-0 px-2 py-2 rounded-md border border-border bg-bg-elevated text-[12px] leading-5 font-mono whitespace-pre-wrap ${COMMAND_WRAP}`}><ApprovalInputText text={approval.tool_input} /></pre>
         </CuedScrollBox>
       )}
-      {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} />}
+      {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} sessionAllow={approval.session_allow} />}
       {!approvable && <p className="m-0 text-[12px] text-muted" data-testid="bot-session-wake-blocked">{t('pages.membersPage.sessions_panel_wake_blocked', { app })}</p>}
       {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
       <StatusNotice tone="info" message={settled ? t('components.approvalCard.approval_no_longer_pending') : null} />
@@ -435,7 +438,7 @@ function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: 
         {approvable && (
           <Btn primary={!softConfirm} className="min-h-11" disabled={busy || !target} onClick={() => { void decide('approve') }} data-testid="bot-session-wake-approve">
             {softConfirm && <CheckCircle size={12} className="shrink-0" />}
-            {softConfirm ? t('components.chatInput.allow_once') : t('components.crewMode.approval_approve')}
+            {softConfirm || approval.session_allow ? allowLabel(approval.session_allow) : t('components.crewMode.approval_approve')}
           </Btn>
         )}
         {/* Reject answers this one call: a batch's rejection would refuse the calls

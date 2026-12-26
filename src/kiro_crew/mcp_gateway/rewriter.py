@@ -1177,7 +1177,7 @@ def rewrite_agents(
                 "scope_muted": scope_muted,
             }
             new_spec, wrapped = _rewrite_single_spec(
-                spec, **wrap_kwargs, inject_servers=settings_poolable
+                spec, **wrap_kwargs, inject_servers=settings_poolable, spec_path=path
             )
             _collect_target_env(new_spec.get("mcpServers", {}), target_env, target_key_owners)
             # A custom agent's session gets Crew's own servers added at spawn, which
@@ -1268,7 +1268,7 @@ def rewrite_agents(
         # only under the guard below, which a fault in here never gets past.
         kept_names = kept_identities(overlay_dir, transient_keep)
 
-        def _publish_mate(spec: dict[str, Any], target: Path) -> int | None:
+        def _publish_mate(spec: dict[str, Any], target: Path, source: Path) -> int | None:
             # The agent loop's rewrite and publish, for one crewmate file. No
             # settings injection and no keep: a failure leaves no overlay, and
             # no sidecar of this crewmate either.
@@ -1298,6 +1298,7 @@ def rewrite_agents(
                     notes=notes,
                     approvals=approvals,
                     scope_muted=scope_muted,
+                    spec_path=source,
                 )
                 # A crewmate gets no Crew-added stubs; a key its file carries is dropped.
                 new_spec = {k: v for k, v in new_spec.items() if k != CREW_ADDED_KEY}
@@ -1679,6 +1680,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_gateway.rewriter_spec import (  # noqa: F401
         _WINDOWS_CMD_LINE_LIMIT,
         UNPOOLABLE_SERVERS,
+        _absolute_command_fault,
         _admit_launch,
         _build_stub_entry,
         _hashable_args,

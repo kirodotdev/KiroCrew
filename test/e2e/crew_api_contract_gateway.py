@@ -38,6 +38,7 @@ from e2e.crew_api_contract_spec import (
     multipart_body,
 )
 
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _HOST = "127.0.0.1"
@@ -400,6 +401,16 @@ class Gateway:
         )
         return grant_id
 
+    def remote_grant(self) -> str:
+        """The id of a credential the owner made for a program on another machine."""
+        terms = {"kind": "owner_remote", "client_name": "Runner", "scopes": ["owner:read"]}
+        made = self._must(
+            self._owner_call("POST", "/v1/crew/owner/grants", terms),
+            201,
+            "POST /v1/crew/owner/grants",
+        )
+        return str(json.loads(made.body)["grant"]["id"])
+
     def kept_response(self) -> str:
         """The id of a turn the owner ran, which the gateway keeps to be read back."""
         ran = self._must(
@@ -497,6 +508,12 @@ class Gateway:
             "POST /v1/crew/schedules",
         )
         return str(json.loads(made.body)["id"])
+
+    def inbound_webhook(self) -> str:
+        """The id of an inbound webhook the owner made, which starts a new chat per message."""
+        path = "/v1/crew/inbound-webhooks"
+        made = self._owner_call("POST", path, {"label": "CI", "target": {"kind": "new"}})
+        return str(json.loads(self._must(made, 201, f"POST {path}").body)["webhook"]["id"])
 
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
@@ -756,6 +773,41 @@ class Gateway:
         self._must(self._owner_call("DELETE", target), 200, f"DELETE {target}")
         return str(item)
 
+    def cut_off_wake(self, key: str, slug: str, ref: str) -> None:
+        """Leave *key* as a gateway stopped before it kept a wake's answer leaves it.
+
+        A keyed create makes the record at the key's own place, then the record is
+        rewritten to the wake's unfinished one, so no Bot turn starts here.
+        """
+        self._must(
+            self._http(
+                "POST",
+                "/v1/conversations",
+                headers={
+                    "Authorization": f"Bearer {self._owner}",
+                    "Content-Type": JSON,
+                    idempotency.HEADER: key,
+                },
+                body=b"{}",
+            ),
+            200,
+            "POST /v1/conversations",
+        )
+        (path,) = self.home.rglob(f"{hashlib.sha256(key.encode()).hexdigest()}.json")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        route = "/v1/crew/owner/bots/{slug}/wake"
+        record.update(
+            fingerprint=idempotency.fingerprint(
+                "POST", route, {"slug": slug}, {"ref": ref, "member": None}
+            ),
+            status=202,
+            kind=idempotency.UNFINISHED,
+            content_type="",
+            body=None,
+            result_id=None,
+        )
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
     def send(self, operation: Operation, case: Case) -> tuple[Reply, str]:
         """Send *case* to *operation*; the reply and the request id that went with it."""
         if case.before is not None:
@@ -769,7 +821,7 @@ class Gateway:
         if query:
             path += "?" + urllib.parse.urlencode(query)
         request_id = "req_" + uuid.uuid4().hex
-        headers = {REQUEST_ID: request_id}
+        headers = {**case.headers, REQUEST_ID: request_id}
         if case.caller == EMBED:
             # The embed page's own request: its credential, from the gateway's origin.
             headers[_EMBED_HEADER] = self.embed_credential

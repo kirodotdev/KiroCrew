@@ -37,9 +37,10 @@ function mountWithStates(info: Record<string, unknown> = {}) {
   const download = vi.fn().mockResolvedValue({ ok: true })
   const install = vi.fn().mockResolvedValue({ ok: true })
   const relaunch = vi.fn().mockResolvedValue({ ok: true })
+  const check = vi.fn().mockResolvedValue({ ok: true })
   ;(window as unknown as { updateAPI?: unknown }).updateAPI = {
     onState: () => () => {},
-    check: vi.fn().mockResolvedValue({ ok: true }),
+    check,
     download,
     armsOnQuit: true,
     install,
@@ -65,6 +66,7 @@ function mountWithStates(info: Record<string, unknown> = {}) {
   )
   return {
     ...utils,
+    check,
     download,
     armsOnQuit: true,
     install,
@@ -121,6 +123,80 @@ describe('AboutPanel download states', () => {
     // The app's own version is drawn from the same getInfo answer.
     await screen.findAllByText(/0\.1\.2/)
     expect(screen.queryByTestId('overnight-update-failed')).toBeNull()
+  })
+
+  it('keeps the card through the quit-time install and names each stage', async () => {
+    // The card used to vanish on `installing`, leaving a dead dashboard for the
+    // ~40s Squirrel stages the update with nothing saying an install was running.
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3', stage: 'checking', reopens: true })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(screen.getByTestId('update-card')).toBeTruthy()
+    expect(line.textContent).toContain(i18nT('pages.settings.aboutPanel.install_stage_checking', { version: '0.1.3' }))
+    // One line per step: what happens next is in the info button, not the body.
+    expect(line.textContent).not.toContain(i18nT('pages.settings.aboutPanel.install_reopens'))
+    expect(line.querySelector(`[title="${i18nT('pages.settings.aboutPanel.install_reopens')}"]`)).toBeTruthy()
+    // No action while it installs: the quit is already under way.
+    // The info button is the only control: nothing to click that installs or restarts.
+    const buttons = within(screen.getByTestId('update-card')).queryAllByRole('button')
+    expect(buttons.every(b => !b.textContent?.trim())).toBe(true)
+    for (const stage of ['stopping', 'preparing', 'closing'] as const) {
+      setState({ state: 'installing', version: '0.1.3', stage, reopens: true })
+      await waitFor(() => expect(screen.getByTestId('update-install-stage').textContent)
+        .toContain(i18nT(`pages.settings.aboutPanel.install_stage_${stage}`)))
+    }
+  })
+
+  it('disables every control that would reset the update state while an install runs', async () => {
+    // A check clears the shared update state, which dropped the install card
+    // until the next stage event; a channel move re-checks the feed.
+    const { setState } = mountWithStates({ channelSwitchable: true, channel: 'stable', stampedChannel: 'stable' })
+    ;(window as unknown as { updateAPI: Record<string, unknown> }).updateAPI.setChannel = vi.fn().mockResolvedValue({ ok: true })
+    const checkBtn = await screen.findByTestId('about-check-for-updates')
+    expect(checkBtn).not.toBeDisabled()
+    setState({ state: 'installing', version: '0.1.3', stage: 'preparing', reopens: true })
+    await screen.findByTestId('update-install-stage')
+    expect(screen.getByTestId('about-check-for-updates')).toBeDisabled()
+    // The label stays: the stage line beside it says why.
+    expect(screen.getByTestId('about-check-for-updates').textContent).toContain(i18nT('pages.settings.aboutPanel.check_for_updates'))
+    setState({ state: 'downloaded', version: '0.1.3' })
+    await waitFor(() => expect(screen.getByTestId('about-check-for-updates')).not.toBeDisabled())
+  })
+
+  it('claims no stage for an install that sends none (the managed lane, an older shell)', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3' })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(line.textContent).toContain(i18nT('pages.settings.aboutPanel.installing_version', { version: '0.1.3' }))
+    expect(line.textContent).not.toContain(i18nT('pages.settings.aboutPanel.install_stage_checking', { version: '0.1.3' }))
+  })
+
+  it('leaves out the reopen line when the app does not come back by itself', async () => {
+    const { setState } = mountWithStates()
+    setState({ state: 'installing', version: '0.1.3', stage: 'preparing', reopens: false })
+    const line = await screen.findByTestId('update-install-stage')
+    expect(line.querySelector(`[title="${i18nT('pages.settings.aboutPanel.install_reopens')}"]`)).toBeNull()
+  })
+
+  it('says the update did not install and offers Install again, which runs the check', async () => {
+    const { check } = mountWithStates({ installRetryFailed: '0.1.3' })
+    const note = await screen.findByTestId('update-install-retry-failed')
+    expect(note.textContent).toContain(i18nT('pages.settings.aboutPanel.install_retry_failed', { version: '0.1.3' }))
+    // The notice's one control: no sentence sends the person to another button.
+    const again = within(note).getByTestId('update-install-again')
+    expect(again.textContent).toBe(i18nT('pages.settings.aboutPanel.install_again'))
+    fireEvent.click(again)
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1))
+    // The failure keeps its agent hand-off (errors-use-error-notice).
+    expect(within(note).getByRole('button', { name: /ask the agent/i })).toBeTruthy()
+  })
+
+  it('keeps the notice but offers no Install again where the updater cannot check', async () => {
+    mountWithStates({ installRetryFailed: '0.1.3', disabled: 'volume' })
+    const note = await screen.findByTestId('update-install-retry-failed')
+    expect(note.textContent).toContain(i18nT('pages.settings.aboutPanel.install_retry_failed', { version: '0.1.3' }))
+    expect(within(note).queryByTestId('update-install-again')).toBeNull()
+    expect(screen.queryByTestId('about-check-for-updates')).toBeNull()
   })
 
   it('renders a determinate progress bar when percent is present', async () => {

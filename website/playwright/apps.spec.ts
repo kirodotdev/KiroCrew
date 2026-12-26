@@ -15,16 +15,36 @@
  *   rows only, never the wheel's installed builtins, so no builtin appears
  *   here; the Updates tab is therefore always all-current.
  * - Every shipped built-in is registered, so the sample built-in below is
- *   installed (default-disabled, which Library still lists)
+ *   installed (default-disabled; `showBuiltin` below turns it on for the page)
  */
 
 import { test, expect, type Page } from '@playwright/test'
 
 /**
- * The sample built-in: a wheel copy that still ships, with no backend process
- * of its own, whose page route is its own name (`/auto-improvement`).
+ * The sample built-in: the one app the wheel ships, whose page route is its own name
+ * (`/workflows`). It is hidden, so Library lists it only while it is on.
  */
-const BUILTIN = { name: 'auto-improvement', displayName: 'Auto-Improvement' }
+const BUILTIN = { name: 'workflows', displayName: 'Workflows' }
+
+/**
+ * Turn the sample built-in on in the page's copy of the app list. The row is the
+ * gateway's own; only `enabled` changes, so the gateway the other specs share keeps
+ * the app off.
+ */
+async function showBuiltin(page: Page) {
+  await page.route('**/api/apps', async route => {
+    const response = await route.fetch()
+    const rows = (await response.json()) as { name: string }[]
+    await route.fulfill({
+      response,
+      json: rows.map(row => (row.name === BUILTIN.name ? { ...row, enabled: true } : row)),
+    })
+  })
+}
+
+test.beforeEach(async ({ page }) => {
+  await showBuiltin(page)
+})
 
 /**
  * Catalog cards. The same aria-label is emitted by FeaturedSpotlight AND
@@ -38,10 +58,10 @@ function browseCards(page: Page) {
 /**
  * An installed app in the Library launchpad grid. Each app renders as a
  * LaunchpadTile whose root carries `data-testid="launchpad-tile-<name>"`
- * (the app NAME, e.g. "auto-improvement" -- not the display name). Anchoring
+ * (the app NAME, e.g. "workflows" -- not the display name). Anchoring
  * on the testid also keeps the lookup unambiguous: the tile's overflow trigger is
  * a button whose accessible name CONTAINS the display name ("More actions for
- * Auto-Improvement"), and an enabled builtin also appears in the nav rail.
+ * Workflows"), and an enabled builtin also appears in the nav rail.
  */
 function launchpadTile(page: Page, appName: string) {
   return page.getByTestId(`launchpad-tile-${appName}`)
@@ -164,7 +184,7 @@ test.describe('App Detail Page — /apps/detail/:name', () => {
   test('renders detail view for a built-in', async ({ page }) => {
     await gotoDetail(page, BUILTIN.name)
     // The detail page shows the display name
-    await expect(page.locator(`text=${BUILTIN.displayName}`).first()).toBeVisible({ timeout: 10000 })
+    await expect(page.locator('#main-content').getByText(BUILTIN.displayName, { exact: true }).first()).toBeVisible({ timeout: 10000 })
     await expect(page.getByRole('button', { name: 'Back to Apps' })).toBeVisible()
   })
 
@@ -186,7 +206,7 @@ test.describe('App Detail Page — /apps/detail/:name', () => {
 
   test('detail page shows Details metadata card', async ({ page }) => {
     await gotoDetail(page, BUILTIN.name)
-    await expect(page.locator(`text=${BUILTIN.displayName}`).first()).toBeVisible({ timeout: 10000 })
+    await expect(page.locator('#main-content').getByText(BUILTIN.displayName, { exact: true }).first()).toBeVisible({ timeout: 10000 })
     // The Details card heading
     await expect(page.locator('text=Details').first()).toBeVisible({ timeout: 5000 })
   })

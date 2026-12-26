@@ -1,5 +1,32 @@
 "use strict";
 
+// How long the connect waits for a monitored window's dashboard navigation to
+// commit or fail. A gateway that is only slow then gets its liveness monitor,
+// which must not wait forever on a wedged one.
+const NAVIGATION_WAIT_MS = 10_000;
+
+/**
+ * Whether the dashboard navigation behind `loading` (`loadURL`'s promise)
+ * failed. False once the page commits, or when another navigation replaced it
+ * (ERR_ABORTED). A `monitored` window also gets false after NAVIGATION_WAIT_MS:
+ * its liveness monitor takes over. Any other window has only this wait to
+ * report a late failure, so it has no deadline.
+ */
+function navigationFailed(webContents, loading, monitored) {
+  return new Promise((resolve) => {
+    const settle = (failed) => {
+      clearTimeout(timer);
+      webContents.removeListener?.("did-navigate", onCommit);
+      resolve(failed);
+    };
+    const onCommit = () => settle(false);
+    const timer = monitored ? setTimeout(onCommit, NAVIGATION_WAIT_MS) : undefined;
+    // Emitted at commit, long before `loading` settles; never for an error page.
+    webContents.once?.("did-navigate", onCommit);
+    Promise.resolve(loading).then(onCommit, (error) => settle(error?.code !== "ERR_ABORTED"));
+  });
+}
+
 async function showLoadingThenConnect(deps,
     window,
     targetBackendUrl = deps.BACKEND_URL,
@@ -15,10 +42,13 @@ async function showLoadingThenConnect(deps,
     // A message sent before the splash loads reaches the page it replaces.
     await painted;
 
+    const waitForGateway = () => (0, deps.waitForBackend)(window, healthUrl, {
+      watchSpawn: targetBackendUrl === deps.BACKEND_URL,
+    });
+    const monitored = () => targetBackendUrl === deps.BACKEND_URL && window === (0, deps.mainWindow)();
+
     try {
-      await (0, deps.waitForBackend)(window, healthUrl, {
-        watchSpawn: targetBackendUrl === deps.BACKEND_URL,
-      });
+      await waitForGateway();
       if (window.isDestroyed()) return;
       // The gateway answers and nothing has navigated yet. A failing hook never
       // blocks the connect.
@@ -38,33 +68,59 @@ async function showLoadingThenConnect(deps,
         }
         if (window.isDestroyed()) return;
 
+        // 0: the gateway could not be reached.
+        let status = 0;
         if (token) {
           await (0, deps.fadeLoadingScreen)(webContents);
           if (window.isDestroyed()) return;
-          await (0, deps.loadDashboardWithToken)(webContents, (0, deps.dashboardEntryUrl)(targetBackendUrl, initialPath), token);
+          const load = await (0, deps.loadDashboardWithToken)(webContents, (0, deps.dashboardEntryUrl)(targetBackendUrl, initialPath), token);
+          const failed = await navigationFailed(webContents, load?.loading, monitored());
           if (window.isDestroyed()) return;
-          if (targetBackendUrl === deps.BACKEND_URL && window === (0, deps.mainWindow)()) {
-            (0, deps.startLivenessMonitor)(window);
+          if (!failed) {
+            if (targetBackendUrl === deps.BACKEND_URL && window === (0, deps.mainWindow)()) {
+              (0, deps.startLivenessMonitor)(window);
+            }
+            return;
           }
-          return;
+        } else {
+          // No token may be legitimate when auth is disabled. Probe the dashboard
+          // origin itself before classifying a 403 and asking where to mint.
+          status = await new Promise((resolve) => {
+            deps.http.get(targetBackendUrl, (response) => {
+              response.resume();
+              resolve(response.statusCode);
+            }).on("error", () => resolve(0));
+          });
+          if (window.isDestroyed()) return;
         }
 
-        // No token may be legitimate when auth is disabled. Probe the dashboard
-        // origin itself before classifying a 403 and asking where to mint.
-        const status = await new Promise((resolve) => {
-          deps.http.get(targetBackendUrl, (response) => {
-            response.resume();
-            resolve(response.statusCode);
-          }).on("error", () => resolve(0));
-        });
-        if (window.isDestroyed()) return;
-
-        if (status !== 403) {
-          webContents.loadURL((0, deps.dashboardEntryUrl)(targetBackendUrl, initialPath));
-          if (targetBackendUrl === deps.BACKEND_URL && window === (0, deps.mainWindow)()) {
-            (0, deps.startLivenessMonitor)(window);
+        if (status !== 0 && status !== 403) {
+          const failed = await navigationFailed(
+            webContents, webContents.loadURL((0, deps.dashboardEntryUrl)(targetBackendUrl, initialPath)), monitored(),
+          );
+          if (window.isDestroyed()) return;
+          if (!failed) {
+            if (targetBackendUrl === deps.BACKEND_URL && window === (0, deps.mainWindow)()) {
+              (0, deps.startLivenessMonitor)(window);
+            }
+            return;
           }
-          return;
+          status = 0;
+        }
+
+        // The gateway answered /api/live and is gone again, typically a child
+        // that exited while still starting. A failed load leaves the window on
+        // Chromium's blank error page, so paint the splash and wait again: that
+        // rejects at once with the exit of our own child, and the dialog below
+        // shows the launch log.
+        if (status === 0) {
+          (0, deps.glog)(`connect: the gateway at ${targetBackendUrl} stopped answering before the dashboard loaded`);
+          await (0, deps.paintLoadingScreen)(window, { reconnect });
+          // Before the retry limit, so an exited child is reported as that.
+          await waitForGateway();
+          if (window.isDestroyed()) return;
+          if (attempt >= deps.TOKEN_MINT_MAX_RETRIES) throw new Error("The gateway keeps closing connections");
+          continue;
         }
 
         // URL.port is empty on a default-port URL. Normalize it before looking

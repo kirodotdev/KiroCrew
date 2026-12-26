@@ -67,6 +67,8 @@ export type ExternalRegistryRow = {
 /** `GET/PUT /api/apps/{name}/bot-grants`: the ticked Bot slugs and the Bot scopes. */
 export interface AppBotGrants {
   bots: string[]
+  /** Names of the Bots the app made itself and can use through the Crew API with no tick. */
+  appCreatedBots?: string[]
   /** What the manifest's `permissions.bots` declares. */
   declaredScopes: string[]
   /** The declared scopes the owner approved; an update's new scope waits until then. */
@@ -151,6 +153,17 @@ export interface FileMenuContext {
   root?: string
 }
 
+/** One standing grant: the owner's yes, given once, to one kind of an app's owner actions. */
+export interface OwnerActionGrant {
+  id: string
+  app: string
+  kind: string
+  scope: { destination?: string; clean?: boolean; modes?: string[]; for_app?: string }
+  uses_left: number | null
+  created_at: number
+  expires_at: number
+}
+
 export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fetch, sessionKeyHeader: _sk, checkSessionExpired, removeAuthBanner }: ClientTransport) {
   // A `relay_apps_teammate` refusal is kept by the transport (`refusedReads` in
   // `api/client.ts`), so a later ask of `/api/apps` makes no request (#32031).
@@ -167,6 +180,9 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     getApp: (name: string) => fetch('/api/apps/' + encodeURIComponent(name)).then(j).then(normalizeInstalledApp),
     getAppManifest: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/manifest').then(j),
     // The Bots the owner ticked for an app (`permissions.bots`), and its approved scopes.
+    // An app's standing owner action grants: listed and ended here, made only by a card.
+    getOwnerActionGrants: (name: string) => fetch('/api/owner-actions/grants?app=' + encodeURIComponent(name)).then(j) as Promise<{ grants: OwnerActionGrant[] }>,
+    revokeOwnerActionGrant: (id: string) => post('/api/owner-actions/grants/revoke', { id }).then(j) as Promise<{ ok: boolean; revoked: number }>,
     getAppBotGrants: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/bot-grants').then(j) as Promise<AppBotGrants>,
     setAppBotGrants: (name: string, bots: string[]) => put('/api/apps/' + encodeURIComponent(name) + '/bot-grants', { bots }).then(j) as Promise<AppBotGrants>,
     // The pages an app's own agent may browse (`permissions.browserSites` and the
@@ -179,7 +195,7 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     setAppOwnerCeiling: (name: string, file: string, values: Record<string, unknown>, revision: string) => put('/api/apps/' + encodeURIComponent(name) + '/owner-ceilings/' + encodeURIComponent(file), { values, revision }).then(j) as Promise<AppOwnerCeiling>,
     installApp: (source: string) => post('/api/apps/install', { source }).then(j),
     // grantsConsent names the staged entries the owner was shown; only those are approved.
-    enableApp: (name: string, sessionApprovalConsent = false, grantsConsent?: { api: string[]; events: string[]; bots?: string[]; linkPreviewHosts?: string[]; linkPreviewTextPatterns?: string[]; linkPreviewFullUrl?: string[]; messageActions?: string[]; linkOpenHosts?: string[]; linkOpenFullUrl?: string[]; composerActions?: string[]; selectionActions?: string[]; workerAutoApprove?: string[]; members?: string[]; unattended?: string[]; slack?: string[]; pods?: string[]; pullRequests?: string[]; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; frameSources?: string[]; browserSites?: string[]; kiroOperations?: string[]; harnessRequirements?: string[]; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; hostData?: string[]; browserRecipes?: string[]; browserRecipeWatch?: string[]; browser?: string[]; agentTools?: string[] }, memberThreadsConsent = false) => post('/api/apps/' + encodeURIComponent(name) + '/enable', {
+    enableApp: (name: string, sessionApprovalConsent = false, grantsConsent?: { api: string[]; events: string[]; bots?: string[]; linkPreviewHosts?: string[]; linkPreviewTextPatterns?: string[]; linkPreviewFullUrl?: string[]; messageActions?: string[]; linkOpenHosts?: string[]; linkOpenFullUrl?: string[]; composerActions?: string[]; selectionActions?: string[]; workerAutoApprove?: string[]; members?: string[]; unattended?: string[]; slack?: string[]; pods?: string[]; pullRequests?: string[]; hosts?: string[]; webhookConnections?: string[]; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; frameSources?: string[]; browserSites?: string[]; kiroOperations?: string[]; harnessRequirements?: string[]; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; hostData?: string[]; browserRecipes?: string[]; browserRecipeWatch?: string[]; browser?: string[]; agentTools?: string[]; ownerActions?: string[] }, memberThreadsConsent = false) => post('/api/apps/' + encodeURIComponent(name) + '/enable', {
       sessionApprovalConsent,
       // Only a consent whose disclosure named member threads says so; the
       // server refuses a consent that omits a scope the live manifest declares.
@@ -243,7 +259,7 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
       onLog: (line: string) => void,
       signal?: AbortSignal,
       agentToolsConsent?: string[],
-      // The `pods` and `api` entries the same card listed (`listedGrantsConsent`).
+      // The `pods`, `api`, `hosts` and `ownerActions` entries the same card listed (`listedGrantsConsent`).
       grantsConsent?: Record<string, string[]>,
     ): Promise<InstallStreamResult> => {
       const listed = grantsConsent && Object.values(grantsConsent).some(entries => entries.length)

@@ -28,6 +28,7 @@ from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_mcp_server as _mcp_server_kind
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import change_card_memory_send as _memory_send_kind
+from kiro_crew import change_card_owner_kinds as _owner_kinds
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
@@ -71,6 +72,10 @@ KIND_MCP_SERVER = _mcp_server_kind.KIND_MCP_SERVER
 KIND_HOOK_CREATE = _hook_kind.KIND_HOOK_CREATE
 #: Start one server of a folder's own MCP file (:mod:`kiro_crew.change_card_project_mcp`).
 KIND_PROJECT_MCP_SERVER = _project_mcp_kind.KIND_PROJECT_MCP_SERVER
+#: Owner action cards, all in :mod:`kiro_crew.change_card_owner_kinds`.
+KIND_OWNER_ACTION = _owner_kinds.KIND_OWNER_ACTION
+KIND_OWNER_ACTION_GRANT = _owner_kinds.KIND_GRANT
+KIND_OWNER_ACTION_REVOKE = _owner_kinds.KIND_REVOKE
 KIND_CONNECTION_CONNECT = "connection.connect"
 KIND_SECRET_SAVE = "secret.save"
 KIND_TRUST_APP = "trust.app"
@@ -110,6 +115,7 @@ GATEWAY_RESOLVED_KINDS = frozenset(
         KIND_MCP_SERVER,
         KIND_MCP_ADD_CUSTOM,
         KIND_PROJECT_MCP_SERVER,
+        *_owner_kinds.GATEWAY_ONLY,
         # The scope it offers is the gateway's, from the asking chat.
         KIND_HOOK_CREATE,
     }
@@ -233,7 +239,7 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "dashboard.tailscale.pin_scope": ("node", "login"),
     "instances.enabled": (False, True),
     # On, an agent may add documents to the knowledge library
-    # (``knowledge_add_document``); off, that tool refuses.
+    # (``knowledge_add_document``); off, only a bot's own library takes one.
     "knowledge.auto_add_documents": (False, True),
     # On, a personal KAS chat may read the memories other Kiro clients saved.
     "agent.orchestrator_memory": (False, True),
@@ -290,6 +296,11 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         ),
         "agent.completion_keep",
         "agent.completion_keep_chars",
+        # Which notifications announce themselves: display only, never what a chat can reach.
+        "dashboard.smart_notification",
+        # Whether a long call moves to a background job on its own: when a call
+        # runs, never what a chat can reach.
+        "agent.kas_auto_background",
         "agent.fallback_model",
         "agent.model",
         # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
@@ -335,6 +346,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Which surface the quick-search shortcut opens; both show only what the
         # dashboard already shows this person.
         "dashboard.command_bar_enabled",
+        # Whether a page load starts in focus mode: it only hides the shell's own
+        # chrome behind hover and shows nothing new.
+        "dashboard.focus_mode_default",
         # Only whether Channels has a sidebar row; its page and `/api/channels`
         # are served either way.
         "dashboard.channels_enabled",
@@ -399,8 +413,15 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "knowledge.sweep_chunk_budget",
         "monitoring.prefer_structured_arming",
         "power.on_battery",
+        # One bell note when the host's battery runs low: a reminder to the owner,
+        # which reads nothing an agent can reach and grants nothing.
+        "power.low_battery_pct",
         "session.autocompact_pct",
+        # Background compaction only decides how a long chat's history is shortened;
+        # it spends credits but grants nothing.
+        "session.background_compaction",
         "session.compact_wait_secs",
+        "session.compaction_method",
         # Idle compaction only decides whether an idle chat is summarised before
         # its prompt cache expires; it spends credits but grants nothing.
         "session.idle_compaction",
@@ -426,6 +447,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # The weekly repeated-failures bell note: a reminder to the owner, which
         # writes no memory and grants nothing.
         "memory.repeated_failures_notice",
+        # The chat line naming a lesson the contradiction sweep removed: display
+        # only; the sweep and the agent's own notice run either way.
+        "memory.show_lesson_sweep_notice",
         # How long the idle embedding model stays loaded: memory use only, grants nothing.
         "memory.embedding_idle_evict_secs",
         # Local recording only: the write route refuses the enable on a host
@@ -813,6 +837,7 @@ KINDS: dict[str, KindDef] = {
             _project_mcp_kind.params_schema(),
             (),
         ),
+        *(KindDef(*row) for row in _owner_kinds.rows()),
         KindDef(
             KIND_TEMPLATE_MCP_SERVER,
             "Add one MCP server to an agent template, for every session on it. Raised "
@@ -1818,6 +1843,8 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         return _hook_kind.clean_params(p)
     if kind == KIND_PROJECT_MCP_SERVER:
         return _project_mcp_kind.clean_params(p)
+    if kind in _owner_kinds.KINDS:
+        return _owner_kinds.clean(kind, p)
     if kind == KIND_CREWMATE_MEMORY:
         return _memory_kind.clean_params(p)
     if kind == KIND_MEMORY_SEND:

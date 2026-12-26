@@ -143,6 +143,7 @@ from kiro_crew.llm_helpers import (
     annotate_model_fallback,
     credential_give_up_text,
     record_interaction_event,
+    retry_refused_model,
     save_conversation_turn_off_loop,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
@@ -199,6 +200,7 @@ from kiro_crew.messaging.session_trust import (  # noqa: F401 - read by the owne
     is_session_trusted,
     trust_permitted,
 )
+from kiro_crew.messaging.switch_notice import SwitchNotice  # noqa: F401 - read by the owners
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.mrkdwn_title import slack_title_text  # noqa: F401 - read by the owners
 from kiro_crew.option_marker_scan import (  # noqa: F401 - read by the owners
@@ -373,7 +375,6 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _handle_spawn_command,
     _is_jobs_command,
     _is_sessions_keyword,
-    _jobs_command_on,
     _route_bang_command,
 )
 from kiro_crew.slack.handler_runtime.commands_yolo import _bang_yolo  # noqa: F401
@@ -939,7 +940,7 @@ _background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
 # requester (in addition to bot owner) to act on their own drafts.
 # Bounded with TTL to prevent memory leaks from abandoned drafts.
 _REVIEW_PLACEHOLDER_TS = "review_placeholder"
-_REVIEW_DRAFT_TTL = 3600  # 1 hour
+_REVIEW_DRAFT_TTL = 60 * 60
 _REVIEW_DRAFT_MAX = 1024
 # key → (draft, requester_user_id, timestamp)
 _review_drafts: dict[str, tuple[str, str, float]] = {}

@@ -628,6 +628,7 @@ def _forget_pinned_gateway_spec_path():
         module = sys.modules.get("kiro_crew.env")
         if module is not None:
             module._PINNED_GATEWAY_SPEC_PATH = None
+            module._RESCANNED_NODE_DIRS = ()
 
     forget()
     yield
@@ -1121,14 +1122,6 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
 
 
 @per_test_guard
-def _isolate_member_records_seal(_floor_monkeypatch):
-    member_records = sys.modules.get("kiro_crew.member_records")
-    if member_records is None:
-        return
-    _floor_monkeypatch.setattr(member_records, "_sealed_homes", set(), raising=False)
-
-
-@per_test_guard
 def _isolate_builtin_manifest_listing(_floor_monkeypatch):
     credential_masks = sys.modules.get("kiro_crew.apps.credential_masks")
     if credential_masks is None:
@@ -1233,6 +1226,9 @@ def _reset_live_execution_records():
             ("kiro_crew.subagent_persistence_layout", "_LIVE_CLEANUP_IDENTITIES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_RUNNING"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_HELD"),
+            ("kiro_crew.dashboard.crew_api_response_background", "_TURNS"),
         ):
             module = sys.modules.get(name)
             if module is not None:
@@ -1344,7 +1340,7 @@ def _reset_ws_close_log_budget():
 
 @per_test_guard
 def _reset_waiting_sends():
-    """Start each test with no dashboard send or channel message waiting in fair admission.
+    """Start each test with no send, channel message or turn tracked by fair admission.
 
     Each entry holds an admission bound to that test's own admission service, so an
     entry one test left would let a later test's Stop on the same key cancel work in
@@ -1354,7 +1350,7 @@ def _reset_waiting_sends():
     def clear():
         module = sys.modules.get("kiro_crew.shared_crew.admission_entry")
         # getattr: prove.py runs the tests on a tree with these maps reverted away.
-        for name in ("_WAITING_SENDS", "_WAITING_CHANNEL_TURNS"):
+        for name in "_WAITING_SENDS _WAITING_CHANNEL_TURNS _PENDING_SLOTS _RUNNING_SLOTS".split():
             getattr(module, name, {}).clear()
 
     clear()

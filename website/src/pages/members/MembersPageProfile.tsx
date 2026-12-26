@@ -7,10 +7,6 @@
  * `MembersPageProfileCard` renders the card as a docked column or a floating
  * card over the thread.
  *
- * CAPTURED: Settings > Developer > Feature Previews shows a screenshot of the
- * Crewmates page in its "See what it looks like" dialog. A visible change here
- * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
- *
  * The `MembersPage` facade calls each hook here at the point its code sits in
  * the page's hook order, which `MembersPage.owners.test.tsx` pins: React runs
  * a component's effects in registration order, so moving one is a behaviour
@@ -586,7 +582,7 @@ export function MembersPageProfileCard({
 }: MembersPageProfileCardProps) {
   const { t } = useTranslation()
   const { profileRegistryQuery } = crewEditing
-  const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile, clearProfileSetting } = profileCard
+  const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile, clearProfileSetting, openProfile } = profileCard
   const { isRunning, activeView } = rosterView
   const { activeSlot, freshStart, askFreshStart, confirmedSlot, activeCollision } = thread
   const {
@@ -816,7 +812,7 @@ export function MembersPageProfileCard({
       settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} openSetting={profile.setting} onSettingOpened={clearProfileSetting} /></Suspense>}
       // The owner's only, as Pause is; a Bot this gateway does not hold has no entry here.
       channelsBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
-        ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} />
+        ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} onChooseHarness={() => openProfile('profile', 'acp_backend')} />
         : null}
       onClose={requestCloseProfile}
       onRequestBack={requestProfileBack}

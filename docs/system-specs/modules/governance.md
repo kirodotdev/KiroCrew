@@ -179,11 +179,17 @@ can reorder strictness or redefine matching):
   spelling with `_fold_windows_namespace` (the keystone's `_fold_windows_alias`
   less its loopback step): `\\?\C:\x`, `\\.\C:\x`, `//?/C:/x`, `\??\C:\x` and
   `C:\x::$DATA` all open `C:\x`, so none of them dodges a deny naming `C:\x`.
-  A loopback admin share (`\\localhost\C$\x`) opens `C:\x` too, and a deny
-  meets it as that path: `_match_path` folds it before and again after
-  anchoring the item (before, because Win32 `abspath` re-roots `\??\UNC\...`
-  under the CWD's drive; after, so a relative item under a loopback-share CWD
-  counts). The pattern is matched as written. The anchored item is also
+  An admin share on this machine, named through a loopback host or through
+  one of this machine's own names or addresses, in each notation Windows opens
+  (`\\localhost\C$\x`, `\\[::1]\C$\x`, `\\;LanmanRedirector\localhost\C$\x`,
+  `\\MYHOST\C$\x`), opens `C:\x` too, and a deny meets it as that path:
+  `_match_path` folds it before and again after anchoring the item
+  (before, because Win32 `abspath` re-roots `\??\UNC\...` under the CWD's
+  drive; after, so a relative item under a loopback-share CWD counts). This
+  machine's `ADMIN$` share, named the same ways (`\\localhost\ADMIN$\x`), opens
+  `%SystemRoot%\x` and is folded to that path while `%SystemRoot%` reads as a
+  folder on a drive, so a deny naming `C:\Windows\x` meets it. The
+  pattern is matched as written. The anchored item is also
   matched as written, which is the comparison made without the loopback fold, so
   a rule naming the share (`\\localhost\C$\x\**`, `\\*\C$\x\**`,
   `\\localhost\[CD]$\x\**`, `\\?\UNC\localhost\C$\x\**`) meets everything it
@@ -422,7 +428,8 @@ pins ride in the policy file for it:
   (a glob so one pin covers a mirror set, and so non-URL remote shapes —
   SCP-style, local path — are pinnable). Empty = unpinned. A checkout whose
   remote cannot be resolved is **denied when a pin exists**: an admin's pin must
-  not be satisfied by "we could not tell". The `cli.sh` managed venv's update
+  not be satisfied by "we could not tell". A `.` or `..` path component is
+  denied too, read after percent-decoding in a `scheme://` URL as git reads it (`%2e%2e`), and as written in a plain or SCP-style path, which git does not decode. The `cli.sh` managed venv's update
   checks the same pin against the feed and download URLs, so a git-only glob
   blocks that install's updates, mandatory ones included.
 - **`channel`** — the release channel the fleet follows (`stable`, `insider`
@@ -521,7 +528,12 @@ every wheel apply checks the pin again under the update lock before downloading
   ERROR.
   One run may take `_APPLY_TIMEOUT_SECS` (600 s), its exit included: a command
   still running past it, even one that redirects its own output, is stopped and
-  the apply reported failed.
+  the apply reported failed. Both commands are waited for until they exit, not
+  until everything they started ends: their stdout and stderr each go to an
+  unlinked temporary file, not a pipe, so a command that exits 0 and leaves a
+  process running (`sleep 30 &`, an installer helper) gets its exit status as
+  the verdict, and
+  the process is left running with an output it can still write to.
   Applying needs both. They run unsandboxed as the gateway through a trusted
   `sh -c` with a system-only `PATH`, so name binaries absolutely. On Windows they
   never run (`_shell_exec_args` returns `None`), so a Windows host with a
@@ -1584,7 +1596,21 @@ refresh, the hook repair) still run, so a moved ceiling still re-filters the for
 conductor specs, and a fork refresh that cannot finish still records the failure the fork gate
 refuses on. Only a missing file (`FileNotFoundError`) or a read that returns invalid UTF-8 or
 JSON (`ValueError`) rebuilds from defaults, and a clean rebuild is the explicit reset that
-writes over an unreadable file. The skip returns `wrote=False`, reports a hold and sets
+writes over an unreadable file. A file that was read but is not used as it stands is copied
+to `kirocrew.json.damaged` (owner-only, `_set_aside_damaged_main_spec`) before anything is
+written over it: one that does not parse or is not a JSON object, and one whose refresh
+raises (a wrongly typed `model` or `mcpServers`). When no copy can be made (a spec that is
+not a plain file in the agents directory, one the hardened reader refuses, or a copy that
+cannot be written) the read raises
+`_AgentSpecUnreadable` and the cycle ends as for an unreadable file; `kirocrew setup --clean`
+is the reset then. For a refresh that
+raises, each top-level field the file has whose type differs from the one
+`build_agent_config` gives it (for `tools` and `allowedTools`, a list whatever the default holds, with items that are not names dropped; for `tools` also the scalar `"*"`, kept as `["*"]`) takes the default, every other field is kept and a field the
+file leaves out stays out; only when that still cannot be refreshed (a malformed always-on
+Kiro Crew server entry, which `managed_mcp` leaves to this fallback on purpose) is the spec
+rebuilt from defaults. When the file changes between that copy and the write (a save
+or a fix that finished meanwhile), `_carry_concurrent_spec_edits` raises
+`_AgentSpecUnreadable` and the rebuild holds rather than writing over it. The skip returns `wrote=False`, reports a hold and sets
 `_conductor_spec_held`, so the memo stays pending, the boot baseline stays unseeded, the hourly
 maintenance wake retries, the default-model applier reports the change as not landed, and
 `kirocrew setup` says the config was left unchanged. It warns once per path and errno, since
@@ -1747,7 +1773,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the auto-improvement
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the Auto-Improvement app's
 `MemberSessionRunner`) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
@@ -2013,8 +2039,10 @@ They are listed as **concrete names, not a `KIROCREW_POLICY_` prefix**, because 
 list has consumers with different matching rules: the spawn scrubs use `startswith`,
 and `cron_script._clean_cron_env` drops the exact `_CRON_ENV_DENY` names plus any name
 that starts with a trailing-underscore entry (`JIRA_TOKEN_`, the per-host Jira tokens),
-but the other readers of `_CRON_ENV_DENY` test exact membership and `mcp_cron` builds
-`\b`-anchored regexes from it — so a prefix entry silently matches nothing there. A
+but the other readers of `_CRON_ENV_DENY` test exact membership (the script cron's MCP
+spec `env` overlay in any case on Windows, through `platform_compat.env_key_allowed`)
+and `mcp_cron` builds `\b`-anchored regexes from it — so a prefix entry silently
+matches nothing there. A
 test pins the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and
 separately drives `_clean_cron_env` to prove the cron scrub really drops them.
 
@@ -2227,11 +2255,22 @@ enforcement chokepoint reads `current_context().governance`.
 Under *"secure by default, not by mandate"* there is **no compiled-in floor** —
 the entire posture is operator-editable. The only invariant is the
 **agent-vs-operator split**: the agent cannot edit the policy/profile files.
-This is enforced solely by adding them to `security._SENSITIVE_HOME_DIRS`
+This is enforced by adding them to `security._SENSITIVE_HOME_DIRS`
 (`~/.kiro/crew/security_policy.json`, `~/.kiro/crew/profiles`,
 `~/.kiro/crew/admission_policy.json`) — `is_sensitive_path` is the shared
-read+write gate across every surface. `assert_governance_paths_protected()` is a
-boot integrity check that fails closed if a refactor ever drops them.
+read+write gate across every surface. The file `KIROCREW_SECURITY_POLICY` or
+`KIROCREW_ADMISSION_POLICY` names, read as its loader reads it, is fenced with the
+home leaf it replaces (`security._POLICY_FILE_ENVS`): the read and write gates cover
+its resolved path, a missing file included, while every folder on the loader's own
+spelling exists and the value names no folder; while that spelling reaches an existing
+regular file (a missing name, a folder, or a `..` the kernel cannot walk, is left out
+until a later start finds a file there), an enforced
+harness's credential mask covers that path too, and the native sandbox seals it
+read-only as the loader spells it and resolved, as a file in the person's own folder:
+the entries on its path as written are guarded against rename, and an operator write
+exception that holds it stays writable around the seal.
+`assert_governance_paths_protected()` is a boot integrity check that fails closed
+if a refactor ever drops a home leaf or a variable from those tables.
 
 **`~/.kiro/agents/*.json` and `~/.kiro/settings/mcp.json` are on the WRITE-ONLY
 tier of the file-tool floor, and the shell route is open** — the split is
@@ -2433,7 +2472,14 @@ disposition:
   audits BOTH the allowed and the denied decision and **fails closed**: it passes
   `governance_permits(fail_closed=True)`, and its outer error branch also denies
   (`return False` + `audit_governance_degraded(failed_closed=True)`), so a
-  transport connects ONLY on a positive permit. This deliberately DIVERGES from
+  transport connects ONLY on a positive permit. One exception: Kiro bot messaging,
+  the gateway's built-in chat server for Bots, is a feature rather than a
+  transport, so it never asks this gate or any other `channels` rule; its Feature
+  Preview turns it on or off, each Bot's posting asks `capabilities.messaging`,
+  and a `channels` policy that would have held it, or has an entry matching
+  `bot-messaging`, only logs a warning at start ([channel-host](channel-host.md), decision
+  [2026-12-26](../../decisions/2026-12-26-bot-messaging-is-a-feature-not-a-channel.md)).
+  This deliberately DIVERGES from
   app-activation and `mcp_core._vet_channel_governance` (both fail open) because a
   transport is an externally-reachable network surface — deny-by-default on any
   error is the safer posture there, and a transport that fails to start leaks
@@ -2879,7 +2925,11 @@ read-your-writes should add it deliberately, with its own tests.
   not reach the store left them firing. Only a definite `enabled: true`
   authorizes: app metadata that cannot be READ is no licence to run an app's
   code either, the same closed reading `apps.backend` takes before it spawns
-  one, and the gate persists nothing so the next fire re-asks.
+  one, and the gate persists nothing so the next fire re-asks. The same check
+  asks whether the governance `apps` scope and the admission policy let that app
+  run (`backend_runtime.restart.boot_refusal`): a job of an app that the policy
+  excludes is refused and kept. A one-shot job that comes due then is switched off,
+  as one of a disabled app is.
 
   The ceiling and the composition scan are DISTINCT decisions and both are
   re-run: the ceiling authorizes who may run the command, while the scan judges
@@ -2933,7 +2983,16 @@ read-your-writes should add it deliberately, with its own tests.
   `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
   `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
   or `[`, never shared by two of the spec's documents other than a `PreCompact`,
-  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`); an object-form
+  entry a Bot's move or repair wrote for such a document is also the name its old
+  agent knew it by, kept in the entry's `_crewHookName` key (`CARRIED_NAME_KEY`),
+  honoured only on that Bot's worker session and only when the Bot-move ledger's
+  rows for that Bot list the name with the entry's event, command and matcher
+  (`carried_identity`, `mate_restriction_carry.session_hook_names`; every other
+  reader, and every entry the rows do not list, reads by its own number). While the
+  ledger is damaged on disk, or the session's record or its member id cannot be
+  read, such a `preToolUse` entry blocks the turn's tool calls and one on another
+  event does not run. Its old number is not kept.
   Each name is asked once through `vet_and_audit`, so policy and profile
   together, with one audit row per name: an explicit deny of either, or an LTS
   evaluation error on either, refuses, and short of that a permit of either
@@ -2986,7 +3045,8 @@ read-your-writes should add it deliberately, with its own tests.
   decision row per hook and reads an answer that cannot be had as a refusal in
   every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
-  members `agent` for `POST /api/hooks/agent` and, through
+  members `agent` for `POST /api/hooks/agent`, `POST /api/hooks/send` and
+  the making of a webhook connection by an agent or an app, and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest
   declares `permissions.webhookSource` for that app's own route
   (`app-kit-platform.md` section 42); policy layer only, asked before the token or
@@ -3078,7 +3138,8 @@ real arguments** the ACP event carries:
   `raw_params["path"]` → `filesystem.read`. When every read target the
   arguments name is anchored (a local path that `tool_paths._is_anchored`
   with `require_drive` calls absolute, so with a drive or UNC share on
-  Windows, and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
+  Windows (without it a rooted path with no drive counts too, on every Python
+  version, although `ntpath.isabs` rejects one from 3.13), and spelled so that `~` / `$VAR` / `%VAR%` expansion leaves it
   unchanged, since the matcher expands it but the reading tool may not; or a
   guest path its workdir anchors) and every batch `operations` entry names a
   path (an Image entry keeps its title), `gate_decision` judges the read on them and drops the
@@ -3221,8 +3282,10 @@ decision as a `{channel_type: bool | null}` map (`true` = permitted, `false` =
 denied by policy, `null` = governance evaluation transiently FAILED → the UI shows
 "policy status unavailable", NOT "Off by admin"), for example (illustrative, not
 the full member list) `{"slack": true, "discord": false, "telegram": false}`. It calls
-`governance_permits("channels", <member>, session_key=HOST_SESSION_KEY,
-fail_closed=True)` per member, reading `Decision.permitted`
+`governance_permits_each("channels", <members>, session_key=HOST_SESSION_KEY,
+fail_closed=True)` once, which resolves the ceiling and profile one time (one read of
+the profiles folder, not one per member) and judges each member as
+`governance_permits` would, reading `Decision.permitted`
 (default-missing-to-`False`); a fail-closed **evaluation-error** Decision (marked
 by `rule == "default"` + a "governance error" reason) is surfaced as `null` rather
 than `false`, so a transient failure is never mislabeled as an explicit admin
@@ -3824,6 +3887,15 @@ ban pack installation wholesale. Consulted in `api_themes_install`
 "", fail_closed=True)`) **before any fetch/clone**; a denying policy — or a
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
+
+**Bot self-apply row.** `capabilities.bot_self_apply` is a `SCOPE_CATALOG`
+capability row of the same data-only shape (`capability_default=True`; off in
+the LTS baseline, `BASELINE_CONTROLS`). It governs a Bot applying its own goal
+or milestone change without the owner's card, which happens only for a Bot its
+owner listed in `agents.<name>.self_apply` and only in one of its own check-in
+turns (`handlers/member_self_apply.py`, crew-mode spec). Consulted through
+`vet_and_audit(fail_closed=True)` before the write and again under the goal
+lock; a denying policy or an evaluation error leaves the card for the owner.
 
 Rationale for the tone-only surface (context, not a reason to leave it
 ungoverned):
@@ -4683,9 +4755,14 @@ edition rules included), to the lowest stop that rule may sit at while it is on:
 `security.deny_scope`, without `off`; `parsing.DENY_RULE_MIN_STOPS`, pinned equal
 to it). Any other key or stop, or a value that is not an object, fails the load,
 and a profile carrying it is rejected. Example: `{"deny_rule_min_stop": {"*":
-"trust", "git-publish-push-protected-branch-name": "yolo"}}` keeps every rule's
+"trust", "iac-teardown-terraform-destroy": "yolo"}}` keeps every rule's
 card from being answered by Trust or Approve for me, and that one rule's card
-(a push to a protected branch name) from being answered even by YOLO. Read through `deny_scope.policy_min_stop`, a memory read of the
+from being answered even by YOLO. This minimum is the only thing that holds an
+ordinary rule at `yolo`: a stop the owner saves for one ends at `trust`, and a rule
+held for a person (a disk or home wipe, a refused protected-branch push, a reverse
+shell) sits at `yolo` with no entry
+([2026-12-21](../../decisions/2026-12-21-only-the-class-held-for-a-person-reaches-the-yolo-stop.md)).
+Read through `deny_scope.policy_min_stop`, a memory read of the
 installed ceiling (the higher of the rule's entry and `*`; `normal`, no minimum,
 when it names neither; `yolo` when the ceiling cannot be read). A rule's stop is
 the higher of its saved stop and this minimum, everywhere the stop is read.
@@ -4694,7 +4771,9 @@ other than `off` with 409 `policy_min_stop`, Set all rules writes each rule's ow
 minimum when it is higher, and the snapshot names each row's `scope_min`, which the
 Settings slider uses to snap up and show a lock line, and its `scope_after` (the
 stop the row shows once Set all rules moved every rule to each stop, the strictest
-of every rule with its pattern), which the Set all rules dialog counts by. It never turns a rule on and
+of every rule with its pattern), which the Set all rules dialog counts by, and its
+`scope_after_held` (whether a policy minimum sets that stop, read for every rule the
+pattern names), which names the rules the policy holds. It never turns a rule on and
 never stops the owner turning one off: a policy that needs a rule on in every chat
 pins it with `commands`, which also takes its card away. Two tiers fold key by key
 to the higher stop, a key one tier names standing (the restriction class of
@@ -4858,7 +4937,9 @@ process.
 Separately, a mode report read after a requested-`auto` start has settled that puts the
 session in a mode it may not hold (`acceptEdits` or `bypassPermissions`, which it never
 requested, or an `auto` Crew withdrew, the ceiling does not permit as `trust`, or that a
-session on the foreign-`settings.local.json` exclusion path reached) schedules the same
+session on the foreign-`settings.local.json` exclusion path reached, unless the file it
+leaves out is another Crew session's seed, both file-ask builds succeeded, and its own
+start request carried all of Crew's file ask rules) schedules the same
 captured-process stop from the existing reader and waits for it before that reader can
 dispatch an agent-started turn. Any other settled `auto`, such as the end of a `plan`
 cycle approved with the adapter's "use auto mode" option, schedules nothing; a report read
@@ -4882,6 +4963,10 @@ path that can arm it — and every path that HONOURS an existing grant — refus
   points that honour a LIVE grant. Gating only at arming left an already-armed grant
   running to its own TTL, so an admin who denied `yolo` mid-session kept
   auto-approving every tool for up to 24h.
+- `safety_override.renew` — the one path that can arm a grant that already LAPSED.
+  A deny does not revoke a lapsed grant (there is none to revoke), so its 5-minute
+  renew grace window outlives the install. `renew` refuses under a deny, at entry and
+  again under the lock before it commits, and answers `reason: not_active`.
 
 **A denial REVOKES the grant; it does not merely mask it.** This matters because the
 same predicate answers two different questions. `is_active` is both "may this tool
@@ -5141,9 +5226,16 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   an empty `credential.helper` reset; the isolated default env forwards none, also on
   Windows, where it still reads the system config. A killed fetch keeps none of its
   download, so the check's deadline (`updates_check._GIT_FETCH_TIMEOUT_S`, 300s) must
-  cover the whole transfer of a far-behind checkout; after every fetch, timed-out ones
-  included, it reaps stale `tmp_pack_*` from the checkout's object store through
-  `git_tmp_packs`. The
+  cover the whole transfer of a far-behind checkout. In a partial clone the fetch asks
+  for the clone's own filter (`blob:none` or `tree:0`, read from any of its remotes):
+  without it the server sends new files as changes to files the clone lacks, and the fetch
+  fails. The clone then holds the commit without its files, so a caller names the files it
+  reads next (`paths=`; the check names the version file and `CHANGELOG.md`) and the
+  missing ones (first the folders above them, in a treeless clone) are fetched by id from
+  the same URL, with no commit offered as already present, since the server leaves out the
+  files of an offered commit; a failure there leaves the commit as the answer. After every
+  fetch, timed-out ones included, it reaps stale `tmp_pack_*` from the checkout's object
+  store through `git_tmp_packs`. The
   throwaway dir carries no scratch owner record and no allocator name, so the scratch sweep
   leaves it:
   it is removed on every path, including an error while it is built and a cancel that
@@ -5232,7 +5324,8 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop
   the whole server.
 - `platform/governance_profiles.py` — `ProfileStore` (hot-reload),
-  `resolve_active_scope`, `governance_permits`, `governance_floor_ordinal`,
+  `resolve_active_scope`, `governance_permits`, `governance_permits_each`,
+  `governance_floor_ordinal`,
   `GOVERNANCE_ERROR_REASON` (the eval-error marker consumers match on),
   `vet_and_audit`.
 - `security/paths_lists.py` — `_SENSITIVE_HOME_DIRS` keystone entries.

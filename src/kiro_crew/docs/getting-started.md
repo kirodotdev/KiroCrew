@@ -87,7 +87,7 @@ AppArmor profile the agent sandbox needs on hosts that restrict user namespaces.
 
 ```bash
 umask 022                       # see the umask note above
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none --single-branch https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
 pip install -e ".[voice]"       # [voice] adds the optional speech-to-text extras
@@ -100,7 +100,7 @@ build` does both steps plus a `.venv`.
 ### Agent backend: KAS
 
 The default harness is KAS (`agent.acp_backend: kas`), which runs Kiro Crew's
-own bundled engine; a saved `kiro` runs on it too, so no `kiro-cli` is needed.
+own bundled engine; a saved `kiro` runs on it too.
 Sign in to Kiro on the dashboard's **Kiro account** page, or run:
 
 ```bash
@@ -158,6 +158,12 @@ running sub-agents of an idle Kiro chat are cancelled, even ones that ran on you
 sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
 
+On a host with no dashboard, `kirocrew kas login --api-key-stdin` saves a key the
+same way: it reads one line from standard input (`< keyfile`, or a pipe) and, on a
+terminal, asks for the key without showing it. A remote crew you launch can sign
+in with the key you saved on this computer, with no device code: the launch hands
+it to the new machine sealed, so AWS never stores it.
+
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the
 Kiro Agent that uses Kiro Crew's sign-in uses that account. **Switch account**
@@ -206,7 +212,7 @@ an account check runs in between, so prefer **Switch account** when sub-agents
 are running.
 
 Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
-what carries over (agents, MCP servers, steering, your login), why a Crew chat
+what carries over (agents, MCP servers, steering), why a Crew chat
 behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.
 Coming from Claude Code? [Coming from Claude Code](coming-from-claude-code.md)
 says what Kiro Crew adds around it and how to run Claude Code as the harness.
@@ -294,8 +300,8 @@ conversation.
 kirocrew doctor
 ```
 
-Reports, among other checks, the resolved platform edition, the `kiro-cli` binary
-and login state, the project directory, the agent config and its MCP entries,
+Reports, among other checks, the resolved platform edition, the KAS engine
+and the Kiro sign-in, the project directory, the agent config and its MCP entries,
 confinement and the sandbox, services, channels and access, workload, Slack
 credentials, gateway status, and the embedding runtime and model. It repairs
 missing MCP entries where it can, and prints a specific fix hint for anything it

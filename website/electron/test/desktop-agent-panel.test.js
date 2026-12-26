@@ -2,8 +2,9 @@
 
 // The desktop agent's panel (runtime/desktop-agent/panel-window.js) and what a
 // shortcut press or a tray item does with it: a non-activating, content
-// protected, transparent panel at the top center of the display under the
-// pointer, the size its page reports (desktop-agent-island.test.js), signed
+// protected, transparent panel with its orb at the top center of the display
+// under the pointer (panel-placement.test.js), the size its page reports
+// (desktop-agent-island.test.js), signed
 // in to the dashboard's /desktop-agent route, shown without activating the app
 // and made the key window so the person's typing reaches it, with the app kept
 // in the macOS Dock. Also what the
@@ -18,7 +19,7 @@ const assert = require("node:assert/strict");
 
 const { BACKEND_URL, BOUNDED, fakeBrowserWindowClass, harness } = require("./desktop-agent-test-helpers");
 const {
-  createPanelWindow, panelBounds, PANEL_MAX_WIDTH, PANEL_MIN_HEIGHT, PANEL_PATH, PANEL_TITLE,
+  createPanelWindow, panelBounds, PANEL_ORB_SIZE, PANEL_PATH, PANEL_TITLE,
 } = require("../runtime/desktop-agent/panel-window");
 const { SUGGESTED_HOTKEY } = require("../runtime/desktop-agent/hotkey");
 const { EXTERNAL_URLS } = require("../external-scheme");
@@ -38,7 +39,8 @@ async function turnedOn(options) {
   return { h, press };
 }
 
-const sentChannels = (wc) => wc.sent.map(([channel]) => channel);
+/** What the panel's document heard, that it shows left out (its own test below). */
+const sentChannels = (wc) => wc.sent.map(([channel]) => channel).filter((channel) => channel !== "desktop-agent:panel-shown");
 
 /** The panel's state report, as the preload makes it: an invoke the shell answers true once it applied it. */
 async function report(h, wc, state) {
@@ -54,6 +56,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(h.made.length, 1);
   const win = h.panel();
   assert.equal(win.options.type, "panel");
+  assert.equal(win.options.acceptFirstMouse, true, "one click acts while another app has the keys");
   assert.equal(win.options.show, false);
   assert.equal(win.options.frame, false);
   assert.equal(win.options.alwaysOnTop, true);
@@ -66,8 +69,9 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.equal(win.options.backgroundColor, "#00000000");
   assert.equal(win.options.hasShadow, true);
   assert.equal("vibrancy" in win.options, false, "a token surface: a material would not follow the theme");
-  assert.equal(win.options.width, 480);
-  assert.equal(win.options.height, PANEL_MIN_HEIGHT);
+  // The orb, until the page reports what it shows.
+  assert.equal(win.options.width, PANEL_ORB_SIZE);
+  assert.equal(win.options.height, PANEL_ORB_SIZE);
   assert.equal(win.options.resizable, false);
   assert.deepEqual(win.options.webPreferences, {
     preload: "/virtual/electron/preload.js",
@@ -158,18 +162,18 @@ test("show without focus leaves the key window where it is", () => {
   panel.dispose();
 });
 
-test("the panel sits at the top center of the display under the pointer", BOUNDED, async () => {
+test("the panel's orb sits at the top center of the display under the pointer", BOUNDED, async () => {
   const { h, press } = await turnedOn();
   press();
   const win = h.panel();
-  // The harness's pointer is on a display whose work area starts at x 1440.
-  // The first size is the input pill, just under the menu bar.
-  const expected = { x: 1440 + (1920 - PANEL_MAX_WIDTH) / 2, y: 25 + 8, width: PANEL_MAX_WIDTH, height: PANEL_MIN_HEIGHT };
+  // The harness's pointer is on a display 1920 wide from x 1440, its menu bar
+  // 25 tall. The first size is the orb, centered on it, just under the menu bar.
+  const expected = { x: 1440 + 1920 / 2 - PANEL_ORB_SIZE / 2, y: 25 + 8, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE };
   assert.deepEqual(win.bounds, expected);
   assert.deepEqual({ x: win.options.x, y: win.options.y, width: win.options.width, height: win.options.height }, expected);
-  assert.deepEqual(panelBounds({ x: 0, y: 0, width: 400, height: 300 }), { x: 0, y: 8, width: 400, height: PANEL_MIN_HEIGHT });
-  assert.deepEqual(panelBounds({ x: -1920, y: 0, width: 1920, height: 1080 }), {
-    x: -1920 + (1920 - PANEL_MAX_WIDTH) / 2, y: 8, width: PANEL_MAX_WIDTH, height: PANEL_MIN_HEIGHT,
+  assert.deepEqual(panelBounds({ x: 0, y: 0, width: 400, height: 300 }, { x: 182, y: 33 }), { x: 182, y: 33, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE });
+  assert.deepEqual(panelBounds({ x: -1920, y: 25, width: 1920, height: 1055 }, { x: -978, y: 33 }), {
+    x: -978, y: 33, width: PANEL_ORB_SIZE, height: PANEL_ORB_SIZE,
   });
 });
 
@@ -312,6 +316,7 @@ test("off macOS the panel is an ordinary window", () => {
   });
   panel.show();
   assert.equal("type" in made[0].options, false);
+  assert.equal("acceptFirstMouse" in made[0].options, false);
 });
 
 // --- the Dock ---------------------------------------------------------------
@@ -375,6 +380,8 @@ test("the panel is admitted to the local gate while it is open, and only then", 
 const labels = (h) => h.agent.trayItems().map((item) => item.label);
 const LIVE = ["Ask Kiro Crew", "Stop"];
 const IDLE = ["Ask Kiro Crew"];
+/** Nothing live, and the panel on screen: the item hides it. */
+const SHOWN = ["Hide Ask Kiro Crew"];
 
 /** A panel whose document has loaded and reported a live run, with the gateway held. */
 async function liveRun(options) {
@@ -488,7 +495,7 @@ test("closing the panel or navigating its main frame during a run stops it; an i
   assertSignedIn(stop, "POST", STOP_PATH);
   stop.respond({ body: { run: { state: "stopped" } } });
   await h.agent.whenStopSettled();
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN, "the window stayed on screen");
 });
 
 test("a panel that goes away with nothing live sends nothing", BOUNDED, async () => {
@@ -536,7 +543,7 @@ test("a live report is answered once the shell holds the run: a crash right afte
   });
   await holding;
   assert.equal(answered, false, "no answer while the gate still probes, so the panel asks for nothing yet");
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN);
   release();
   assert.equal(await took, true);
   assert.deepEqual(labels(h), LIVE, "live from the answer on");
@@ -582,7 +589,7 @@ test("a newer panel's report is not overwritten by the lost panel's stop", BOUND
   await h.agent.whenStopSettled();
   assert.deepEqual(labels(h), LIVE, "the open panel owns the run's state now");
   await report(h, next.webContents, { live: false, listening: false });
-  assert.deepEqual(labels(h), IDLE);
+  assert.deepEqual(labels(h), SHOWN);
 });
 
 test("a newer panel lost while the first stop is in flight gets a stop of its own", BOUNDED, async () => {
@@ -785,7 +792,7 @@ test("the tray's Ask shows the panel and its Stop reaches the panel and the gate
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`]);
   assert.deepEqual(h.agent.trayItems().map((item) => item.label), LIVE, "the open panel says when the run ended");
   await report(h, wc, { live: false });
-  assert.deepEqual(h.agent.trayItems().map((item) => item.label), ["Ask Kiro Crew"]);
+  assert.deepEqual(labels(h), SHOWN);
   await items[1].click();
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "a Stop with nothing live sends nothing");
 });

@@ -109,7 +109,7 @@ function setViewport(width: number) {
 }
 
 async function renderWith(count: number, route?: string) {
-  vi.mocked(api).artifacts = vi.fn().mockResolvedValue({
+  vi.mocked(api.artifacts).mockResolvedValue({
     artifacts: Array.from({ length: count }, (_, i) => artifact(i)),
   })
   vi.mocked(api).artifactSessionDocs = vi.fn().mockResolvedValue({ docs: [] })
@@ -122,13 +122,14 @@ async function renderWith(count: number, route?: string) {
 // ArtifactsPageGallery.tsx.
 const src = () => readPageFamily('ArtifactsPage')
 // WidgetThumb and its THUMB_HEIGHT_SPACE key space were extracted into the
-// shared components/library/ArtifactThumbs.tsx module (so DrivePage can render
+// shared components/library/ArtifactThumbs.tsx module (so another page can render
 // identical previews); the thumbnail-height assertions below read it there.
 const thumbsSrc = () => readFileSync(join(__dirname, '..', 'components', 'library', 'ArtifactThumbs.tsx'), 'utf8')
 
 describe('ArtifactsPage keeps the axis on the page at one column', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(api.artifacts).mockReset()
     listProps.scrollerRef = undefined
     mobile = true
     // Cleared first: the page reads four `mc-artifacts-*` keys (`view`,
@@ -220,7 +221,7 @@ describe('ArtifactsPage keeps the axis on the page at one column', () => {
     // `PageHeader` carries the page gutter itself, so the scroll host must not:
     // nested paddings put the title 32px in while the cards it labels stay at 16.
     expect(host.className).not.toMatch(/px-4/)
-    expect(header.className).toMatch(/px-4/)
+    expect(header).toHaveClass('pl-rail-offset-4', 'pr-rail-offset-4')
   })
 
   it('reserves the cached height for a thumbnail instead of the ceiling', async () => {

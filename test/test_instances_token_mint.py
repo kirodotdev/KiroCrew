@@ -7,13 +7,14 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import subprocess
 
 import pytest
 from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 # A synthetic GitHub token the redactor removes; an AWS key ID or a bare 40-character
 # run stays visible.
@@ -115,6 +116,12 @@ class TestTokenMint:
 
         argv = _build_ssh_argv("cd-1", "echo hi")
         assert argv[0] == "ssh" and argv[-2] == "cd-1"
+        # The login shell sshd runs the command with only starts sh.
+        assert shlex.split(_build_ssh_argv("cd-1", "echo it's a\\b")[-1]) == [
+            "sh",
+            "-c",
+            "echo it's a\\b",
+        ]
         assert "BatchMode=yes" in argv and "AddressFamily=inet" in argv
         # -n redirects ssh's stdin from the null device. Without it the child
         # inherits the gateway's stdin, and through a ProxyCommand that channel
@@ -546,6 +553,46 @@ class TestTokenMintHomePointer:
 
         assert proc.stdout == f"{CONFIG_DIR_NAME}  token --ttl 20h --port 5477\n"
         assert proc.stderr == ""
+
+    @pytest.mark.parametrize(
+        "login_shell",
+        [
+            pytest.param(
+                name,
+                marks=pytest.mark.skipif(
+                    not shutil.which(name, path="/usr/bin:/bin"), reason=f"no {name}"
+                ),
+            )
+            for name in ("sh", "bash", "zsh", "fish")
+        ],
+    )
+    def test_the_ssh_mint_runs_under_any_login_shell(self, tmp_path, login_shell):
+        # sshd runs the remote command as `<login shell> -c <command>`; fish
+        # refuses the POSIX sh the mint is written in.
+        from kiro_crew.instances.token_mint import _build_ssh_argv, build_remote_token_command
+
+        launcher = tmp_path / ".local" / "bin" / "kirocrew"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text('#!/bin/sh\necho "$KIROCREW_EMBED_FORWARD_PORT $*"\n')
+        launcher.chmod(0o755)
+        cmd = build_remote_token_command(
+            "", port=self.PORT, embed_parent_port=5476, embed_forward_port=7778
+        )
+
+        proc = subprocess.run(
+            [shutil.which(login_shell, path="/usr/bin:/bin"), "-c", _build_ssh_argv("h", cmd)[-1]],
+            # fish keeps its runtime files under XDG_RUNTIME_DIR, else outside tmp_path.
+            env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(tmp_path)},
+            capture_output=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+            cwd=tmp_path,
+        )
+
+        assert (proc.returncode, proc.stdout) == (
+            0,
+            "7778 token --port 5477 --embed-parent-port 5476\n",
+        )
 
     @pytest.mark.skipif(
         os.getuid() == 0 if hasattr(os, "getuid") else True, reason="root reads a mode-000 file"

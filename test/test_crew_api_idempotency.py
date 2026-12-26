@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,9 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from test_crew_api_responses import (  # noqa: F401 -- fixtures
     AS_OWNER,
     ASK,
@@ -34,6 +38,8 @@ from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.dashboard import crew_api_artifacts as arts
 from kiro_crew.dashboard import crew_api_idempotency as idem
 from kiro_crew.dashboard import crew_api_responses as responses
+from kiro_crew.dashboard import crew_api_scopes
+from kiro_crew.dashboard.crew_api_errors import contract_error
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY as RESPONSES_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.testing.wait import await_until
@@ -60,10 +66,13 @@ class _Work:
         self.release: asyncio.Event | None = None
         self.result_id: str | None = None
         self.raises: BaseException | None = None
+        self.keeps_first = False
 
     async def __call__(self, request: web.Request) -> web.StreamResponse:
         self.runs += 1
         n = self.runs
+        if self.keeps_first:
+            await idem.keep_first(request)
         if self.result_id is not None:
             idem.note_result(request, f"{self.result_id}{n}", stream=False)
         self.started.set()
@@ -100,6 +109,8 @@ async def api(tmp_path: Path, monkeypatch):
 
     async def handler(request: web.Request) -> web.StreamResponse:
         body = await request.json()
+        if "judge" in kind:
+            request[crew_api_scopes.JUDGE_AGAIN_KEY] = kind["judge"]
         replay = (kind.get("replay") or _replay) if kind["result"] == idem.TURN else None
         return await idem.run_once(
             request, body, lambda: work(request), result=kind["result"], replay=replay
@@ -282,6 +293,33 @@ async def test_another_grant_never_gets_the_running_turns_id(api) -> None:
     assert (body_a["id"], body_b["id"]) == ("thing_1", "thing_2")
 
 
+@pytest.mark.asyncio
+async def test_a_request_refused_with_its_key_held_leaves_the_key_to_the_next(api) -> None:
+    """The owner takes the access away while the request waits for its key. One that comes
+    at the same time is told to retry, and that retry runs: the refusal is no result."""
+    judging, answer_now = asyncio.Event(), asyncio.Event()
+    refusals = [contract_error(403, "grant_paused", "paused", "req_1"), None]
+
+    async def _judge() -> web.Response | None:
+        judging.set()
+        await answer_now.wait()
+        return refusals.pop(0)
+
+    api.kind["judge"] = _judge
+    first = asyncio.ensure_future(_post(api))
+    try:
+        await await_until(judging, what="the judgement")
+        waiter, said = await _post(api)
+        assert (waiter.status, _code(said)) == (409, "idempotency_key_in_use")
+    finally:
+        answer_now.set()
+    refused, body = await await_until(first, what="the first request")
+    assert (refused.status, _code(body)) == (403, "grant_paused")
+    assert (api.work.runs, api.store.claims, list(api.directory.rglob("*.json"))) == (0, {}, [])
+    retried, body = await _post(api)
+    assert (retried.status, body["id"], api.work.runs) == (200, "thing_1", 1)
+
+
 # ── whose a key is ────────────────────────────────────────────────────────────
 
 
@@ -331,6 +369,50 @@ async def test_a_kept_result_survives_a_new_store_on_the_same_directory(api) -> 
     api.server.app[idem.STORE_KEY] = idem.IdempotencyStore(directory=api.directory, clock=api.clock)
     _response, body = await _post(api)
     assert body["id"] == "thing_1" and api.work.runs == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["answers", "refuses", "raises a refusal", "fails"])
+async def test_a_record_kept_first_is_replaced_removed_or_left(tmp_path, end) -> None:
+    store = idem.IdempotencyStore(directory=tmp_path)
+    app = {idem.STORE_KEY: store}
+    runs = 0
+
+    async def _ask() -> web.StreamResponse:
+        request = make_mocked_request("POST", "/x", headers={idem.HEADER: KEY}, app=app)
+        request["user"] = "U1"
+
+        async def _work() -> web.StreamResponse:
+            nonlocal runs
+            runs += 1
+            await idem.keep_first(request)
+            assert len(list(tmp_path.rglob("*.json"))) == 1
+            if end == "refuses":
+                return web.json_response({}, status=409)
+            if end == "raises a refusal":
+                raise web.HTTPForbidden
+            if end == "fails":
+                raise RuntimeError
+            return web.json_response({"done": True})
+
+        return await idem.run_once(request, {}, _work)
+
+    for _ in range(2):
+        try:
+            last = await _ask()
+        except (web.HTTPForbidden, RuntimeError):
+            last = None
+    kept = len(list(tmp_path.rglob("*.json")))
+    if end in ("refuses", "raises a refusal"):
+        assert (runs, kept) == (2, 0)
+    else:
+        assert (runs, kept) == (1, 1)
+        if end == "fails":
+            assert last.status == 404
+            assert json.loads(last.body)["error"]["code"] == "idempotency_result_gone"
+        else:
+            assert json.loads(last.body) == {"done": True}
+    assert store.claims == {}
 
 
 @pytest.mark.asyncio
@@ -439,6 +521,68 @@ async def test_running_claims_count_toward_the_per_caller_limit(api, monkeypatch
         api.work.release.set()
     await await_until(first, what="the first request")
     assert api.work.runs == 1
+
+
+@pytest.mark.asyncio
+async def test_a_running_key_kept_first_counts_once(api) -> None:
+    assert idem.MAX_KEYS_PER_CALLER == 10_000
+    kept = api.directory / idem._digest("user:U_OWNER")
+    kept.mkdir(parents=True)
+    for n in range(9_998):
+        path = kept / f"{n:064x}{idem._SUFFIX}"
+        path.touch()
+        os.utime(path, (api.clock.now, api.clock.now))
+    release = api.work.release = asyncio.Event()
+    api.work.keeps_first = True
+    running = asyncio.ensure_future(_post(api, key="k-9999"))
+    try:
+        await await_until(api.work.started, what="the work started")
+        assert len(list(kept.iterdir())) == 9_999
+        api.work.release = None  # only the first request is held
+        assert (await _post(api, key="k-10000"))[0].status == 200
+        response, body = await _post(api, key="k-10001")
+        assert (response.status, _code(body)) == (429, "rate_limited")
+    finally:
+        release.set()
+    await await_until(running, what="the running request")
+    # The end of the running request frees nothing: its key stays kept.
+    assert (await _post(api, key="k-10001"))[0].status == 429
+    assert api.work.runs == 2
+
+
+@pytest.mark.asyncio
+async def test_a_key_whose_last_write_failed_counts_once(api) -> None:
+    caller = idem._digest("user:U_OWNER")
+    kept = api.directory / caller
+    kept.mkdir(parents=True)
+    for n in range(9_998):
+        path = kept / f"{n:064x}{idem._SUFFIX}"
+        path.touch()
+        os.utime(path, (api.clock.now, api.clock.now))
+    real, saves = api.store.save, []
+
+    def _first_only(*args: Any) -> None:
+        saves.append(args)
+        if len(saves) == 2:
+            raise OSError("disk")
+        real(*args)
+
+    api.store.save = _first_only
+    api.work.keeps_first = True
+    _response, first = await _post(api, key="k-9999")
+    assert list(api.store.unwritten) == [(caller, idem._digest("k-9999"))]
+    assert len(list(kept.iterdir())) == 9_999
+    # Counted as it goes, and counted again from the directory.
+    assert api.store._counts[caller] == 9_999 == api.store._recount(caller)
+    api.work.keeps_first = False
+    assert (await _post(api, key="k-10000"))[0].status == 200
+    response, body = await _post(api, key="k-10001")
+    assert (response.status, _code(body)) == (429, "rate_limited")
+    assert (await _post(api, key="k-9999"))[1] == first
+    # Its time is up once, too.
+    api.clock.now += idem.TTL_SECS
+    assert api.store.load(caller, idem._digest("k-9999")) is None
+    assert api.store._counts[caller] == 9_999
 
 
 @pytest.mark.asyncio

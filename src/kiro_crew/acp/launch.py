@@ -49,7 +49,9 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
+from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
+from kiro_crew.acp.spawn_env_record import log_spawn_env
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
 from kiro_crew.agent_sdk.backends import launch_for
@@ -63,6 +65,7 @@ from kiro_crew.env import (
     _validated_bin_dir,
     append_mcp_path_dirs,
     describe_search_path,
+    fit_child_path,
     mise_data_dir,
     mise_data_dirs,
 )
@@ -82,6 +85,7 @@ from kiro_crew.sandbox import (
     shielded_prepare_off_loop,
     ssh_auth_sock_consent_notice,
 )
+from kiro_crew.unscoped_agents import remember_unscoped_agent
 
 # The client's logger name, because the helpers below were the client's and every
 # log line they emit has always been filed there. The launch tail itself logs under
@@ -204,6 +208,12 @@ def _normalize_exe_casing(path: str | None) -> str | None:
         return path
 
 
+def _absolute_exe(path: str) -> str:
+    """*path* with its true casing, made absolute against the gateway's directory: a cached
+    relative name would name another file to a child started elsewhere."""
+    return str(Path(_normalize_exe_casing(path) or path).absolute())
+
+
 def _mise_node_installs_dir() -> Path:
     """Canonical path to mise's Node installs directory.
 
@@ -265,27 +275,83 @@ def _resolve_node_for_script(script_path: str) -> str | None:
     return None
 
 
-def _npm_windows_shim_target(shim: str, bin_name: str, package_target: Path) -> str | None:
-    """The file an npm Windows bin shim launches, or ``None`` when *shim* is not one.
+def _npm_windows_shim_argv(
+    shim: str, bin_name: str, package_entry: Path, search_path: str, *, node_name: str
+) -> list[str] | None:
+    """The argv that runs what an npm Windows ``.cmd`` shim launches, without the shim.
 
-    On Windows, ``npm i -g`` cannot symlink a package's ``bin``, so it writes text
-    shims into the global bin directory -- ``<bin_name>.cmd`` among them -- each
-    running ``<that dir>/node_modules/<package_target>``. Python's ``CreateProcess``
-    runs such a ``.cmd``, but a Node child does not: since the CVE-2024-27980 fix
-    ``child_process.spawn``/``execFile`` refuse a ``.cmd`` or ``.bat`` without a shell
-    (``spawn EINVAL``). A path Crew hands to a Node child to run is therefore the
-    target the shim names, never the shim, with no shell in between.
-
-    Matched by layout, not by reading the shim: a shim whose name is *bin_name* (any
-    extension) sitting next to ``node_modules/<package_target>``. Reading the shim's
-    text would trust a script anything on PATH can write; the layout check accepts
-    only the file npm itself would have put there.
+    ``None`` off Windows and when *shim* is not a ``.cmd``/``.bat`` npm wrote for
+    *bin_name* (:func:`_npm_windows_shim_target`). Otherwise a ``.exe`` target runs as
+    it is, and a script target runs under the ``node.exe`` beside the shim, as the
+    shim itself would pick, else the *node_name* Crew's own PATH lookup finds
+    (*search_path*), made absolute; ``[]`` when there is none. ``self_served_command``
+    asks for ``node.exe``, never a ``node.cmd``; the Node-adapter ladder asks for
+    ``node``. Every path returned is absolute. Blocking (stats files).
     """
-    path = Path(shim)
-    if path.stem.casefold() != bin_name.casefold():
+    if not platform_compat.IS_WINDOWS or Path(shim).suffix.casefold() not in (".cmd", ".bat"):
         return None
-    target = path.parent / "node_modules" / package_target
-    return str(target) if target.is_file() else None
+    target = _npm_windows_shim_target(shim, bin_name, package_entry)
+    if target is None:
+        return None
+    resolved = str(Path(target).resolve())
+    if Path(resolved).suffix.casefold() == ".exe":
+        return [resolved]
+    beside = Path(shim).parent / "node.exe"
+    node = str(beside) if beside.is_file() else shutil.which(node_name, path=search_path)
+    return [os.path.abspath(node), resolved] if node else []
+
+
+class AcpNodeMissing(AcpError):  # noqa: N818
+    """An npm-installed harness's entry is a Node script and no node.exe was found.
+
+    Non-retryable: a respawn finds the same missing Node, so ``ensure_ready`` refuses
+    once. ``transient`` is fixed False, and the message is Crew's own wording.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, transient=False, user_worded=True)
+
+
+def self_served_command(backend: str, binary: str, extra_env: Mapping[str, str]) -> list[str]:
+    """The argv prefix that runs *backend*'s resolved *binary* without its npm ``.cmd`` shim.
+
+    On Windows ``npm i -g`` installs the harness as a ``.cmd`` shim, and
+    ``CreateProcess`` starts a ``.cmd`` through ``cmd.exe``. ``cmd.exe`` cannot keep a
+    UNC working directory: it runs in ``%SystemRoot%`` instead, so a config read-back
+    started there resolves no project layer for a mapped-drive project. For a row with
+    ``npm_bin_entries``, such a shim becomes the file it launches
+    (:func:`_npm_windows_shim_argv`).
+
+    ``[binary]`` off Windows and for anything that is not such a shim. A script entry
+    with no node.exe found raises :class:`AcpNodeMissing` instead of starting the shim. The
+    node.exe lookup searches the ``PATH`` the session overlay *extra_env* sets, else the
+    gateway's. Blocking (stats files); callers run it off the loop.
+    """
+    # Function-local: this module binds no ``augmented_path`` of its own, so the
+    # ladders' reads of the client's one stay the only ones.
+    from kiro_crew.env import augmented_path
+
+    launch = launch_for(backend)
+    search_path = augmented_path(extra_env.get("PATH", os.environ.get("PATH", "")))
+    for entry in launch.npm_bin_entries:
+        argv = _npm_windows_shim_argv(
+            binary, launch.binary, Path(entry), search_path, node_name="node.exe"
+        )
+        if argv == []:
+            # The chat gets the remedy; the paths, which can name the user, go to the log.
+            logger.warning(
+                "%s at %s runs a Node script, but no node.exe was found (%s)",
+                launch.binary,
+                binary,
+                describe_search_path(search_path),
+            )
+            raise AcpNodeMissing(
+                f"{launch.binary} needs Node.js, but no node.exe was found. Install "
+                "Node.js, then start a new chat."
+            )
+        if argv is not None:
+            return argv
+    return [binary]
 
 
 #: Sentinel for "not yet resolved": every host's cached resolution starts here, and the
@@ -361,10 +427,10 @@ def _resolve_node_adapter_argv(
       5. Augmented PATH (includes mise shims, nvm, fnm, volta, npm -g).
 
     On Windows a candidate that is the ``.cmd`` shim ``npm i -g`` wrote for the
-    adapter (:func:`_npm_windows_shim_target`) is never returned: the argv is the
+    adapter is never returned (:func:`_npm_windows_shim_argv`): the argv is the
     script it launches under the ``node.exe`` beside it, as the shim itself would
-    pick, else under the ``node`` Crew finds on PATH. With no node, the candidate is
-    skipped.
+    pick, else under the ``node`` Crew finds on PATH, made absolute. With no node,
+    the candidate is skipped.
     """
     # Read through the client at call time: its unit tests rebind
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
@@ -415,16 +481,12 @@ def _resolve_node_adapter_argv(
         candidates.append(on_path)
 
     for script in candidates:
-        shim_target = (
-            _npm_windows_shim_target(script, bin_name, package_entry)
-            if platform_compat.IS_WINDOWS and Path(script).suffix.casefold() in (".cmd", ".bat")
-            else None
+        shim_argv = _npm_windows_shim_argv(
+            script, bin_name, package_entry, search_path, node_name="node"
         )
-        if shim_target:
-            beside = Path(script).parent / "node.exe"
-            shim_node = str(beside) if beside.is_file() else shutil.which("node", path=search_path)
-            if shim_node:
-                return [shim_node, str(Path(shim_target).resolve())], search_path
+        if shim_argv is not None:
+            if shim_argv:
+                return shim_argv, search_path
             continue
         resolved = str(Path(script).resolve())
         node = _resolve_node_for_script(resolved)
@@ -437,10 +499,10 @@ def _resolve_node_adapter_argv(
         # Casing-normalize (Windows): a `which`-resolved .EXE must reach a
         # launcher-style shim with its true on-disk name (see _normalize_exe_casing).
         if platform_compat.is_executable_file(script):
-            return [_normalize_exe_casing(script) or script], search_path
+            return [_absolute_exe(script)], search_path
         node_on_path = shutil.which("node", path=search_path)
         if node_on_path:
-            return [node_on_path, resolved], search_path
+            return [str(Path(node_on_path).absolute()), resolved], search_path
 
     return None, search_path
 
@@ -608,15 +670,33 @@ def bump_resolution_generation(backend: str) -> None:
     _resolution_generation[backend] = _resolution_generation.get(backend, 0) + 1
 
 
+def resolution_gone(cached: object) -> bool:
+    """Whether a cached ``(found, searched)`` names a file that does not exist.
+
+    *found* is a path or an argv. A harness moved while the gateway runs leaves its old
+    path cached, so a spawn asks this and resolves again. It keeps the old answer when
+    that finds nothing: a miss published over it would outlive a reinstall. A cached
+    miss is not "gone". Blocking (stats files).
+    """
+    found = cached[0] if isinstance(cached, tuple) and cached else None
+    paths = [found] if isinstance(found, str) else found if isinstance(found, list) else []
+    return any(not os.path.isfile(p) for p in paths)
+
+
 def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     """Find *backend*'s own executable and the PATH searched for it.
 
     Three rungs, the plain-binary ladder: explicit override, then mise, then the
     augmented PATH with the record's ``install_dirs`` behind it, so an install made
-    while the gateway runs resolves on the next probe. No ``node_modules`` rung and no
+    while the gateway runs resolves on the next probe. On Windows a record that
+    installs with ``npm i -g`` also has npm's default global folder (``%APPDATA%\\npm``)
+    behind those, for the same reason: npm puts it on PATH for new shells only, and
+    the gateway's PATH is the one it started with. No ``node_modules`` rung and no
     node resolution, because every harness this serves is a binary that speaks ACP
     itself rather than a Node entry script -- which is exactly what membership in
-    ``ACP_BACKEND_LAUNCH`` asserts.
+    ``ACP_BACKEND_LAUNCH`` asserts. The one exception is after this ladder: on Windows
+    an npm ``.cmd`` shim it finds may be started as the file it launches, a Node
+    script among them (:func:`self_served_command`).
 
     The binary name and the override variable come from that record, so a harness is
     resolved by its row rather than by a function of its own.
@@ -628,6 +708,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
     # to reach every ladder that asks mise; a rebind of the client's ``augmented_path``
     # has to reach the directory list this ladder searches and reports.
+    from kiro_crew import env_node_windows
     from kiro_crew.acp.client import _mise_which, augmented_path
 
     launch = launch_for(backend)
@@ -636,13 +717,16 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     install_dirs = [
         _validated_bin_dir(os.path.normpath(d.format(home=home))) for d in launch.install_dirs
     ]
+    # Empty off Windows; each entry passes the same absolute, no-separator, no-NUL
+    # test as ``_validated_bin_dir``.
+    npm_dirs = env_node_windows.npm_global_dirs(home) if launch.installs_with_npm_global else []
     search_path = os.pathsep.join(
-        p for p in (augmented_path(os.environ.get("PATH", "")), *install_dirs) if p
+        p for p in (augmented_path(os.environ.get("PATH", "")), *install_dirs, *npm_dirs) if p
     )
 
     override = os.environ.get(launch.bin_env_var)
     if override and platform_compat.is_executable_file(override):
-        return _normalize_exe_casing(override) or override, search_path
+        return _absolute_exe(override), search_path
 
     mise_resolved = _mise_which(launch.binary)
     if mise_resolved:
@@ -650,7 +734,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
 
     on_path = shutil.which(launch.binary, path=search_path)
     if on_path:
-        return _normalize_exe_casing(on_path) or on_path, search_path
+        return _absolute_exe(on_path), search_path
 
     return None, search_path
 
@@ -1035,17 +1119,18 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
     this.
 
     Off-loop, like the per-harness resolutions it replaces: the ladder reads the
-    environment and stats candidate paths. Cached per backend for the gateway's
-    life, which is the contract the install probe's ``restart_required`` answer
-    reports on.
+    environment and stats candidate paths. Cached per backend until the cached file
+    is gone (:func:`resolution_gone`). A cached miss stays for the gateway's life,
+    which is what the install probe's ``restart_required`` answer reports on.
 
     Kiro-cli does not reach here and neither do the three Node adapters, so this
     adds no step and no conditional to their construction paths (harness-parity
     H13).
     """
     launch = launch_for(backend)
-    if backend in _self_served_bin_caches:
-        binary, search_path = _self_served_bin_caches[backend]
+    cached = _self_served_bin_caches.get(backend)
+    if cached is not None and not await asyncio.to_thread(resolution_gone, cached):
+        binary, search_path = cached
     else:
         epoch = _resolution_epoch(backend)
         resolved = await asyncio.to_thread(_resolve_self_served_bin, backend)
@@ -1055,7 +1140,7 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
         # uses its own answer: it began before the install and that verdict is
         # honest for itself. Reading the local rather than re-subscripting keeps a
         # concurrent pop from raising ``KeyError`` here.
-        if _resolution_epoch(backend) == epoch:
+        if _resolution_epoch(backend) == epoch and (cached is None or resolved[0]):
             _self_served_bin_caches[backend] = resolved
         binary, search_path = resolved
     if not binary:
@@ -1657,7 +1742,8 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # A scope without CPUWeight (cpu controller not delegated) sets no CPU share,
     # so that tree is lowered by nice instead, like an unscoped one.
     scope_prefix = argv[: len(argv) - len(unscoped_argv)]
-    if argv == unscoped_argv:
+    unscoped = argv == unscoped_argv
+    if unscoped:
         session_host_profile = RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
     elif any(arg.startswith("CPUWeight=") for arg in scope_prefix):
         session_host_profile = RLIMIT_PROFILE_SESSION_HOST
@@ -1684,10 +1770,10 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # scrub, which still removes any denied name. Off-loop (reads config);
     # guarded because the sandbox launcher above is live. A driver that already
     # read it for this spawn hands that snapshot over instead.
-    if request.agent_env is not None:
-        env.update(request.agent_env)
-    else:
-        env.update(await host._to_thread_guarding_sandbox(tools.agent_env_overlay))
+    agent_env = request.agent_env
+    if agent_env is None:
+        agent_env = await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
+    env.update(agent_env)
     if request.extra_env:
         env.update(request.extra_env)
     # The contributed MCP launcher dirs go LAST, after everything the gateway's
@@ -1696,8 +1782,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # from a non-login shell). Read from the snapshot the config load above just
     # refreshed, and never persisted: see ``env.append_mcp_path_dirs``. Off-loop:
     # validating a ``~user`` entry expands it through a directory-service lookup.
-    env["PATH"] = await host._to_thread_guarding_sandbox(
-        append_mcp_path_dirs, tools.augmented_path(env.get("PATH", ""))
+    inherited = env.get("PATH", "")
+    env["PATH"] = fit_child_path(
+        await host._to_thread_guarding_sandbox(
+            append_mcp_path_dirs, tools.augmented_path(inherited)
+        ),
+        inherited,
     )
     env = await request.env_before_scrub(env, spawned_binary)
     # Whether the child would have had an agent socket before the scrub, read
@@ -1708,7 +1798,9 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # point there. Kept after the driver's credential repair so no resolver can
     # reintroduce a denied variable. forward_ssh_auth_sock is the verdict the wrap
     # applied, handed back above.
+    before_scrub = frozenset(env)
     env = tools.scrub_agent_subprocess_env(env, forward_ssh_auth_sock=forward_ssh_auth_sock)
+    scrubbed = len(before_scrub - frozenset(env))
     if had_ssh_auth_sock and not forward_ssh_auth_sock:
         await _note_ssh_auth_sock_withheld(host, tools, request)
     # ACP harnesses can start their own managed MCP children, which boot an
@@ -1830,6 +1922,14 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     if tools.retrying_spawn_factory is not None:
         factory = functools.partial(tools.retrying_spawn_factory, factory)
     try:
+        log_spawn_env(
+            tools.logger,
+            env,
+            scrubbed=scrubbed,
+            from_agent_env=len(agent_env),
+            from_extra_env=len(request.extra_env or {}),
+            fold_case=not tools.platform_compat.IS_POSIX,
+        )
         process = await tools.platform_compat.create_windows_cleanup_owned_process(factory)
     except BaseException as exc:
         if is_windows_spawn_blocked(exc):
@@ -1848,6 +1948,9 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # line cannot be what proves Crew started it. The recorder checks the wrap's
     # own argv against the launcher script the wrap generated.
     tools.remember_namespace_launcher(process.pid, sandbox_wrapped_argv, host._sandbox_cleanup)
+    if unscoped:
+        # It runs under this process's own cgroup limits; the memory walk counts them while it runs.
+        remember_unscoped_agent(process.pid)
     host._launched_before = True  # type: ignore[attr-defined]
     return LaunchedProcess(process=process, scope_unit=scope_unit)
 

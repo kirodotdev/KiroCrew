@@ -17,7 +17,7 @@ layer first, and a module imports only the ones before it, never the facade:
   answers for a session;
 * ``self_edit`` -- the fields a crewmate may change on its own record, their cleaning, the
   update, its undo and the rename;
-* ``prompt_layers`` -- the two file layers of the member system prompt: the user-owned
-  permanent rules and the member-owned briefing;
+* ``prompt_layers`` -- the three file layers of the member system prompt: the user-owned
+  permanent rules, the owner-written Soul and the member-owned briefing;
 * ``member_activity`` -- the activity pointers a member's sessions leave, and their read.
 """

@@ -399,6 +399,38 @@ class TestTagVocabulary:
             assert data["status"] is True
 
     @pytest.mark.asyncio
+    async def test_a_rename_onto_another_tags_name_is_refused(self, tmp_path, monkeypatch):
+        """Create returns the existing tag of a name, so a rename must not
+        give a second tag that name either (case-insensitively, and also when
+        the length cut leaves a trailing space), and the refusal changes
+        nothing in the same PATCH. A tag may still recase its own name."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        app = _make_tags_app(state)
+        async with TestClient(TestServer(app)) as client:
+            await client.post("/api/chat/tags", json={"name": "Shipping"})
+            other = await (await client.post("/api/chat/tags", json={"name": "Other"})).json()
+            resp = await client.patch(
+                f"/api/chat/tags/{other['id']}", json={"name": " shipping ", "color": "#00ff00"}
+            )
+            assert resp.status == 409
+            assert (await resp.json())["code"] == "name_taken"
+            live = next(t for t in state._tags if t["id"] == other["id"])
+            assert live["name"] == "Other"
+            assert live["color"] == other["color"]
+            assert sorted(t["name"] for t in state._tags) == ["Other", "Shipping"]
+            long_name = "x" * 59
+            await client.post("/api/chat/tags", json={"name": long_name})
+            resp = await client.patch(
+                f"/api/chat/tags/{other['id']}", json={"name": long_name + " urgent"}
+            )
+            assert resp.status == 409
+            assert (await resp.json())["code"] == "name_taken"
+            resp = await client.patch(f"/api/chat/tags/{other['id']}", json={"name": "OTHER"})
+            assert resp.status == 200
+            assert (await resp.json())["name"] == "OTHER"
+
+    @pytest.mark.asyncio
     async def test_a_planted_tag_id_is_refused_a_grant_on_the_status_toggle(
         self, tmp_path, monkeypatch
     ):

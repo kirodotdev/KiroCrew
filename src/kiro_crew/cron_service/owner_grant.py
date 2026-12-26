@@ -18,10 +18,10 @@ This module gives the job that grant with two reads:
   auto-approves only when the stored mode is ``trust``, the fire runs on that
   same Bot's worker, AND the Bot's live Profile mode is still ``trust`` under
   policy. So the job is never above the mode its creator held, and lowering the
-  Bot's Profile lowers the job at its next request. The grant covers the turn's
-  own tool calls only: the session's stored policy and the mode a ``spawn_run``
-  child inherits stay the job's own, so no child keeps a grant the Profile
-  change cannot reach.
+  Bot's Profile lowers the job at its next request. The session's stored policy
+  stays the job's own; what the run starts (a ``spawn_run`` child, a workflow)
+  reads the grant through ``run_mode`` on each request, so the Profile change
+  reaches it too.
 
 The job's own Approval field stays the owner's switch, which no tool can turn on.
 The mode carried here is the Bot's Profile Permissions, which only the owner sets.
@@ -137,16 +137,23 @@ def owner_grant_holds(job: Any, execution: Any, config: Any) -> bool:
 
 
 def fire_approval_mode(job: Any, execution: Any, config: Any) -> str:
-    """The mode a single-agent fire of *job* runs with: ``"auto"`` or ``""``.
+    """The mode a single-agent fire of *job* runs with: ``"auto"``, ``"trust_reads"`` or ``""``.
 
-    The job's own ``auto`` (the owner's switch, re-checked against policy), else
-    its Bot grant when :func:`owner_grant_holds`.
+    The job's own ``auto`` (the owner's switch, re-checked against policy). A job
+    the owner set to Reads keeps Reads (or nothing, when the policy withholds it)
+    ahead of its Bot's Trust: the Approval field shows Reads, so writes ask. Any
+    other job takes its Bot grant when :func:`owner_grant_holds`, else asks.
     """
+    from kiro_crew.cron_service import approval_modes as job_modes
     from kiro_crew.cron_service.fields import effective_job_approval_mode
 
-    if effective_job_approval_mode(getattr(job, "approval_mode", "")) == "auto":
-        return "auto"
-    return "auto" if owner_grant_holds(job, execution, config) else ""
+    stored = getattr(job, "approval_mode", "")
+    own = effective_job_approval_mode(stored)
+    if own == job_modes.TRUST:
+        return own
+    if stored == job_modes.READS:
+        return own
+    return job_modes.TRUST if owner_grant_holds(job, execution, config) else own
 
 
 def _proven_owner(record: dict[str, Any], config: Any) -> tuple[str, str]:
@@ -224,7 +231,8 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
                 return []
             # Never re-publish a grant a sandboxed writer planted (``auto_vouch``),
             # and never restamp one: a job with a grant already is left as it is.
-            stripped = set(strip_unvouched_records(store_dir, data))
+            unchecked: set[str] = set()
+            stripped = set(strip_unvouched_records(store_dir, data, unchecked))
             stamped: list[str] = []
             for record in records:
                 if not isinstance(record, dict) or record.get("owner_member_id"):
@@ -238,7 +246,7 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
                 record["owner_approval_mode"] = mode
                 stamped.append(str(record.get("id") or ""))
             if stamped:
-                publish_store(store_dir, path, json.dumps(data, indent=2))
+                publish_store(store_dir, path, json.dumps(data, indent=2), unchecked=unchecked)
             _mark_done()
         return stamped
     except Exception:

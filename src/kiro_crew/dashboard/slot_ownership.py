@@ -105,6 +105,10 @@ SLOT_ROUTE_POLICIES: dict[tuple[str, str], tuple[SlotRoutePolicy, str]] = {
         "approving or denying a pending tool request is what permissions.sessionApproval "
         "grants on a local user session",
     ),
+    ("POST", "/api/chat/slots/{slot}/start-now"): (
+        SlotRoutePolicy.HANDLER,
+        "Start now is the machine owner's alone: the handler refuses every app alike",
+    ),
     ("POST", "/api/chat/slots/{slot}/resume"): (
         SlotRoutePolicy.HANDLER,
         "resume opens a persisted transcript that usually has no live slot; "
@@ -402,7 +406,12 @@ def own_session_key(slot: Any) -> str:
     """
     key = str(getattr(slot, "key", "") or "")
     linked = str(getattr(slot, "linked_session_key", "") or "")
-    token = key[len(TASK_REVIEW_SLOT_PREFIX) :] if key.startswith(TASK_REVIEW_SLOT_PREFIX) else ""
+    return task_review_own_key(key, linked) or _history_key_for(key)
+
+
+def task_review_own_key(name: str, linked: str) -> str:
+    """*linked* when it is the session minted for the result tab *name*, else ``""``."""
+    token = name[len(TASK_REVIEW_SLOT_PREFIX) :] if name.startswith(TASK_REVIEW_SLOT_PREFIX) else ""
     suffix = f":chat:{token}"
     if (
         token
@@ -411,7 +420,7 @@ def own_session_key(slot: Any) -> str:
         and len(linked) > len(_TASK_REVIEW_SESSION_PREFIX) + len(suffix)
     ):
         return linked
-    return _history_key_for(key)
+    return ""
 
 
 def _foreign_binding_reason(slot: Any) -> str:
@@ -872,8 +881,8 @@ async def load_routed_slot_window(request: web.Request) -> None:
     something reads them, and almost every handler under ``/api/chat/slots/``
     reads them: opening the tab, forking, regenerating, rewinding, editing the
     queue, exporting. Awaiting the load here, once for the whole family, keeps
-    each of those first reads off the event loop. Closing the tab is the one
-    route that does not read a row, so it does not pay for a load.
+    each of those first reads off the event loop. Closing the tab and Start now
+    read no row, so they do not pay for a load.
     """
     resource = request.match_info.route.resource
     canonical = resource.canonical if resource is not None else ""
@@ -881,6 +890,8 @@ async def load_routed_slot_window(request: web.Request) -> None:
     if param is None:
         return
     if request.method == "DELETE" and canonical == f"/api/chat/slots/{{{param}}}":
+        return
+    if canonical == f"/api/chat/slots/{{{param}}}/start-now":
         return
     if (
         request.method == "GET"
@@ -907,6 +918,10 @@ async def slot_ownership_middleware(request: web.Request, handler: Handler) -> w
     """
     denied = await slot_route_denial(request)
     if denied is not None:
+        # Imported here: ``routes_admission`` reaches the gateway's admission service.
+        from kiro_crew.shared_crew.routes_admission import record_checkpoint_refusal
+
+        record_checkpoint_refusal(request)
         return denied
     await load_routed_slot_window(request)
     return await handler(request)

@@ -20,6 +20,7 @@ from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.dashboard.chat_title import _ui_language
 from kiro_crew.history import TranscriptWithheld, is_incognito_transcript
+from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
@@ -239,7 +240,10 @@ def _build_context(state: DashboardState) -> str:
                         # and the rows; the seam validates the line with the rows
                         # under one lock and raises TranscriptWithheld (caught
                         # with everything else below: the session is skipped).
-                        recent = state.conversation_log.derive_recent(key, max_messages=6)
+                        try:
+                            recent = state.conversation_log.derive_recent(key, max_messages=6)
+                        except ArchivedRowsUnreadable as exc:
+                            recent = exc.rows
                         exchange_lines = _exchange_lines(recent, offered)
                         if exchange_lines:
                             line += "\n" + "\n".join(exchange_lines)
@@ -289,14 +293,16 @@ def _coerce_suggestion(item: object) -> Suggestion | None:
     return {"text": text, "kind": kind if kind in SUGGESTION_KINDS else _DEFAULT_KIND}
 
 
+def _strip_markdown_fence(text: str) -> str:
+    if not text.startswith("```"):
+        return text
+    lines = text.split("\n")
+    return "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:]).strip()
+
+
 def _parse_suggestions(text: str) -> list[Suggestion]:
     """Parse LLM response into a list of {text, kind} suggestions."""
-    text = text.strip()
-    # Strip markdown fences if present
-    if text.startswith("```"):
-        lines = text.split("\n")
-        text = "\n".join(lines[1:-1] if lines[-1].startswith("```") else lines[1:])
-        text = text.strip()
+    text = _strip_markdown_fence(text.strip())
 
     try:
         result = json.loads(text)
@@ -422,9 +428,12 @@ async def api_suggestions(request: web.Request) -> web.Response:
     cache = get_suggestions_cache(state)
     force = request.query.get("force") == "1"
     # A set generated for another UI language is stale whatever its age.
-    language_changed = bool(cache.generated_at) and (
-        cache.language != await asyncio.to_thread(_ui_language)
-    )
+    current = await asyncio.to_thread(_ui_language)
+    language_changed = bool(cache.generated_at) and cache.language != current
+    # A first or forced generation is waited for below, and the language can
+    # change during that wait: then it is read again for the answer. A cached set
+    # is answered with no wait, before the refresh it starts can replace it.
+    waits = force or cache.generated_at == 0
 
     if force:
         try:
@@ -446,12 +455,20 @@ async def api_suggestions(request: web.Request) -> web.Response:
     else:
         await maybe_refresh(state, cache, language_changed=language_changed)
 
+    if waits:
+        current = await asyncio.to_thread(_ui_language)
+    changed = bool(cache.generated_at) and cache.language != current
     return web.json_response(
         {
             "suggestions": cache.suggestions,
             "generated_at": cache.generated_at,
+            # The tag the set was written for ("" when none was set); a set that
+            # was never written is for the language set now. The first-run cards
+            # hold back a set written for another language than their page's.
+            "language": cache.language if cache.generated_at else current,
+            "language_changed": changed,
             "stale": (
-                language_changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
+                changed or (time.time() - cache.generated_at) > _REFRESH_INTERVAL_SECS
                 if cache.generated_at
                 else True
             ),

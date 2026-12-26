@@ -39,6 +39,7 @@ from kiro_crew.sandbox import (
     published_config_files,
     refused_by_config_save,
     run_limited,
+    scrub_agent_denied_env,
     without_python_env,
     wrap_argv,
 )
@@ -416,6 +417,23 @@ def aws_tool_left_off(name: str, path: str | None = None) -> AwsToolLeftOff | No
     return None
 
 
+def untrusted_aws_bin_dirs() -> frozenset[str]:
+    """The :func:`_aws_bin_dirs` a child's ``PATH`` must not carry, as ``normcase(normpath)``.
+
+    A dir is in it unless the last trust check approved it and no tool in it is refused:
+    the dirs :func:`tool_spawn_env` leaves off. A ``PATH`` built from another source (the
+    owner's login folders, ``cloud/owner_login_path.py``) drops these too, so it cannot put
+    back what the check refused. Touches no filesystem.
+    """
+    refused = {directory for _name, directory in _REFUSED_AWS_BIN_DIRS.copy()}
+    trusted = {original for original, _canonical in _TRUSTED_AWS_BIN_DIRS}
+    return frozenset(
+        os.path.normcase(os.path.normpath(d))
+        for d in _aws_bin_dirs()
+        if d and (d in refused or d not in trusted)
+    )
+
+
 def path_without_aws_bin_dirs() -> str:
     """This process's PATH without the :func:`_aws_bin_dirs` entries: the PATH of a
     gateway started without them."""
@@ -700,7 +718,8 @@ def _run_aws_once(
     # other call gets ``DEVNULL``, so no inherited handle is exposed to the CLI or to
     # anything it spawns.
     stdin_arg: Any = subprocess.DEVNULL if stdin_fd is None else stdin_fd
-    env = without_python_env(aws_spawn_env(argv[0]))
+    # The standard tier's launcher keeps the gateway-owned credentials: drop them here.
+    env = scrub_agent_denied_env(without_python_env(aws_spawn_env(argv[0])))
     mark: int | None = None
     fds: tuple[int, ...] = ()
     try:

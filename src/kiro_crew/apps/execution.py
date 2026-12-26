@@ -112,7 +112,7 @@ def shipped_builtin_app_name_at(path: Path) -> str | None:
     """Return the manifest name of the shipped builtin whose root holds *path*.
 
     *path* must already be resolved. A package directory need not match its
-    manifest name (``auto_improvement`` ships ``auto-improvement``), so a
+    manifest name (``my_app`` ships ``my-app``), so a
     caller holding a path inside a package asks here instead of reading the
     directory name.
     """
@@ -519,6 +519,13 @@ def is_builtin_app(*, app_root: Path | None = None, app_name: str | None = None)
         return any(resolved.is_relative_to(source) for source in _builtin_manifest_sources())
     shipped_root = shipped_builtin_app_root(app_name)
     return shipped_root is not None and resolved.is_relative_to(shipped_root)
+
+
+def exempt_from_admission(app_name: str, origin: str) -> bool:
+    """Whether the admission policy leaves *app_name* out: first-party code that ships here
+    unsigned. An install record that says ``builtin`` is not enough, as with
+    :func:`is_builtin_app`. Blocking."""
+    return origin == "builtin" and shipped_builtin_app_root(app_name) is not None
 
 
 def _trust_settings() -> dict[str, object]:

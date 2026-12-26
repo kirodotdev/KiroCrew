@@ -18,6 +18,7 @@
  * - `SecurityPanelGovernance.tsx`: Governance policy
  * Callers import from this file; an owner never imports it.
  */
+import OwnerOnly from '../../components/OwnerOnly'
 import React, { Suspense, lazy, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -43,6 +44,7 @@ import { BrowserSecuritySection } from './SecurityPanelBrowser'
 import { FEATURES, LayersSection } from './SecurityPanelLayers'
 import { GovernancePolicyViewer } from './SecurityPanelGovernance'
 import { ConfigPendingCards } from './SecurityPanelConfigPending'
+import { ApprovalModesSection } from './SecurityPanelApprovalModes'
 export { trustFailureMessage, registryTrustFailureMessage } from './SecurityPanelTrust'
 export { RedactionAllowedHostsCard, RedactionSection } from './SecurityPanelRedaction'
 export { FEATURE_LABEL_KEY, FEATURE_DESCRIPTION_KEY } from './SecurityPanelLayers'
@@ -166,7 +168,7 @@ const SECURITY_SECTIONS: readonly SecuritySectionDef[] = [
   { key: 'layers', icon: <Layers size={15} />, group: 'enforced' },
   { key: 'governance', icon: <Gavel size={15} />, group: 'enforced' },
   { key: 'docs', icon: <BookOpen size={15} />, group: 'reference' },
-  // YOLO, at the bottom on its own: it approves everything.
+  // YOLO, at the bottom on its own: it approves nearly everything.
   { key: 'approval', icon: <Rocket size={15} className="text-danger" />, group: 'danger' },
 ]
 
@@ -294,9 +296,12 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
           <>
             {key === 'posture' && <PostureSection />}
             {key === 'approvalFlow' && (
-              <Suspense fallback={<div className="h-24" aria-hidden />}>
-                <ApprovalFlowSection />
-              </Suspense>
+              <>
+                <ApprovalModesSection />
+                <Suspense fallback={<div className="h-24" aria-hidden />}>
+                  <ApprovalFlowSection />
+                </Suspense>
+              </>
             )}
             {key === 'approval' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.yolo_auto_approve')}>
@@ -304,7 +309,9 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'soft_confirm' && <SoftConfirmSection />}
-            {key === 'rules' && <DeniedCommandsSection draft={denyDraft} onDraftChange={setDenyDraft} noteDraft={denyNoteDraft} onNoteDraftChange={setDenyNoteDraft} />}
+            {key === 'rules' && (
+              <DeniedCommandsSection draft={denyDraft} onDraftChange={setDenyDraft} noteDraft={denyNoteDraft} onNoteDraftChange={setDenyNoteDraft} />
+            )}
             {key === 'tailnet' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.tailnet_section')}>
                 <TailnetOriginCard />
@@ -312,7 +319,7 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
             )}
             {key === 'apps' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')} hint={i18nT('pages.settings.securityPanel.trustedApps.description')}>
-                <ThirdPartyAppsCard />
+                <OwnerOnly action="security_policy.write" askAgent><ThirdPartyAppsCard /></OwnerOnly>
               </SettingsSection>
             )}
             {key === 'registries' && (
@@ -321,13 +328,13 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'redaction' && <RedactionSection />}
-            {key === 'bodyFields' && <BodyFieldsSection />}
+            {key === 'bodyFields' && <OwnerOnly action="security_policy.write"><BodyFieldsSection /></OwnerOnly>}
             {key === 'safety' && <SafetySwitchesSection />}
             {key === 'browser' && <BrowserSecuritySection />}
             {key === 'ssh_agent' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.ssh_agent_section')}>
                 <Suspense fallback={<div className="h-24" aria-hidden />}>
-                  <SshAgentConsentCard />
+                  <OwnerOnly action="owner_credentials.consent" askAgent><SshAgentConsentCard /></OwnerOnly>
                 </Suspense>
               </SettingsSection>
             )}

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../api/client'
 import { FILE_PENDING_REVIEW_URL } from '../../api/apiError'
 import { renderWithProviders } from '../../test/helpers'
-import { FirstRunChapters, useFirstRunChapters } from './firstRun'
+import { FirstRunChapters, requestOnboardingReplay, useFirstRunChapters } from './firstRun'
 
 // Spread the real module: the import flow branches on `error instanceof ApiError`.
 vi.mock('../../api/client', async (importOriginal) => {
@@ -201,6 +201,33 @@ describe('first run counts each chapter it finishes, once', () => {
 
     await waitFor(() => expect(screen.queryByText('Pick your look')).not.toBeInTheDocument())
     expect(api.onboardingImportState).toHaveBeenCalled()
+    expect(reports()).toEqual([])
+  })
+
+  it('the /onboarding address replays first run for a user who finished it', async () => {
+    renderWithProviders(<LiveHost importDone tourDone />)
+    act(() => { requestOnboardingReplay() })
+    // Chain: the replay -> the empty import scan -> its completion write -> the tour.
+    expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+  })
+
+  // On a fresh load at /onboarding the route asks before the host's flags answer.
+  it('a replay asked for on a fresh load waits for the host flags, then plays through', async () => {
+    function BootingHost({ ready }: { ready: boolean }) {
+      const firstRun = useFirstRunChapters({
+        onboarded: ready, importOnboarded: ready, themeBootReady: ready, markOnboarded,
+      })
+      return <FirstRunChapters firstRun={firstRun} onboarded={ready} markOnboarded={markOnboarded} markImportOnboarded={markImportOnboarded} />
+    }
+    requestOnboardingReplay()
+    const { rerender } = renderWithProviders(<BootingHost ready={false} />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(api.onboardingImportScan).not.toHaveBeenCalled()
+
+    rerender(<BootingHost ready />)
+    // Chain: the held replay -> the empty import scan -> its completion write -> the tour.
+    expect(await screen.findByText('Pick your look', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(api.onboardingImportScan).toHaveBeenCalledTimes(1)
     expect(reports()).toEqual([])
   })
 })

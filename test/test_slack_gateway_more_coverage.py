@@ -616,7 +616,10 @@ class TestDashboardPortSelection:
         kind, title, body = ds.notify.call_args.args
         assert kind == "skills"
         params = {"name": "widgets", "path": str(backup)}
-        assert ds.notify.call_args.kwargs == {"i18n": {"id": "skill_set_aside", "params": params}}
+        assert ds.notify.call_args.kwargs == {
+            "i18n": {"id": "skill_set_aside", "params": params},
+            "waits_on_person": True,  # the copy is not loaded until they rename it
+        }
         copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["components"]["notifications"]
         assert title == copy["systemNote"]["skill_set_aside_title"].replace("{{name}}", "widgets")
         assert body == (
@@ -959,7 +962,9 @@ class TestNotifyNudgeExpired:
         assert expected in body
         assert forbidden not in body
         assert loop.monitor.target in body
-        assert meta is None
+        # What still waits on the user names its loop, whose restart ends the wait.
+        waits = outcome is not MonitorOutcome.SUCCESS
+        assert meta == ({"loop_waits": loop.slot_key} if waits else None)
         # Only a merge needs nothing from the user; every other stop rings.
         assert priority == ("passive" if reason == "pull_request_merged" else None)
 
@@ -1600,7 +1605,7 @@ class TestNotifyNudgeExpired:
         body = ds.notify.call_args.args[2]
         assert title == "Monitoring loop stopped — its cycles kept failing"
         assert "cycle cap" not in body
-        assert "restart the loop" in body
+        assert "restart the loop" in body and "wait for the limit to reset" in body
 
     def test_model_refused_names_its_own_remedy(self):
         """A refused cycle is reported as a refusal, with the refusal's remedies.

@@ -217,6 +217,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "source": run.source,
                     "spec_content": run.spec_content,
                     "auto_approve": run.auto_approve,
+                    "owner_grants_withheld": run.owner_grants_withheld,
                     "agent": run.agent,
                     "include_memory": run.include_memory,
                     "memory_default": run.memory_default,
@@ -521,6 +522,7 @@ def _load_runs(self: TaskRunner) -> None:
                 source=item.get("source", ""),
                 tasks=tasks,
                 auto_approve=item.get("auto_approve", False),
+                owner_grants_withheld=item.get("owner_grants_withheld") is True,
                 agent=item.get("agent", ""),
                 # A run persisted before the flag existed keeps memory.
                 include_memory=item.get("include_memory") is not False,
