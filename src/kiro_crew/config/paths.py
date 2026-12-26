@@ -1011,7 +1011,11 @@ def ensure_data_home() -> Path:
     A home that could not be locked skips it: its one warning already says so.
     """
     home = config_dir()
-    from kiro_crew.platform_compat import IS_POSIX, restrict_dir_to_owner
+    from kiro_crew.platform_compat import (
+        IS_POSIX,
+        process_owner_sid_and_integrity,
+        restrict_dir_to_owner,
+    )
 
     cannot_restrict = (
         "Cannot restrict the data home %s to owner-only; it may be readable by other users"
@@ -1040,7 +1044,14 @@ def ensure_data_home() -> Path:
     # boundary, and skipping it there leaves every lazily created crew log
     # directory at the process umask. The helper reports its own failure, so a
     # filesystem that refuses both still boots.
-    _ensure_crew_log_root(home, restrict_dir_to_owner)
+    below_medium = False
+    token = process_owner_sid_and_integrity(None)
+    if token is not None:
+        from kiro_crew.sandbox_windows_launcher import MEDIUM_RID
+
+        _sid, rid = token
+        below_medium = rid < MEDIUM_RID
+    _ensure_crew_log_root(home, restrict_dir_to_owner, below_medium=below_medium)
     return home
 
 
@@ -1074,7 +1085,9 @@ def _warn_cannot_restrict(exc: BaseException, message: str, *args: object) -> No
     logger.warning(message, *args, exc_info=True)
 
 
-def _ensure_crew_log_root(home: Path, restrict: Callable[[Path], None]) -> None:
+def _ensure_crew_log_root(
+    home: Path, restrict: Callable[[Path], None], *, below_medium: bool = False
+) -> None:
     """Establish ``<home>/crew-log`` owner-only, before anything writes a crew log.
 
     Eager rather than lazy because two other mechanisms are stated per PATH and
@@ -1093,6 +1106,10 @@ def _ensure_crew_log_root(home: Path, restrict: Callable[[Path], None]) -> None:
     Best-effort, for the reason the caller's own tightening is: a read-only or
     exotic filesystem must not make the gateway unbootable, and the sandbox mask
     plus the file-tool fence still stand if this one assertion cannot be made.
+
+    *below_medium* is set for a process below Medium integrity, such as a server
+    behind the Windows harness mask. Such a process leaves an existing root it
+    cannot list to the gateway, whose own call tightens it.
     """
     root = home / "crew-log"
     try:
@@ -1104,6 +1121,15 @@ def _ensure_crew_log_root(home: Path, restrict: Callable[[Path], None]) -> None:
                 canonical_home,
             )
             return
+        if below_medium:
+            try:
+                with os.scandir(root):
+                    pass
+            except PermissionError:
+                logger.debug("Leaving %s to the gateway: this process cannot list it", root)
+                return
+            except FileNotFoundError:
+                pass
         root.mkdir(parents=True, exist_ok=True)
         restrict(root)
         # The kind directories under it need the same two properties, and for the
