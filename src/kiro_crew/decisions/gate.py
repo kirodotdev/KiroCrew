@@ -56,6 +56,7 @@ from kiro_crew.config.sections import (
 from kiro_crew.decisions import consent as _consent
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions import pause as _pause
+from kiro_crew.decisions import prompt_fit as _prompt_fit
 from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.scan_text import (  # noqa: F401 - clip is for the browser's decide.py
@@ -201,6 +202,10 @@ ERROR_PROVIDER_PREFIX = "provider:"
 #: :data:`ERROR_PROVIDER`, so a refusal and a real failure can be counted apart.
 ERROR_REFUSED_PREFIX = "refused:"
 ERROR_INVALID_RESULT = "invalid-result"
+#: A local model's measured cost per token says this prompt would outlast the
+#: budget (``decisions.prompt_fit``), so nothing was sent and the caller's own
+#: fallback ran at once instead of after the whole wait.
+ERROR_SKIPPED_PROMPT_LENGTH = "skipped:prompt-length"
 ERROR_SCRUBBED_CREDENTIAL = "scrubbed:credential"
 ERROR_SCRUBBED_URL = "scrubbed:exfiltration-url"
 ERROR_SCRUBBED_SCAN_FAILED = "scrubbed:scan-failed"
@@ -1213,9 +1218,11 @@ def capabilities(config: Any | None = None) -> _provider.Capabilities | None:
     reads this instead of a provider's name. Grants nothing: every request still
     goes through :func:`decide`, which re-checks support, consent and scopes.
 
-    One spec serves every local preset, so a preset's measured median
-    (``LocalModel.p50_secs``) replaces the spec's ``latency_ms`` when it is
-    slower; it never lowers it.
+    One spec serves every local preset, so a local model's typical answer time
+    replaces the spec's ``latency_ms`` when it is slower; it never lowers it. The
+    time is the median this process measured from its own calls to that model
+    (``prompt_fit.typical_ms``), and the preset's declared median
+    (``LocalModel.p50_secs``) only until there is one.
     """
     try:
         from kiro_crew.decisions import local_models
@@ -1225,9 +1232,12 @@ def capabilities(config: Any | None = None) -> _provider.Capabilities | None:
         endpoint = _consent.normalize_endpoint(getattr(provider, "endpoint", ""))
         model = str(getattr(provider, "model", "") or "")
         spec = _provider.select(LANE_ENDPOINT, endpoint=endpoint, model=model)
+        measured = _prompt_fit.typical_ms(spec, provider, lane_model(cfg, lane=LANE_ENDPOINT))
     except Exception:
         return None
     caps = spec.capabilities()
+    if measured is not None:
+        return replace(caps, latency_ms=max(caps.latency_ms, round(measured)))
     preset = local_models.get(local_models.active_id(endpoint, model))
     if preset is None:
         return caps
@@ -1594,6 +1604,16 @@ async def decide(
             await _write(latency_ms=0, answers=None, error=f"{ERROR_REFUSED_PREFIX}paused")
             return None
         attempt = _pause.Attempt(model_key, generation)
+    fit = _prompt_fit.begin(
+        answering_spec,
+        provider,
+        model,
+        lambda: next(scan_texts(state, questions)),
+        budget,
+    )
+    if fit is _prompt_fit.SKIP:
+        await _write(latency_ms=0, answers=None, error=ERROR_SKIPPED_PROMPT_LENGTH)
+        return None
 
     started = time.monotonic()
     # When the latest provider attempt started, for the latency sample.
@@ -1656,11 +1676,16 @@ async def decide(
         raise AssertionError("unreachable")  # pragma: no cover
 
     try:
-        answers = await asyncio.wait_for(_ask(), timeout=budget)
+        try:
+            answers = await asyncio.wait_for(_ask(), timeout=budget)
+        finally:
+            _prompt_fit.finish(fit)
     except asyncio.TimeoutError:
         # Named apart from the generic branch: "timeout" is the one failure an
         # operator can act on mechanically (raise timeout_ms, or accept the rate).
-        await _write(latency_ms=_elapsed_ms(started), answers=None, error=ERROR_TIMEOUT)
+        waited_ms = _elapsed_ms(started)
+        _prompt_fit.note_timeout(fit, budget, waited_ms)
+        await _write(latency_ms=waited_ms, answers=None, error=ERROR_TIMEOUT)
         return None
     except asyncio.CancelledError:
         raise
@@ -1697,6 +1722,7 @@ async def decide(
         return None
     if attempt is not None:
         attempt.answered()
+    _prompt_fit.note_answer(fit, answered_ms)
 
     # Written with the answers in hand, outside ``budget`` and under
     # ``_LOG_BUDGET_SECS``: the write cannot spend the provider deadline, cannot
