@@ -400,6 +400,24 @@ async def revoked_send_and_download(run: Run) -> None:
     )
 
 
+async def status_write_retried(run: Run) -> None:
+    # Windows refuses to replace a file someone has open: the write is tried again,
+    # never lost, so the page does not keep a state the server has left.
+    real = wecom_server._write_status
+    failures = [PermissionError(32, "in use"), PermissionError(32, "in use")]
+
+    def flaky(*args: Any, **kwargs: Any) -> None:
+        if failures:
+            raise failures.pop()
+        real(*args, **kwargs)
+
+    run.mp.setattr(wecom_server, "STATUS_RETRY_S", 0.05)  # flake-ok: polled below
+    run.mp.setattr(wecom_server, "_write_status", flaky)
+    await run.fake.kick()
+    await async_wait_until(lambda: run.status() == wecom_server.TAKEN_OVER, off_loop=True)
+    assert failures == []
+
+
 async def takeover(run: Run) -> None:
     await run.fake.kick()
     # Written once the client's reconnect loop has ended: it will not fight.
@@ -474,6 +492,7 @@ ROWS: list[tuple[str, list[str], dict[str, str], Scenario]] = [
     ("file_expired", ["alice"], {}, file_expired),
     ("file_out", ["alice"], {}, file_out),
     ("takeover", ["alice"], {}, takeover),
+    ("status_write_retried", ["alice"], {}, status_write_retried),
     ("revoked_mid_upload", ["alice"], {}, revoked_mid_upload),
     ("revoked_send_and_download", ["alice"], {}, revoked_send_and_download),
     ("refused_shown", ["alice"], {}, refused_shown),

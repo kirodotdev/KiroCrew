@@ -14316,7 +14316,8 @@
         "ask_kiro_crew_mac_app": "Yalnızca Mac masaüstü uygulaması",
         "ask_kiro_crew_mac_app_on": "Mac masaüstü uygulamasında açık",
         "ask_kiro_crew_setup": "Bilgisayar Kullanımı'nı aç",
-        "wecom_v2": "Her Bot'a kendi WeCom Bot ID'sini ve tüm WeCom araçlarını ver"
+        "wecom_v2": "Her Bot'a kendi WeCom Bot ID'sini ve tüm WeCom araçlarını ver",
+        "wecom_v2_desc": "Mesajlaşma Kanalları'ndaki WeCom, tüm Bot'ların paylaştığı tek bir bağlantıdır; bu, her Bot'a kendi Bot ID'sini verir."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",

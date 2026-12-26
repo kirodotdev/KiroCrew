@@ -13510,7 +13510,8 @@
         "ask_kiro_crew_mac_app": "केवल Mac डेस्कटॉप ऐप में",
         "ask_kiro_crew_mac_app_on": "Mac डेस्कटॉप ऐप में चालू",
         "ask_kiro_crew_setup": "Computer Use खोलो",
-        "wecom_v2": "हर Bot को अपनी WeCom Bot ID और सभी WeCom टूल दो"
+        "wecom_v2": "हर Bot को अपनी WeCom Bot ID और सभी WeCom टूल दो",
+        "wecom_v2_desc": "मैसेजिंग चैनल का WeCom एक ही कनेक्शन है जिसे सभी Bot साझा करते हैं; यह हर Bot को अपनी Bot ID देता है।"
       },
       "kasBundleCard": {
         "installed": "बिल्ट-इन इंजन {{version}}",

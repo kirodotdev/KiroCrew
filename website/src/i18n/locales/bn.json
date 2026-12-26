@@ -13510,7 +13510,8 @@
         "ask_kiro_crew_mac_app": "শুধু Mac ডেস্কটপ অ্যাপে",
         "ask_kiro_crew_mac_app_on": "Mac ডেস্কটপ অ্যাপে চালু",
         "ask_kiro_crew_setup": "Computer Use খোলো",
-        "wecom_v2": "প্রতিটি Bot-কে নিজের WeCom Bot ID আর সব WeCom টুল দাও"
+        "wecom_v2": "প্রতিটি Bot-কে নিজের WeCom Bot ID আর সব WeCom টুল দাও",
+        "wecom_v2_desc": "মেসেজিং চ্যানেলের WeCom একটি সংযোগ, যা সব Bot ভাগ করে নেয়; এটি প্রতিটি Bot-কে নিজের Bot ID দেয়।"
       },
       "kasBundleCard": {
         "installed": "বিল্ট-ইন ইঞ্জিন {{version}}",
@@ -21667,7 +21668,7 @@
       "bot_channels_status_unreachable": "WeCom-এ পৌঁছানো যাচ্ছে না। আবার চেষ্টা চলছে।",
       "bot_channels_wecom_hears_nobody": "সংযুক্ত, কিন্তু এখনও কাউকে শোনে না। WeCom-এ এই Bot-কে মেসেজ করো: তোমার ID এখানে দেখা যাবে।",
       "bot_channels_wecom_refused": "তালিকায় নেই: {{id}}, {{ago}}",
-      "bot_channels_wecom_add": "যোগ করুন"
+      "bot_channels_wecom_add": "যোগ করো"
     },
     "tasksCapacityCard": {
       "title": "কাজ ও সামর্থ্য",

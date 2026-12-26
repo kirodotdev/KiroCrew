@@ -3051,6 +3051,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools",
     "label": "Give each Bot its own WeCom Bot ID and full WeCom tools",
     "labelKey": "pages.developer.featurePreviewsTab.wecom_v2",
+    "hint": "WeCom under Messaging Channels is one connection all Bots share; this gives each Bot its own Bot ID.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

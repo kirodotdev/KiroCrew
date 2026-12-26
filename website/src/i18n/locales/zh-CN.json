@@ -13168,7 +13168,8 @@
         "ask_kiro_crew_mac_app": "仅限 Mac 桌面应用",
         "ask_kiro_crew_mac_app_on": "已在 Mac 桌面应用中开启",
         "ask_kiro_crew_setup": "打开 Computer Use",
-        "wecom_v2": "给每个 Bot 独立的企业微信 Bot ID 和完整的企业微信工具"
+        "wecom_v2": "给每个 Bot 独立的企业微信 Bot ID 和完整的企业微信工具",
+        "wecom_v2_desc": "聊天平台中的企业微信是所有 Bot 共用的一个连接；这里给每个 Bot 各自的 Bot ID。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",

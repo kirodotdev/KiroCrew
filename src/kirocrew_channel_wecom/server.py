@@ -75,6 +75,8 @@ STATUS_FILE = "status.json"
 #: The most refused senders ``status.json`` names, newest last, so an owner who
 #: does not know their WeCom id finds it on the Bots page after one message.
 REFUSED_SHOWN = 5
+#: How long a failed status write waits before it is tried again.
+STATUS_RETRY_S = 1.0
 #: How stale the newest refused sender's time may get before a repeat writes it again.
 REFUSED_REWRITE_S = 60.0
 #: A WeCom user id, as ``kiro_crew.bot_channels`` takes it; anything else is never
@@ -147,13 +149,15 @@ def _write_status(
     state_dir: Path | None, state: str, refused: list[dict[str, Any]] | None = None
 ) -> None:
     """Write *state* and the *refused* senders, each ``{"id", "at"}`` (an id and when it
-    last wrote, never a message's text)."""
+    last wrote, never a message's text). Raises ``OSError`` when the file could not be
+    replaced, so the caller tries again.
+
+    Always a whole file, never a delete: on Windows a delete (or a rename) fails while
+    the Bots page has the file open, and the helper below retries a rename only.
+    """
     if state_dir is None:
         return
     path = state_dir / STATUS_FILE
-    if not state and not refused:
-        path.unlink(missing_ok=True)
-        return
     from kiro_crew.atomic_write import replace_with_retry
 
     # Whole or not at all: the Bots page reads it at any moment.
@@ -262,8 +266,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
     if state_dir:
         state_dir.mkdir(parents=True, exist_ok=True)
-    # A fresh start is the person's answer to a takeover: the mark is cleared.
-    _write_status(state_dir, "")
+    # A fresh start is the person's answer to a takeover: the mark is cleared. A
+    # failure here is retried by the first state the server shows.
+    try:
+        _write_status(state_dir, "")
+    except OSError as exc:
+        log("status_write_failed", reason=type(exc).__name__)
     file_dirs = kit_files.work_dirs(env.get("CHANNEL_WORK_DIRS", ""))
     file_gate = kit_files.file_gate(env.get("CHANNEL_FILE_GATE", ""))
     file_max = int(env.get("CHANNEL_FILE_MAX_BYTES") or kit_files.DEFAULT_MAX_BYTES)
@@ -407,12 +415,30 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     refused: list[dict[str, Any]] = []
     unreachable_mark: list[asyncio.TimerHandle] = []
 
+    #: A status write that failed and waits for its retry (``persist``).
+    retrying: list[asyncio.TimerHandle] = []
+
+    def persist() -> None:
+        """Write what the page should show now; a failed write is tried again, so the
+        page never keeps a state the server has left."""
+        retrying.clear()
+        try:
+            _write_status(state_dir, shown["state"], refused)
+        except OSError as exc:
+            log("status_write_failed", reason=type(exc).__name__)
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            retrying.append(loop.call_later(STATUS_RETRY_S, persist))
+
     def show(state: str) -> None:
         for handle in unreachable_mark:
             handle.cancel()
         unreachable_mark.clear()
         shown["state"] = state
-        _write_status(state_dir, state, refused)
+        if not retrying:
+            persist()
 
     def show_refused(user: str) -> None:
         """Name *user* on the Bots page: the one way an owner learns their own id."""
@@ -426,7 +452,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         refused[:] = [r for r in refused if r["id"] != user]
         refused.append({"id": user, "at": now})
         del refused[:-REFUSED_SHOWN]
-        _write_status(state_dir, shown["state"], refused)
+        if not retrying:
+            persist()
 
     #: What a minute of failed attempts may replace: nothing, or an earlier refused
     #: Secret, which later attempts failing on the network no longer explain.

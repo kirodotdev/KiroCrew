@@ -644,6 +644,7 @@ export function FeaturePreviewsSection() {
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
             label={i18nT('pages.developer.featurePreviewsTab.wecom_v2')}
+            hint={i18nT('pages.developer.featurePreviewsTab.wecom_v2_desc')}
             descriptionBadge={wecomV2NeedsRestart ? restartBadge : undefined}
             checked={wecomV2}
             disabled={wecomV2Missing.length > 0}
