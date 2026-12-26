@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,8 @@ SLOT = "chat-1"
 SK = f"dashboard:{SLOT}"
 AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
 OWNER = {"X-Test-Auth": "owner"}
+#: An absolute folder on every platform (a Windows path needs its drive).
+_PACKS = Path(Path.cwd().anchor, "packs")
 
 
 def _any_read(_path: str) -> bool:
@@ -81,8 +84,44 @@ def test_a_home_relative_path_is_kept_exactly_as_given():
     assert catalog.validate_params(KIND, params) == params
 
 
+def test_a_card_path_is_judged_by_its_text_with_no_account_lookup(monkeypatch):
+    # Validation runs on the event loop, where a ``~name`` lookup could block.
+    def no_lookup(_path: str) -> str:
+        raise AssertionError("validation looked up a home folder")
+
+    monkeypatch.setattr(os.path, "expanduser", no_lookup)
+    home = {"source": {"type": "local", "path": "~/daybreak"}}
+    assert catalog.validate_params(KIND, home) == home
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        catalog.validate_params(KIND, {"source": {"type": "local", "path": "~designer/daybreak"}})
+    assert exc.value.code == "invalid_param"
+
+
+@pytest.mark.parametrize(
+    "path,ok",
+    [(r"\packs\daybreak", False), (r"C:\packs\daybreak", True), (r"~\daybreak", True)],
+)
+def test_a_windows_card_path_needs_a_drive(monkeypatch, path, ok):
+    # A Windows path rooted with no drive resolves on the gateway's own drive.
+    import ntpath
+    from pathlib import PureWindowsPath
+    from types import SimpleNamespace
+
+    from kiro_crew import change_card_theme_install as theme_kind
+
+    monkeypatch.setattr(theme_kind, "Path", PureWindowsPath, raising=False)
+    monkeypatch.setattr(theme_kind, "os", SimpleNamespace(path=ntpath), raising=False)
+    params = {"source": {"type": "local", "path": path}}
+    if ok:
+        assert catalog.validate_params(KIND, params) == params
+        return
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        catalog.validate_params(KIND, params)
+    assert exc.value.code == "invalid_param"
+
+
 def test_preview_shape_labels_install_and_declared_level_two_as_code_exec():
-    params = catalog.validate_params(KIND, {"source": _source(Path("/packs/lcars"))})
+    params = catalog.validate_params(KIND, {"source": _source(_PACKS / "lcars")})
     preview = catalog.build_preview(KIND, params, {}, _context(level=2))
 
     assert preview["title"] == "Install theme “LCARS”"
@@ -91,20 +130,20 @@ def test_preview_shape_labels_install_and_declared_level_two_as_code_exec():
     assert rows == {
         "Theme": "LCARS (lcars)",
         "Action": "Install new theme",
-        "Source": f"local folder: {Path('/packs/lcars')}",
+        "Source": f"local folder: {_PACKS / 'lcars'}",
         "Level": "L2",
     }
     assert preview["apply"] == [
         {
             "method": "POST",
             "path": "/api/themes/install",
-            "body": {"source": _source(Path("/packs/lcars"))},
+            "body": {"source": _source(_PACKS / "lcars")},
         }
     ]
 
 
 def test_preview_shape_labels_an_existing_destination_as_update():
-    params = catalog.validate_params(KIND, {"source": _source(Path("/packs/lcars"))})
+    params = catalog.validate_params(KIND, {"source": _source(_PACKS / "lcars")})
     preview = catalog.build_preview(KIND, params, {}, _context(action="update"))
 
     assert preview["title"] == "Update theme “LCARS”"
@@ -217,7 +256,7 @@ def test_preview_refuses_manifest_text_that_is_not_utf8(tmp_path, monkeypatch, f
 
 def _failed_press(store: CardStore, body: dict[str, Any]) -> dict[str, Any]:
     """A theme card whose install step failed with the route's *body*."""
-    params = catalog.validate_params(KIND, {"source": _source(Path("/packs/lcars"))})
+    params = catalog.validate_params(KIND, {"source": _source(_PACKS / "lcars")})
     rec = store.propose(
         slot_key=SLOT,
         session_key=SK,
@@ -296,7 +335,7 @@ def test_refused_proposal_returns_fixed_text_not_manifest_content(monkeypatch):
     )
 
     with pytest.raises(catalog.CardCatalogError) as exc:
-        readers._theme_install_context({"source": _source(Path("/packs/bad"))})
+        readers._theme_install_context({"source": _source(_PACKS / "bad")})
 
     assert exc.value.code == "invalid_theme"
     assert exc.value.message == (

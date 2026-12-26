@@ -10,7 +10,7 @@ This module is pure: it validates parameters only.
 
 from __future__ import annotations
 
-import os
+from pathlib import Path
 from typing import Any
 
 
@@ -58,7 +58,9 @@ def _theme_source(params: dict[str, Any]) -> dict[str, Any]:
         raise _fail("invalid_param", "'source.type' must be 'local'")
     path = _theme_text(source, "path", max_len=4096)
     # The proposing agent's working folder is not the gateway's, so a relative
-    # path would name a folder the agent never meant. Settings keeps its own rule.
-    if not os.path.isabs(os.path.expanduser(path)):
-        raise _fail("invalid_param", "'source.path' must be an absolute path")
+    # path, a Windows path with no drive, or another account's ``~name`` would
+    # name a folder the agent never meant. Judged on the text alone: this runs on
+    # the event loop, where a ``~name`` lookup could block. Settings keeps its own rule.
+    if not (Path(path).is_absolute() or Path(path).parts[:1] == ("~",)):
+        raise _fail("invalid_param", "'source.path' must be absolute or start with '~/'")
     return {"type": "local", "path": path}

@@ -355,8 +355,10 @@ Settings-only sources.
   agent; a slug an editor theme (`themes/<slug>.json`) already holds is refused as
   `theme_name_taken`, since the press could never apply it, and so is the slug of a
   theme that ships with Kiro Crew, which the card does not replace. The card's path
-  must be absolute (`invalid_param` otherwise), because the proposer's working folder
-  is not the gateway's; Settings keeps its own path rule. The `theme.json` read uses
+  must be absolute (on Windows, with its drive) or start with `~/` (`invalid_param`
+  otherwise), because the proposer's working folder is not the gateway's. It is
+  judged on its text alone, so a `~name` path is refused rather than looked up on
+  the event loop; Settings keeps its own path rule. The `theme.json` read uses
   the canonical sensitive-path gate Settings' copy uses.
 - **Apply.** The owner's press runs the existing `POST /api/themes/install` route
   under the card hook's exact-plan check, through Settings' local-folder install
