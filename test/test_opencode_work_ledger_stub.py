@@ -461,6 +461,42 @@ def test_an_mcp_control_installed_before_the_approval_refuses_the_grant(monkeypa
     assert [a["metadata"]["reason"] for a in audits] == ["opencode_governed_mcp"]
 
 
+def test_a_refused_approval_stops_the_session_at_its_next_prompt_frame(monkeypatch, tmp_path):
+    from collections import deque
+
+    from kiro_crew.acp.client import AcpToolGateUnroutable, JsonRpcMessage
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    client, request, written, _ = _live_client(tmp_path, monkeypatch, [_COMPUTER])
+    event = client._build_permission_event(request)
+    assert event is not None
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+    assert asyncio.run(client.approve_tool(event.request_id)) is False
+    update = JsonRpcMessage.from_dict(
+        {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": "oc-live", "update": {"sessionUpdate": "agent_thought_chunk"}},
+        }
+    )
+    frames = deque([update])
+
+    async def fake_read(timeout=20.0):
+        if client._buffer:
+            return client._buffer.popleft()
+        return frames.popleft() if frames else None
+
+    client._read_message = fake_read
+
+    async def drain() -> None:
+        async for _ in client._prompt_loop(1, timeout=FALLBACK_TIMEOUT_SECS):
+            pass
+
+    with pytest.raises(AcpToolGateUnroutable, match="this chat was stopped"):
+        asyncio.run(asyncio.wait_for(drain(), timeout=FALLBACK_TIMEOUT_SECS))
+    client._kill_process.assert_awaited_once_with(force=True)
+
+
 def test_an_mcp_control_leaves_a_session_without_an_admitted_stub_running(monkeypatch, tmp_path):
     client, request, written, _ = _live_client(tmp_path, monkeypatch, [_WORK])
     event = client._build_permission_event(request)
