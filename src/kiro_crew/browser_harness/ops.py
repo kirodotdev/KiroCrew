@@ -223,6 +223,9 @@ class OpContext:
     step: Callable[[str], Any] = lambda _label: None
     in_control: Callable[[], Any] = lambda: False
     agent_targets: Callable[[], list[str]] = list
+    #: The browser contexts other chats browse in now (``browser.isolation:
+    #: per_session``); ``cdp`` refuses a command that names one. None by default.
+    other_contexts: Callable[[], list[str]] = list
     #: The navigate gate, applied to the URL a navigation COMMITTED on (after every
     #: redirect), not only to the one the agent asked for. The route wires the
     #: predicate the shim applies before the op (``browser_harness.url_gate``), plus
