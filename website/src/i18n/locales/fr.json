@@ -2774,6 +2774,26 @@
         "version": "Version {{semver}}",
         "version_label": "Version",
         "signin_timed_out": "La connexion n'a pas abouti. Reconnecte-toi."
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "Connecter une machine",
+          "host_check": "Vérifier une machine connectée",
+          "host_detach": "Déconnecter une machine",
+          "host_forget": "Oublier une machine retirée",
+          "host_sign_in_code": "Afficher le code de connexion d'une machine",
+          "host_attached_for_others": "Lister les machines connectées pour d'autres apps",
+          "pod_sign_in_set_mode": "Choisir comment les pods se connectent",
+          "pod_sign_in_set_key": "Enregistrer la clé de connexion des pods",
+          "pod_sign_in_remove_key": "Retirer la clé de connexion des pods",
+          "gateway_restart": "Redémarrer la passerelle",
+          "gateway_cutover": "Déplacer la passerelle vers un autre checkout"
+        },
+        "heading": "Ce que ses outils peuvent te demander",
+        "risk_low": "Risque faible : approuvé pour toi avec « Faire confiance à tous les outils » ou YOLO",
+        "risk_high": "Risque élevé : approuvé pour toi avec « Faire confiance à tous les outils » ou YOLO",
+        "risk_owner_types": "Tu le saisis : aucun mode d'approbation n'y répond à ta place",
+        "risk_no_question": "S'exécute sans demander"
       }
     },
     "artifactBody": {
@@ -7823,6 +7843,24 @@
       "kind_schedule_create": "Nouvelle tâche planifiée",
       "kind_schedule_update": "Modification de tâche planifiée",
       "kind_secret_save": "Secret",
+      "kind_owner_action": "Action du propriétaire",
+      "owner_action_notice": {
+        "attach_notice": "Un pod y tourne en tant que {{user}} et peut lire et modifier les fichiers de cet utilisateur.",
+        "attach_key_notice": "Un pod y tourne en tant que {{user}}, peut lire et modifier les fichiers de cet utilisateur et reçoit la clé API Kiro des pods."
+      },
+      "owner_action_pod_hint": "Un pod est une copie de {{productName}} qui fait le travail de cette app ; {{user}} est le compte qu'il utilise sur cette machine.",
+      "owner_action_undo_attach": "Pour revenir en arrière plus tard, demande à l'app de déconnecter cette machine.",
+      "owner_action_undo_key": "Pour revenir en arrière plus tard, demande à l'app de retirer la clé des pods enregistrée : elle est alors supprimée de chaque machine rattachée, et un pod déjà en marche continue de s'en servir pour se connecter jusqu'à son redémarrage.",
+      "owner_action_key_hint": "Chaque nouveau pod garde une copie de cette clé sur sa machine et se connecte à Kiro avec. Un pod est une copie de {{productName}} qui fait le travail d'une app.",
+      "owner_action_unanswered": "Si personne ne répond à temps, la carte expire et rien ne change.",
+      "kind_owner_action_grant": "Autoriser sans demander ?",
+      "primary_owner_action_grant": "Autoriser",
+      "primary_owner_action_revoke": "Arrêter",
+      "kind_owner_action_revoke": "Ne plus autoriser sans demander",
+      "decline_owner_action_revoke": "Continuer d'autoriser",
+      "primary_owner_action": "Autoriser une fois",
+      "primary_owner_action_lasting": "Autoriser",
+      "decline_owner_action": "Ne pas autoriser",
       "kind_setting_change": "Paramètre",
       "kind_template_update": "Modèle d'agent",
       "kind_template_mcp_server": "Serveur MCP",
@@ -9356,6 +9394,16 @@
       "bots_made_hint": "L’app peut les utiliser par la Crew API sans que tu les coches.",
       "bots_none": "Tu n’as pas encore de Bots.",
       "bots_save": "Enregistrer l’accès Bot",
+      "owner_grants_title": "Autorisé sans demander",
+      "owner_grant_attach": "Rattacher les machines correspondant à {{glob}}",
+      "owner_grant_detach": "Détacher les machines correspondant à {{glob}}",
+      "owner_grant_detach_clean": "Détacher les machines correspondant à {{glob}} et supprimer leur dossier host-pods",
+      "owner_grant_mode": "Passer les pods en {{modes}}",
+      "owner_grant_ends": "Se termine le {{date}}",
+      "owner_grant_uses": "Utilisations restantes : {{n}}",
+      "owner_grant_revoke": "Révoquer",
+      "owner_grants_failed": "Impossible de charger ces autorisations. Recharge la page pour réessayer.",
+      "owner_grant_revoke_failed": "Impossible d'arrêter cette autorisation. Réessaie.",
       "bots_saved": "Enregistré.",
       "grants_reconsent_events": "Événements WebSocket : permet à l’app de recevoir ou d’envoyer ces événements du tableau de bord en temps réel.",
       "grants_reconsent_link_hosts": "Hôtes de liens : permet aux cartes de survol de l’app de voir les liens vers ces sites dans les messages du chat.",
@@ -9492,7 +9540,8 @@
       "owner_ceilings_add_row": "Ajouter une ligne",
       "owner_ceilings_remove_row": "Retirer la ligne",
       "owner_ceilings_ask_why": "Demander à l'agent pourquoi",
-      "owner_ceilings_ask_why_prompt": "Explique-moi ce problème et comment le corriger à la main. Tu ne peux ni ouvrir ni modifier ce fichier toi-même. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Explique-moi ce problème et comment le corriger à la main. Tu ne peux ni ouvrir ni modifier ce fichier toi-même. {{message}}",
+      "owner_grant_for_app": "{{what}}, pour {{app}}"
     },
     "appPage": {
       "loading_app": "Chargement de l'application…",

@@ -2774,6 +2774,26 @@
         "version": "Versão {{semver}}",
         "version_label": "Versão",
         "signin_timed_out": "O login não terminou. Entre de novo."
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "Conectar uma máquina",
+          "host_check": "Verificar uma máquina conectada",
+          "host_detach": "Desconectar uma máquina",
+          "host_forget": "Esquecer uma máquina removida",
+          "host_sign_in_code": "Mostrar o código de login de uma máquina",
+          "host_attached_for_others": "Listar máquinas conectadas para outros apps",
+          "pod_sign_in_set_mode": "Escolher como os pods fazem login",
+          "pod_sign_in_set_key": "Salvar a chave de login dos pods",
+          "pod_sign_in_remove_key": "Remover a chave de login dos pods",
+          "gateway_restart": "Reiniciar o gateway",
+          "gateway_cutover": "Mover o gateway para outro checkout"
+        },
+        "heading": "O que as ferramentas dele podem pedir a você",
+        "risk_low": "Risco baixo: aprovado por você com “Confiar em todas as ferramentas” ou YOLO",
+        "risk_high": "Risco alto: aprovado por você com “Confiar em todas as ferramentas” ou YOLO",
+        "risk_owner_types": "Você digita: nenhum modo de aprovação responde por você",
+        "risk_no_question": "Executa sem perguntar"
       }
     },
     "artifactBody": {
@@ -7823,6 +7843,24 @@
       "kind_schedule_create": "Novo agendamento",
       "kind_schedule_update": "Alteração de agendamento",
       "kind_secret_save": "Segredo",
+      "kind_owner_action": "Ação do proprietário",
+      "owner_action_notice": {
+        "attach_notice": "Um pod ali roda como {{user}} e pode ler e alterar os arquivos desse usuário.",
+        "attach_key_notice": "Um pod ali roda como {{user}}, pode ler e alterar os arquivos desse usuário e recebe a chave de API do Kiro dos pods."
+      },
+      "owner_action_pod_hint": "Um pod é uma cópia do {{productName}} que faz o trabalho deste app; {{user}} é a conta que ele usa nessa máquina.",
+      "owner_action_undo_attach": "Para desfazer depois, peça ao app para desconectar esta máquina.",
+      "owner_action_undo_key": "Para desfazer depois, peça ao app para remover a chave dos pods salva: ela é então apagada de cada máquina conectada, e um pod que já está rodando continua entrando com ela até reiniciar.",
+      "owner_action_key_hint": "Cada pod novo guarda uma cópia desta chave na sua máquina e entra no Kiro com ela. Um pod é uma cópia do {{productName}} que faz o trabalho de um app.",
+      "owner_action_unanswered": "Se ninguém responder a tempo, o cartão expira e nada muda.",
+      "kind_owner_action_grant": "Permitir sem perguntar?",
+      "primary_owner_action_grant": "Permitir",
+      "primary_owner_action_revoke": "Parar",
+      "kind_owner_action_revoke": "Parar de permitir sem perguntar",
+      "decline_owner_action_revoke": "Continuar permitindo",
+      "primary_owner_action": "Permitir uma vez",
+      "primary_owner_action_lasting": "Permitir",
+      "decline_owner_action": "Não permitir",
       "kind_setting_change": "Configuração",
       "kind_template_update": "Modelo de agente",
       "kind_template_mcp_server": "Servidor MCP",
@@ -9357,6 +9395,16 @@
       "bots_made_hint": "O app pode usar estes pela Crew API sem que você os marque.",
       "bots_none": "Você ainda não tem Bots.",
       "bots_save": "Salvar acesso a Bot",
+      "owner_grants_title": "Permitido sem perguntar",
+      "owner_grant_attach": "Conectar máquinas que correspondem a {{glob}}",
+      "owner_grant_detach": "Desconectar máquinas que correspondem a {{glob}}",
+      "owner_grant_detach_clean": "Desconectar máquinas que correspondem a {{glob}} e apagar a pasta host-pods delas",
+      "owner_grant_mode": "Mudar os pods para {{modes}}",
+      "owner_grant_ends": "Termina em {{date}}",
+      "owner_grant_uses": "Usos restantes: {{n}}",
+      "owner_grant_revoke": "Revogar",
+      "owner_grants_failed": "Não foi possível carregar estas permissões. Recarregue a página para tentar de novo.",
+      "owner_grant_revoke_failed": "Não foi possível encerrar esta permissão. Tente de novo.",
       "bots_saved": "Salvo.",
       "grants_reconsent_link_hosts": "Hosts de links: permite que os cartões do app vejam links para estes sites nas mensagens do chat.",
       "grants_reconsent_link_patterns": "Padrões de texto: permite que os cartões do app vejam o texto do chat que corresponde a estes padrões.",
@@ -9492,7 +9540,8 @@
       "owner_ceilings_add_row": "Adicionar linha",
       "owner_ceilings_remove_row": "Remover linha",
       "owner_ceilings_ask_why": "Perguntar ao agente por quê",
-      "owner_ceilings_ask_why_prompt": "Explique isto para mim e como posso corrigir manualmente. Você não consegue abrir nem mudar este arquivo. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Explique isto para mim e como posso corrigir manualmente. Você não consegue abrir nem mudar este arquivo. {{message}}",
+      "owner_grant_for_app": "{{what}}, para {{app}}"
     },
     "appPage": {
       "loading_app": "Carregando app…",

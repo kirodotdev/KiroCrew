@@ -2670,6 +2670,26 @@
         "version": "版本 {{semver}}",
         "version_label": "版本",
         "signin_timed_out": "登录没有完成，请重新登录。"
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "连接一台机器",
+          "host_check": "检查已连接的机器",
+          "host_detach": "断开一台机器",
+          "host_forget": "忘掉已移除的机器",
+          "host_sign_in_code": "显示机器的登录码",
+          "host_attached_for_others": "列出为其他应用连接的机器",
+          "pod_sign_in_set_mode": "选择 Pod 的登录方式",
+          "pod_sign_in_set_key": "保存 Pod 登录用的密钥",
+          "pod_sign_in_remove_key": "删除 Pod 登录用的密钥",
+          "gateway_restart": "重启网关",
+          "gateway_cutover": "把网关移到另一个 checkout"
+        },
+        "heading": "它的工具可以请你做的事",
+        "risk_low": "低风险：在“信任所有工具”或 YOLO 下会替你批准",
+        "risk_high": "高风险：在“信任所有工具”或 YOLO 下会替你批准",
+        "risk_owner_types": "由你输入：任何批准模式都不会替你回答",
+        "risk_no_question": "无需询问即运行"
       }
     },
     "artifactBody": {
@@ -7545,6 +7565,24 @@
       "kind_schedule_create": "新定时任务",
       "kind_schedule_update": "修改定时任务",
       "kind_secret_save": "凭据",
+      "kind_owner_action": "所有者操作",
+      "owner_action_notice": {
+        "attach_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户的文件。",
+        "attach_key_notice": "那里的 Pod 以 {{user}} 身份运行，可以读取和修改该用户文件，并会收到 Pod 的 Kiro API 密钥。"
+      },
+      "owner_action_pod_hint": "Pod 是替这个应用干活的 {{productName}} 副本；{{user}} 是它在那台机器上使用的账号。",
+      "owner_action_undo_attach": "以后要撤销，请让应用断开这台机器。",
+      "owner_action_undo_key": "以后要撤销，请让应用删除已保存的 Pod 密钥：密钥随即从每台已连接机器上删除，正在运行的 Pod 重启前仍用它登录。",
+      "owner_action_key_hint": "每个新 Pod 都会在所在机器上保存这把密钥的副本，并用它登录 Kiro。Pod 是替应用干活的 {{productName}} 副本。",
+      "owner_action_unanswered": "如果到时无人回答，卡片会过期，什么都不会改变。",
+      "kind_owner_action_grant": "无需询问即允许？",
+      "primary_owner_action_grant": "允许",
+      "primary_owner_action_revoke": "停止",
+      "kind_owner_action_revoke": "停止无需询问的允许",
+      "decline_owner_action_revoke": "继续允许",
+      "primary_owner_action": "仅允许这一次",
+      "primary_owner_action_lasting": "允许",
+      "decline_owner_action": "不允许",
       "kind_setting_change": "设置",
       "kind_template_update": "Agent 模板",
       "kind_template_mcp_server": "MCP 服务器",
@@ -9009,6 +9047,16 @@
       "bots_made_hint": "应用不用勾选就能通过 Crew API 用这些 Bot。",
       "bots_none": "你还没有 Bot。",
       "bots_save": "保存 Bot 权限",
+      "owner_grants_title": "无需询问即允许",
+      "owner_grant_attach": "接入匹配 {{glob}} 的机器",
+      "owner_grant_detach": "断开匹配 {{glob}} 的机器",
+      "owner_grant_detach_clean": "断开匹配 {{glob}} 的机器并删除其 host-pods 文件夹",
+      "owner_grant_mode": "把 pod 切换为 {{modes}}",
+      "owner_grant_ends": "{{date}} 到期",
+      "owner_grant_uses": "剩余次数：{{n}}",
+      "owner_grant_revoke": "撤销",
+      "owner_grants_failed": "无法加载这些权限。请刷新页面重试。",
+      "owner_grant_revoke_failed": "无法停止这项权限。请重试。",
       "bots_saved": "已保存。",
       "grants_reconsent_link_hosts": "链接主机：允许应用的悬停卡片看到聊天消息中指向这些站点的链接。",
       "grants_reconsent_link_patterns": "文本模式：允许应用的悬停卡片看到聊天中与这些模式匹配的文本。",
@@ -9144,7 +9192,8 @@
       "owner_ceilings_add_row": "添加一行",
       "owner_ceilings_remove_row": "移除这一行",
       "owner_ceilings_ask_why": "问问智能体原因",
-      "owner_ceilings_ask_why_prompt": "请向我解释这个问题，以及我怎样手动修复。你自己无法打开或修改这个文件。{{message}}"
+      "owner_ceilings_ask_why_prompt": "请向我解释这个问题，以及我怎样手动修复。你自己无法打开或修改这个文件。{{message}}",
+      "owner_grant_for_app": "{{what}}（为 {{app}}）"
     },
     "appPage": {
       "loading_app": "加载应用…",

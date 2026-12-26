@@ -15,7 +15,8 @@ ending in the save the Settings form makes (``dashboard/handlers/kas_api_key_sav
   standard input, deletes the private half, opens the key with it and saves it. When
   the bundle also carries the key saved for pods, it saves that key and the pod
   sign-in mode as this host's ``POST /api/pods/sign-in`` would
-  (``cloud/pod_key_seam.py``).
+  (``cloud/pod_key_seam.py``). A bundle may carry the pod key alone (an empty engine
+  key): then only the pod sign-in is saved, and the engine's own sign-in is left as it is.
 
 The key is never printed, echoed, logged or passed as an argument. Operator-facing like
 the other ``kas`` sign-in verbs: not an MCP tool, because a sign-in moves a credential.
@@ -179,22 +180,29 @@ def _sealed() -> int:
     except SealError as exc:
         print(f"❌ {exc}. Nothing was saved.", file=sys.stderr)
         return 1
+    if not key and pod_key:
+        # A bundle for pods alone: the engine's own sign-in stays as it is.
+        return _save_pod_key(pod_key, pod_mode, alone=True)
+    if not key:
+        print("❌ the sealed bundle carries no key. Nothing was saved.", file=sys.stderr)
+        return 1
     saved = _save(key)
     if saved != 0 or not pod_key:
         return saved
     return _save_pod_key(pod_key, pod_mode)
 
 
-def _save_pod_key(pod_key: str, pod_mode: str) -> int:
-    """Save the pod key that came along; the engine key is already saved, so exit 0."""
+def _save_pod_key(pod_key: str, pod_mode: str, *, alone: bool = False) -> int:
+    """Save the pod key that came along. With the engine key saved first the exit is 0
+    either way; a bundle for pods *alone* exits 1 when the pod key was not saved."""
     from kiro_crew.cloud.pod_key_seam import save_pod_key_here
 
     code, message = save_pod_key_here(pod_key, pod_mode)
     if code:
         print(f"⚠ the key for pods was not saved: {message} ({code})", file=sys.stderr)
-    else:
-        print("Saved the key for pods; pods.sign_in is api_key.", flush=True)
-        print(POD_KEY_SAVED_SENTINEL, flush=True)
+        return 1 if alone else 0
+    print("Saved the key for pods; pods.sign_in is api_key.", flush=True)
+    print(POD_KEY_SAVED_SENTINEL, flush=True)
     return 0
 
 

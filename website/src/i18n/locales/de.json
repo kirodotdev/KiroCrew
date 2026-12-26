@@ -2722,6 +2722,26 @@
         "version": "Version {{semver}}",
         "version_label": "Version",
         "signin_timed_out": "Die Anmeldung wurde nicht abgeschlossen. Melde dich erneut an."
+      },
+      "ownerActions": {
+        "kind": {
+          "host_attach": "Rechner verbinden",
+          "host_check": "Verbundenen Rechner prüfen",
+          "host_detach": "Rechner trennen",
+          "host_forget": "Entfernten Rechner vergessen",
+          "host_sign_in_code": "Anmeldecode eines Rechners zeigen",
+          "host_attached_for_others": "Für andere Apps verbundene Rechner auflisten",
+          "pod_sign_in_set_mode": "Anmeldung der Pods wählen",
+          "pod_sign_in_set_key": "Schlüssel für die Pod-Anmeldung speichern",
+          "pod_sign_in_remove_key": "Schlüssel für die Pod-Anmeldung entfernen",
+          "gateway_restart": "Gateway neu starten",
+          "gateway_cutover": "Gateway in einen anderen Checkout verschieben"
+        },
+        "heading": "Worum dich seine Werkzeuge bitten dürfen",
+        "risk_low": "Geringes Risiko: unter „Allen Tools vertrauen“ oder YOLO für dich genehmigt",
+        "risk_high": "Hohes Risiko: unter „Allen Tools vertrauen“ oder YOLO für dich genehmigt",
+        "risk_owner_types": "Du tippst es ein: kein Genehmigungsmodus beantwortet es für dich",
+        "risk_no_question": "Läuft ohne Nachfrage"
       }
     },
     "artifactBody": {
@@ -7684,6 +7704,24 @@
       "kind_schedule_create": "Neuer Zeitplan",
       "kind_schedule_update": "Zeitplanänderung",
       "kind_secret_save": "Secret",
+      "kind_owner_action": "Aktion des Besitzers",
+      "owner_action_notice": {
+        "attach_notice": "Ein Pod dort läuft als {{user}} und kann die Dateien dieses Benutzers lesen und ändern.",
+        "attach_key_notice": "Ein Pod dort läuft als {{user}}, kann die Dateien dieses Benutzers lesen und ändern und erhält den Kiro-API-Schlüssel der Pods."
+      },
+      "owner_action_pod_hint": "Ein Pod ist eine Kopie von {{productName}}, die die Arbeit dieser App erledigt; {{user}} ist das Konto, das er auf diesem Rechner nutzt.",
+      "owner_action_undo_attach": "Zurücknehmen kannst du das später, indem du die App bittest, diesen Rechner zu trennen.",
+      "owner_action_undo_key": "Zurücknehmen kannst du das später, indem du die App bittest, den gespeicherten Pod-Schlüssel zu entfernen: Er wird dann von jedem angebundenen Rechner gelöscht, und ein bereits laufender Pod meldet sich damit an, bis er neu startet.",
+      "owner_action_key_hint": "Jeder neue Pod behält eine Kopie dieses Schlüssels auf seinem Rechner und meldet sich damit bei Kiro an. Ein Pod ist eine Kopie von {{productName}}, die die Arbeit einer App erledigt.",
+      "owner_action_unanswered": "Antwortet niemand rechtzeitig, läuft die Karte ab und nichts ändert sich.",
+      "kind_owner_action_grant": "Ohne Nachfrage erlauben?",
+      "primary_owner_action_grant": "Erlauben",
+      "primary_owner_action_revoke": "Beenden",
+      "kind_owner_action_revoke": "Erlauben ohne Nachfrage beenden",
+      "decline_owner_action_revoke": "Weiter erlauben",
+      "primary_owner_action": "Einmal erlauben",
+      "primary_owner_action_lasting": "Erlauben",
+      "decline_owner_action": "Nicht erlauben",
       "kind_setting_change": "Einstellung",
       "kind_template_update": "Agent-Vorlage",
       "kind_template_mcp_server": "MCP-Server",
@@ -9183,6 +9221,16 @@
       "bots_made_hint": "Die App kann diese über die Crew API ohne Häkchen nutzen.",
       "bots_none": "Noch keine Bots vorhanden.",
       "bots_save": "Bot-Zugriff speichern",
+      "owner_grants_title": "Ohne Nachfrage erlaubt",
+      "owner_grant_attach": "Rechner anbinden, die auf {{glob}} passen",
+      "owner_grant_detach": "Rechner trennen, die auf {{glob}} passen",
+      "owner_grant_detach_clean": "Rechner trennen, die auf {{glob}} passen, und ihren host-pods-Ordner löschen",
+      "owner_grant_mode": "Pods auf {{modes}} umstellen",
+      "owner_grant_ends": "Endet am {{date}}",
+      "owner_grant_uses": "Verbleibende Nutzungen: {{n}}",
+      "owner_grant_revoke": "Widerrufen",
+      "owner_grants_failed": "Diese Berechtigungen konnten nicht geladen werden. Lade die Seite neu, um es erneut zu versuchen.",
+      "owner_grant_revoke_failed": "Diese Berechtigung konnte nicht beendet werden. Versuche es erneut.",
       "bots_saved": "Gespeichert.",
       "grants_reconsent_link_hosts": "Link-Hosts: erlaubt den Hover-Karten der App, Links zu diesen Seiten in Chat-Nachrichten zu sehen.",
       "grants_reconsent_link_patterns": "Textmuster: erlaubt den Hover-Karten der App, Chat-Text zu sehen, auf den diese Muster passen.",
@@ -9318,7 +9366,8 @@
       "owner_ceilings_add_row": "Zeile hinzufügen",
       "owner_ceilings_remove_row": "Zeile entfernen",
       "owner_ceilings_ask_why": "Den Agent nach dem Grund fragen",
-      "owner_ceilings_ask_why_prompt": "Erklär mir das und wie ich es von Hand behebe. Du kannst diese Datei selbst weder öffnen noch ändern. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Erklär mir das und wie ich es von Hand behebe. Du kannst diese Datei selbst weder öffnen noch ändern. {{message}}",
+      "owner_grant_for_app": "{{what}}, für {{app}}"
     },
     "appPage": {
       "loading_app": "App wird geladen…",
