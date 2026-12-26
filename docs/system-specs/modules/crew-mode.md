@@ -2153,7 +2153,11 @@ goal, which the Bot restates first and asks the user to confirm or change;
 guesses from the name follow that draft and never replace it. An
 unreadable goal record only means the kickoff asks for the goal. Once the user
 states or confirms the goal, the Bot proposes it with `set_goal` (a
-`crewmate.goal` card) rather than offering a schedule: follow-up on a goal is
+`crewmate.goal` card) rather than offering a schedule, unless the wording the
+user confirms is already one of its goals word for word (a `crewmate.create`
+card's goal is):
+then it says the goal is saved and proposes no card, since that card would be
+refused `no_change`. Follow-up on a goal is
 the check-ins, which the goal-setup nudge (`dashboard/goal_setup.py`) leads to
 with `set_check_ins` after the goal is saved. The member identity sentence
 (`context_assembly/member.py`) carries the same principle on every DM turn: a
@@ -3904,7 +3908,15 @@ view: a stage opened for another of its sessions closes the older one.
   and end the turn so the chat stays free -- nothing waits or polls -- then
   propose milestones with `set_key_results` (each linked with `goal_ids`) when
   the worker's `[Worker report]` turn arrives ("A worker reports back on its
-  own", below), keeping the set small and suggesting merges as it grows. A goal removed before the turn would run sends nothing; removing a
+  own", below), keeping the set small and suggesting merges as it grows.
+  Without the Bot tools it writes the milestones in the chat and asks the user
+  to add them on the Goals tab; that save sends no turn (below), so the kickoff
+  (`goal_setup.kickoff_step4_no_tools`) has it offer the three reminders on the
+  user's next message after it wrote them, unless the chat already shows that
+  one runs (its context carries no schedule state). When the goal record already
+  has a Daily, Weekly or Monthly switch on (a Schedules-tab switch posts nothing
+  in the chat), the kickoff uses `goal_setup.kickoff_step4_no_tools_running`
+  instead and offers none. A goal removed before the turn would run sends nothing; removing a
   goal on the Goals tab instead replaces that waiting nudge with a
   `[Goal removed]` turn (`schedule_removed_nudge`, same wait): it quotes the
   removed goal, lists what is left (or says no goal is left and every check-in
