@@ -37,6 +37,7 @@ import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './q
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, buildErrorReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
+import { paneOfflineNow } from '../lib/offlineReading'
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -1588,6 +1589,9 @@ async function keepIfRefused(input: string, r: Response, generation: number): Pr
 function jfetch(input: string, init?: RequestInit, send: (input: string, init?: RequestInit) => Promise<Response> = fetch): Promise<Response> {
   const method = (init?.method ?? 'GET').toUpperCase()
   const isRead = method === 'GET'
+  // An embedded pane offline sends no write: it fails here, as an unreachable
+  // gateway would, so no caller's request waits and lands on reconnect.
+  if (!isRead && paneOfflineNow()) return Promise.reject(new TypeError(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.send') })))
   const refused = isRead ? refusedReads.get(input) : undefined
   if (refused && Date.now() - refused.at < REFUSAL_KEEP_MS) return Promise.resolve(refused.response.clone())
   if (refused) refusedReads.delete(input)

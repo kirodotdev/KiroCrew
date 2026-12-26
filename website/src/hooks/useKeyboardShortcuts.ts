@@ -1160,12 +1160,17 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         // workers, a chat another person in a shared Crew started).
         'close-chat': () => {
           if (!activeSlot) return
+          // Offline the visible Close is held, so the chord is too: the close
+          // would switch away and drop the row before the gateway answers.
+          if (readsOfflineNow(appStore.getState().dashboard)) return
           const modChord = e.metaKey || e.ctrlKey
           const opts = { settingOn: loadChatConfig().confirmCloseSession, checkBusy: modChord, viewerIds: cachedViewerIds() }
           // The slot captured here is the one the chord closed, even if the
           // user switches sessions while the dialog is open.
           const slot = activeSlot
-          const closeSlot = () => closeSessionForUndo(dispatch, appStore.getState, slot)
+          // Checked again at close: a confirm opened online can be answered
+          // after the link dropped.
+          const closeSlot = () => { if (!readsOfflineNow(appStore.getState().dashboard)) closeSessionForUndo(dispatch, appStore.getState, slot) }
           // A conductor with workers asks the server how many its close takes first.
           decideClosePrompt(appStore.getState, slot, opts, ask => {
             if (ask === null) { closeSlot(); return }

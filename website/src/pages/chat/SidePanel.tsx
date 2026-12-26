@@ -52,6 +52,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsLink } from '../../components/SettingsLink'
 import type { ExternalTerminalFallbackNote } from '../../lib/externalTerminal'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../lib/panelToggleShortcuts'
+import { usePaneOnline } from '../../lib/offlineReading'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead } from '../../utils/fileReadQuery'
@@ -702,14 +703,17 @@ export default function SidePanel({
   // rendered by the always-mounted BottomTerminalPanel root — this tab is
   // already gone by then.
   const deleteTerminalSession = useDeleteTerminalSession()
+  const paneOnline = usePaneOnline()
   const handleCloseTab = useCallback((id: string) => {
     const t = tabs.find(x => x.id === id)
     if (t?.kind === 'terminal' && t.sessionId) {
+      // An embedded pane offline cannot stop the shell, so the tab stays.
+      if (!paneOnline) return
       deleteTerminalSession.mutate(t.sessionId)
       disposeTerminalSession(t.sessionId)
     }
     closeTab(id)
-  }, [tabs, closeTab, deleteTerminalSession])
+  }, [tabs, closeTab, deleteTerminalSession, paneOnline])
   // Each mounted file, working-tree diff or artifact tab's own close guard, by
   // tab id. The chip's × and middle-click close through it, so they ask the
   // same questions as the panel's own close (unsaved edits, a buffer whose file

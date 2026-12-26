@@ -22359,6 +22359,7 @@
       "switch_sessions": "das Wechseln von Sitzungen",
       "switch_versions": "das Wechseln von Antwortversionen",
       "delete_sessions": "das Löschen von Sitzungen",
+      "restart_gateway": "das Neustarten des Gateways",
       "answer_approvals": "das Beantworten von Freigaben",
       "add_files": "das Hinzufügen von Dateien",
       "change_approval_modes": "das Ändern des Freigabemodus",

@@ -4,9 +4,9 @@
  * announce readiness itself, so the load watchdog still covers it.
  */
 import { describe, it, expect } from 'vitest'
-import { forgetKept, holdKeptSrc } from '../components/KeptOfflinePane'
+import { forgetKept, holdKeptSrc, releaseKept, settleRecoveryMint } from '../components/KeptOfflinePane'
 
-const refs = () => ({ hold: {} as Record<string, string>, until: {} as Record<string, number>, heldReady: {} as Record<string, string>, recovering: {} as Record<string, boolean> })
+const refs = () => ({ hold: {} as Record<string, string>, until: {} as Record<string, number>, heldReady: {} as Record<string, string>, recovering: {} as Record<string, true | string> })
 const cached = { load: '7779|old||0', src: 'http://127.0.0.1:7779/?t=old' }
 
 describe('forgetKept', () => {
@@ -26,5 +26,24 @@ describe('forgetKept', () => {
     expect(holdKeptSrc(kept, 'p', cached, '7779|new||0', 7779, 0, false)).toBeNull()
     expect(kept.heldReady.p).toBeUndefined()
     expect(kept.until.p).toBeUndefined()
+  })
+})
+
+describe('auth-recovery mint', () => {
+  it('navigates only for the load carrying the token the recovery committed', () => {
+    const kept = refs()
+    releaseKept(kept, 'p')
+    settleRecoveryMint(kept, 'p', 'fresh')
+    expect(holdKeptSrc(kept, 'p', cached, '7779|fresh||0', 7779, 0, false)).toBeNull()
+    expect(kept.recovering.p).toBeUndefined()
+  })
+
+  it('leaves no recovery behind when its mint committed nothing, so a later reconnect of a kept page is held', () => {
+    const kept = refs()
+    releaseKept(kept, 'p')
+    settleRecoveryMint(kept, 'p', null)
+    expect(kept.recovering.p).toBeUndefined()
+    kept.hold.p = cached.src
+    expect(holdKeptSrc(kept, 'p', cached, '7779|later||0', 7779, 0, false)).toEqual({ load: '7779|later||0', src: cached.src })
   })
 })

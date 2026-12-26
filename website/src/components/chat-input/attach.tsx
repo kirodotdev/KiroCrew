@@ -203,6 +203,9 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
 }) {
   const paneOnline = usePaneOnline()
   const { plusOpen, setPlusOpen, setSketchOpen, plusWrapRef, plusBtnRef, plusMenuRef, plusRect, togglePlus, openTrigger } = plus
+  // Its trigger is held offline and its rows add files through the gateway,
+  // so a menu left open as the pane goes offline closes.
+  useEffect(() => { if (!paneOnline) setPlusOpen(false) }, [paneOnline, setPlusOpen])
   // The "+" trigger opens its menu on the mouse press (usePressActivation);
   // keyboard and touch stay on click. The outside-press dismiss skips the
   // trigger's wrapper, so a press on it while open is a toggle. The menu moves
@@ -258,7 +261,7 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
                   {(isScreenSnipSupported() || isMac) && !touchInput && onScreenshot && (
                     <button
                       type="button"
-                      onClick={() => { setPlusOpen(false); onScreenshot() }}
+                      onClick={() => { if (!paneOnline) return; setPlusOpen(false); onScreenshot() }}
                       {...uiLocation('composer.add-menu.screenshot')}
                       className="flex-1 flex flex-col items-center gap-1.5 px-2 py-3 rounded-lg border border-border bg-transparent hover:bg-bg-hover hover:border-border-strong transition-all cursor-pointer"
                     >

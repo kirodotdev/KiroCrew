@@ -1,5 +1,5 @@
 import { memo, useState, useRef, useEffect, useCallback, useMemo, type ReactNode, type RefObject } from 'react'
-import { offlineProps } from '../../utils/offline'
+import { offlineMenuRow, offlineProps } from '../../utils/offline'
 import { usePaneOnline } from '../../lib/offlineReading'
 import { parseSessionSeed } from '../../lib/crewSeed'
 import { MessageByline, OtherSenderBubble, SpeakerHeading, useSeedSender } from './shared-crew/MessageByline'
@@ -1041,7 +1041,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                      races the agent, so the most used one is the one-click one. The
                      divider makes these actions a separate region from status/help. */
                   <span className="inline-flex items-center gap-0.5 border-l border-border pl-1 ml-0.5" data-testid="steer-take-back">
-                    <Btn type="button" onClick={() => onSteerAction?.(steerMid, 'queue')} className="px-1 py-0 border-none bg-transparent text-[12px] font-medium text-muted hover:text-text hover:bg-bg-hover rounded transition-colors" title={i18nT('pages.chat.userMessage.steer_queue_instead_hint')} data-testid="steer-queue-instead">
+                    <Btn type="button" onClick={() => onSteerAction?.(steerMid, 'queue')} className="px-1 py-0 border-none bg-transparent text-[12px] font-medium text-muted hover:text-text hover:bg-bg-hover rounded transition-colors" title={i18nT('pages.chat.userMessage.steer_queue_instead_hint')} data-testid="steer-queue-instead" {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.stop_or_steer_replies')))}>
                       {i18nT('pages.chat.userMessage.steer_queue_instead')}
                     </Btn>
                     <DropdownMenu>
@@ -1052,15 +1052,16 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                           title={i18nT('pages.chat.userMessage.steer_take_back_more')}
                           aria-label={i18nT('pages.chat.userMessage.steer_take_back_more')}
                           data-testid="steer-take-back-more"
+                          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.stop_or_steer_replies')))}
                         >
                           <MoreHorizontal size={14} aria-hidden="true" />
                         </Btn>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="min-w-[180px]">
-                        <DropdownMenuItem data-testid="steer-edit" onSelect={() => onSteerAction?.(steerMid, 'edit')}>
+                        <DropdownMenuItem data-testid="steer-edit" {...offlineMenuRow(paneOnline, i18nT('utils.offline.stop_or_steer_replies'), i18nT('pages.chat.userMessage.steer_edit'), () => onSteerAction?.(steerMid, 'edit'))}>
                           <Pencil size={14} aria-hidden="true" /> {i18nT('pages.chat.userMessage.steer_edit')}
                         </DropdownMenuItem>
-                        <DropdownMenuItem data-testid="steer-unsend" onSelect={() => onSteerAction?.(steerMid, 'unsend')}>
+                        <DropdownMenuItem data-testid="steer-unsend" {...offlineMenuRow(paneOnline, i18nT('utils.offline.stop_or_steer_replies'), i18nT('pages.chat.userMessage.steer_unsend'), () => onSteerAction?.(steerMid, 'unsend'))}>
                           <Undo2 size={14} aria-hidden="true" /> {i18nT('pages.chat.userMessage.steer_unsend')}
                         </DropdownMenuItem>
                       </DropdownMenuContent>

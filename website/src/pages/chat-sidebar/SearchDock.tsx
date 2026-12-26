@@ -266,6 +266,9 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     setToggleSaveFailed, showAllFolders, slotFilter, slotSearchActive, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
     toggleFolderFilter, toggleFoldersShelved, toggleFoldersUnreadFirst, foldersUnreadFirst, toggleHideFilter, toggleModelFilter, toggleSaveFailed,
     toggleTagFilter, toggleUnfiledAboveFolders, unfiledAboveFolders, unfiledAboveFoldersError } = shell
+  // The folder order is saved on the gateway, so an embedded pane offline
+  // holds the reorder hint's switch.
+  const sortHeld = readsOffline() && !connected && !gatewayConnecting
   // Each list read's notice text, also given to the Retry beside it (HiddenWhileWaiting).
   const foldersNotice = errMessage(foldersError) || i18nT('components.errorBoundary.something_went_wrong')
   const columnsNotice = errMessage(columnsError) || i18nT('components.errorBoundary.something_went_wrong')
@@ -1574,7 +1577,8 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
             className="mt-1 ml-[22px] p-0 border-none bg-transparent rounded-none text-accent hover:bg-transparent hover:underline text-[12px] font-medium active:scale-100"
             data-testid="folder-reorder-hint-switch"
             disabled={folderSortMut.isPending}
-            onClick={() => { if (folderSortMode !== 'custom') folderSortMut.mutate('custom') }}
+            {...(sortHeld ? offlineProps(false, i18nT('utils.offline.move_folders')) : {})}
+            onClick={() => { if (!sortHeld && folderSortMode !== 'custom') folderSortMut.mutate('custom') }}
           >
             {i18nT('pages.chatSidebar.folder_order_switch_custom')}
           </Btn>

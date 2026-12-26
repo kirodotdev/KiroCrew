@@ -99,7 +99,7 @@ import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_I
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
-import { KeptPaneCard, armHold, forgetKept, holdKeptSrc, keptPaneView, releaseKept, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
+import { KeptPaneCard, armHold, forgetKept, holdKeptSrc, keptPaneView, releaseKept, settleRecoveryMint, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
@@ -368,8 +368,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const store = useAppStore()
   const refreshToken = useCallback(
     async (id: string) => {
-      if (!canRefreshNow(id)) return
+      // A recovery asked for by releaseKept is settled whichever way this goes.
+      if (!canRefreshNow(id)) { settleRecoveryMint(keptRefs, id, null); return }
       refreshingRef.current.add(id)
+      let committed: string | null = null
       const started = store.getState().instances.warm[id]
       // Evicted, disconnected or re-warmed while a request was in flight:
       // committing would remount the pane (and evict a different one) or
@@ -396,6 +398,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
             return
           }
           dispatch(setWarm({ id, conn }))
+          committed = conn.token
           paneLog('remint', { id, port: conn.port })
         } else {
           // A mint that returns nothing usable leaves the OLD warm entry standing,
@@ -406,11 +409,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       } catch (err) {
         paneLog('remint-failed', { id, error: (err as Error)?.message || 'unknown' })
       } finally {
+        settleRecoveryMint(keptRefs, id, committed)
         refreshingRef.current.delete(id)
         lastRefreshRef.current.set(id, Date.now())
       }
     },
-    [dispatch, canRefreshNow, store],
+    [dispatch, canRefreshNow, store, keptRefs],
   )
   // The ready ack and the lease that keeps `ready` true only while the pane
   // answers. A lost lease only clears `ready`; the load watchdog then shows the

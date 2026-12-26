@@ -22880,6 +22880,7 @@
       "switch_sessions": "cambiare sessione",
       "switch_versions": "cambiare versione della risposta",
       "delete_sessions": "eliminare le sessioni",
+      "restart_gateway": "riavviare il gateway",
       "answer_approvals": "rispondere alle approvazioni",
       "add_files": "aggiungere file",
       "change_approval_modes": "cambiare la modalità di approvazione",

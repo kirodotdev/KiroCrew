@@ -21838,6 +21838,7 @@
       "switch_sessions": "セッションを変更",
       "switch_versions": "返信のバージョンを変更",
       "delete_sessions": "セッションを削除",
+      "restart_gateway": "ゲートウェイを再起動",
       "answer_approvals": "承認に回答",
       "add_files": "ファイルを追加",
       "change_approval_modes": "承認モードを変更",

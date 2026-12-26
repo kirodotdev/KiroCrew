@@ -21838,6 +21838,7 @@
       "switch_sessions": "세션을 전환",
       "switch_versions": "답변 버전을 전환",
       "delete_sessions": "세션을 삭제",
+      "restart_gateway": "게이트웨이를 다시 시작",
       "answer_approvals": "승인 요청에 답",
       "add_files": "파일 추가",
       "change_approval_modes": "승인 모드 변경",

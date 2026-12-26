@@ -21838,6 +21838,7 @@
       "switch_sessions": "切换会话",
       "switch_versions": "切换回复版本",
       "delete_sessions": "删除会话",
+      "restart_gateway": "重启网关",
       "answer_approvals": "回复审批",
       "add_files": "添加文件",
       "change_approval_modes": "更改审批模式",

@@ -817,10 +817,12 @@ export function useChatPageResourcesController({
     // Locked by a memory-mode switch: a capture finishing after the upload
     // handover would land in the slot being deleted and vanish.
     if (!activeSlotRef.current || composerLockedRef.current) return
+    // An embedded pane offline refuses the upload this capture is for.
+    if (!paneOnline) { setUploadHint(offlineUploadHint()); return }
     snipSlotRef.current = activeSlotRef.current
     if (!screenSnipSupported) { takeScreenshot(); return }
     await snipFrom(() => captureScreen())
-  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom])
+  }, [composerLockedRef, snipSlotRef, activeSlotRef, takeScreenshot, snipFrom, paneOnline, setUploadHint])
 
   // The Web Preview tab's crop button asks for an area screenshot via a window
   // event. Same crop→attach pipeline as the composer button, but capture pre-
@@ -934,10 +936,13 @@ export function useChatPageResourcesController({
    *  its first await) and only then is the snip's released, so Send is never
    *  free between the two. */
   const handleSnipComplete = useCallback((file: File) => {
+    // Offline the upload is refused, so the capture and its crop stay open:
+    // releasing the selection again once the pane is back attaches it.
+    if (!paneOnline) { setUploadHint(offlineUploadHint()); return }
     uploadFiles([file], snipSlotRef.current)
     endSnipHold()
     setSnipFrame(null)
-  }, [uploadFiles, snipSlotRef, endSnipHold, setSnipFrame])
+  }, [uploadFiles, snipSlotRef, endSnipHold, setSnipFrame, paneOnline, setUploadHint])
   /** Escape, the Cancel button, or an encode failure (onError then onCancel). */
   const handleSnipCancel = useCallback(() => {
     endSnipHold()

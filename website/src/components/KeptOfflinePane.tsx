@@ -39,8 +39,10 @@ interface KeptRefs {
   /** A mint `holdKeptSrc` just held: its page never left, so it is still ready. */
   heldReady: Record<string, string>
   /** Panes waiting on an auth-recovery mint: no hold is armed for them until
-   *  that credential has reached the document (`holdKeptSrc` lets it through). */
-  recovering: Record<string, boolean>
+   *  that credential has reached the document. `true` while the mint is asked
+   *  for; the token it committed once it did (`settleRecoveryMint`), and only
+   *  the load carrying that token is let through by `holdKeptSrc`. */
+  recovering: Record<string, true | string>
 }
 
 export function useKeptOfflineState(): KeptOfflineState {
@@ -92,8 +94,10 @@ export function holdKeptSrc(
   kept: KeptRefs, id: string, cached: { load: string; src: string } | undefined,
   load: string, port: number, seq: number, relayed: boolean,
 ): { load: string; src: string } | null {
-  // An auth-recovery mint navigates, whatever was armed since it was asked for.
-  if (kept.recovering[id] && cached && cached.load !== load) {
+  // An auth-recovery mint navigates, whatever was armed since it was asked for:
+  // the load carrying the token that mint committed, and no other one.
+  const minted = kept.recovering[id]
+  if (typeof minted === 'string' && cached && cached.load !== load && (relayed || load.split('|')[1] === minted)) {
     delete kept.recovering[id]; delete kept.hold[id]; delete kept.until[id]
     return null
   }
@@ -114,6 +118,16 @@ export function releaseKept(kept: KeptRefs, id: string): void {
   delete kept.until[id]
   kept.recovering[id] = true
   delete kept.heldReady[id]
+}
+
+/** An auth-recovery mint finished: `token` is the credential it committed, or
+ *  null when it committed none (refused, empty, or dropped). A mint that
+ *  committed nothing leaves no recovery behind, so the next ordinary reconnect
+ *  of a kept page is held as usual. */
+export function settleRecoveryMint(kept: KeptRefs, id: string, token: string | null): void {
+  if (kept.recovering[id] !== true) return
+  if (token) kept.recovering[id] = token
+  else delete kept.recovering[id]
 }
 
 /** The pane's iframe went away (evicted by the warm cap, or remounted): its

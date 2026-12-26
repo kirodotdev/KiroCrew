@@ -37,4 +37,13 @@ describe('ChatInput upload chord offline', () => {
     fireEvent.keyDown(textarea(), CHORD)
     expect(pickerOpens).toHaveLength(1)
   })
+
+  it('closes an Add files menu left open when the pane goes offline', () => {
+    const { store } = renderWithProviders(<SlotProvider slotId="chat-1"><ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} onUploadFiles={vi.fn()} onScreenshot={vi.fn()} /></SlotProvider>)
+    act(() => { store.dispatch(sseConnected()) })
+    fireEvent.click(document.querySelector('[data-ui-location="composer.add-menu"]')!)
+    expect(document.querySelector('[data-ui-location="composer.add-menu.upload"]')).not.toBeNull()
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(document.querySelector('[data-ui-location="composer.add-menu.upload"]')).toBeNull()
+  })
 })

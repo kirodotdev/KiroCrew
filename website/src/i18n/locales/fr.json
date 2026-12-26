@@ -22880,6 +22880,7 @@
       "switch_sessions": "changer de session",
       "switch_versions": "changer de version de réponse",
       "delete_sessions": "supprimer des sessions",
+      "restart_gateway": "redémarrer la passerelle",
       "answer_approvals": "répondre aux approbations",
       "add_files": "ajouter des fichiers",
       "change_approval_modes": "changer le mode d'approbation",

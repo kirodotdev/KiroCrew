@@ -12553,7 +12553,8 @@
       "submit_comments": "submit comments",
       "switch_sessions": "switch sessions",
       "switch_versions": "switch reply versions",
-      "delete_sessions": "delete sessions"
+      "delete_sessions": "delete sessions",
+      "restart_gateway": "restart the gateway"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "In the desktop app, pop-out windows don't work inside a remote crew. Keep working in this crew here.",

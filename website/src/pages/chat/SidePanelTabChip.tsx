@@ -15,6 +15,8 @@ import type { PanelTab } from '../../hooks/usePanelTabs'
 import { isEditionPanelTabKind, isPanelTabKind, usePanelTabDescriptors } from '../../hooks/panelTabRegistry'
 import { appRegistryPrefetchHandlers } from '../../components/appRegistryPrefetch'
 import { i18nT } from '../../i18n/t'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
 import { forwardUiLocation } from '../../uiLocations/uiLocation'
 import { iconForKind } from './SidePanelTabIcons'
 import { TAB_CHIP_ID_ATTR, TerminalTabTitle } from './SidePanelTabNav'
@@ -94,6 +96,8 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
   // reads KIND_ICON. Reuses the shared ['apps'] query, so no extra fetch.
   const panelTabDescriptors = usePanelTabDescriptors()
   const glyph = icon ?? (tab.kind ? iconForKind(tab.kind, panelTabDescriptors) : null)
+  const paneOnline = usePaneOnline()
+  const liveTerminal = tab.kind === 'terminal' && !!tab.sessionId
   // Every chip shows its label, pinned views (Changes / Artifacts / Files)
   // included: an icon-only pinned chip leaves a first-time user guessing which
   // glyph is Files. On a strip too narrow for three labels an inactive pinned
@@ -169,11 +173,14 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
       )}
       {closable && (
         <div className="flex items-center gap-0.5 shrink-0">
+          {/* A terminal tab's close stops its shell on the gateway, so an
+              embedded pane offline holds it; other tabs close locally. */}
           <button
             onClick={(e) => { e.stopPropagation(); onClose() }}
             className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 [@media(hover:none)]:opacity-70 group-focus-within:opacity-70'}`}
             title={i18nT('pages.chat.sidePanel.close_tab')}
             aria-label={i18nT('pages.chat.sidePanel.close_tab')}
+            {...(liveTerminal && !paneOnline ? offlineProps(false, i18nT('utils.offline.close_sessions')) : {})}
           >
             <X size={12} />
           </button>

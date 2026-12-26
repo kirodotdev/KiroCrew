@@ -17,6 +17,7 @@ import { ReactReduxContext } from 'react-redux'
 import type { AppStore } from '../store'
 import { isEmbeddedPane } from './embedded'
 import { i18nT } from '../i18n/t'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /** How long the "Back online" state shows after the socket returns. */
 export const BACK_ONLINE_MS = 2600
@@ -72,6 +73,12 @@ export function noteConnection(offline: boolean, now: number = Date.now()): void
   else if (!offline && wasOffline) { wasOffline = false; backAt = now; emit() }
 }
 
+/** Whether an embedded pane is offline right now, for code outside React and
+ *  outside the store's reach (the API client). False in a top-level page. */
+export function paneOfflineNow(): boolean {
+  return READS_OFFLINE && wasOffline
+}
+
 /** The moment the socket last came back, or null. */
 export function backOnlineAt(): number | null {
   return backAt
@@ -81,6 +88,9 @@ export function backOnlineAt(): number | null {
 export function resetOfflineClock(): void {
   backAt = null; wasOffline = false; emit()
 }
+// Each test starts online: an outage one test ends on would refuse the next
+// test's writes (paneOfflineNow).
+registerModuleStateReset(resetOfflineClock)
 
 /** True for BACK_ONLINE_MS after the socket returned from an outage. */
 export function useJustBackOnline(): boolean {

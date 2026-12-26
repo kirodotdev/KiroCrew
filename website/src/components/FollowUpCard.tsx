@@ -8,6 +8,8 @@ import { SettingsLink } from './SettingsLink'
 import { reportUiControlClick } from '../lib/uiControlTelemetry'
 
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineProps } from '../utils/offline'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 /** What a Start press does with the prompt: `prefill` puts it in the new
@@ -164,8 +166,12 @@ function FollowUpCard({
   const itemsGen = useRef(0)
   useEffect(() => { itemsGen.current += 1; setErrors({}); setShownPrompts({}) }, [items])
 
+  // Start creates a worktree or a session on the gateway, so an embedded pane
+  // offline holds it; Show prompt, Add to this session and Skip stay local.
+  const paneOnline = usePaneOnline()
+  const startHeld = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.create_sessions'))
   const startSession = async (item: FollowupItem, index: number) => {
-    if (busyIndex !== null) return
+    if (busyIndex !== null || !paneOnline) return
     const gen = itemsGen.current
     setBusyIndex(index)
     setErrors(prev => {
@@ -242,6 +248,7 @@ function FollowUpCard({
                 <button
                   onClick={() => startSession(item, index)}
                   disabled={busy || busyIndex !== null}
+                  {...startHeld}
                   aria-describedby={footerId}
                   title={i18nT('components.followUpCard.create_worktree_and_open_session', { path: projectDir })}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed bg-accent text-accent-fg hover:bg-accent-hover border-none"
@@ -260,6 +267,7 @@ function FollowUpCard({
                 <button
                   onClick={() => startSession(item, index)}
                   disabled={busy || busyIndex !== null}
+                  {...startHeld}
                   aria-describedby={footerId}
                   title={
                     insideRepo

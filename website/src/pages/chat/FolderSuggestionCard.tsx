@@ -3,6 +3,8 @@ import { FolderInput } from 'lucide-react'
 import { motion } from 'framer-motion'
 
 import { i18nT } from '../../i18n/t'
+import { usePaneOnline } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
 import type { ChatFolder } from '../../types'
 import { orderFoldersWithPaths, type FolderSortMode } from '../../utils/folderTree'
 import { isMateManaged } from '../../utils/mateFolders'
@@ -81,6 +83,10 @@ export default function FolderSuggestionCard({
   folderSortMode = 'custom', applied = false,
 }: FolderSuggestionCardProps) {
   const selectId = useId()
+  // Move to folder and Undo write to the gateway, so an embedded pane offline
+  // holds them; Keep and Not now only take the card away.
+  const paneOnline = usePaneOnline()
+  const moveHeld = paneOnline ? {} : offlineProps(false, i18nT('utils.offline.move_sessions'))
   const [selectedId, setSelectedId] = useState(suggestedFolderId)
 
   // Pre-order tree sequence, the same normalization every folder picker uses.
@@ -185,7 +191,8 @@ export default function FolderSuggestionCard({
           (back to the top level, where the session was). */}
       <div className="flex items-center gap-1.5 shrink-0 ml-auto">
         <button
-          onClick={applied ? onDecline : () => onAccept(effectiveId)}
+          onClick={applied ? onDecline : () => { if (paneOnline) onAccept(effectiveId) }}
+          {...(applied ? {} : moveHeld)}
           data-testid={applied ? 'folder-suggestion-keep' : 'folder-suggestion-accept'}
           className="px-2.5 py-1 rounded text-[11px] font-medium hover:brightness-110 transition"
           style={{
@@ -197,7 +204,8 @@ export default function FolderSuggestionCard({
           {applied ? i18nT('components.folderSuggestionCard.keep_it_here') : i18nT('components.folderSuggestionCard.yes_move_it')}
         </button>
         <button
-          onClick={applied ? onUndo : onDecline}
+          onClick={applied ? () => { if (paneOnline) onUndo() } : onDecline}
+          {...(applied ? moveHeld : {})}
           data-testid={applied ? 'folder-suggestion-undo' : 'folder-suggestion-decline'}
           className="px-2.5 py-1 rounded text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
           style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}

@@ -23645,6 +23645,7 @@
       "switch_sessions": "oturum değiştirme",
       "switch_versions": "yanıt sürümü değiştirme",
       "delete_sessions": "oturumları silme",
+      "restart_gateway": "ağ geçidini yeniden başlatma",
       "answer_approvals": "onayları yanıtlama",
       "add_files": "dosya ekleme",
       "change_approval_modes": "onay modunu değiştirme",

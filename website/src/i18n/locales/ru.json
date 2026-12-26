@@ -23401,6 +23401,7 @@
       "switch_sessions": "переключать сеансы",
       "switch_versions": "переключать версии ответа",
       "delete_sessions": "удалять сеансы",
+      "restart_gateway": "перезапускать шлюз",
       "answer_approvals": "отвечать на запросы одобрения",
       "add_files": "добавлять файлы",
       "change_approval_modes": "менять режим одобрения",
