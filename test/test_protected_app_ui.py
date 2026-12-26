@@ -27,17 +27,6 @@ INSTALLED = b"export default () => 'installed'\n"
 CHANGED = b"export default () => 'changed on disk'\n"
 
 
-@pytest.fixture(autouse=True)
-def _protected_copy_on():  # type: ignore[no-untyped-def]
-    """Every test here is about the opt-in protected copy, so it is switched on;
-    the default (off) is pinned by the two tests that patch it back."""
-    from kiro_crew.apps import protected_app_ui
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(protected_app_ui, "enabled", lambda: True)
-        yield
-
-
 def _source_with_ui(tmp_path, *, name="test-app", version="1.0.0", body=INSTALLED):
     src = _make_app_source(
         tmp_path / version, name=name, version=version, ui={"entry": "index.mjs"}
@@ -420,6 +409,139 @@ async def test_a_failed_ui_copy_still_answers_the_committed_registration(app_hom
     assert body["code"] == "app_ui_copy_failed"
 
 
+# Directory symlinks, which an install keeps on POSIX; a Windows junction is left out.
+_POSIX_LINKS = pytest.mark.skipif(os.name == "nt", reason="directory symlinks need POSIX")
+
+
+def _dir_symlink(link, target):
+    os.symlink(target, link, target_is_directory=True)
+
+
+@_POSIX_LINKS
+def test_a_script_under_a_contained_directory_link_is_copied(tmp_path):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "build").mkdir(parents=True)
+    (ui / "build" / "index.mjs").write_bytes(INSTALLED)
+    _dir_symlink(ui / "dist", ui / "build")
+    (ui / "vendor").mkdir()
+    _dir_symlink(ui / "vendor" / "dist", ui / "build")
+    (ui / "node_modules").mkdir()
+    (ui / "node_modules" / "dep.mjs").write_bytes(CHANGED)
+    _dir_symlink(ui / "deps", ui / "node_modules")
+    _dir_symlink(ui / "build" / "loop", ui)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "leak.mjs").write_bytes(CHANGED)
+    _dir_symlink(ui / "escape", outside)
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert (dest / "dist" / "index.mjs").read_bytes() == INSTALLED
+    assert (dest / "build" / "index.mjs").read_bytes() == INSTALLED
+    assert (dest / "vendor" / "dist" / "index.mjs").read_bytes() == INSTALLED
+    assert not (dest / "deps").exists()
+    assert not (dest / "escape").exists()
+    assert not (dest / "build" / "loop").exists()
+
+
+@_POSIX_LINKS
+def test_sibling_directory_links_to_each_other_are_walked_once(tmp_path):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "x").mkdir(parents=True)
+    (ui / "y").mkdir()
+    (ui / "y" / "index.mjs").write_bytes(INSTALLED)
+    _dir_symlink(ui / "x" / "l", ui / "y")
+    _dir_symlink(ui / "y" / "m", ui / "x")
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert (dest / "x" / "l" / "index.mjs").read_bytes() == INSTALLED
+    assert not (dest / "x" / "l" / "m").exists()
+    assert not (dest / "y" / "m" / "l").exists()
+
+
+@_POSIX_LINKS
+def test_a_link_fan_out_past_the_cap_still_copies_the_tree(tmp_path, monkeypatch):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "base").mkdir(parents=True)
+    (ui / "base" / "index.mjs").write_bytes(INSTALLED)
+    for i in range(4):
+        _dir_symlink(ui / f"alias{i}", ui / "base")
+    monkeypatch.setattr(protected_app_ui, "_MAX_ALIAS_DIRS", 2)
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert (dest / "base" / "index.mjs").read_bytes() == INSTALLED
+    copied = [d for d in range(4) if (dest / f"alias{d}" / "index.mjs").exists()]
+    assert len(copied) == 2
+
+
+@_POSIX_LINKS
+def test_a_file_fan_out_past_the_cap_still_copies_the_tree(tmp_path, monkeypatch):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "base").mkdir(parents=True)
+    for i in range(5):
+        (ui / "base" / f"c{i}.mjs").write_bytes(b"")
+    _dir_symlink(ui / "alias", ui / "base")
+    monkeypatch.setattr(protected_app_ui, "_MAX_ALIAS_FILES", 2)
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert len(list((dest / "base").iterdir())) == 5
+    assert len(list((dest / "alias").iterdir())) == 2
+
+
+@_POSIX_LINKS
+def test_a_script_past_the_link_byte_cap_skips_only_itself(tmp_path, monkeypatch):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "base").mkdir(parents=True)
+    (ui / "base" / "big.mjs").write_bytes(b"x" * 20)
+    (ui / "base" / "small.mjs").write_bytes(b"y" * 5)
+    _dir_symlink(ui / "alias", ui / "base")
+    monkeypatch.setattr(protected_app_ui, "_MAX_ALIAS_BYTES", 10)
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert (dest / "alias" / "small.mjs").read_bytes() == b"y" * 5
+    assert not (dest / "alias" / "big.mjs").exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only")
+def test_a_junction_is_not_followed_as_the_install_leaves_it_out(tmp_path):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "build").mkdir(parents=True)
+    (ui / "build" / "index.mjs").write_bytes(INSTALLED)
+    make_dir_link(ui / "dist", ui / "build")
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert not (dest / "dist").exists()
+
+
 @pytest.mark.asyncio
 async def test_a_linked_app_folder_is_not_copied_on_registration(tmp_path, app_home):
     """A link at ``apps/<name>`` resolves ``ui`` and its container the same way, so the
@@ -474,7 +596,20 @@ def test_off_by_default_an_uninstall_goes_ahead_when_the_mark_cannot_be_written(
     assert not (app_dir("test-app") / "installed.json").exists()
 
 
-def test_the_config_setting_is_off_by_default(app_home):
+def test_a_fresh_config_has_the_protected_copy_on(app_home):
+    from kiro_crew.apps import protected_app_ui
     from kiro_crew.config.loader import KiroCrewConfig
 
+    assert KiroCrewConfig.load().agent.apps_ui_protected_copy is True
+    assert protected_app_ui.enabled() is True
+
+
+def test_an_explicit_stored_false_is_respected(app_home):
+    from kiro_crew.apps import protected_app_ui
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    cfg.agent.apps_ui_protected_copy = False
+    cfg.save()
     assert KiroCrewConfig.load().agent.apps_ui_protected_copy is False
+    assert protected_app_ui.enabled() is False
