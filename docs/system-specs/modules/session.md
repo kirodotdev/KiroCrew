@@ -2633,7 +2633,9 @@ against sweep completeness, and are torn down at `close_all`.
   compaction the cooldown put off would otherwise wait for a person's next message,
   which then runs on the full context. When the cooldown in `cooldown_until` ends,
   the gate is asked once more for the same session if no turn holds it; a running
-  turn is left alone, because its own end asks. Two things arm it: a threshold
+  turn is left alone, because its own end asks, and nothing is sent once
+  `admission_closed` is set, since `close_all` has by then listed the turns it drains.
+  Two things arm it: a threshold
   compaction that failed and kept its session (the claude arm, and KAS without the
   `timeout_backoff` hold), and a turn end the gate declined with `cooldown`. A
   retry that fails arms no other, and neither does a user Stop or an idle

@@ -68,6 +68,8 @@ class CooldownRetry:
         self._pending.pop(key, None)
         co = self._coordinator
         owner = co._owner
+        if owner.admission_closed:
+            return  # stopping: a prompt sent now would miss the drain of running turns
         if owner._sessions.get(key) is not session or session.semaphore.locked():
             return
         provider = session.provider

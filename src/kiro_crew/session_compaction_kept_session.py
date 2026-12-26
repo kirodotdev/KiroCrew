@@ -35,7 +35,7 @@ async def _send_compact(provider: Any, limit: float | None) -> None:
 def _may_still_be_running(exc: BaseException) -> bool:
     """Whether *exc* ended the wait for a ``/compact`` the harness can still finish."""
     # circular import: the ACP package reaches the session layer while it loads.
-    from kiro_crew.acp.transport_errors import AcpTimeoutError
+    from kiro_crew.agent_sdk.drivers.acp_vocab import AcpTimeoutError
 
     return isinstance(exc, (asyncio.TimeoutError, AcpTimeoutError))
 

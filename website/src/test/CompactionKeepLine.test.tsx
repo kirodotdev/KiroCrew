@@ -32,7 +32,7 @@ const RECORD = {
 
 const AUTO_COMPACTED = '\u{1F504} Auto-compacted at 85%.'
 const RECYCLED = '\u267B\uFE0F Compaction didn\u2019t succeed at 91%, so the session was restarted.'
-const FAILED = '\u26A0 Auto-compact failed at 88% \u2014 will retry after cooldown.'
+const FAILED = '\u26A0 Auto-compact failed at 88% \u2014 will retry after cooldown or your next message.'
 const COMPLETED = '\u2705 Conversation compacted: Goal / Status / Decisions'
 
 function draw(content: string, keepRecord?: unknown) {

@@ -211,6 +211,22 @@ async def test_a_retry_leaves_a_running_turn_and_a_replaced_session_alone():
 
 
 @pytest.mark.asyncio
+async def test_a_retry_sends_nothing_once_the_gateway_is_stopping():
+    """The shutdown has listed the turns it drains, so a prompt sent now is cut mid-run."""
+    mgr, key, session, _notices = await _claude()
+    session.provider.compact = AsyncMock()
+    mgr._closing = True
+    mgr._compaction.retry._fire(key, session)
+    assert key not in mgr._compaction.state.compacting
+    mgr._closing = False
+    mgr._compaction.retry._fire(key, session)
+    assert key in mgr._compaction.state.compacting, "the same retry runs on an open gateway"
+    await async_wait_until(_settled(mgr, key))
+    session.provider.compact.assert_awaited_once()
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
 async def test_a_stopped_compaction_is_not_retried():
     mgr, key, session, notices = await _claude(cooldown=COOLDOWN)
 
