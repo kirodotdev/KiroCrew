@@ -464,6 +464,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
     _forget_dashboard_plain_caches,
+    _forget_inventory_gauges,
     _forget_open_mcp_questions,
     _forget_seen_notifications_file,
     _fresh_kas_workflow_dashboard_state,
@@ -693,6 +694,7 @@ from conftest_resets_taskq import (  # noqa: E402,F401 -- bound for pytest and i
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,
+    _forget_token_state_stores,
     _fresh_would_refuse_session_key_log,
     _reset_crew_api_grant_sessions,
 )
