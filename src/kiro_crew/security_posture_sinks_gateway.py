@@ -1426,6 +1426,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "before it is put on one line, and again before it is cut.",
     ),
     (
+        "The desktop agent's text on the screen",
+        "computer_use/desktop_agent/drawing.py",
+        "The text a desktop agent chat writes on the Mac's screen with `screen_draw`. A "
+        "model writes it, so it can carry a credential it read: the whole text passes the "
+        "credential and exfiltration-URL redactors (`redact_via_context`) before it is cut "
+        "to three lines and drawn. A redaction that fails draws nothing.",
+    ),
+    (
         "Chat context in the notification inbox",
         "dashboard/inbox_context.py",
         "The newest request and reply of the chat a Smart notification inbox item "

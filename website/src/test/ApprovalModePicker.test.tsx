@@ -6,7 +6,7 @@ vi.mock('../api/client', () => ({
     chatMode: vi.fn().mockResolvedValue({}),
     dashboardConfig: vi.fn().mockResolvedValue({}),
     viewerOwnerOk: vi.fn().mockResolvedValue(null),
-    viewerOwnerGateOk: vi.fn().mockResolvedValue(false),
+    viewerOwnerOnlyActions: vi.fn().mockResolvedValue(null),
   },
 }))
 
@@ -23,7 +23,7 @@ import { slotApprovalMode } from '../utils/slotApprovalMode'
 
 // A teammate's access check: each test that fails it sets its own answer.
 beforeEach(() => {
-  vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(false)
+  vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(null)
 })
 
 function renderPicker(mode = 'normal', compact = false) {
@@ -392,9 +392,9 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
 
   it("offers a teammate in a session the YOLO row and the default link, which names this chat", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
-    vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue([])
     renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
-    await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'owner-gate-ok'])).toBe(true))
+    await waitFor(() => expect(queryClient.getQueryData([...sharedCrewKeys.viewer, 'owner-only-actions'])).toEqual([]))
     open('Normal')
     expect(modeRows().some(r => rowName(r) === 'YOLO')).toBe(true)
     fireEvent.click(screen.getByTestId('approval-mode-default-link'))
@@ -403,31 +403,31 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
 
   it("says so when a teammate's access check fails, and reads it again on the next open", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
-    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('down'))
+    vi.mocked(api.viewerOwnerOnlyActions).mockRejectedValue(new Error('down'))
     renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
-    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.status).toBe('error'))
-    const reads = vi.mocked(api.viewerOwnerGateOk).mock.calls.length
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-only-actions'])?.status).toBe('error'))
+    const reads = vi.mocked(api.viewerOwnerOnlyActions).mock.calls.length
     open('Normal')
     expect(screen.getAllByText("Couldn't check whether you can change approval modes here.").length).toBeGreaterThan(0)
     expect(screen.queryByTestId('approval-mode-default-link')).toBeNull()
-    await waitFor(() => expect(vi.mocked(api.viewerOwnerGateOk).mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(vi.mocked(api.viewerOwnerOnlyActions).mock.calls.length).toBeGreaterThan(reads))
   })
 
   it("offers Retry and the agent hand-off in the menu when a teammate's access check fails", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
-    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('down'))
+    vi.mocked(api.viewerOwnerOnlyActions).mockRejectedValue(new Error('down'))
     renderScoped({ status: { yolo_scope: 'chat' }, slots: [{ key: 'dashboard:1', teammate_session: true }] })
-    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.status).toBe('error'))
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-only-actions'])?.status).toBe('error'))
     open('Normal')
-    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-gate-ok'])?.fetchStatus).toBe('idle'))
+    await waitFor(() => expect(queryClient.getQueryState([...sharedCrewKeys.viewer, 'owner-only-actions'])?.fetchStatus).toBe('idle'))
     // The shared error surface, as the menu's other notices: the hand-off names the notice.
     const handoff = screen.getByRole('menuitem', { name: /ask the agent/i })
     const notice = screen.getAllByText("Couldn't check whether you can change approval modes here.")[0]
     expect(handoff).toHaveAttribute('aria-describedby', notice.closest('[id]')?.id)
-    const reads = vi.mocked(api.viewerOwnerGateOk).mock.calls.length
-    vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
+    const reads = vi.mocked(api.viewerOwnerOnlyActions).mock.calls.length
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue([])
     fireEvent.click(screen.getByRole('menuitem', { name: 'Retry' }))
-    await waitFor(() => expect(vi.mocked(api.viewerOwnerGateOk).mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(vi.mocked(api.viewerOwnerOnlyActions).mock.calls.length).toBeGreaterThan(reads))
     await waitFor(() => expect(screen.getByTestId('approval-mode-default-link')).toBeInTheDocument())
   })
 
@@ -436,7 +436,7 @@ describe('ApprovalModePicker — links and the YOLO scope', () => {
     ['a chat the slot list does not name yet', []],
   ])('offers a teammate no YOLO row and no default link in %s', async (_name, slots) => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
-    vi.mocked(api.viewerOwnerGateOk).mockResolvedValue(true)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue([])
     renderScoped({ status: { yolo_scope: 'chat' }, slots })
     await ownerAnswered()
     open('Normal')

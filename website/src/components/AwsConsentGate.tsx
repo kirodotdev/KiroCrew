@@ -1,3 +1,4 @@
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, ShieldCheck, Receipt } from 'lucide-react'
 import { api, type AwsConsentStatus } from '../api/client'
@@ -77,6 +78,7 @@ export default function AwsConsentGate({
   targetPending?: boolean
 }) {
   const qc = useQueryClient()
+  const held = useOwnerOnlyAction('owner_credentials.consent')
   const consentQ = useQuery<AwsConsentStatus>({
     // The plain key stays exactly ['awsConsent', service] — hosts seed and
     // invalidate it by that shape. Only a targeted (bedrock-kb) mount keys
@@ -205,6 +207,9 @@ export default function AwsConsentGate({
   if (!consentQ.isSuccess) return null
   const c = consentQ.data
   const busy = grantMut.isPending || revokeMut.isPending
+  const ownerNote = held && (
+    <div className="basis-full text-[12px] text-muted" data-testid="aws-consent-owner-only">{i18nT('sharedCrew.owner_only')}</div>
+  )
   // The write that last failed, if any. `onSettled` re-reads the status either
   // way, so the card below already shows the truth; this line says WHY the
   // click did not change it.
@@ -268,7 +273,7 @@ export default function AwsConsentGate({
           <Badge variant="ok">{i18nT('components.awsConsentGate.badge_confirmed')}</Badge>
           <Btn
             danger
-            disabled={busy}
+            disabled={busy || held}
             onClick={() => revokeMut.mutate()}
             data-testid={'aws-consent-' + service + '-withdraw'}
           >
@@ -277,6 +282,7 @@ export default function AwsConsentGate({
         </div>
         {/* A full-width child of the row, so a refused withdraw is said under the
             receipt it failed to remove rather than breaking the row's layout. */}
+        {ownerNote}
         {writeNotice('basis-full')}
       </div>
     )
@@ -335,7 +341,7 @@ export default function AwsConsentGate({
           <Badge variant="muted">{i18nT('components.awsConsentGate.badge_not_enabled')}</Badge>
           <Btn
             primary
-            disabled={busy || !c.identityResolved}
+            disabled={busy || held || !c.identityResolved}
             onClick={() => grantMut.mutate()}
             data-testid={'aws-consent-' + service + '-confirm'}
           >
@@ -354,6 +360,7 @@ export default function AwsConsentGate({
             message={c.identityDetail}
           />
         ) : null}
+        {ownerNote}
         {writeNotice('basis-full')}
       </div>
     )
@@ -415,7 +422,7 @@ export default function AwsConsentGate({
       ) : null}
 
       {c.granted ? (
-        <Btn danger disabled={busy} onClick={() => revokeMut.mutate()} data-testid={'aws-consent-' + service + '-withdraw'}>
+        <Btn danger disabled={busy || held} onClick={() => revokeMut.mutate()} data-testid={'aws-consent-' + service + '-withdraw'}>
           {i18nT('components.awsConsentGate.withdraw')}
         </Btn>
       ) : (
@@ -423,7 +430,7 @@ export default function AwsConsentGate({
           <p className="mb-2 text-[13px] text-muted">{i18nT('components.awsConsentGate.billing_notice')}</p>
           <Btn
             primary
-            disabled={busy || !c.identityResolved}
+            disabled={busy || held || !c.identityResolved}
             onClick={() => grantMut.mutate()}
             data-testid={'aws-consent-' + service + '-confirm'}
           >
@@ -431,6 +438,7 @@ export default function AwsConsentGate({
           </Btn>
         </>
       )}
+      {ownerNote}
       {writeNotice('mt-2')}
     </Card>
   )

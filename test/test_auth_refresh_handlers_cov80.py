@@ -392,10 +392,12 @@ async def test_me_reports_owner_authorization_separately_from_token_acceptance()
     owner = _body(await h.api_auth_me(_dashboard_request("real-owner")))
     assert owner["token_accepted"] is True
     assert owner["owner_ok"] is True
+    assert owner["owner_only_actions"] == []
 
     pre_owner = _body(await h.api_auth_me(_dashboard_request("local-app")))
     assert pre_owner["token_accepted"] is True
     assert pre_owner["owner_ok"] is False
+    assert "session.delete" in pre_owner["owner_only_actions"]
 
     # An app that cannot answer the question reads as not authorized, rather
     # than raising or defaulting to authorized.

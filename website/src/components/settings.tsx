@@ -402,7 +402,7 @@ export function SettingsInput({ label, description, hint, value, onChange, onBlu
           rows={3}
           aria-label={ariaLabel ?? label}
           {...errorProps}
-          className="w-full rounded border border-border bg-bg px-2 py-1 text-sm text-text focus-visible:border-accent focus:outline-hidden resize-y flex-none"
+          className="w-full rounded border border-border bg-bg px-2 py-1 text-sm text-text focus-visible:border-accent focus:outline-hidden resize-y flex-none disabled:bg-bg-hover disabled:text-muted disabled:border-dashed disabled:cursor-not-allowed"
         />
       ) : (
         <Input

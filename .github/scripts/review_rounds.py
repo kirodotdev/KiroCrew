@@ -112,6 +112,8 @@ ORIGIN_RE = re.compile(r"\s+[`*_]*\(origin: validation\)[`*_]*\s*$")
 TITLE_LEAD = r"^[`*]*\s*(?:(?:--|[-—–:])\s+)?(?:\[R\d+-\d+\]\s*)?"
 TRIGGER_RE = re.compile(r"^\s*[-*]?\s*(?:\*\*)?Trigger:(?:\*\*)?\s*(.+)", re.M | re.I)
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# Text inside a hunk starts with a space, a plus or a minus, so it never matches.
+BINARY_RE = re.compile(r"^Binary files .* differ$", re.M)
 SHA_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 
 
@@ -379,9 +381,14 @@ def brief(item: dict[str, Any], **extra: Any) -> dict[str, Any]:
 # ── commands ────────────────────────────────────────────────────────────────
 
 
-def _read(path: str) -> str:
-    with open(path, encoding="utf-8", errors="replace") as handle:
+def _read(path: str, newline: Optional[str] = None) -> str:
+    with open(path, encoding="utf-8", errors="replace", newline=newline) as handle:
         return handle.read()
+
+
+def _read_patch(path: str) -> str:
+    """A carriage return inside a changed line is text, and git ends no line of a patch with one."""
+    return _read(path, newline="\n")
 
 
 def _write(path: str, text: str) -> None:
@@ -421,6 +428,9 @@ def judge_again(state: dict[str, Any], delta: str, intent: str) -> tuple[str, st
         return "first", f"the goal in the description changed since {who} {head}"
     size = int(state.get("size") or 0)
     changed, limit = patch_size(delta), stay_limit(size)
+    if BINARY_RE.search(delta):
+        # A patch shows no line of a binary file, so nothing says the change is within the limit.
+        return "first", f"a binary file changed since {who} {head}, which counts as over the limit"
     if changed > limit:
         return "first", f"{changed} lines changed since {who} {head}, more than {limit}"
     if not delta:
@@ -444,7 +454,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if state and not args.delta:
         why = f"the last reviewed head {state['head']} could not be read"
     elif state:
-        delta = _read(args.delta)
+        delta = _read_patch(args.delta)
         if args.lane in VERDICT_LANES:
             mode, why = judge_again(state, delta, intent)
         elif not state["open"] and intent != state.get("intent", ""):
@@ -455,7 +465,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             # A new goal waits until the list is empty: a first review would drop the list.
             mode, why = "delta", f"the lane reviewed {state['head']} in full"
             plan["intent"] = state.get("intent", "")
-    patch, ranges = _read(args.patch), changed_lines(delta)
+    patch, ranges = _read_patch(args.patch), changed_lines(delta)
     plan.update(
         mode=mode,
         why=why,
@@ -541,7 +551,7 @@ def cmd_carry(args: argparse.Namespace) -> int:
         print(
             "This lane judges the change again when the goal in the description changes, or when "
             f"the author changes more than {STAY_LINES} lines and more than {STAY_SHARE:.0%} of "
-            "the patch it judged.\n"
+            "the patch it judged. A changed binary file counts as more than that.\n"
         )
     else:
         print("No findings.\n")

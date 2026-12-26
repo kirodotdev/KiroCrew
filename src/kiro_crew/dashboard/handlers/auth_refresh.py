@@ -59,6 +59,7 @@ from kiro_crew.dashboard.token_auth import (
 )
 from kiro_crew.sel import sel as _sel_fn
 from kiro_crew.shared_crew.identity import viewer_principal
+from kiro_crew.shared_crew.teammate_rules import owner_only_actions
 
 logger = logging.getLogger(__name__)
 
@@ -426,18 +427,6 @@ async def api_auth_me(request: web.Request) -> web.Response:
         # answer, and unknown must read as not-authorized so a caller waiting on
         # this keeps its prompt rather than dropping one on no evidence.
         owner_ok = False
-    # Whether the caller clears the owner gate itself: the owner, or a Shared Crew
-    # teammate. A session's approval controls follow it (the All chats pills, the
-    # per-chat YOLO row: the decision record "a Shared Crew teammate gets the owner's permission settings and turn rights in a session").
-    owner_gate_ok = owner_ok
-    if not owner_gate_ok:
-        try:
-            from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
-
-            owner_gate_ok = bool(teammate_passes_owner_gate(request))
-        except Exception:  # pragma: no cover - defensive
-            owner_gate_ok = False
-
     return web.json_response(
         {
             "user_id": user_id,
@@ -456,8 +445,10 @@ async def api_auth_me(request: web.Request) -> web.Response:
             # carries a token, a subject or an expiry -- both are one bit about
             # the request the caller just made.
             "owner_ok": owner_ok,
-            # One more bit about the same request: it clears the owner gate.
-            "owner_gate_ok": owner_gate_ok,
+            # What this caller may not do because only the owner may
+            # (``shared_crew.teammate_rules``), so the dashboard offers no control
+            # the gateway would refuse. Empty for the machine owner.
+            "owner_only_actions": [] if owner_ok else owner_only_actions(),
             # The viewer's Shared Crew principal, as the auth middleware derived
             # it (``shared_crew.identity``): id, kind and display label only.
             # Unknown when no verified evidence named a person.

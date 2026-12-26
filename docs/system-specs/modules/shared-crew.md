@@ -700,7 +700,9 @@ says so. A failed write drops the in-memory copy, so the next read is the file a
 
 ### What a teammate may do
 
-Owner: `shared_crew.teammate_access`. A teammate is a person a sharing path admitted
+Owners: `shared_crew.teammate_access` (who a teammate is), `shared_crew.teammate_rules`
+(what stays the owner's) and `shared_crew.teammate_gate` (where it is applied). A
+teammate is a person a sharing path admitted
 by its own check: an SSM invite guest (`is_ssm_guest_request`: the gate's `SsmGuest`
 mark and an `ssm_invite` actor for that same invite), a team Crew teammate the Kiro
 relay verified and this Crew's relay client handed over
@@ -714,17 +716,13 @@ teammate's turn is not the owner's
 ([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md)),
 while in a session it holds the owner's turn rights
 ([2026-12-22](../../decisions/2026-12-22-shared-crew-teammates-get-the-owners-permission-settings.md),
-the turn's marks below). So the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
-on every route but the Terminal's (`/api/terminal…` and `/api/ws/terminal…`,
-`TERMINAL_PATH_PREFIXES`): Bots and their Dashboards, approval modes including Trust
-and YOLO, apps, updates, settings and the rest of the owner's dashboard. A
-teammate's dashboard socket is an owner socket, so it gets every owner frame, the
-agent's question cards and the Computer Use relay frames included. The one exception
-is the Computer Use live stream, which goes only to host-owner sockets
-(`deliver_ws_host_owners_bytes`, [computer-use spec](computer-use.md)). `GET /api/terminal/sessions` answers a teammate
-`{"enabled": false}`, so their tab hides the Terminal, and every other Terminal
-route refuses them with `owner_only`. A test fails when a Terminal route is
-registered outside those prefixes.
+the turn's marks below). So the owner gate (`source_providers.is_owner_dashboard_request`)
+admits a teammate everywhere but the rules below: Bots and their Dashboards, approval
+modes including Trust and YOLO, apps, updates, settings, schedules, memory and the rest
+of the owner's dashboard. A teammate's dashboard socket is an owner socket, so it gets
+every owner frame, the agent's question cards and the Computer Use relay frames
+included. The one exception is the Computer Use live stream, which goes only to
+host-owner sockets (`deliver_ws_host_owners_bytes`, [computer-use spec](computer-use.md)).
 
 Of the Crew API's chat routes (`/v1/crew/chats…`) a teammate is served two reads
 (`dashboard/crew_api_teammate.py`, `test_crew_api_teammate_chats.py`):
@@ -745,56 +743,134 @@ Of the Crew API's chat routes (`/v1/crew/chats…`) a teammate is served two rea
   have been cut (`crew_api_chat_rows.maybe_cut`) is null. The fields the dashboard does not send a teammate (`crew_tool_data.FIELDS`) are null.
 - **How long.** Each request is judged anew.
 
-`/api/managed-environments/*` is owner-only for teammates through
-`teammate_access.is_owner_only_for_teammates`; `/api/cloud/*` refuses a teammate on a
-`kiro_managed_env` job. So is the live-target cutover, `POST
-/api/gateway/live-target/cutover` (`GATEWAY_CUTOVER_PATHS`): it repoints the gateway
-at another checkout and restarts it there, choosing the code every person on the
-Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same code.
-So are the Computer Use live stream's routes, `/api/computer-use/live/*`
-(`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
-scope it yet. A teammate keeps the Computer Use settings and the relay frames.
-So are the desktop agent's routes, `/api/computer-use/desktop-agent` and its
-children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's frontmost
-app and System Settings' window frame, and start, pause and stop work on the host's
-desktop.
-`/api/memory/kiro` and everything under it (`KIRO_MEMORY_PATH_PREFIXES`) are
-owner-only for teammates too: they read the machine owner's own Kiro account
-memories, and the handler (`dashboard/handlers/memory_kiro.py`) refuses a teammate on
-its own as well.
+**The rules.** `shared_crew/teammate_rules.py::OWNER_RULES` is the one table of what only
+the owner may do. A row is an action, its routes and methods, its config keys and one of
+two reasons:
 
-Three things stay the machine owner's (`is_owner_only_for_teammates`). The
-Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
-and app installs, all open to a teammate, reach the host too. Every route the relay
-refuses a remote caller by its path alone (`kiro_relay.limits.remote_route_limit`):
-remote instances, whose routes mint a peer's owner token; Crew's local tokens and
-sign-in links, the vault, an app secret or its exchange, a webhook bearer, a built-in
-app's own credential mints and the relay viewer; shutdown; and a path not in
-canonical form. Each is a credential that would outlive the teammate's access, or the
-gateway process, so one table holds a teammate on any path to the boundary the relay
-holds every remote caller to. Plus a channel connection's writes
-(`CHANNEL_CONNECTION_WRITES`: a channel's `/config`, which creates, changes or removes
-the connection, and linking WhatsApp or Weixin), which hold the channel's token; the
-multi-agent channels under `/api/channels` hold none and stay open to a teammate; and a cron
-job's secret grants (`CRON_SECRET_GRANTS`), which hand a vault value to a job; reading
-a channel and sending through it stay open. And managing who may reach the
-Crew: `routes_invites._owner_refusal` admits only the local operator or this
-machine's own tailnet user, so a teammate cannot list, create or revoke invites, read
-the access card or switch the preview; the mobile setup (`tailnet_mobile`, whose QR
-hands back a credential in the owner's own name) asks
-`is_host_owner_dashboard_request`; turning Remote Control off (`PUT
-/api/remote-control`, `REMOTE_ACCESS_WRITES`) refuses a teammate, since only the host
-machine can turn it back on and a teammate would shut every person out (the handler
-refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for
-the same reason); and `PATCH
-/api/config/kirocrew` refuses a teammate 403 `owner_only` on an admission key
-(`is_admission_config_key`: the `dashboard.shared_crew`, `dashboard.tailscale`,
-`instances` and `tunnel` subtrees, the `dashboard.entry_port` listener key, and any
-key segment starting `allow` or equal to `dm_policy`, so a new allow-list is covered
-by its name; `dashboard.entry_port` has no rule on that route, so the route refuses
-the owner too, 400 `field not editable`). Reading the Remote Control
-state stays open. Outside `is_owner_only_for_teammates`, which Kiro account the Crew
-runs as is the machine owner's too, since it decides the credit pool and Region every
+| Reason | Actions |
+|---|---|
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `crew_backup.transfer`, `api_access.manage`, `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write` |
+| It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `remote_crew.delete` |
+
+An action with no row is a teammate's too. The second reason covers work and history: a
+transcript, a Bot with its memory, a document someone wrote. A change that can be undone
+or set up again has no row: moving sessions to the trash and back, removing a memory,
+which leaves a tombstone, a schedule, a hook, a folder or a tag, and editing a
+Bot. No handler lists paths of its own.
+
+#### Adding a feature that needs a permission
+
+1. **Start from open.** A teammate may use the feature. Register its routes behind the
+   owner gate (`is_owner_dashboard_request`) as usual: it admits a teammate and refuses
+   everyone else. Write nothing about teammates.
+2. **Ask the two questions.** Is it a security setting, as the first row above describes?
+   Does it destroy something of the owner's that nothing here can restore? If both answers
+   are no, stop here. "It is important", "it costs money" and "it changes the owner's
+   setup" are not reasons: a teammate can change what can be changed back.
+3. **If one answer is yes, add one `OwnerRule`** to `OWNER_RULES`: the action's name
+   (`<area>.<verb>`), the reason, and every route that does it, aliases and the Crew API's
+   path included. A config key goes in `config_roots`. Use `held_in` only when the path
+   cannot decide it. When one route does both an open thing and an owner-only one, give
+   the owner-only part a query flag or a route of its own. When a body field decides it,
+   the handler asks for the owner alone once it reads that field, under the row's action:
+   `require_owner_dashboard_request(request, "<action>", host_only=True)`, as an app
+   update does for `trustRepository`, which moves the app's trust grant.
+4. **Add its case** to `REFUSED` in `test/test_teammate_rules.py` (a `held_in` row is
+   tested with its handler), and its name to the table above.
+5. **In the dashboard**, wrap the control in `<OwnerOnly action="…">`, or read
+   `useOwnerOnlyAction('…')` and show `<OwnerOnlyNotice />` where only the writes turn
+   off: `<OwnerOnly>` disables every control inside, so a section with a search, a filter
+   or a preview holds each write on its own, and a Retry that only reads stays outside it.
+   The control is off until the gateway has said who is looking, and stays off when that
+   read fails; the notice then shows the error. The page never decides by who is looking.
+
+A new row or a removed one changes what a person may do, so the pull request names the
+reason, and a row for any other reason is a maintainer's call.
+
+#### Where the rules are applied
+
+`shared_crew/teammate_gate.py::teammate_rule_middleware` applies the table to every
+request on both servers, innermost, so a row holds whatever its handler checks (the
+session delete routes make no owner check of their own). It answers 403 `owner_only`, in
+the Crew API's error shape under `/v1/crew`, and audits the refusal under the row's
+action. The owner gate reads the same table (`teammate_access.is_owner_only_for_teammates`),
+so a handler that asks it gets the same answer. Two kinds of request pass on:
+
+* a row with `held_in`, whose handler refuses a teammate itself because the path cannot
+  decide it: `routes_invites._owner_refusal` also admits this machine's own tailnet user;
+* `GET /api/terminal/sessions`, which answers a teammate `{"enabled": false}`, so their
+  tab hides the Terminal.
+
+`teammate_access.teammate_owns_target` names the three deletes a teammate keeps:
+
+* a session whose recorded creator is that teammate. One with no recorded creator, or one
+  that cannot be read, is the owner's;
+* the Undo of a card that teammate applied that made a Bot, which removes only that Bot.
+  The card records who applied it (`applied_by`), the card step admits only that person's
+  Undo (`may_ask_bot_undo`), and it names the Bot before the gate asks;
+* a knowledge source still `pending_confirmation` that holds no item, which is how the add
+  dialog's Cancel takes back what it just added. The delete asks again under its write lock
+  (409 `source_changed` once someone confirmed it) and removes no other entity.
+
+A card's step is held against its whole plan first (`teammate_may_run_plan`): a plan with a
+step the teammate may not take is refused at its first step, so it never stops halfway.
+
+`PATCH /api/config/kirocrew` refuses a teammate 403 `owner_only` on a key
+`owner_rule_for_config_key` covers: `config.access` is the `dashboard.shared_crew`,
+`dashboard.tailscale`, `instances` and `tunnel` subtrees, the `dashboard.entry_port`
+listener key, and any key segment starting `allow` or equal to `dm_policy`;
+`config.security` is the `security` and `browser.credentials` subtrees, any key
+segment starting `sandbox`, the keys a harness signs in with (`agent.deepseek_env`,
+`agent.strands_env`, `agent.strands_providers`), whose browser logins an agent acts with
+(`browser.choice`, `browser.isolation`, `dashboard.browser_local_origins`), a pod's use of
+the host's sign-in (`dashboard.feature_previews.pod_host_sign_in`), and the editable keys the settings page holds back for safety,
+sign-in, reach or sharing (`config_all_settings.READONLY_REASONS`:
+`skills.approval_required`, `browser.local_network_access`, `agent.session_control` and
+others); `data_sharing.consent` is the `telemetry` subtree. A new allow-list or sandbox key is covered by its name, and
+`test_every_editable_safety_key_is_the_owners` fails a new held-back key with no row.
+`dashboard.entry_port` has no rule on that route, so the route refuses the owner too,
+400 `field not editable`. A `config.json` edit made outside the dashboard can carry any of
+these keys, so a teammate reads the held edits and neither applies nor discards one
+(`config_pending.resolve`).
+
+Why some rows are there. The Terminal is a UI boundary, not a sandbox, since YOLO, cron
+scripts and app installs, all open to a teammate, reach the host too. The cutover (`POST
+/api/gateway/live-target/cutover`) chooses the code every person on the Crew runs next; a
+teammate keeps `POST /api/restart`, which restarts the same code. The Computer Use live
+stream and the desktop agent show and drive the host's desktop, which no role can scope
+yet. Turning Computer Use on lets every agent drive that desktop, so its settings and
+setup are the owner's too (`computer_use.write`); a teammate reads them and keeps the
+relay frames. `data_sharing.consent` sends chats or memories to a service outside the
+machine (the Decision Model and its provider, the memory provider), or usage records
+(`telemetry`), and
+`project_code.trust` lets a folder's own skills, hooks and MCP servers into its chats:
+each stays in force after the teammate leaves. `/api/memory/kiro`
+reads the machine owner's own Kiro account memories. A channel connection's writes hold
+the channel's token; the multi-agent channels under `/api/channels` hold none, and
+reading a channel and sending through it stay open. Deleting one deletes its transcript
+(`session.delete`). `saved_credentials.write` picks which stored secret or AWS profile the
+agents and sign-ins use: a project's AWS profile, an MCP server's client secret, an OAuth
+client, a deploy profile. A cron job's secret grant hands a
+vault value to a job. A backup holds the raw config and an import replaces it. Turning
+Remote Control off shuts every person out until someone is at the host (the handler
+refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for the
+same reason); reading its state stays open. A remote crew's delete takes its disk.
+
+Outside the table, every route the relay refuses a remote caller by its path alone
+(`kiro_relay.limits.remote_route_limit`) is the owner's: remote instances, whose routes
+mint a peer's owner token; Crew's local tokens and sign-in links, the vault, an app
+secret or its exchange, a webhook bearer, a built-in app's own credential mints and the
+relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
+outlive the teammate's access, or the gateway process, so one table holds a teammate on
+any path to the boundary the relay holds every remote caller to. `/api/cloud/*` also
+refuses a teammate on a `kiro_managed_env` job.
+
+`/api/auth/me` lists the actions this caller may not take in `owner_only_actions`, empty
+for the machine owner, and the dashboard hides or replaces each one's control
+(`useOwnerOnlyAction`).
+
+Which Kiro account the Crew
+runs as (`kiro_account.write`) is the machine owner's, since it decides the credit pool and Region every
 session uses: in their own handlers the Kiro sign-in starts and the sign-out (`POST
 /api/kas-login/device`, `/loopback`, `/logout`, `kas_login._require_machine_owner`)
 and the profile change refuse a teammate 403 `owner_only`, and the sign-in status
@@ -1045,8 +1121,9 @@ mode after a restart.
 Each kind of work keeps its own Stop. A removal outside Crew is not in the table: nothing
 in memory sees it (#57644, below).
 
-`/api/auth/me`'s `owner_gate_ok` tells the shared approval-mode
-gate (`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
+`/api/auth/me`'s `owner_only_actions` (the owner-only table, `shared_crew.teammate_rules`,
+which names no approval-mode action) tells the shared approval-mode gate
+(`useCanSetApprovalModes`) to pass a teammate in a session: the chat menu offers
 them the chat's own YOLO row and the "Change default mode" link, which opens Settings'
 Default Approval Mode row with that session named (`?session=`). That row works as the
 owner's: a pick saves the new-chat default at once (`PUT /api/dashboard/config`,

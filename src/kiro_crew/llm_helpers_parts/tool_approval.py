@@ -28,6 +28,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
 from kiro_crew.deny_notice import (
+    DENY_CAUSE_APPROVAL_DEFERRED,
     host_reject_kwargs,
     steer_refusal_notice,
     unreadable_identity_clause,
@@ -43,6 +44,7 @@ from kiro_crew.hooks import (
     title_is_trusted_mcp_identity,
     untruncated_shell_title,
 )
+from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals
 from kiro_crew.llm_helpers_parts.tool_input_denials import (
     _MAX_SCANNABLE_TOOL_INPUT_CHARS,
     _edit_target_denial,
@@ -88,6 +90,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
     from kiro_crew.dashboard.workflow_step_mode import RunLaunch
     from kiro_crew.hooks import HookManager
+    from kiro_crew.tool_permission import Answer as PersonsAnswer
 
 logger = logging.getLogger("kiro_crew.llm_helpers")
 
@@ -743,6 +746,38 @@ def _answer_for(
     return answering_mode.of_session(None, asked)
 
 
+#: Why a call whose card stays open is refused for now.
+WAITING_FOR_APPROVAL = "waiting for approval"
+
+
+async def _ask_person(
+    provider: Any,
+    event: LLMEvent,
+    on_tool_approval: Callable[[LLMEvent], Awaitable[bool]],
+    held: list[str],
+    late: LateApprovals | None,
+) -> PersonsAnswer:
+    """The caller's approver's answer to *event*, told the limits it is *held* under; by way
+    of the turn's open cards when it keeps any (*late*)."""
+    from contextlib import nullcontext
+
+    from kiro_crew import mate_held_rules
+    from kiro_crew.tool_permission import Answer, asked_for
+
+    async def _asked() -> Answer:
+        with (
+            approval_expiry_watch() as expired,
+            mate_held_rules.held_call(held) if held else nullcontext(),
+        ):
+            approved = bool(await on_tool_approval(event))
+        return Answer(approved=approved, expired=not approved and bool(expired))
+
+    if late is None:
+        return await _asked()
+    kind = asked_for("card", *sorted(held))
+    return await late.ask(event, provider, kind, _asked, lambda one: one.approved)
+
+
 async def _resolve_permission(
     provider: LLMProvider,
     event: LLMEvent,
@@ -760,8 +795,12 @@ async def _resolve_permission(
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
     deny_waivers: frozenset[str] = frozenset(),
     trust_reads: Callable[[], bool] | None = None,
+    late: LateApprovals | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *late*, when given, keeps the turn's open cards: a call nobody answers soon is
+    refused for now with the reason :data:`WAITING_FOR_APPROVAL`, and its card stays open.
 
     *trust_reads*, when given, is asked once per request: True hands the hook gate
     ``trust_reads``, the Reads approval mode's one extra read-only proof (Kiro
@@ -950,6 +989,8 @@ async def _resolve_permission(
                 approval_sent = await provider.approve_tool(event.request_id, **guard)
                 if approval_sent is not False:
                     _log("auto_approved", **approved)
+                    if late is not None:
+                        late.note_approved(event, provider)
                 else:
                     _log_send_refused()
                 return approval_sent is not False
@@ -1448,13 +1489,28 @@ async def _resolve_permission(
 
     # Interactive approval if callback provided
     if on_tool_approval:
-        with approval_expiry_watch() as _expired:
-            if _held:
-                with mate_held_rules.held_call(_held):
-                    approved = await on_tool_approval(event)
-            else:
-                approved = await on_tool_approval(event)
-        if not approved and _expired:
+        try:
+            answer = await _ask_person(
+                provider,
+                event,
+                on_tool_approval,
+                _held,
+                late if request_is_agents_own(event) else None,
+            )
+        except ApprovalDeferred:
+            _why = WAITING_FOR_APPROVAL
+            _log("rejected", error=_why, metadata={"reason": "approval_deferred"})
+            reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_APPROVAL_DEFERRED)
+            await _steer_host_deny(
+                provider,
+                event,
+                _why,
+                cause=DENY_CAUSE_APPROVAL_DEFERRED,
+                reason_sent=bool(reject_kwargs),
+            )
+            await provider.reject_tool(event.request_id, **reject_kwargs)
+            return False
+        if answer.expired:
             # Nobody answered before the prompt's window closed: the host
             # declined, so the model is told nobody refused it.
             _log("rejected", metadata={"reason": "approval_expired"})
@@ -1470,7 +1526,7 @@ async def _resolve_permission(
             await provider.reject_tool(event.request_id, **reject_kwargs)
             return False
 
-        if not approved:
+        if not answer.approved:
             # The person said no: no notice (kiro-cli's wording is the truth
             # here), but the audit still precedes the wire like every other deny.
             _log("rejected", metadata={"reason": "interactive_rejected"})

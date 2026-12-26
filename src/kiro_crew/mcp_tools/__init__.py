@@ -52,6 +52,7 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "result",
     # Given to the desktop agent's chat alone, through its tool policy.
     "desktop_sessions",
+    "desktop_screen",
     # Last: the tools installed apps declare. A core name always wins over an app's.
     "app_tools",
 )
@@ -61,7 +62,17 @@ DOMAIN_MODULES: tuple[str, ...] = (
 #: so neither loads the module: every chat's helper would keep it for its life.
 GIVEN_DOMAINS: dict[str, tuple[str, ...]] = {
     "desktop_sessions": ("sessions_overview", "sessions_find", "open_in_app"),
+    "desktop_screen": ("screen_draw", "screen_clear"),
 }
+#: The ones of :data:`GIVEN_DOMAINS` that are given on a Mac only.
+MACOS_DOMAINS: frozenset[str] = frozenset({"desktop_screen"})
+
+
+def given_domains() -> tuple[str, ...]:
+    """The domains a session's tool policy can give on this computer."""
+    from kiro_crew import platform_compat
+
+    return tuple(d for d in GIVEN_DOMAINS if platform_compat.IS_MACOS or d not in MACOS_DOMAINS)
 
 
 def build_tool_list(*, names_only: bool = False) -> list[dict[str, Any]]:

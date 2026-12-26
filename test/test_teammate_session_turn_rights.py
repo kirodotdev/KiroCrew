@@ -529,7 +529,7 @@ def test_a_teammate_presses_all_chats_but_not_the_yolo_scope(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_auth_me_says_a_teammate_clears_the_owner_gate_but_is_not_the_owner(tmp_path) -> None:
+async def test_auth_me_gives_a_teammate_the_tables_owner_only_rows(tmp_path) -> None:
     import json
 
     from kiro_crew.dashboard.handlers.auth_refresh import api_auth_me
@@ -539,7 +539,8 @@ async def test_auth_me_says_a_teammate_clears_the_owner_gate_but_is_not_the_owne
         (await api_auth_me(_mocked(state, teammate=True, method="GET", path="/api/auth/me"))).text
     )
     assert body["owner_ok"] is False
-    assert body["owner_gate_ok"] is True
+    # The table's answer: a teammate is refused only its owner-only rows.
+    assert isinstance(body["owner_only_actions"], list) and body["owner_only_actions"]
 
 
 def test_a_teammates_all_chats_press_is_audited_under_their_own_name(tmp_path) -> None:

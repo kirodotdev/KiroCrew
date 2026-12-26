@@ -5762,6 +5762,7 @@
       "add_a_file_from_your_computer_to_the_library": "Add a file from your computer to the library",
       "add_artifact_error_empty": "That file is empty, so there is nothing to add.",
       "add_artifact_error_not_text": "That file isn't UTF-8 text, so the library can't render it.",
+      "add_artifact_error_unconfirmed": "That file contains credentials, and removing it again couldn't be confirmed. Look for “{{name}}” in the library and delete it if it's there.",
       "add_artifact_error_redacted": "That file contains credentials, so it was not added — the library redacts them and the text would be corrupted. Remove the secret and try again.",
       "add_artifact_error_too_large": "That file is too large to add — the limit is {{limit}} MB.",
       "add_artifact_error_unfiled": "Added, but it couldn't be filed into this folder — you'll find it at the library root.",
@@ -13667,6 +13668,9 @@
     "why_reserved_prefix": "Only you can save keys that start with system.",
     "why_value_empty": "The value was empty or only spaces.",
     "why_work_state": "Task progress, like a PR waiting on review, stays in its own tool and isn't saved as a fact."
+  },
+  "sharedCrew": {
+    "owner_only": "Only this Crew's owner can change this."
   },
   "memoryRecall": {
     "at_start": "At session start",

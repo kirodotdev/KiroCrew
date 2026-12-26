@@ -292,6 +292,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
+    # The desktop agent's screen_draw: at most 24 items of 200 points or a text each, so the
+    # route caps the body at 256 KiB.
+    "handlers/desktop_agent_screen_routes.py::api_desktop_agent_screen_draw": (
+        "MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # The panel's answer to an open: an id and one flag, so the same 4 KiB cap.
     "handlers/desktop_agent_sessions_routes.py::api_desktop_agent_opened": (
         "MAX_BODY_BYTES",

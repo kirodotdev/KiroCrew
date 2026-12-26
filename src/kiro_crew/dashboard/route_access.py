@@ -97,9 +97,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
     # cron job, remove it, or allow it once and run the job now.
     ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
-    # Owner dashboard only (handlers/deny_scope_route.py), so an admitted Shared Crew
-    # teammate passes too. The write sets deny rules' scope stops in the keystone
-    # denied_commands.json.
+    # Owner dashboard only (handlers/deny_scope_route.py), and not a teammate's
+    # (``security_policy.write``). The write sets deny rules' scope stops in the
+    # keystone denied_commands.json.
     ("PATCH", "/api/security/denied-commands/scope"): RouteAccess(
         "security.denied_commands.scope", UNSTABLE
     ),
@@ -188,6 +188,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/desktop-agent-sessions/open"): RouteAccess(
         "desktop_agent.sessions.open", UNSTABLE
+    ),
+    # Strict internal paths, as above: they draw on the owner's screen, or take that away
+    # (handlers/desktop_agent_screen_routes.py). They read no window's content.
+    ("POST", "/api/desktop-agent-screen/draw"): RouteAccess("desktop_agent.screen.draw", UNSTABLE),
+    ("POST", "/api/desktop-agent-screen/clear"): RouteAccess(
+        "desktop_agent.screen.clear", UNSTABLE
     ),
     # Owner dashboard only (require_owner_dashboard_request in
     # handlers/office_deck.py): a deck's bytes, served after its text is screened.

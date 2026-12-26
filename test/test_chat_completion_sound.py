@@ -159,3 +159,20 @@ async def test_workflow_activity_is_captured_in_completion_frame(completion_stat
     state.broadcast_ws.reset_mock()
     frame = await finish_frame(state, slot)
     assert frame["continuing"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [True, False])
+async def test_a_turn_whose_retry_did_not_start_ends_the_desktop_run_as_failed(
+    completion_state, monkeypatch, held
+):
+    """A sign-in holds the turn's own retry at the queue's head, so the cycle ends with it
+    there. What the turn drew on the screen goes then; after a turn that ended well it stays."""
+    state, slot = completion_state
+    ended = []
+    monkeypatch.setattr(cr, "_next_queued_is_recovery_continuation", lambda _slot: held)
+    monkeypatch.setattr(
+        cr, "_end_desktop_agent_turn", lambda _slot, *, failed=False: ended.append(failed)
+    )
+    await finish_frame(state, slot)
+    assert ended == [held]

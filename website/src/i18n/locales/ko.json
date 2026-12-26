@@ -9622,6 +9622,7 @@
       "add_a_file_from_your_computer_to_the_library": "컴퓨터의 파일을 라이브러리에 추가",
       "add_artifact_error_empty": "해당 파일은 비어 있어 추가할 내용이 없습니다.",
       "add_artifact_error_not_text": "해당 파일은 UTF-8 텍스트가 아니어서 라이브러리에서 렌더링할 수 없습니다.",
+      "add_artifact_error_unconfirmed": "파일에 자격 증명이 포함되어 있으며 제거되었는지 확인하지 못했습니다. 라이브러리에서 ‘{{name}}’ 항목을 찾아 남아 있으면 삭제하세요.",
       "add_artifact_error_redacted": "해당 파일에 자격 증명이 있어 추가되지 않았습니다 — 라이브러리가 자격 증명을 가리면 텍스트가 손상됩니다. 시크릿을 제거하고 다시 시도하세요.",
       "add_artifact_error_too_large": "해당 파일은 너무 커서 추가할 수 없습니다 — 상한은 {{limit}} MB입니다.",
       "add_artifact_error_unfiled": "추가했지만 이 폴더에 정리하지 못했습니다 — 라이브러리 루트에서 찾을 수 있습니다.",
@@ -22774,6 +22775,7 @@
     "current_state_label": "이 Bot의 현재 동작"
   },
   "sharedCrew": {
+    "owner_only": "이 Crew의 소유자만 변경할 수 있습니다.",
     "approved_by_person": "{{name}}님이 승인했습니다",
     "refused_crew_queue_counts": "Crew 대기열이 가득 찼습니다({{limit}}개 중 {{n}}개 대기 중). 초안은 유지됩니다.",
     "invite_revoke_confirm": "네, 제거합니다",

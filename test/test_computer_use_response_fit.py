@@ -128,6 +128,10 @@ class TestTheCacheKeepsOnlyTheShownRows:
         index.keep_shown(snap, frozenset({0, 1}), session_key=_SESSION)
         cached = index.get(snap.key, session_key=_SESSION, now=snap.captured_at)
         assert [rec.index for rec in cached.elements] == [0, 1]
+        # It says so: what is not here may still be in the window.
+        assert cached.narrowed is True and snap.narrowed is False
+        index.keep_shown(cached, frozenset({0, 1}), session_key=_SESSION)
+        assert index.get(snap.key, session_key=_SESSION, now=snap.captured_at).narrowed is True
 
 
 @pytest.fixture(name="modeled")

@@ -5,7 +5,7 @@ vi.mock('../api/client', () => ({
   api: {
     chatMode: vi.fn().mockResolvedValue({}),
     viewerOwnerOk: vi.fn().mockResolvedValue(true),
-    viewerOwnerGateOk: vi.fn().mockResolvedValue(true),
+    viewerOwnerOnlyActions: vi.fn().mockResolvedValue([]),
     dashboardConfig: vi.fn().mockResolvedValue({ default_approval_mode: 'normal' }),
   },
 }))
@@ -78,7 +78,7 @@ beforeEach(() => {
   queryClient.clear()
   vi.mocked(api.chatMode).mockReset().mockResolvedValue({})
   vi.mocked(api.viewerOwnerOk).mockReset().mockResolvedValue(true)
-  vi.mocked(api.viewerOwnerGateOk).mockReset().mockResolvedValue(true)
+  vi.mocked(api.viewerOwnerOnlyActions).mockReset().mockResolvedValue([])
   vi.mocked(api.dashboardConfig).mockReset().mockResolvedValue({ default_approval_mode: 'normal' } as never)
 })
 afterEach(() => {
@@ -155,7 +155,7 @@ describe('trust default tip on the picker', () => {
 
   it("a teammate in a session whose access check fails is told so, and never shown the tip", async () => {
     vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
-    vi.mocked(api.viewerOwnerGateOk).mockRejectedValue(new Error('down'))
+    vi.mocked(api.viewerOwnerOnlyActions).mockRejectedValue(new Error('down'))
     await switchThreeChats(true)
     expect(await screen.findByText(CHECK_FAILED)).toBeInTheDocument()
     expect(screen.queryByText(TITLE)).not.toBeInTheDocument()
