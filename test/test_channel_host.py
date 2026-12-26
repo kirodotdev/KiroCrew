@@ -287,6 +287,42 @@ class TestShim:
         return got
 
     @pytest.mark.asyncio
+    async def test_a_read_back_event_keeps_its_page_s_origin_proof(self, tmp_path: Path) -> None:
+        # Not live (no turn-wide Trust), yet a page the running server vouched for:
+        # the reply grant reads ``page_vouched`` (``boot.heard``).
+        proofs: list[bool] = []
+        start = [7]
+
+        async def take(event: dict[str, Any]) -> bool:
+            page = event["page_vouched"]
+            proofs.append(bool(page and page()))
+            return True
+
+        def fresh(name: str) -> Any:
+            return shim.EventsShim(
+                "chat",
+                "momo",
+                lambda: "",
+                "k",
+                shim.CursorStore(tmp_path / name),
+                take,
+                proof=lambda: (start[0], self._SECRET),
+            )
+
+        s = fresh("c.json")
+        out = self._answer()
+        out["vouched"] = s._vouched(out, 7, self._SECRET, self._NONCE)
+        assert await s._take(out)
+        assert proofs == [True, True]
+        # A page no running server vouched for proves nothing, for either event.
+        proofs.clear()
+        other = fresh("d.json")
+        forged = self._answer(mac="0" * 64)
+        forged["vouched"] = other._vouched(forged, 7, self._SECRET, self._NONCE)
+        await other._take(forged)
+        assert proofs == [False, False]
+
+    @pytest.mark.asyncio
     async def test_live_and_workspace_come_from_a_vouched_answer_never_from_an_event(
         self, tmp_path: Path
     ) -> None:

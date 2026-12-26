@@ -617,8 +617,8 @@ _REPLY_MARK = {
     "a reaction": ({"kind": "reaction"}, OWNER, _LISTED, True, False),
     "a button press": ({"kind": "interactive"}, OWNER, _LISTED, True, False),
     "someone the Bot does not list": ({}, "U0NOBODY9", _LISTED, True, False),
-    # Under ``*`` the Bot listens to anyone its routing lets in, a direct message too.
-    "anyone under * in a direct message": ({}, "U0NOBODY9", (OWNER, "*"), True, True),
+    # ``*`` is never a one-to-one direct message (docs/decisions 2026-12-21).
+    "anyone under * in a direct message": ({}, "U0NOBODY9", (OWNER, "*"), True, False),
     # A page the running server did not vouch for proves nothing, a replay included.
     "a page no running server vouched for": ({"live": "false"}, OWNER, _LISTED, False, False),
 }
@@ -651,7 +651,10 @@ async def test_a_heard_message_marks_where_its_text_reply_may_go(
     slot = _granting(state, "trust")
     _set_stream(client, [_complete()])
     event = _message(sender, **data)
-    event["vouched"] = lambda: vouched
+    # As the shim sets them: ``vouched`` on a live event of a vouched page only, and
+    # the page's own proof on every event of it, a read-back one included.
+    event["page_vouched"] = (lambda: True) if vouched else None
+    event["vouched"] = event["page_vouched"] if event["data"]["live"] == "true" else None
     async with _host_delivery(
         monkeypatch, tmp_path, state, slot, allow_senders=allow
     ) as host_deliver:

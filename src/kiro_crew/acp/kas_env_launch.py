@@ -885,11 +885,20 @@ def launched_from(entry: Any) -> dict[str, Any] | None:
         return None
     home = str(snapshot_dir().parent)
     shim = _shim_entry({"env": {}}, ref[0], ref[1], ref[2], ref[3])
-    env = entry.get("env")
+    raw_env = entry.get("env")
+    # A map in a block entry; ``[{"name", "value"}]`` pairs once hoisted to the array.
+    env = (
+        raw_env
+        if isinstance(raw_env, dict)
+        else {
+            str(p["name"]): p.get("value")
+            for p in (raw_env if isinstance(raw_env, list) else [])
+            if isinstance(p, dict) and isinstance(p.get("name"), str)
+        }
+    )
     if (
         entry.get("command") != shim["command"]
         or args != shim["args"]
-        or not isinstance(env, dict)
         or env.get("KIROCREW_HOME") != home
     ):
         return None

@@ -1000,11 +1000,11 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   (`reply_grant`). The host sets the mark, never the text or the model:
   `boot.deliver` passes `deliver_to_session(replies_to={(server, bot, conversation)})`
   for a plain message the running server of an entry that talks to the chat app
-  itself received and vouched for (the page's `vouched` proof) from a sender the Bot
-  listens to: one its `allow_senders` names, or anyone under `*` once the bot's own
-  routing took the conversation, a direct message included (`boot.heard`,
-  `deliver.heard_message`: live, or read back after a restart). Turn-wide Trust keeps
-  its narrower listed-channel rule for `*`. A reaction, a button
+  itself received, on a page that running server vouched for (`page_vouched`, which
+  the shim sets on every event of a vouched page, a read-back one included), from a
+  sender the Bot's list admits (`boot.admits`: by name, or `*` in a conversation it
+  lists, never a one-to-one direct message; `boot.heard`, `deliver.heard_message`:
+  live, or read back after a restart). A reaction, a button
   press or any other event carries none. A turn holds one destination at most: a
   queue drain ends a merge run where the next entry's mark differs, one with none
   included (`slot_queue_repository.CHANNEL_REPLIES_KEY`, in memory only, so a restart

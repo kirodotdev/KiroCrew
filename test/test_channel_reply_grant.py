@@ -177,6 +177,11 @@ def test_a_kas_facade_started_through_the_launcher_is_read_from_its_snapshot() -
         kas_active_mode_id="",
     )
     assert reply_grant.mounted_facades(kas) == MOUNTED
+    # Hoisted to the session array, its env as name and value pairs, out of the entry.
+    pairs = [{"name": k, "value": v} for k, v in shim["env"].items()]
+    element = {"name": "slack", **shim, "env": pairs, "type": "stdio"}
+    hoisted = SimpleNamespace(_handle=SimpleNamespace(_mcp_wire_servers=[element]))
+    assert reply_grant.mounted_facades(hoisted) == MOUNTED
     # A reference naming another server's snapshot proves nothing.
     args = list(shim["args"])
     args[args.index("--server") + 1] = "other"

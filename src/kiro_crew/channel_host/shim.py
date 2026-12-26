@@ -270,6 +270,8 @@ class EventsShim:
             event["data"]["workspace"] = workspace
             # Asked when the message is taken (``boot.proven_listed``).
             event["vouched"] = vouched if is_live else None
+            # The page's own origin proof, live or read back alike (``boot.heard``).
+            event["page_vouched"] = vouched or None
             if event["eventId"] in self._seen:
                 self.cursor = event["cursor"]
                 continue

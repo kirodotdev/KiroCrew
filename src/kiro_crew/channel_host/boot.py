@@ -622,25 +622,18 @@ async def _start_channel_host(
         return lambda user_id: user_id != "*" and (user_id in named or everyone)
 
     def heard(server: str, bot: str, event: dict[str, Any]) -> bool:
-        """Whether *event* is a plain message from someone *bot* listens to, that the
-        running server of an entry talking to the chat app itself received and vouched
-        for (the page's ``vouched`` proof, as the events shim reads it), live or read
-        back after a restart: the message the recorded decision lets the Bot answer in
-        text where it came from (``reply_grant``).
-
-        Someone it listens to is a sender its ``allow_senders`` names, or anyone under
-        ``*``: the event already passed the bot's own conversation routing (``takes``),
-        a direct message included. Turn-wide Trust keeps the narrower listed-channel
-        rule (:func:`admits`)."""
-        named = listed.get((server, bot), frozenset())
-        vouched = event.get("vouched")
+        """Whether *event* is a plain message from a sender *bot*'s list admits
+        (:func:`admits`: by name, or ``*`` in a conversation it lists, never a
+        one-to-one direct message), on a page the running server of an entry that talks
+        to the chat app itself vouched for (``page_vouched``, the shim's origin proof),
+        live or read back after a restart: the message the recorded decision lets the
+        Bot answer in text where it came from (``reply_grant``)."""
+        vouched = event.get("page_vouched")
         return (
             server in real
             and callable(vouched)
             and vouched() is True
-            and heard_message(
-                event, lambda user_id: user_id != "*" and (user_id in named or "*" in named)
-            )
+            and heard_message(event, admits(server, bot, event))
         )
 
     #: Per shared server, the last direct message no bot of it took: logged once,
