@@ -95,7 +95,16 @@ message waits at most 1.5 s; `util::display_name`
 strips control and format characters and `[]()<>:#@` and backtick, collapses
 whitespace and cuts at 64 characters, with no NFKC fold), the
 mention-only backfill rule, the state-directory lock, the exit with its host and
-the `O_NOFOLLOW` state files. Its `markdown.rs` posts a bot's text as the Python
+the `O_NOFOLLOW` state files. It speaks the SEP-3415 Events extension as the
+Python server does (`events.rs`, on rmcp's own handler: a request on the
+2026-07-28 era is served on its own one-shot transport, so the notifications its
+`on_custom_request` sends go out on that request's SSE response; no route of its
+own): `server/discover` and `events/*` for the events key only, `message.received`
+by poll and push, `message.stop` by poll only (`Unsupported`, -32026, for a stream),
+the same ack, page, 20 s and `truncated` rules, and `io.kirocrew/read` on each
+streamed event. It hands the host no secret, so it ignores the nonce, sends no MAC,
+and marks every occurrence `_meta["io.kirocrew/live"] = false`: no message it brings
+is proven live. Its `markdown.rs` posts a bot's text as the Python
 server's `markdown.py` does: one `markdown` block with its mrkdwn reading as the
 `text` fallback, cut between paragraphs, fences and tables past 12,000 characters,
 `format: "mrkdwn"` for classic text, and a refused block sent again as text; every
@@ -111,7 +120,8 @@ process. Measured on a fake Slack after one scrubbed post: the Rust server about
 server; on real Slack the Python server also runs a posture gate (about 48 MB), so
 a bot there costs about 54 MB on the Rust build against about 125 MB.
 `channel-slack-rs.yml` checks the crate's format, lint and tests on every change to
-it, and runs `e2e_fake_slack.py` and `e2e_files.py` against the built binary (they
+it, and runs `e2e_fake_slack.py`, `e2e_files.py` and `e2e_events.py` (the Events
+answers off the wire, checked against the pinned schema) against the built binary (they
 run it when `SERVER_COMMAND` holds its argv as a JSON list) on every change to
 either server, the channel host or those scripts.
 
