@@ -429,8 +429,9 @@ load), the
 heartbeat, lite, knowledge, guest and dashboard-manager specs, their `cc_model` sidecars and
 the knowledge pool's model
 keep what the spec already carries (`_model_kept_while_torn`), which covers a process that
-started on such a file and has no earlier settings. A main spec that parses is refreshed
-without `agent.json`, so a torn `agent.json` does not hold it; a FIFO or folder in its place,
+started on such a file and has no earlier settings. A main spec that parses takes
+only its model from `agent.json` on a refresh, and a torn `agent.json` leaves that model as it
+is and does not hold the refresh; a FIFO or folder in its place,
 or a link whose target is gone, raises rather than blocking or reading as absent. Each spec
 built from `agent.json` then fails and is kept: a main spec rebuilt from defaults holds, and
 `rebuild_agent_config` ends that cycle the way it ends one whose main spec cannot be
@@ -3731,9 +3732,10 @@ name:
   seeds managed-state on a fresh/clean install (never clobbering a frozen pick).
 - `_refresh_dynamic_fields()` sources managed-state from the sidecar and strips
   any stray `model_managed`/`cc_model` from the spec (steady-state self-heal).
-  A **managed** spec's `model` is set on every refresh to the shipped default,
-  or to the `"auto"` sentinel when the shipped template pins none — never left
-  as-is. That is what makes the global `agent.model` reversible: the global is
+  A **managed** spec's `model` is set on every refresh to the one in the
+  operator's `agent.json` (a fork skips this step), else to the shipped default,
+  else to the `"auto"` sentinel — left as-is only while `agent.json` or the
+  sidecar cannot be read. That is what makes the global `agent.model` reversible: the global is
   propagated into the spec when it is a concrete pick, and because a spec pin
   outranks the global in `resolve_effective_model`, returning the global to
   `"auto"` must take the pin back off or `"auto"` is unreachable from the

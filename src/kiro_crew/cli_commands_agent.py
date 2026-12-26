@@ -655,4 +655,13 @@ def _agent_reset_model(args: argparse.Namespace) -> None:
         print(f"✅ Cleared {name}'s pinned model ({previous!r}) in {str(spec_path)!r}")
     else:
         print(f"✅ {name} had no pinned model in {str(spec_path)!r}")
+    if name == "kirocrew":
+        # The order the rebuild of the main spec takes them in. Read here: the
+        # facade's inventory of module-level imports is frozen.
+        from kiro_crew.agent import _user_overrides_path
+
+        print("   Restart the gateway to apply. It then takes the first of these that is set:")
+        print("   the global agent.model (unless auto), the model in")
+        print(f"   {str(_user_overrides_path())!r}, the shipped default.")
+        return
     print("   It now tracks the shipped default; restart the gateway to apply.")

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from kiro_crew.cli_doctor import (
         AGENT_FILENAME,
         KiroCrewConfig,
+        _agent,
         _agents_dir,
         _read_agent_spec,
         acp_id_correction,
@@ -279,10 +280,12 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         managed = agent_state.get_model_managed(pinned_agent)
     except Exception:  # noqa: BLE001 -- an unreadable sidecar is not fatal here
         managed = None
+    # A refresh of the main spec takes the operator's agent.json before the shipped default.
+    from_file = bool(managed) and pinned_agent == "kirocrew"
     if managed is None:
         tracking = "not recorded"
     elif managed:
-        tracking = "shipped default"
+        tracking = "agent.json, else shipped default" if from_file else "shipped default"
     else:
         tracking = "frozen (explicit pick)"
     print(f"  tracking:    {tracking} ({render._safe_display(pinned_agent)})")
@@ -331,7 +334,11 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         )
         global_shown = render._safe_display(cfg.agent.model) if cfg.agent.model else "unset"
         print(f"  ⚠️  the spec pin decides because the global is {global_shown}")
-        print(f"      Fix: kirocrew agent reset-model{flag}   (clears the pin, tracks the default)")
+        fix = f"kirocrew agent reset-model{flag}   (clears the pin, tracks the default)"
+        if from_file:
+            overrides = render._safe_display(str(_agent._user_overrides_path()))
+            fix = f"set the model in {overrides}, then restart the gateway to apply"
+        print(f"      Fix: {fix}")
 
 
 def _strict_agent_json_specs(directory: Path) -> list[Path]:

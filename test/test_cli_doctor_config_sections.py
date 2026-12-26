@@ -111,6 +111,25 @@ class TestEffectiveModelSection:
         cli_doctor._doctor_effective_model(self._cfg("auto"), "", issues)
         assert "tracking:    frozen (explicit pick)" in capsys.readouterr().out
 
+    def test_a_managed_main_spec_names_agent_json_as_the_fix(self, capsys) -> None:
+        """The next restart takes the model from agent.json, so a reset would not last."""
+        from kiro_crew import agent_state
+        from kiro_crew.config import config_dir
+
+        agent_state.set_model_managed("kirocrew", True)
+        self._install_spec("claude-opus-4.8")
+
+        cli_doctor._doctor_effective_model(self._cfg("auto"), "", [])
+
+        out = capsys.readouterr().out
+        assert "tracking:    agent.json, else shipped default" in out
+        fix = next(line for line in out.splitlines() if "Fix:" in line)
+        assert "set the model in" in fix
+        assert repr(str(config_dir() / "agent.json")) in fix
+        # A new chat reads the installed spec, which only a rebuild updates.
+        assert "then restart the gateway to apply" in fix
+        assert "reset-model" not in out
+
     def test_unrecorded_tracking_is_named(self, capsys) -> None:
         self._install_spec("claude-opus-4.8")
         issues: list[str] = []

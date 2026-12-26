@@ -750,6 +750,22 @@ class TestAgentResetModel:
         assert agent_state.get_model_managed("kirocrew") is True
         out = capsys.readouterr().out
         assert "claude-opus-4.8" in out, "the cleared value is reported so it can be re-pinned"
+        # The order the next rebuild takes them in.
+        places = ("global agent.model", repr(str(data_home() / "agent.json")), "shipped default")
+        found = [out.find(place) for place in places]
+        assert -1 not in found and found == sorted(found), out
+
+    def test_reset_of_another_agent_does_not_name_agent_json(
+        self, monkeypatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import kiro_crew.cli_commands as cli_commands
+
+        monkeypatch.setattr(cli_commands, "reset_agent_model", lambda _name: (Path("x.json"), ""))
+        with unittest.mock.patch("sys.argv", ["kirocrew", "agent", "reset-model", "--agent", "x"]):
+            main()
+        out = capsys.readouterr().out
+        assert "It now tracks the shipped default" in out
+        assert "agent.json" not in out
 
     def test_reset_reports_a_spec_that_had_no_pin(
         self, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
