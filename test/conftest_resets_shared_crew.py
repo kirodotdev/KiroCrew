@@ -35,6 +35,23 @@ def _reset_ssm_invite_store():
 
 
 @per_test_guard
+def _forget_shared_crew_access_set():
+    """Start each test with no Shared Crew access set and no owner login.
+
+    ``kiro_crew.shared_crew.access_set`` keeps the loaded set in ``_STATE``, its seed limit in
+    ``_SEED_LIMIT`` and this machine's Tailscale login in ``_OWNER``, and
+    ``owner.owner_principal_ids`` counts that login as the owner. A listener test of
+    ``test_shared_crew_tailnet_direct.py`` sets it to ``owner@example.com``, and
+    ``test_teammate_restart_paths.py`` on the same worker then read a stranger under that
+    login as the owner. Reset only when the module is already imported.
+    """
+    module = sys.modules.get("kiro_crew.shared_crew.access_set")
+    if module is not None:
+        module.reset_for_tests()
+    yield
+
+
+@per_test_guard
 def _forget_unadmitted_turns():
     """End each test with no turn left in ``turn_gate._UNADMITTED_RUNNING``.
 
