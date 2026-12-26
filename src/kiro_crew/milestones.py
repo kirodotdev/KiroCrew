@@ -929,6 +929,18 @@ def record_user_turn(*, mate_thread: bool, crew_mode: bool) -> None:
         record("crew-mode")
 
 
+def no_message_sent_yet() -> bool:
+    """Whether the count of sent messages says that this install has sent none. Blocking.
+
+    False when the policy has the count off or the file cannot be read.
+    """
+    try:
+        sent = load(strict=True)["counters"].get("turns-sent", {}).get("count", 0)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return sent == 0 and _policy_permits()
+
+
 def record_when(milestone_id: str, signal: str) -> None:
     """Count *milestone_id* if the probe *signal* fires; the probe runs off the loop."""
 
