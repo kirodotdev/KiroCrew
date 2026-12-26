@@ -1,33 +1,70 @@
-"""Kiro Crew as a product for an AI tester, and what most of its stories have in common.
+"""Kiro Crew's stories for an AI tester, and the one switch that keeps them off. README.md says more.
 
-An AI tester plays these tests. The ordinary test suite never does: it skips them.
+Off, as it is today, nothing here is run or imported. Each file gives one quick test that reads its form.
 """
 
-import importlib.util
+import ast
+import re
 
 import pytest
 
-if importlib.util.find_spec("kiroagentic") is None:
+FORM = 1  # the form of these files
 
-    class NotInstalled(pytest.File):
-        def collect(self):
-            pytest.skip(
-                "kiroagentic is not installed: an AI tester plays these tests, not this suite",
-                allow_module_level=True,
-            )
 
-    def pytest_pycollect_makemodule(module_path, parent):
-        return NotInstalled.from_parent(parent, path=module_path)
+def is_on(config):
+    """On only when a tester that reads this form is installed, and this pytest call asks for it."""
+    tester = config.pluginmanager.getplugin("kiroagentic")
+    return getattr(tester, "FORM", None) == FORM and tester.asked(config)
 
-else:
-    from kiroagentic import agentic
 
-    agentic_defaults = agentic.preset(
-        agentic.story(
-            preconditions={"machine": "crew-signed-in", "kiro_cli": "absent", "network": "open"},
-            also={"tier": "manual", "persona": "kiro-user", "placement": "local"},
-        )
-    )
+def pytest_pycollect_makemodule(module_path, parent):
+    return None if is_on(parent.config) else OnlyRead.from_parent(parent, path=module_path)
+
+
+class OnlyRead(pytest.File):
+    """A story while the switch is off."""
+
+    def collect(self):
+        form = Form.from_parent(self, name="form")  # not the story's name, as nobody played it
+        source = self.path.read_text(encoding="utf-8")
+        form.extra_keyword_matches.update(re.findall(r"^def (\w+)", source, re.M))  # -k finds it
+        yield form
+
+
+class Form(pytest.Item):
+    """A story is a docstring and its tests, and in them only sentences for the tester."""
+
+    def runtest(self):
+        tree = ast.parse(self.path.read_text(encoding="utf-8"), self.path.name)
+        nodes = list(ast.walk(tree))
+        other = [ast.unparse(n)[:80] for n in nodes if not is_story(n)]
+        assert ast.get_docstring(tree), "a story starts with a docstring"
+        assert any(isinstance(n, ast.FunctionDef) for n in nodes), "there is no test in it"
+        assert not other, f"a story holds no other code: {other[0]}"
+
+    def reportinfo(self):
+        return self.path, 0, f"{self.path.name}: the form of a story"
+
+
+PLAIN = """Module Expr Constant alias arguments arg ClassDef Assign Store keyword Attribute Name Load
+List Tuple Dict"""
+
+
+def is_story(node):
+    if isinstance(node, ast.Call):
+        owner = getattr(node.func, "value", None)  # the "tester" of tester.play(...)
+        return getattr(owner, "id", None) in ("agentic", "tester")
+    if isinstance(node, ast.ImportFrom):
+        return node.module in ("kiroagentic", "presets")
+    if isinstance(node, ast.FunctionDef):
+        return node.name.startswith("test_")
+    return type(node).__name__ in PLAIN.split()
+
+
+agentic_defaults = {
+    "preconditions": {"machine": "crew-signed-in", "kiro_cli": "absent", "network": "open"},
+    "also": {"tier": "manual", "persona": "kiro-user", "placement": "local"},
+}
 
 
 @pytest.fixture(scope="session")
