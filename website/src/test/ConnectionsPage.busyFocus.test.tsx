@@ -1,18 +1,16 @@
-// Keyboard-focus retention for the Connections card action buttons that were
-// still natively `disabled` while busy. A native `disabled` takes a control out
+// Keyboard-focus retention for the Connections buttons that run something. A native `disabled` takes a control out
 // of the tab order, so a real browser drops the focus of the keyboard user who
 // just pressed it; jsdom keeps focus on a disabled button, so the tab-order half
 // is pinned on the ATTRIBUTE (aria-disabled, not disabled) the way the Test
 // button's coverage does. The buttons split two ways:
 //
-//   - Disconnect and the return-address relay keep their card mounted while they
-//     run (a failed disconnect stays connected; the relay stays waiting), so they
-//     stay focusable in place and refuse a second press.
-//   - Connect/Reconnect UNMOUNT when the mint moves the card to
-//     waiting-for-approval, so focus is handed to that state's Cancel.
+//   - Disconnect (in the panel) and the return-address relay stay mounted while
+//     they run, so they stay focusable in place and refuse a second press.
+//   - Connect UNMOUNTS when its sign-in starts, so focus is handed to the Cancel
+//     that takes its place.
 //
-// The api mock, the OAuthAppPanel stub and the beforeEach are copied from
-// ConnectionsPage.coverage.test.tsx, whose header explains the seams.
+// The api mock and the beforeEach are copied from ConnectionsPage.coverage.test.tsx,
+// whose header explains the seams.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, waitFor, within, act } from '@testing-library/react'
 
@@ -57,23 +55,17 @@ vi.mock('../api/client', () => ({
     connectionsCancel: (...a: unknown[]) => connectionsCancel(...a),
     connectionsDisconnect: (...a: unknown[]) => connectionsDisconnect(...a),
     connectionsTest: (...a: unknown[]) => connectionsTest(...a),
+    connectionsAppManifests: () => Promise.resolve({ schema_version: 1, apps: {} }),
+    connectionsOAuthClients: () => Promise.resolve({ clients: [] }),
   },
 }))
 
-// The OAuth app part a card opens is its own unit (OAuthAppPanel.test.tsx).
-vi.mock('../pages/connections/OAuthAppPanel', async () => ({
-  OAuthDraftsContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slug: string, dirty: boolean) => void>(() => {}),
-  OAuthClientWrittenContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slugs: string[]) => void>(() => {}),
-  OAuthDraftValuesContext: (await vi.importActual<typeof import('react')>('react')).createContext({ get: () => undefined, set: () => {} }),
-  OAuthAppPanel: ({ settingSlug }: { settingSlug: string }) => <div data-testid={`oauth-app-${settingSlug}`} />,
-}))
-
-import { server, mount, card, deferred } from './ConnectionsPage.coverageTestUtils'
+import { banner, server, mount, card, deferred, dialog, openPanel, openRelay } from './ConnectionsPage.coverageTestUtils'
 
 const connected = [server({ accountLabel: 'ada@example.com' })]
-// `status: 'unknown'` renders the waiting-for-approval state, where the
-// return-address relay and its Complete button live.
+// A sign-in a chat opened: the card waits, with an address to finish it at.
 const waiting = [server({ status: 'unknown' })]
+const waitingChat = { chat: { messages: [banner('notion', { oauth_url: 'https://mcp.notion.com/authorize' })] } }
 
 beforeEach(() => {
   mcpServers.mockReset().mockResolvedValue([])
@@ -100,16 +92,17 @@ beforeEach(() => {
   })
 })
 
-describe('Connections card buttons keep keyboard focus while busy', () => {
-  it('keeps focus on the pressed Disconnect while it runs, and refuses a second press', async () => {
+describe('Connections buttons keep keyboard focus while busy', () => {
+  it('keeps Disconnect in place while it runs, and refuses a second press', async () => {
     const pending = deferred<unknown>()
     mcpServers.mockResolvedValue(connected)
     connectionsDisconnect.mockReturnValue(pending.promise)
     mount()
 
-    const disconnect = await waitFor(() => within(card('notion')).getByRole('button', { name: /Disconnect/ }))
+    const disconnect = within(await openPanel('notion')).getByRole('button', { name: 'Disconnect' })
     disconnect.focus()
     fireEvent.click(disconnect)
+    fireEvent.click(within(await dialog()).getByRole('button', { name: 'Disconnect' }))
 
     // aria-disabled, not disabled, so the button keeps its place in the tab
     // order; jsdom does not drop focus from a disabled button, so the tab-order
@@ -117,91 +110,71 @@ describe('Connections card buttons keep keyboard focus while busy', () => {
     await waitFor(() => expect(disconnect).toHaveAttribute('aria-disabled', 'true'))
     expect(disconnect).not.toBeDisabled()
     expect(disconnect).toHaveAttribute('aria-busy', 'true')
-    expect(disconnect).toHaveFocus()
+    // The confirm hands focus back to the button that opened it.
+    await waitFor(() => expect(disconnect).toHaveFocus())
 
-    // A second press while the first disconnect is in flight is refused.
     fireEvent.click(disconnect)
     expect(connectionsDisconnect).toHaveBeenCalledTimes(1)
 
     await act(async () => { pending.resolve({ ok: true, grantRemoved: true, grantSurviving: [], entryRemoved: true, grantSharedWith: [] }) })
   })
 
-  it('keeps focus on the pressed Complete connection while the relay runs, and keeps the address field focusable', async () => {
+  it('keeps focus on the pressed Finish while the relay runs, and keeps the address field focusable', async () => {
     const pending = deferred<unknown>()
     mcpServers.mockResolvedValue(waiting)
     mcpOAuthRelay.mockReturnValue(pending.promise)
-    mount()
+    mount(waitingChat)
 
-    const input = await waitFor(() => within(card('notion')).getByLabelText('Return address'))
+    const input = await openRelay('notion')
     fireEvent.change(input, { target: { value: 'http://127.0.0.1:4321/?code=one-time' } })
-    const complete = within(card('notion')).getByRole('button', { name: 'Complete' })
-    complete.focus()
-    fireEvent.click(complete)
+    const finish = within(card('notion')).getByRole('button', { name: 'Finish' })
+    finish.focus()
+    fireEvent.click(finish)
 
     await waitFor(() => expect(mcpOAuthRelay).toHaveBeenCalledTimes(1))
-    const relaying = within(card('notion')).getByRole('button', { name: 'Sending…' })
-    expect(relaying).toBe(complete)
-    expect(relaying).not.toBeDisabled()
-    expect(relaying).toHaveAttribute('aria-disabled', 'true')
-    expect(relaying).toHaveAttribute('aria-busy', 'true')
-    expect(relaying).toHaveFocus()
+    expect(finish).not.toBeDisabled()
+    expect(finish).toHaveAttribute('aria-disabled', 'true')
+    expect(finish).toHaveAttribute('aria-busy', 'true')
+    expect(finish).toHaveFocus()
     // The address field stays focusable (readOnly, not disabled) so a keyboard
     // user who submitted it is not dropped either.
     expect(input).not.toBeDisabled()
     expect(input).toHaveAttribute('readonly')
 
     // A second submit while relaying is refused.
-    fireEvent.click(relaying)
+    fireEvent.click(finish)
     expect(mcpOAuthRelay).toHaveBeenCalledTimes(1)
 
     await act(async () => { pending.resolve({ ok: true }) })
   })
 
-  it('hands focus to Cancel when Connect unmounts into waiting-for-approval', async () => {
-    mount()
-
-    const connect = await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' }))
+  /** Press Connect the way a keyboard does. A real browser drops focus to the page
+   *  when the pressed button unmounts, and so does jsdom. */
+  async function press() {
+    const connect = await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect Notion' }))
     connect.focus()
     fireEvent.click(connect)
+  }
 
-    // The mint moves the card to waiting-for-approval, unmounting Connect. Focus
-    // must land on that state's primary action rather than falling to the body.
+  it('hands focus to Cancel when Connect gives way to the sign-in', async () => {
+    mount()
+    await press()
+
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
-    const cancel = within(card('notion')).getByRole('button', { name: /Cancel/ })
-    await waitFor(() => expect(cancel).toHaveFocus())
+    await waitFor(() => expect(within(card('notion')).getByRole('button', { name: 'Cancel' })).toHaveFocus())
   })
 
-  it('does not consume the handoff while Cancel is still disabled by the in-flight connect, then lands it once busy clears', async () => {
-    // The card renders waiting-for-approval the moment locallyWaiting is set,
-    // which is BEFORE the connect's busy clears (busy clears only after the
-    // awaited post-mint refetch). While busy==='connect', Cancel is natively
-    // disabled, so focusing it then would be a no-op; the handoff must wait for
-    // busy to clear rather than consuming itself on a disabled target. Holding
-    // the post-mint mcp-servers refetch pending reproduces that window.
-    const refetch = deferred<unknown>()
-    let calls = 0
-    mcpServers.mockImplementation(() => {
-      calls += 1
-      // First load resolves (empty gallery); the post-connect refetch is held so
-      // busy stays 'connect' through the waiting-for-approval render.
-      return calls <= 1 ? Promise.resolve([]) : refetch.promise
-    })
-    mount()
+  it('leaves focus alone when the user has already moved on', async () => {
+    const mint = deferred<unknown>()
+    connectionsMint.mockReturnValue(mint.promise)
+    const { getByRole } = mount()
+    await press()
+    await waitFor(() => expect(connectionsMint).toHaveBeenCalled())
+    const search = getByRole('textbox', { name: 'Search connections' })
+    search.focus()
 
-    const connect = await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' }))
-    connect.focus()
-    fireEvent.click(connect)
-
+    await act(async () => { mint.resolve({ ok: true, slug: 'notion', state: 'minting', token: 'tok1' }) })
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
-    const cancel = within(card('notion')).getByRole('button', { name: /Cancel/ })
-    // Still mid-connect: Cancel is disabled, so the handoff must NOT have fired
-    // (focusing a disabled button does nothing, and the ref must survive to retry).
-    expect(cancel).toBeDisabled()
-    expect(cancel).not.toHaveFocus()
-
-    // Release the refetch: busy clears, Cancel enables, and the pending handoff lands.
-    await act(async () => { refetch.resolve([]) })
-    await waitFor(() => expect(cancel).toBeEnabled())
-    await waitFor(() => expect(cancel).toHaveFocus())
+    expect(search).toHaveFocus()
   })
 })

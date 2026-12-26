@@ -2,11 +2,13 @@
 // ConnectionsPage.coverage.connect.test.tsx both read. The api mock they drive
 // stays in each test file: its vi.mock factory reads that file's own vi.fn spies.
 import { StrictMode } from 'react'
-import { fireEvent } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { ChatMessage, McpServer, RootState } from '../types'
 import ConnectionsPage from '../pages/connections/ConnectionsPage'
 import { GOOGLE_ENTRY_SLUG, isGoogleSlug } from '../pages/connections/connectionsLinks'
 import { createTestStore, renderWithProviders } from './helpers'
+
+const entrySlugOf = (slug: string) => isGoogleSlug(slug) ? GOOGLE_ENTRY_SLUG : slug
 
 export const NOTION_URL = 'https://mcp.notion.com/mcp'
 
@@ -27,7 +29,7 @@ export function banner(serverName: string, meta: Record<string, unknown>, ts = '
   return { role: 'mcp_oauth', content: '', cls: '', ts, meta: { server_name: serverName, ...meta } }
 }
 
-interface ChatSeed {
+export interface ChatSeed {
   messages?: ChatMessage[]
   slotMessages?: Record<string, ChatMessage[]>
 }
@@ -45,27 +47,61 @@ export function mount(
   return renderWithProviders(strict ? <StrictMode>{tree}</StrictMode> : tree, { store, route })
 }
 
-/** Click a closed card (or the closed Google entry) open, as a user does. */
-function open(el: HTMLElement | null): void {
-  const toggle = el?.querySelector<HTMLElement>(':scope > header h3 button[aria-expanded="false"]')
-  if (toggle) fireEvent.click(toggle)
-}
-
-/** The card for one provider, addressed the way the DOM exposes it, opened.
- *  A Google product is a row of the Google entry, so that entry opens first. */
+/** The card a provider lives on, addressed the way the DOM exposes it: the six
+ *  Google products share one. */
 export function card(slug: string): HTMLElement {
-  if (isGoogleSlug(slug)) open(document.getElementById(`connection-${GOOGLE_ENTRY_SLUG}`))
-  const el = document.getElementById(`connection-${slug}`)
+  const el = document.getElementById(`connection-${entrySlugOf(slug)}`)
   if (!el) throw new Error(`no card rendered for ${slug}`)
-  open(el)
   return el
 }
 
-/** Open the Google entry, so its product rows count as shown. The page opens
- *  one entry at a time, so a helper that clicked every card open would close
- *  each previous one and never settle. */
-export function openGoogleEntry(): void {
-  open(document.getElementById(`connection-${GOOGLE_ENTRY_SLUG}`))
+/** The one button on a card that starts a sign-in, under any of its names. */
+export const SIGN_IN = /^(Connect|Sign in to|Reconnect) |^Try again$/
+
+/** Press the card's sign-in button once the list has loaded. */
+export async function pressConnect(slug: string): Promise<void> {
+  fireEvent.click(await waitFor(() => within(card(slug)).getByRole('button', { name: SIGN_IN })))
+}
+
+/** Open the panel of one connection from its card's Manage button. */
+export async function openPanel(slug: string): Promise<HTMLElement> {
+  const manage = await waitFor(() => within(card(slug)).getByRole('button', { name: /^Manage / }))
+  if (manage.getAttribute('aria-expanded') !== 'true') fireEvent.click(manage)
+  return panel()
+}
+
+export function panel(): HTMLElement {
+  const el = document.getElementById('connections-panel')
+  if (!el) throw new Error('no open panel')
+  return el
+}
+
+/** Open a card's ⋯ menu and return it. */
+export async function openMenu(slug: string): Promise<HTMLElement> {
+  const trigger = await waitFor(() => within(card(slug)).getByRole('button', { name: /^More for / }))
+  fireEvent.keyDown(trigger, { key: 'Enter' })
+  return screen.findByRole('menu')
+}
+
+/** Sign in again from the menu, which offers it whatever the status word says. */
+export async function reconnect(slug: string): Promise<void> {
+  fireEvent.click(within(await openMenu(slug)).getByRole('menuitem', { name: 'Reconnect' }))
+}
+
+/** The open confirm (or setup) dialog. */
+export const dialog = (): Promise<HTMLElement> => screen.findByRole('dialog')
+
+/** Disconnect from the panel, answering its confirm. */
+export async function disconnect(slug: string): Promise<void> {
+  fireEvent.click(within(await openPanel(slug)).getByRole('button', { name: /^Disconnect/ }))
+  fireEvent.click(within(await dialog()).getByRole('button', { name: 'Disconnect' }))
+}
+
+/** The paste field for the last page's address, opened the way a user does. */
+export async function openRelay(slug: string): Promise<HTMLInputElement> {
+  const ask = await waitFor(() => within(card(slug)).getByRole('button', { name: "Last page didn't load?" }))
+  if (ask.getAttribute('aria-expanded') !== 'true') fireEvent.click(ask)
+  return within(card(slug)).getByLabelText<HTMLInputElement>('Address of that page')
 }
 
 /** A promise whose settlement this test controls. */

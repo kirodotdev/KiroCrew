@@ -5,7 +5,8 @@
 Slack is a pre-registered Connections entry (see the [index](README.md)): its
 card reads "needs configuration" until the Client ID and Client Secret from
 section 5 are saved, and offers **Connect** after, once the Crew-owned sign-in
-preview is on and your chats run on Kiro Agent.
+preview is on and your chats run on a harness it supports, such as Kiro Agent,
+Claude or Codex.
 
 This runbook covers the **Slack MCP server** (`https://mcp.slack.com/mcp`), which lets Kiro Crew search and read Slack on behalf of the signed-in user. It is not the Slack channel bot described in `docs/guides/slack-setup.md`; that is a separate feature with separate tokens. One Slack app can serve both: section 1 creates it from the manifest Kiro Crew generates for the bot, with the MCP settings on.
 
@@ -19,13 +20,13 @@ This runbook covers the **Slack MCP server** (`https://mcp.slack.com/mcp`), whic
   - MCP endpoint: `https://mcp.slack.com/mcp`
   - Slack does not support Dynamic Client Registration, so the Client ID must be created by hand and entered into Kiro Crew.
   - The app must have **PKCE** enabled (the manifest in section 1 turns it on), and Kiro Crew needs both the app's **Client ID** and its **Client Secret** (section 5).
-  - The Slack card connects only when Kiro Crew does the sign-in itself: the Crew-owned sign-in preview is on and your chats run on Kiro Agent. Until then the card shows a link to that setting instead of **Connect**. Kiro Crew keeps the app's Client Secret in its vault and never writes it into an MCP entry or an agent file.
+  - The Slack card connects only when Kiro Crew does the sign-in itself: the Crew-owned sign-in preview is on and your chats run on a harness it supports, such as Kiro Agent, Claude or Codex. Until then the first of the card's setup steps is a button that opens that setting. Kiro Crew keeps the app's Client Secret in its vault and never writes it into an MCP entry or an agent file.
   - Already have a `slack` MCP server set up with its own Client ID? Kiro Crew does not rewrite that entry, so the Kiro CLI keeps signing in with it. A `slack` server you added from the dashboard also keeps its own **Sign in** on the MCP Servers page, and a sign-in made there keeps working, for as long as no Slack app is saved under **Settings → Connections & MCP**. Once you save one there (section 5), the Slack card owns the entry: connect on the card, and a sign-in made from the MCP Servers page is not used any more. Kiro Crew does not read the secret from your MCP entry.
 
 ## 1. Create the app from the Slack card
 
-1. In the Kiro Crew dashboard open **Settings → Connections & MCP** and find the **Slack** card.
-2. Point at the warning triangle beside the card's action (**Before you connect**) and click **Create the Slack app**. Slack's create page opens in a new tab with the app filled in.
+1. In the Kiro Crew dashboard open **Settings → Connections & MCP** and press **Connect** on the **Slack** card. The setup steps open.
+2. Click **Create the Slack app**. Slack's create page opens in a new tab with the app filled in.
 3. Pick the workspace Kiro Crew should read and click **Create**. You land on **Basic Information**.
 
 The buttons show while the card still needs its app, and only to the dashboard owner. If the browser that opens Slack cannot use the link, click **Copy manifest** instead, open [https://api.slack.com/apps](https://api.slack.com/apps), click **Create New App → From a manifest**, pick the workspace and paste it.
@@ -88,20 +89,19 @@ Scopes are additive per installation and cannot be removed from an existing toke
 ## 5. Enter the credentials in Kiro Crew
 
 1. Open the Kiro Crew dashboard and go to **Settings → Connections & MCP**.
-2. Find the **Slack** card.
+2. Press **Connect** on the **Slack** card.
 3. Paste the **Client ID** from Basic Information → App Credentials into **Client ID**.
 4. Paste the **Client Secret** from the same App Credentials section into **Client secret**. It is required: Kiro Crew refuses to start a Slack sign-in without it, because Slack's MCP server asks for `client_id` and `client_secret` ("Slack supports confidential OAuth for MCP clients"). Kiro Crew stores it encrypted in the secrets vault and never shows it again. It still sends the PKCE parameters on every Slack flow.
-5. Use the card's copy button for the redirect URI to confirm it reads `http://localhost:48106/callback`, matching the redirect in section 3.
-6. Save.
+5. Check that the redirect from section 3 reads `http://localhost:48106/callback`.
+6. Press **Save and sign in**.
 
 Container or CI alternative: set the environment variables `KIROCREW_CONNECTIONS_SLACK_CLIENT_ID` and `KIROCREW_CONNECTIONS_SLACK_CLIENT_SECRET` on the gateway process. Environment variables override dashboard values.
 
 ## 6. Verify the connection
 
-1. In the dashboard open **Settings → Connections & MCP**. The Slack card should have changed from "Needs configuration" to **Connect**.
-2. Click **Connect**. A browser tab opens Slack's consent page at `https://slack.com/oauth/v2_user/authorize` listing the user scopes from section 3. Pick the workspace if asked and click **Allow**.
-3. If the gateway runs on the same machine as the browser, the tab lands on the loopback callback and the card shows **Connected**. If the gateway is remote, copy the landing URL from the address bar and paste it into the dashboard prompt.
-4. Ask the agent something read-only, for example "search Slack for the last message in #general". A `missing_scope` error means a scope from section 3 was not added; add it and reinstall.
+1. Press **Save and sign in**. If environment variables hold the credentials, press **Connect** on the card instead. A browser tab opens Slack's consent page at `https://slack.com/oauth/v2_user/authorize` listing the user scopes from section 3. Pick the workspace if asked and click **Allow**.
+2. If the gateway runs on the same machine as the browser, the tab lands on the loopback callback and the card shows **Connected**. If the gateway is remote, copy the landing URL from the address bar and paste it into the dashboard prompt.
+3. Ask the agent something read-only, for example "search Slack for the last message in #general". A `missing_scope` error means a scope from section 3 was not added; add it and reinstall.
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|

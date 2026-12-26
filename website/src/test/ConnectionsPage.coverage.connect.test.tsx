@@ -2,7 +2,7 @@
 // provider, the mint and its approval link, waiting for approval, relaying the
 // loopback return address, the authorization status feed and the approval tab.
 // ConnectionsPage.coverage.test.tsx covers the rest of the page, and its header
-// explains the seams. The api mock, the OAuthAppPanel stub and the beforeEach below are
+// explains the seams. The api mock and the beforeEach below are
 // copied from it word for word; the shared fixtures are in
 // ConnectionsPage.coverageTestUtils.tsx.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -55,15 +55,8 @@ vi.mock('../api/client', () => ({
     connectionsDisconnect: (...a: unknown[]) => connectionsDisconnect(...a),
     connectionsTest: (...a: unknown[]) => connectionsTest(...a),
     connectionsAppManifests: () => Promise.resolve({ schema_version: 1, apps: {} }),
+    connectionsOAuthClients: () => Promise.resolve({ clients: [] }),
   },
-}))
-
-// The OAuth app part a card opens is its own unit (OAuthAppPanel.test.tsx).
-vi.mock('../pages/connections/OAuthAppPanel', async () => ({
-  OAuthDraftsContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slug: string, dirty: boolean) => void>(() => {}),
-  OAuthClientWrittenContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slugs: string[]) => void>(() => {}),
-  OAuthDraftValuesContext: (await vi.importActual<typeof import('react')>('react')).createContext({ get: () => undefined, set: () => {} }),
-  OAuthAppPanel: ({ settingSlug }: { settingSlug: string }) => <div data-testid={`oauth-app-${settingSlug}`} />,
 }))
 
 import {
@@ -72,6 +65,12 @@ import {
   banner,
   mount,
   card,
+  dialog,
+  openPanel,
+  openRelay,
+  panel,
+  pressConnect,
+  reconnect,
   deferred,
 } from './ConnectionsPage.coverageTestUtils'
 import ConnectionsPage from '../pages/connections/ConnectionsPage'
@@ -126,12 +125,12 @@ describe('a row at a variant of the registry URL', () => {
   it.each([
     ['a trailing slash', `${NOTION_URL}/`],
     ['another letter case', NOTION_URL.replace('mcp.notion.com', 'MCP.Notion.com')],
-  ])('with %s: Connect writes the registry URL onto the row before it starts the sign-in', async (_case, url) => {
+  ])('with %s: Reconnect writes the registry URL onto the row before it starts the sign-in', async (_case, url) => {
     mcpServers.mockResolvedValue([server({ url, status: 'needs_auth' })])
     mcpCustomGet.mockResolvedValue({ name: 'notion', spec: { url }, enabled: true })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await reconnect('notion')
 
     await waitFor(() => expect(connectionsMint).toHaveBeenCalledWith('notion'))
     // The card owns the row, so it never adds a second `notion` entry (the
@@ -157,8 +156,8 @@ describe('a row the gateway marks unconfigured', () => {
     mount()
 
     await waitFor(() => expect(card('slack')).toHaveAttribute('data-state', 'connected'))
-    expect(within(card('slack')).getByRole('button', { name: /Disconnect/ })).toBeInTheDocument()
-    expect(within(card('slack')).queryByRole('button', { name: 'Connect' })).toBeNull()
+    expect(within(card('slack')).queryByRole('button', { name: /^Connect/ })).toBeNull()
+    expect(within(await openPanel('slack')).getByRole('button', { name: 'Disconnect' })).toBeInTheDocument()
   })
 })
 
@@ -166,7 +165,7 @@ describe('connecting a new provider', () => {
   it('installs the registry endpoint, probes, and moves the card to waiting', async () => {
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     // The new entry requests the registry's scopes, the same list the warm path
     // sends, so the cold mint does not fall back to the provider's default grant.
@@ -179,13 +178,13 @@ describe('connecting a new provider', () => {
     // absence: the neutral wording shares its text with the state badge, so a
     // positive match cannot tell the two apart. The granted-tab wording is
     // asserted in `the approval tab` below, against a stubbed open.
-    expect(screen.queryByText('Finish approving in your browser…')).toBeNull()
+    expect(screen.queryByText('Finish in your browser…')).toBeNull()
   })
 
   it('asks for the approval URL instead of waiting for one', async () => {
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     // Ordered after the install: the mint activates a spec derived from the entry.
     await waitFor(() => expect(connectionsMint).toHaveBeenCalledWith('notion'))
@@ -197,10 +196,10 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'waiting', oauth_url: minted })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     const link = await waitFor(() =>
-      within(card('notion')).getByRole('link', { name: /Re-open approval/ }),
+      within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }),
     )
     expect(link).toHaveAttribute('href', minted)
   })
@@ -209,17 +208,17 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'minting' })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
-    expect(within(card('notion')).queryByRole('link', { name: /Re-open approval/ })).toBeNull()
+    expect(within(card('notion')).queryByRole('link', { name: /Open again|Open the page/ })).toBeNull()
   })
 
   it('never enters the waiting state when the mint request is rejected', async () => {
     connectionsMint.mockRejectedValue(new Error('mint refused'))
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     // A suppressed rejection left the card spinning on a mint that was never
     // started; the failure has to reach the card's error surface instead.
@@ -231,7 +230,7 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'minting' })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     connectionsMintState.mockResolvedValue({ slug: 'notion', state, reason: 'mint_timeouterror' })
@@ -283,7 +282,7 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state, reason, token: 'tok1' })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(expected)
@@ -301,7 +300,7 @@ describe('connecting a new provider', () => {
     mount()
     await waitFor(() => expect(connectionsStatus).toHaveBeenCalled())
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
@@ -324,7 +323,7 @@ describe('connecting a new provider', () => {
     mount()
     await waitFor(() => expect(connectionsStatus).toHaveBeenCalled())
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
@@ -349,7 +348,7 @@ describe('connecting a new provider', () => {
     mount()
     if (row) await waitFor(() => expect(connectionsStatus).toHaveBeenCalled())
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
@@ -366,7 +365,7 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state, reason, token: 'tok1' })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert'))
@@ -394,7 +393,7 @@ describe('connecting a new provider', () => {
     })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
@@ -403,8 +402,7 @@ describe('connecting a new provider', () => {
       expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
     })
     // The card states the known failure instead of the indeterminate hedge.
-    expect(card('notion')).toHaveTextContent('The saved sign-in for Notion no longer works. Connect to sign in again.')
-    expect(card('notion')).not.toHaveTextContent('cannot see the authorization')
+    expect(within(card('notion')).getByTestId('connection-status')).toHaveTextContent('Sign in needed')
 
     // A later mint that proves the grant gives the badge back.
     // The first attempt's mint row leaves the cache on a 0 ms gc timer. A person
@@ -414,7 +412,7 @@ describe('connecting a new provider', () => {
     // Each attempt gets its own row token, as the gateway issues one per POST.
     connectionsMint.mockResolvedValue({ ok: true, slug: 'notion', state: 'minting', token: 'tok2' })
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'granted', token: 'tok2' })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Connect' }))
+    await pressConnect('notion')
     // The second attempt's verdict arrives on the next 2 s mint poll, past
     // waitFor's 1 s default; the other mint-poll waits here allow 8 s too.
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'connected'), { timeout: 8000 })
@@ -441,11 +439,11 @@ describe('connecting a new provider', () => {
     })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert'))
-        .toHaveTextContent('Action failed: The provider did not accept the sign-in. Connect again.')
+        .toHaveTextContent('Notion did not accept the sign-in.')
       expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
     })
   })
@@ -470,7 +468,7 @@ describe('connecting a new provider', () => {
     })
     mount({ chat: { messages: [banner('notion', { completed: true })] } })
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent('The saved sign-in could not be confirmed.')
@@ -503,7 +501,7 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'minting', token: 'tok1' })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     connectionsMintState.mockResolvedValue({
@@ -521,7 +519,7 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'minting' })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
     mcpProbe.mockClear()
     connectionsStatus.mockClear()
@@ -549,7 +547,7 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'minting', token: 'aaa' })
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     mcpApply.mockClear()
@@ -570,21 +568,25 @@ describe('connecting a new provider', () => {
     expect(installed).toBe(true)
   }, 15000)
 
-  it('shows the connecting label while the install is in flight', async () => {
+  it('says what is opening while the install is in flight, with Cancel held', async () => {
     const pending = deferred<{ ok: boolean }>()
     mcpCustomAdd.mockReturnValue(pending.promise)
     mount()
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
-    expect(await screen.findByRole('button', { name: 'Connecting…' })).toBeDisabled()
+    expect(await screen.findByRole('status')).toHaveTextContent('Opening Notion…')
+    // Focusable but refused: there is no sign-in to cancel before the install lands.
+    const cancel = within(card('notion')).getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveAttribute('aria-disabled', 'true')
     pending.resolve({ ok: true })
-    await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
+    await waitFor(() => expect(cancel).not.toHaveAttribute('aria-disabled'))
+    expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval')
   })
 
   it('uninstalls the just-created entry when the wait is cancelled', async () => {
     mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     fireEvent.click(within(card('notion')).getByRole('button', { name: /Cancel/ }))
@@ -602,7 +604,7 @@ describe('connecting a new provider', () => {
   it('cancelling a reconnect stops waiting without destroying the existing entry', async () => {
     mcpServers.mockResolvedValue([server({ status: 'error', enabled: true })])
     mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: /Reconnect/ })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     fireEvent.click(within(card('notion')).getByRole('button', { name: /Cancel/ }))
@@ -617,14 +619,9 @@ describe('connecting a new provider', () => {
     connectionsMint.mockResolvedValue({ ok: true, slug: 'gmail', state: 'minting', token: 'tok1' })
     connectionsMintState.mockResolvedValue({ slug: 'gmail', state: 'minting', token: 'tok1' })
     const { queryClient } = mount()
-    const row = () => document.getElementById('connection-gmail') as HTMLElement
-    const google = await waitFor(() => {
-      const el = document.getElementById('connection-google')
-      if (!el) throw new Error('no Google entry')
-      return el
-    })
-    if (!row()) fireEvent.click(within(google).getByRole('button', { name: /Choose Google products/ }))
-    fireEvent.click(await waitFor(() => within(row()).getByRole('button', { name: 'Connect' })))
+    const row = () => card('gmail')
+    fireEvent.click(within(await openPanel('gmail')).getByRole('button', { name: 'Manage Gmail' }))
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Reconnect' }))
     await waitFor(() => expect(row()).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     // Google answers tools/list without credentials, so the probe reads healthy.
@@ -656,14 +653,9 @@ describe('connecting a new provider', () => {
     connectionsMintState.mockResolvedValue({ slug: 'gmail', state: 'minting', token: 'tok1' })
     mount()
     await waitFor(() => expect(connectionsStatus).toHaveBeenCalled())
-    const row = () => document.getElementById('connection-gmail') as HTMLElement
-    const google = await waitFor(() => {
-      const el = document.getElementById('connection-google')
-      if (!el) throw new Error('no Google entry')
-      return el
-    })
-    if (!row()) fireEvent.click(within(google).getByRole('button', { name: /Choose Google products/ }))
-    fireEvent.click(await waitFor(() => within(row()).getByRole('button', { name: /Connect|Authorize/ })))
+    const row = () => card('gmail')
+    await waitFor(() => expect(within(row()).getByTestId('connection-status')).toHaveTextContent('Sign in needed'))
+    await pressConnect('gmail')
     await waitFor(() => expect(row()).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     connectionsMintState.mockResolvedValue({ slug: 'gmail', token: 'tok1', ...end })
@@ -673,7 +665,7 @@ describe('connecting a new provider', () => {
 
   it('clears the local wait once the gateway reports the server healthy', async () => {
     const { queryClient } = mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     // The next status read is what ends the wait — nothing here polls a clock.
@@ -681,7 +673,7 @@ describe('connecting a new provider', () => {
     await queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'connected'))
-    expect(within(card('notion')).getByRole('button', { name: /Disconnect/ })).toBeInTheDocument()
+    expect(within(card('notion')).getByRole('button', { name: 'Manage Notion' })).toBeInTheDocument()
   })
 })
 
@@ -692,7 +684,7 @@ describe('waiting for approval', () => {
     mcpServers.mockResolvedValue(waiting)
     mount({ chat: { messages: [banner('notion', { oauth_url: 'https://notion.example/authorize?x=1' })] } })
 
-    const link = await screen.findByRole('link', { name: /Re-open approval/ })
+    const link = await screen.findByRole('link', { name: /Open again|Open the page/ })
     expect(link).toHaveAttribute('href', 'https://notion.example/authorize?x=1')
   })
 
@@ -701,15 +693,16 @@ describe('waiting for approval', () => {
     mount({ chat: { messages: [banner('notion', { oauth_url: 'javascript:alert(1)' })] } })
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
-    expect(screen.queryByRole('link', { name: /Re-open approval/ })).not.toBeInTheDocument()
-    expect(screen.getByText(/Waiting for the approval address/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Open again|Open the page/ })).not.toBeInTheDocument()
+    expect(within(card('notion')).getByRole('status')).toHaveTextContent('Opening Notion…')
   })
 
-  it('keeps waiting when the banner carries no address at all', async () => {
+  it('claims no sign-in under way for a banner that carries no address at all', async () => {
     mcpServers.mockResolvedValue(waiting)
     mount({ chat: { slotMessages: { 'slot-1': [banner('notion', {})] } } })
 
-    expect(await screen.findByText(/Waiting for the approval address/)).toBeInTheDocument()
+    await waitFor(() => expect(within(card('notion')).getByTestId('connection-status')).toHaveTextContent('Not checked'))
+    expect(within(card('notion')).queryByRole('button', { name: 'Cancel' })).toBeNull()
   })
 
   it('takes the newest banner for a server and ignores older ones', async () => {
@@ -723,7 +716,7 @@ describe('waiting for approval', () => {
       },
     })
 
-    const link = await screen.findByRole('link', { name: /Re-open approval/ })
+    const link = await screen.findByRole('link', { name: /Open again|Open the page/ })
     expect(link).toHaveAttribute('href', 'https://new.example/b')
   })
 
@@ -732,7 +725,7 @@ describe('waiting for approval', () => {
     mount({ chat: { messages: [banner('   ', { oauth_url: 'https://nameless.example/a' })] } })
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
-    expect(screen.queryByRole('link', { name: /Re-open approval/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Open again|Open the page/ })).not.toBeInTheDocument()
   })
 
   it('marks the card connected when the banner reports the grant completed', async () => {
@@ -746,15 +739,17 @@ describe('waiting for approval', () => {
 describe('relaying the loopback return address', () => {
   const waiting = [server({ status: 'unknown' })]
 
-  const relayInput = () => within(card('notion')).getByLabelText('Return address')
+  // A sign-in a chat opened: the field is one press away, on the card that waits.
+  const mountWaiting = () => mount({ chat: { messages: [banner('notion', { oauth_url: 'https://notion.example/authorize?x=1' })] } })
+  const relayInput = () => within(card('notion')).getByLabelText('Address of that page')
 
   it('rejects an address that is not the loopback callback shape', async () => {
     mcpServers.mockResolvedValue(waiting)
-    mount()
-    const input = await waitFor(relayInput)
+    mountWaiting()
+    const input = await openRelay('notion')
 
     fireEvent.change(input, { target: { value: 'https://evil.example/?code=x' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Paste the full address from your browser. It starts with http://localhost or http://127.0.0.1.',
@@ -765,11 +760,11 @@ describe('relaying the loopback return address', () => {
 
   it('rejects text that is not a URL at all', async () => {
     mcpServers.mockResolvedValue(waiting)
-    mount()
-    const input = await waitFor(relayInput)
+    mountWaiting()
+    const input = await openRelay('notion')
 
     fireEvent.change(input, { target: { value: 'pasted the wrong thing' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
 
     expect(await screen.findByRole('alert')).toBeInTheDocument()
     expect(mcpOAuthRelay).not.toHaveBeenCalled()
@@ -777,10 +772,10 @@ describe('relaying the loopback return address', () => {
 
   it('clears the rejection as soon as the address is edited again', async () => {
     mcpServers.mockResolvedValue(waiting)
-    mount()
-    const input = await waitFor(relayInput)
+    mountWaiting()
+    const input = await openRelay('notion')
     fireEvent.change(input, { target: { value: 'http://localhost:1/?code=x' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
     await screen.findByRole('alert')
 
     fireEvent.change(relayInput(), { target: { value: 'http://127.0.0.1:4321/?code=one-time' } })
@@ -791,11 +786,11 @@ describe('relaying the loopback return address', () => {
 
   it('delivers a valid address, confirms it, and empties the field', async () => {
     mcpServers.mockResolvedValue(waiting)
-    mount()
-    const input = await waitFor(relayInput)
+    mountWaiting()
+    const input = await openRelay('notion')
 
     fireEvent.change(input, { target: { value: '  http://127.0.0.1:4321/?code=one-time  ' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
 
     await waitFor(() => expect(mcpOAuthRelay).toHaveBeenCalledWith('notion', 'http://127.0.0.1:4321/?code=one-time'))
     expect(await screen.findByText('Return address delivered. Checking the connection…')).toBeInTheDocument()
@@ -804,8 +799,8 @@ describe('relaying the loopback return address', () => {
 
   it('accepts Enter as the submit gesture', async () => {
     mcpServers.mockResolvedValue(waiting)
-    mount()
-    const input = await waitFor(relayInput)
+    mountWaiting()
+    const input = await openRelay('notion')
 
     fireEvent.change(input, { target: { value: 'http://[::1]:4321/callback?code=one-time' } })
     fireEvent.keyDown(relayInput(), { key: 'Enter' })
@@ -815,8 +810,8 @@ describe('relaying the loopback return address', () => {
 
   it('leaves other keys to the input', async () => {
     mcpServers.mockResolvedValue(waiting)
-    mount()
-    const input = await waitFor(relayInput)
+    mountWaiting()
+    const input = await openRelay('notion')
 
     fireEvent.change(input, { target: { value: 'http://127.0.0.1:4321/?code=one-time' } })
     fireEvent.keyDown(relayInput(), { key: 'a' })
@@ -827,11 +822,11 @@ describe('relaying the loopback return address', () => {
   it('keeps the address in the field when delivery fails, so it can be retried', async () => {
     mcpServers.mockResolvedValue(waiting)
     mcpOAuthRelay.mockRejectedValue(new Error('relay refused'))
-    mount()
-    const input = await waitFor(relayInput)
+    mountWaiting()
+    const input = await openRelay('notion')
 
     fireEvent.change(input, { target: { value: 'http://127.0.0.1:4321/?code=one-time' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Action failed: relay refused')
     expect(relayInput()).toHaveValue('http://127.0.0.1:4321/?code=one-time')
@@ -843,11 +838,11 @@ describe('relaying the loopback return address', () => {
     mcpOAuthRelay.mockRejectedValue(
       new ApiError(409, message, JSON.stringify({ error: message, code: 'approval_superseded' })),
     )
-    mount()
-    const input = await waitFor(relayInput)
+    mountWaiting()
+    const input = await openRelay('notion')
 
     fireEvent.change(input, { target: { value: 'http://127.0.0.1:4321/?code=one-time' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('This approval is no longer active. Cancel, then connect again to start a new one.')
@@ -858,23 +853,24 @@ describe('relaying the loopback return address', () => {
     expect(relayInput()).toHaveValue('')
   })
 
-  it('cannot be submitted while empty, and shows the sending label in flight', async () => {
+  it('cannot be submitted while empty, and stays focusable in flight', async () => {
     const pending = deferred<{ ok: boolean }>()
     mcpServers.mockResolvedValue(waiting)
     mcpOAuthRelay.mockReturnValue(pending.promise)
-    mount()
-    const input = await waitFor(relayInput)
-    expect(within(card('notion')).getByRole('button', { name: 'Complete' })).toBeDisabled()
+    mountWaiting()
+    const input = await openRelay('notion')
+    expect(within(card('notion')).getByRole('button', { name: 'Finish' })).toBeDisabled()
 
     fireEvent.change(input, { target: { value: 'http://127.0.0.1:4321/?code=one-time' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
 
     // In flight the button stays FOCUSABLE (aria-disabled, not disabled) and the
     // address field stays in the tab order (readOnly, not disabled), so a
     // keyboard user who submitted it is not dropped to the page body (#32995);
     // the press/Enter guards refuse a re-submit. Focus retention itself is
     // asserted in ConnectionsPage.busyFocus.test.tsx.
-    const sending = await screen.findByRole('button', { name: 'Sending…' })
+    const sending = within(card('notion')).getByRole('button', { name: 'Finish' })
+    await waitFor(() => expect(sending).toHaveAttribute('aria-busy', 'true'))
     expect(sending).not.toBeDisabled()
     expect(sending).toHaveAttribute('aria-disabled', 'true')
     expect(relayInput()).not.toBeDisabled()
@@ -896,10 +892,10 @@ describe('relaying the loopback return address', () => {
       slug: 'notion', state: 'waiting', oauth_url: 'https://example.com/approve', token: 'tokA',
     })
     mount()
-    await waitFor(() => within(card('notion')).getByRole('link', { name: /Re-open approval/ }))
+    await waitFor(() => within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }))
 
-    fireEvent.change(relayInput(), { target: { value: 'http://127.0.0.1:4321/?code=bogus' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.change(await openRelay('notion'), { target: { value: 'http://127.0.0.1:4321/?code=bogus' } })
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
     expect(await screen.findByText('Return address delivered. Checking the connection…')).toBeInTheDocument()
 
     connectionsMintState.mockResolvedValue({
@@ -912,7 +908,7 @@ describe('relaying the loopback return address', () => {
 
     await waitFor(
       () => expect(within(card('notion')).getByRole('alert'))
-        .toHaveTextContent('Action failed: The provider did not accept the sign-in. Connect again.'),
+        .toHaveTextContent('Notion did not accept the sign-in.'),
       { timeout: 8000 },
     )
     expect(screen.queryByText('Return address delivered. Checking the connection…')).toBeNull()
@@ -927,8 +923,8 @@ describe('relaying the loopback return address', () => {
     const { store } = mount({ chat: { messages: [banner('notion', { oauth_url: 'https://notion.example/authorize?x=1' })] } })
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
-    fireEvent.change(relayInput(), { target: { value: 'http://127.0.0.1:4321/?code=bogus' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.change(await openRelay('notion'), { target: { value: 'http://127.0.0.1:4321/?code=bogus' } })
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
     expect(await screen.findByText('Return address delivered. Checking the connection…')).toBeInTheDocument()
 
     act(() => {
@@ -951,15 +947,15 @@ describe('relaying the loopback return address', () => {
       slug: 'notion', state: 'waiting', oauth_url: 'https://example.com/approve', token: 'tokA',
     })
     const { store } = mount()
-    const approval = () => within(card('notion')).getByRole('link', { name: /Re-open approval/ })
+    const approval = () => within(card('notion')).getByRole('link', { name: /Open again|Open the page/ })
     await waitFor(() => expect(approval()).toHaveAttribute('href', 'https://example.com/approve'))
     act(() => {
       store.dispatch(replaceMessages([banner('notion', { oauth_url: bannerUrl })]))
     })
     await waitFor(() => expect(approval()).toHaveAttribute('href', bannerUrl))
 
-    fireEvent.change(relayInput(), { target: { value: 'http://127.0.0.1:4321/?code=bogus' } })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
+    fireEvent.change(await openRelay('notion'), { target: { value: 'http://127.0.0.1:4321/?code=bogus' } })
+    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Finish' }))
     expect(await screen.findByText('Return address delivered. Checking the connection…')).toBeInTheDocument()
 
     act(() => {
@@ -973,7 +969,7 @@ describe('relaying the loopback return address', () => {
 describe('the authorization status feed', () => {
   it('disposes the backend mint when a new connect is cancelled, and still uninstalls', async () => {
     mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     fireEvent.click(within(card('notion')).getByRole('button', { name: /Cancel/ }))
@@ -988,7 +984,7 @@ describe('the authorization status feed', () => {
   it('disposes the mint on a cancelled reconnect without destroying the entry', async () => {
     mcpServers.mockResolvedValue([server({ status: 'error', enabled: true })])
     mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: /Reconnect/ })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     fireEvent.click(within(card('notion')).getByRole('button', { name: /Cancel/ }))
@@ -1011,7 +1007,7 @@ describe('the authorization status feed', () => {
     fireEvent.click(within(card('notion')).getByRole('button', { name: /Cancel/ }))
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'not-verified'))
-    expect(within(card('notion')).queryByRole('link', { name: /Re-open approval/ })).not.toBeInTheDocument()
+    expect(within(card('notion')).queryByRole('link', { name: /Open again|Open the page/ })).not.toBeInTheDocument()
     // Nothing this tab started, so nothing to uninstall.
     expect(mcpApply).not.toHaveBeenCalled()
   })
@@ -1055,7 +1051,7 @@ describe('the authorization status feed', () => {
     const open = { oauth_url: 'https://notion.example/authorize?x=1' }
     const { store } = mount({ chat: { messages: [banner('notion', open)] } })
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent('The saved sign-in could not be confirmed.')
       expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
@@ -1096,7 +1092,7 @@ describe('the authorization status feed', () => {
     const newerOpen = banner('notion', { oauth_url: 'https://notion.example/authorize?x=1' }, '2026-03-04T11:00:00.000Z')
     const { store } = mount({ chat: { messages: [older, newerOpen] } })
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'not-verified'))
 
     act(() => {
@@ -1123,7 +1119,7 @@ describe('the authorization status feed', () => {
     const done = banner('notion', { completed: true }, '2026-03-04T09:00:00.000Z')
     const { store } = mount({ chat: { messages: [done] } })
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
     act(() => {
       store.dispatch(replaceMessages([
@@ -1147,7 +1143,7 @@ describe('the authorization status feed', () => {
     connectionsCancel.mockRejectedValue(new Error('gateway down'))
     mcpServers.mockResolvedValue([server({ status: 'error', enabled: true })])
     mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: /Reconnect/ })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     fireEvent.click(within(card('notion')).getByRole('button', { name: /Cancel/ }))
@@ -1166,7 +1162,7 @@ describe('the authorization status feed', () => {
     connectionsCancel.mockReturnValue(hanging.promise)
     mcpServers.mockResolvedValue([server({ status: 'error', enabled: true })])
     mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: /Reconnect/ })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     fireEvent.click(within(card('notion')).getByRole('button', { name: /Cancel/ }))
@@ -1181,7 +1177,7 @@ describe('the authorization status feed', () => {
     const hanging = deferred<{ ok: boolean }>()
     connectionsCancel.mockReturnValue(hanging.promise)
     mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     fireEvent.click(within(card('notion')).getByRole('button', { name: /Cancel/ }))
@@ -1203,7 +1199,7 @@ describe('the authorization status feed', () => {
     mcpServers.mockImplementation(async () => (installed ? [server({ status: 'error' })] : []))
     mcpProbe.mockImplementation(async () => (installed ? [server({ status: 'error' })] : []))
     mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
 
     mcpApply.mockRejectedValue(new Error('uninstall failed'))
@@ -1229,9 +1225,9 @@ describe('the authorization status feed', () => {
     mount()
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'connected'))
-    // The row appears only because a source-backed timestamp exists; nothing is
+    // The fact appears only because a source-backed timestamp exists; nothing is
     // fabricated at render time.
-    await waitFor(() => expect(within(card('notion')).getByText(/Connected since/i)).toBeInTheDocument())
+    expect(within(await openPanel('notion')).getByText('Since Mar 4, 2026')).toBeInTheDocument()
   })
 
   it('omits connected-since when no date is recorded for a connected grant', async () => {
@@ -1246,7 +1242,13 @@ describe('the authorization status feed', () => {
     expect(within(card('notion')).queryByText(/Connected since/i)).not.toBeInTheDocument()
   })
 
-  it('shows a proactive shared-grant note when the grant is shared', async () => {
+  /** What the Disconnect confirm says, before anything is removed. */
+  const confirmText = async () => {
+    fireEvent.click(within(await openPanel('notion')).getByRole('button', { name: 'Disconnect' }))
+    return dialog()
+  }
+
+  it('says who shares the sign-in before Disconnect removes anything', async () => {
     mcpServers.mockResolvedValue([server({ status: 'ok' })])
     connectionsStatus.mockResolvedValue({
       schema_version: 1,
@@ -1260,23 +1262,10 @@ describe('the authorization status feed', () => {
     mount()
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'connected'))
-    // The sharer fact and the disconnect/reconnect caveat BOTH ride in the one
-    // Disconnect-side caveat tip (connection-card-caveat-tip), never an
-    // always-visible band: nothing shared-grant renders inline until the tip
-    // is opened.
-    expect(within(card('notion')).queryByText(/shares its stored authorization/i)).not.toBeInTheDocument()
-    const icon = await waitFor(() =>
-      within(card('notion')).getByRole('button', { name: 'Notion shared sign-in' }),
-    )
-    fireEvent.mouseEnter(icon)
-    const bubble = screen.getByRole('tooltip')
-    // #26890: the card is already connected, so the tip names the Disconnect
-    // it qualifies, never the pre-connect "Before you connect".
-    expect(within(bubble).getByText('Before you disconnect')).toBeInTheDocument()
-    expect(within(bubble).queryByText('Before you connect')).not.toBeInTheDocument()
-    expect(bubble).toHaveTextContent(/shares its stored authorization with: atlassian/i)
-    // and the caveat about what Disconnect does, in the same bubble
-    expect(bubble).toHaveTextContent(/reconnecting reuses it/i)
+    // Said where it matters, not on the card.
+    expect(card('notion')).not.toHaveTextContent('atlassian')
+    expect(await confirmText()).toHaveTextContent('The sign-in stays, because it is also used by atlassian.')
+    expect(connectionsDisconnect).not.toHaveBeenCalled()
   })
 
   it('lists every sharer as a locale list, not an English comma join', async () => {
@@ -1293,41 +1282,33 @@ describe('the authorization status feed', () => {
     mount()
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'connected'))
-    fireEvent.mouseEnter(await waitFor(() =>
-      within(card('notion')).getByRole('button', { name: 'Notion shared sign-in' }),
-    ))
-    expect(screen.getByRole('tooltip')).toHaveTextContent(
-      'shares its stored authorization with: atlassian, linear, and jira.',
-    )
+    expect(await confirmText()).toHaveTextContent('atlassian, linear, and jira')
   })
 
-  it('joins the shared-grant sentences the way the language does, with no space after 。 in Japanese', async () => {
+  it('joins the confirm’s sentences the way the language does, with no space after 。 in Japanese', async () => {
     const { i18nT } = await import('../i18n/t')
     await i18next.changeLanguage('ja')
     try {
-      mcpServers.mockResolvedValue([server({ status: 'ok' })])
+      const slack = server({ name: 'slack', url: 'https://mcp.slack.com/mcp', status: 'ok' })
+      mcpServers.mockResolvedValue([slack])
       connectionsStatus.mockResolvedValue({
         schema_version: 1,
-        connections: [{ slug: 'notion', status: 'connected', grantPresent: true, grantSharedWith: ['atlassian'] }],
+        connections: [{ slug: 'slack', status: 'connected', grantPresent: true }],
       })
       mount()
 
-      await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'connected'))
-      fireEvent.mouseEnter(await waitFor(() =>
-        within(card('notion')).getByRole('button', {
-          name: i18nT('pages.connectionsPage.shared_signin_for_provider', { provider: 'Notion' }),
-        }),
-      ))
-      const fact = i18nT('pages.connectionsPage.grant_shared_fact', { names: 'atlassian' })
-      const caveat = i18nT('pages.connectionsPage.grant_shared_caveat')
-      expect(fact.endsWith('。')).toBe(true)
-      expect(screen.getByRole('tooltip').textContent).toContain(fact + caveat)
+      await waitFor(() => expect(card('slack')).toHaveAttribute('data-state', 'connected'))
+      fireEvent.click(within(card('slack')).getByRole('button', { name: i18nT('pages.connectionsPage.manage_provider', { provider: 'Slack' }) }))
+      fireEvent.click(within(panel()).getByRole('button', { name: i18nT('pages.connectionsPage.disconnect') }))
+      const first = i18nT('pages.connectionsPage.disconnect_body')
+      expect(first.endsWith('。')).toBe(true)
+      expect((await dialog()).textContent).toContain(first + i18nT('pages.connectionsPage.disconnect_keys_stay'))
     } finally {
       await i18next.changeLanguage('en')
     }
   })
 
-  it('hedges the shared-grant note when the census is incomplete', async () => {
+  it('hedges when the gateway could not tell who else uses the sign-in', async () => {
     mcpServers.mockResolvedValue([server({ status: 'ok' })])
     connectionsStatus.mockResolvedValue({
       schema_version: 1,
@@ -1341,13 +1322,7 @@ describe('the authorization status feed', () => {
     mount()
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'connected'))
-    const icon = await waitFor(() =>
-      within(card('notion')).getByRole('button', { name: 'Notion shared sign-in' }),
-    )
-    fireEvent.mouseEnter(icon)
-    const bubble = screen.getByRole('tooltip')
-    expect(within(bubble).getByText('Before you disconnect')).toBeInTheDocument()
-    expect(bubble).toHaveTextContent(/could not be read to confirm/i)
+    expect(await confirmText()).toHaveTextContent(i18next.t('pages.connectionsPage.disconnect_body_unsure'))
   })
 
   it('shows no shared-grant tip for a solely-owned connected grant', async () => {
@@ -1423,7 +1398,7 @@ describe('the authorization status feed', () => {
     })
     await queryClient.invalidateQueries({ queryKey: ['connections-status'] })
 
-    const link = await waitFor(() => within(card('notion')).getByRole('link', { name: /Re-open approval/ }))
+    const link = await waitFor(() => within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }))
     expect(link).toHaveAttribute('href', 'https://notion.example/authorize?sibling=1')
   })
 
@@ -1487,7 +1462,7 @@ describe('the authorization status feed', () => {
     // entirely from backend state.
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
     const link = await waitFor(() =>
-      within(card('notion')).getByRole('link', { name: /Re-open approval/ }),
+      within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }),
     )
     expect(link).toHaveAttribute('href', 'https://example.com/approve')
   })
@@ -1503,12 +1478,11 @@ describe('the authorization status feed', () => {
     mount()
 
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'not-verified'))
-    // The verdict is CONFIRMED at this render, so the copy must name the held
-    // fact ("is not authorized"), not hedge that it cannot see the
-    // authorization -- the hedge misdirects the reauthorize decision this card
-    // exists to serve.
-    expect(within(card('notion')).getByText(/is not authorized/)).toBeInTheDocument()
-    expect(within(card('notion')).queryByText(/cannot see the authorization/)).toBeNull()
+    // The verdict is CONFIRMED at this render, so the card names the held fact
+    // and its fix, and the panel does not hedge.
+    expect(within(card('notion')).getByTestId('connection-status')).toHaveTextContent('Sign in needed')
+    expect(within(card('notion')).getByRole('button', { name: 'Sign in to Notion' })).toBeInTheDocument()
+    expect(within(await openPanel('notion')).queryByText(/can't check it/)).toBeNull()
   })
 
   it('a failing status feed leaves the reachability-derived card intact', async () => {
@@ -1518,10 +1492,10 @@ describe('the authorization status feed', () => {
 
     // No grant fact available -> the honest pre-status verdict, not a claim.
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'not-verified'))
-    // ...and with the verdict indeterminate, the HEDGE is the honest copy:
-    // claiming "is not authorized" here would assert a fact nobody holds.
-    expect(within(card('notion')).getByText(/can't check it/)).toBeInTheDocument()
-    expect(within(card('notion')).queryByText(/is not authorized/)).toBeNull()
+    // ...and with the verdict indeterminate, the HEDGE is the honest copy: a
+    // "Sign in needed" here would assert a fact nobody holds.
+    expect(within(card('notion')).getByTestId('connection-status')).toHaveTextContent('Not checked')
+    expect(within(await openPanel('notion')).getByText(/can't check it/)).toBeInTheDocument()
   })
 })
 
@@ -1584,7 +1558,7 @@ describe('the approval tab', () => {
   }
 
   const clickConnect = async () => {
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
   }
 
   it('opens the tab on the click, before any URL exists', async () => {
@@ -1610,7 +1584,7 @@ describe('the approval tab', () => {
 
       await waitFor(() => expect(tab.location.href).toBe(minted))
       // ...and the heading may now say the browser page exists, because it does.
-      expect(within(card('notion')).getByText(/Finish approving in your browser/)).toBeInTheDocument()
+      expect(within(card('notion')).getByText(/Finish in your browser/)).toBeInTheDocument()
     })
   })
 
@@ -1623,13 +1597,13 @@ describe('the approval tab', () => {
       await clickConnect()
 
       const link = await waitFor(() =>
-        within(card('notion')).getByRole('link', { name: /Re-open approval/ }),
+        within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }),
       )
       expect(link).toHaveAttribute('href', minted)
       // No tab was granted, so the heading must NOT claim a browser page is open.
       // Asserted as an absence on purpose: the neutral heading shares its wording
       // with the state badge, so a positive match would not tell them apart.
-      expect(within(card('notion')).queryByText(/Finish approving in your browser/)).toBeNull()
+      expect(within(card('notion')).queryByText(/Finish in your browser/)).toBeNull()
     })
   })
 
@@ -1660,7 +1634,7 @@ describe('the approval tab', () => {
       tab.closed = true
 
       const link = await waitFor(() =>
-        within(card('notion')).getByRole('link', { name: /Re-open approval/ }),
+        within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }),
       )
       expect(link).toHaveAttribute('href', minted)
     })
@@ -1675,8 +1649,8 @@ describe('the approval tab', () => {
       mount()
       await clickConnect()
 
-      await waitFor(() => expect(tab.body.text).toBe('Connecting…'))
-      expect(tab.document.title).toBe('Connecting…')
+      await waitFor(() => expect(tab.body.text).toBe('Opening Notion…'))
+      expect(tab.document.title).toBe('Opening Notion…')
       // Written as text, never markup, so a translated string cannot become nodes.
       expect(tab.body.text).not.toMatch(/[<>]/)
       // And laid out without hardcoded colours, so it cannot clash with the theme.
@@ -1695,7 +1669,7 @@ describe('the approval tab', () => {
       await clickConnect()
 
       await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
-      expect(within(card('notion')).queryByText(/Finish approving in your browser/)).toBeNull()
+      expect(within(card('notion')).queryByText(/Finish in your browser/)).toBeNull()
     })
   })
 
@@ -1727,7 +1701,7 @@ describe('the approval tab', () => {
       mount()
       await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'needs-attention'))
 
-      fireEvent.click(within(card('notion')).getByRole('button', { name: /Reconnect/ }))
+      await pressConnect('notion')
 
       await waitFor(() => expect(connectionsMint).toHaveBeenCalledWith('notion'))
       expect(calls).toEqual([['', '_blank']])

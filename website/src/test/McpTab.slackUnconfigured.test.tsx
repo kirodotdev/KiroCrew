@@ -128,7 +128,7 @@ describe('McpTab: a slack row and its Connections card', () => {
     expect(href).toContain('highlight=developer.mcp-sign-in-by-kiro-crew')
     // The help reuses the tip's text: step 2 names and links the Agent Harness tab, no raw tag.
     expect(details.getByText(/Slack signs in through Kiro Crew/).textContent).toBe(
-      'Slack signs in through Kiro Crew. To connect it: (1) open the Kiro Crew sign-in setting with the button and make sure it is on, (2) in Settings → Agent Harness, choose Kiro Agent. Open Kiro Crew sign-in setting',
+      'Slack signs in through Kiro Crew. To connect it: (1) open the Kiro Crew sign-in setting with the button and make sure it is on, (2) in Settings → Agent Harness, use a supported harness, such as Kiro Agent, Claude or Codex. Open Kiro Crew sign-in setting',
     )
     const harness = details.getByRole('link', { name: 'Settings → Agent Harness' })
     expect(harness.getAttribute('href')).toBe('/settings/agent')

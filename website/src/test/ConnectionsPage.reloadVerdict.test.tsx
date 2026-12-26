@@ -1,10 +1,10 @@
 // The Connections card's verdict when this tab holds no wait of its own: a tab
 // that reloaded during a Connect, and a card folded before the status feed's
-// first answer. The api mock and the OAuthAppPanel stub follow
+// first answer. The api mock follows
 // ConnectionsPage.coverage.connect.test.tsx; the fixtures are in
 // ConnectionsPage.coverageTestUtils.tsx.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, waitFor, within } from '@testing-library/react'
 
 const mcpServers = vi.fn()
 const mcpProbe = vi.fn()
@@ -37,17 +37,11 @@ vi.mock('../api/client', () => ({
     connectionsPremint: () => Promise.resolve({ ok: true, preminting: [] }),
     connectionsStatus: (...a: unknown[]) => connectionsStatus(...a),
     connectionsAppManifests: () => Promise.resolve({ schema_version: 1, apps: {} }),
+    connectionsOAuthClients: () => Promise.resolve({ clients: [] }),
   },
 }))
 
-vi.mock('../pages/connections/OAuthAppPanel', async () => ({
-  OAuthDraftsContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slug: string, dirty: boolean) => void>(() => {}),
-  OAuthClientWrittenContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slugs: string[]) => void>(() => {}),
-  OAuthDraftValuesContext: (await vi.importActual<typeof import('react')>('react')).createContext({ get: () => undefined, set: () => {} }),
-  OAuthAppPanel: ({ settingSlug }: { settingSlug: string }) => <div data-testid={`oauth-app-${settingSlug}`} />,
-}))
-
-import { server, mount, card, deferred } from './ConnectionsPage.coverageTestUtils'
+import { server, mount, card, deferred, pressConnect } from './ConnectionsPage.coverageTestUtils'
 // At module scope: the first load of every catalog takes seconds.
 import '../i18n/all'
 
@@ -283,14 +277,14 @@ describe('a Connect this tab did not start', () => {
 describe('before the status feed answers', () => {
   const gmailOk = () => server({ name: 'gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1', status: 'ok' })
 
-  it('shows a pre-registered card as not yet verified, never Connected, on a probe that needs no grant', async () => {
+  it('shows a pre-registered card as being checked, never Connected, on a probe that needs no grant', async () => {
     // Google's servers answer tools/list without credentials, so the probe reads ok.
     mcpServers.mockResolvedValue([gmailOk()])
     const feed = deferred<{ schema_version: number; connections: unknown[] }>()
     connectionsStatus.mockReturnValue(feed.promise)
     mount()
     await waitFor(() => expect(card('gmail')).toHaveAttribute('data-state', 'not-verified'))
-    expect(within(card('gmail')).getByText(/can't check it/)).toBeInTheDocument()
+    expect(within(card('gmail')).getByTestId('connection-status')).toHaveTextContent('Checking…')
 
     await act(async () => {
       feed.resolve({
@@ -300,22 +294,6 @@ describe('before the status feed answers', () => {
       await feed.promise
     })
     await waitFor(() => expect(card('gmail')).toHaveAttribute('data-state', 'connected'))
-  })
-
-  it('does not hold a pre-registered card open while its grant is not yet known', async () => {
-    mcpServers.mockResolvedValue([
-      server({ name: 'github', url: 'https://api.githubcopilot.com/mcp/', status: 'ok' }),
-    ])
-    connectionsStatus.mockReturnValue(deferred<{ schema_version: number; connections: unknown[] }>().promise)
-    mount()
-    const github = await waitFor(() => {
-      const el = document.getElementById('connection-github')
-      if (!el) throw new Error('no GitHub card')
-      return el
-    })
-    await waitFor(() => expect(github).toHaveAttribute('data-state', 'not-verified'))
-    // Closed, with its own toggle: a forced-open card has none.
-    expect(github.querySelector(':scope > header h3 button[aria-expanded="false"]')).not.toBeNull()
   })
 
   it("shows a card Kiro Crew's own sign-in may hold as not yet verified", async () => {
@@ -440,7 +418,7 @@ describe("a failed check's fence", () => {
       slug: 'notion', state: 'failed', reason: 'mint_grant_unproven', token: 'tok1',
     })
     const { queryClient } = mount()
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
     await waitFor(() => expect(within(card('notion')).getByRole('alert')).toHaveTextContent(UNPROVEN_LINE))
     expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
 
@@ -448,7 +426,7 @@ describe("a failed check's fence", () => {
     await act(() => new Promise(resolve => setTimeout(resolve, 0)))
     connectionsMint.mockResolvedValue({ ok: true, slug: 'notion', state: 'minting', token: 'tok2' })
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'granted', token: 'tok2', not_saved: true })
-    fireEvent.click(within(card('notion')).getByRole('button', { name: 'Connect' }))
+    await pressConnect('notion')
     // The verdict arrives on a 2 s mint poll.
     await waitFor(() => expect(within(card('notion')).getByRole('alert')).toHaveTextContent(NOT_SAVED), { timeout: 8000 })
     expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
@@ -497,7 +475,7 @@ describe("a failed check's fence", () => {
       queryClient.getQueryData<Record<string, { mintGranted?: boolean }>>(['connections-status'])?.notion?.mintGranted,
     ).toBe(true))
 
-    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await pressConnect('notion')
 
     const line = 'Action failed: The saved sign-in could not be confirmed. Try connecting again.'
     await waitFor(() => expect(within(card('notion')).getByRole('alert')).toHaveTextContent(line))

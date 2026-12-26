@@ -44,6 +44,8 @@ export type Feedback = {
   /** Localized supplemental guidance appended after `text` (e.g. a provider's
    *  prerequisite steps on a zero-tools verdict). */
   detail?: string
+  /** The entry this line sends the reader to MCP Servers for. */
+  server?: string
   /**
    * Structured context for an `error` feedback, when the journal holds it.
    *
@@ -66,6 +68,9 @@ export type Feedback = {
    *  Crew on would serve it (`crewSignInOffered`), followed by the link to that
    *  switch. */
   crewSignIn?: { text: string }
+  /** The sign-in this page started ended with the provider's refusal, so the card
+   *  offers Try again beside it. */
+  declined?: true
 }
 export type OAuthState = {
   completed: boolean
@@ -153,12 +158,12 @@ export function undismissedOAuth(
  *  | failed     | pre-existing    | clear |  no   | YES   |    no     |
  *  | expired    | any             | clear |  no   |  no   |
  *
- *  No terminal state deletes configuration. An expired mint clears this tab's
- *  wait and leaves the entry in place, so the card shows needs-attention and the
- *  user retries with Connect or removes it with Disconnect. Deleting an entry on
- *  a timeout meant racing a sibling tab for the same slug-keyed row, and no
- *  amount of token fencing makes an automatic delete worth that: config removal
- *  is a decision the user makes explicitly.
+ *  No mint STATE deletes configuration. An expired mint clears this tab's wait
+ *  and leaves the entry in place, so the card shows needs-attention and the user
+ *  retries with Connect or removes it with Disconnect. Deleting an entry on a
+ *  timeout meant racing a sibling tab for the same slug-keyed row. The one
+ *  exception is a refusal the user made: a declined sign-in removes the entry
+ *  this very attempt added (`declinedNewConnect`), because nothing was agreed to.
  *
  *  Two rows carry the reasoning:
  *  - `granted` must PROBE. The card's cached status predates consent, so without
@@ -236,6 +241,19 @@ export function withMintedUrl(
  *  cancelling a reconnect (or a stateless wait) must not destroy config. */
 export function uninstallOnCancel(pending: PendingConnect | undefined): boolean {
   return pending?.kind === 'new'
+}
+
+/** The mint reasons that mean the provider turned this sign-in away: the user
+ *  pressed Decline there, or the provider did not accept what came back. */
+export function isDeclinedReason(reason: string | undefined): boolean {
+  return reason === 'crew_oauth_callback_access_denied' || reason === 'mint_sign_in_rejected'
+}
+
+/** A declined sign-in that was adding a connection takes the entry it added away
+ *  again. A reconnect keeps its entry, and so does an attempt this tab no longer
+ *  knows the kind of (a reload), because the entry may be older than it. */
+export function declinedNewConnect(pending: PendingConnect | undefined, reason: string | undefined): boolean {
+  return pending?.kind === 'new' && isDeclinedReason(reason)
 }
 
 export function disconnectFeedback(

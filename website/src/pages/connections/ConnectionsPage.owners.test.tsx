@@ -4,9 +4,12 @@
  * ConnectionsPage.tsx stays the page's one import path: CapabilitiesPage
  * renders its default export, three CapabilitiesPage specs
  * `vi.mock('../pages/connections/ConnectionsPage')`, and the page's specs and
- * the capture entry import its named exports. A provider card renders from
- * `ConnectionsPageCard.tsx`, and what the card shows is decided in
- * `connectionsPageCardState.ts`. These pins keep that shape honest:
+ * the capture entry import its named exports. Each owner has one job: the card,
+ * the side panel, the setup dialog, the page's tools, and the status, notice, copy
+ * and tip parts they share; `connectionsPageCardState.ts` decides what a card
+ * shows, `connectionsPageView.ts` turns that into the words and buttons on screen,
+ * and the hooks hold the page's data, actions and sign-in tabs. These pins keep
+ * that shape honest:
  *
  *  - the facade still exports what it exported, each moved value as the
  *    owner's own binding;
@@ -74,8 +77,13 @@ describe('ConnectionsPage facade', () => {
 })
 
 describe('ConnectionsPage owners', () => {
-  it('are the two files beside the facade', () => {
-    expect(owners).toEqual(['ConnectionsPageCard.tsx', 'connectionsPageCardState.ts'])
+  it('are the files beside the facade', () => {
+    expect([...owners].sort()).toEqual([
+      'ConnectionsPageCard.tsx', 'ConnectionsPageCopy.tsx', 'ConnectionsPageFeedback.tsx', 'ConnectionsPagePanel.tsx',
+      'ConnectionsPageSetup.tsx', 'ConnectionsPageStatus.tsx', 'ConnectionsPageTip.tsx', 'ConnectionsPageTools.tsx',
+      'connectionsPageApi.ts', 'connectionsPageCardState.ts', 'connectionsPageOutcomes.ts', 'connectionsPageView.ts',
+      'useConnectionsPageActions.ts', 'useConnectionsPageState.ts', 'useConnectionsPageTabs.ts',
+    ])
   })
 
   it('include every sibling the facade imports under the page’s name', () => {

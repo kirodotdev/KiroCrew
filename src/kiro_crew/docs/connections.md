@@ -16,6 +16,33 @@ The gallery ships on. To remove every Connections surface from an install, set
 neither direction needs a gateway restart, and with the gallery off chat is again
 the only place a sign-in is offered.
 
+## The page
+
+The page has two groups: **Your connections**, and **Available** for everything you
+can add. The search box filters both.
+
+- **Add.** Press **Connect**, sign in on the page that opens, and come back. If the
+  last page did not load, press **Last page didn't load?** and paste its address.
+- **See and change.** **Manage** opens a connection's details beside the cards: its
+  address, when it was last checked, where it is on, and what the agent may do with
+  each tool (**Always allow**, **Ask** or **Off**).
+- **Remove.** **Disconnect** is in the **⋯** menu and in the details, whatever state
+  the connection is in. It deletes the sign-in here and links to the page where you
+  can end it at the provider too.
+
+| Status | Meaning | What to do |
+|---|---|---|
+| **Connected** | It answers and lists its tools | nothing |
+| **Signed in** | You are signed in; a chat is the real check | nothing |
+| **Sign in needed** | Chats can use it after you sign in | press **Sign in** |
+| **Can't connect** | It did not answer the last check | press **Reconnect**; the details show the error |
+| **Not checked** | It can't be checked from here; chats can still use it | nothing |
+| **Blocked by policy** | Your organization does not allow it | ask your admin |
+| **Off** | Chats do not get it | turn it on in the details |
+
+**Sign-ins**, at the bottom, holds one switch, **Remember sign-ins across sessions**:
+off, each new Kiro Agent chat asks you to sign in again.
+
 ## The vendor catalogue
 
 `src/kiro_crew/connections/registry.json` holds the curated providers. A catalogue
@@ -29,7 +56,7 @@ Of those, the entries in the first two rows below render a card today:
 | Entry state | Card | Why |
 |---|---|---|
 | Launch gate passed | **Connect** | A human has walked the whole flow on this provider and recorded its revoke surface. Seven entries: Notion, Linear, Atlassian, Stripe, Vercel, GitLab, TickTick |
-| Needs an operator-registered OAuth app | **Set up <provider>** (e.g. **Set up GitHub**) | The vendor refuses runtime client registration, so the card is an instruction rather than an offer. One Google OAuth client can serve all six Google cards; paste it into each. Slack needs both its Client ID and its Client Secret, and its card connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); otherwise the card links to that setting. Nine entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides and Slack |
+| Needs an operator-registered OAuth app | **Connect**, with "Needs a one-time setup." behind the card's warning icon | The vendor refuses runtime client registration, so **Connect** first opens the steps: create the app there, paste its keys here, sign in. Google is one card: pick the products, copy all their redirect addresses at once and paste one set of keys. Slack needs both its Client ID and its Client Secret, and connects only when Kiro Crew does the sign-in itself (the Crew-owned sign-in preview on, chats on Kiro Agent); the first step opens that setting. Nine entries: GitHub, Asana, Gmail, Google Drive, Google Calendar, Google Sheets, Google Docs, Google Slides and Slack |
 | Launch gate not yet walked | hidden | The entry exists so the nightly metadata check covers it; nothing about it is claimed to you yet |
 | Vendor admits clients by allowlist or waitlist | hidden | No per-install app can satisfy it, which is a dead end rather than an instruction. Three entries: Canva, Dropbox, Square |
 
@@ -319,8 +346,22 @@ opens them.** For the KAS
 vault it checks whether the server's entry name is listed; it opens no key file and
 decrypts nothing. That is what the "Signed in" badge reports: a sign-in happened, not
 that the token is still valid. It also means Kiro Crew can tell you neither the
-granted scope nor the expiry, and there is no place in the product where a provider
-token can be printed.
+granted scope nor the expiry, and there is no place in the product where the token of
+such a sign-in can be printed.
+
+**An access token instead of a sign-in.** GitHub's server also accepts a personal access
+token, which needs no OAuth app. Kiro Crew asks GitHub whether it accepts the token
+before it saves anything, then keeps it in your Settings → Secrets vault as
+`CONNECTIONS_GITHUB_ACCESS_TOKEN` and writes only a reference to it into `mcp.json`. The
+page never shows it again. Like the client secret below, it is also written into the
+generated agent file that new chats read (`~/.kiro/agents/`, readable by your user only),
+so give the token only the access you need. What the agent can do on GitHub is what the
+token allows. **Disconnect** removes the token from this machine; it stays valid until you
+delete it on GitHub.
+
+If you decline a sign-in on the provider's page, the first Connect is undone: the server
+it had added is removed and the card is as it was. A declined **Reconnect** keeps the
+connection you had.
 
 One consequence worth knowing: **removing a server's config entry does not revoke its
 grant.** The token files are keyed on the URL, not on the entry, so a later reconnect
@@ -335,9 +376,11 @@ cards and Slack), the split is:
 | Client ID | `config.json`, under `connections.oauth_clients.<slug>.client_id` |
 | Client secret | the encrypted vault, as `CONNECTIONS_<SLUG>_CLIENT_SECRET` |
 
-Enter both under **Settings → Connections & MCP**, which also shows the exact redirect URI
-to register in the vendor console. The panel is write-only for the secret: it never
-reads one back, so a screenshot of it leaks nothing. An environment pair
+Enter both under **Settings → Connections & MCP → Connections**: **Connect** on the
+vendor's card opens the steps, with each value the vendor's form asks for, the exact
+redirect URI included, and a copy button beside it. **Change keys** in the card's **⋯** menu
+replaces or removes them later. The form is write-only for the secret: it never reads
+one back, so a screenshot of it leaks nothing. An environment pair
 (`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_ID` and `_CLIENT_SECRET`) overrides both, for
 containers and CI. Only the gateway reads that environment secret: agent processes
 and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
@@ -371,7 +414,7 @@ Administration offers (from Atlassian's docs, not walked by Kiro Crew on a real
 organization).
 
 **1. The redirect address (Kiro Crew).** The Atlassian card shows the address
-this install signs in with, under the warning triangle beside **Connect**. Copy
+this install signs in with, behind the warning icon beside **Connect**. Copy
 it from there. Which address applies depends on what runs the sign-in:
 
 | What runs the sign-in | When | Redirect address | Domain entry the admin needs |
@@ -459,7 +502,7 @@ catches up.
 
 ### Test
 
-A curated provider's card has an owner-only **Test** action, which is the only path
+A connection's details have an owner-only **Check now** action, which is the only path
 that asks the live runtime what the agent can actually see. It starts a promptless
 session under the real agent, reads the MCP manager's status and the final tool
 inventory, and answers one of three verdicts: **usable** (tools are exposed),

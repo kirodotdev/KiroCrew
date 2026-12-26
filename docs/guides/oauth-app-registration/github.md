@@ -10,7 +10,7 @@ Kiro Crew connects to the remote GitHub MCP server at `https://api.githubcopilot
 - A running Kiro Crew gateway with the dashboard open, so you can copy the redirect URI from the card and paste credentials back in.
 - Decide who owns the registration. An OAuth app can be created under your personal account or under any organization where you have admin rights. A registration owned by the organization is automatically trusted when the organization enables OAuth app access restrictions.
 - Note the exact redirect URI you will register: `http://127.0.0.1:48101/callback`. It is plain HTTP on the loopback interface. The callback listener (kiro-cli's own, or the gateway's when the **MCP sign-in by Kiro Crew** feature preview runs the sign-in) binds `127.0.0.1` on that port over plain HTTP only; an https loopback is not possible.
-- Optional alternative: GitHub's MCP documentation also accepts a fine-grained Personal Access Token (PAT) in the `Authorization: Bearer` header for any host that supports remote MCP servers. This runbook covers the OAuth path; a PAT is not entered through the Connections card.
+- Optional alternative: GitHub's MCP documentation also accepts a fine-grained Personal Access Token (PAT) in the `Authorization: Bearer` header for any host that supports remote MCP servers. This runbook covers the OAuth path. A card connected with a PAT instead needs no app: see "Access token instead of a sign-in" in [connections](../../system-specs/modules/connections.md).
 
 ## 1. Create the app
 
@@ -87,11 +87,11 @@ have the same shape, for example
 
 ## 5. Enter the credentials in Kiro Crew
 
-1. Open the Kiro Crew dashboard and go to **Settings → Connections & MCP → GitHub card**.
+1. Open **Settings → Connections & MCP** in the Kiro Crew dashboard, press **Connect** on the GitHub card, and pick **OAuth app**.
 2. Paste the value from step 1.12 into **Client ID**.
 3. Paste the generated secret into **Client secret**.
-4. Use the card's copy button for the redirect URI to double-check that GitHub holds exactly `http://127.0.0.1:48101/callback`.
-5. Save.
+4. Use the copy button beside **Callback URL** to double-check that GitHub holds exactly `http://127.0.0.1:48101/callback`.
+5. Press **Save and sign in**.
 
 Container or CI alternative: set the environment variables `KIROCREW_CONNECTIONS_GITHUB_CLIENT_ID` and `KIROCREW_CONNECTIONS_GITHUB_CLIENT_SECRET` on the gateway process. Environment variables override dashboard values.
 
@@ -99,12 +99,11 @@ GitHub's host guide warns that "end users will be able to discover your 'client 
 
 ## 6. Verify the connection
 
-1. Open **Settings → Connections & MCP**. The GitHub card should read **Connect** instead of **Needs configuration**.
-2. Click **Connect**. A github.com page opens listing the requested scopes and, if you belong to restricted organizations, a **Request** or **Grant** control per organization.
-3. Click **Authorize**. Local installs return to the dashboard automatically; remote installs show the paste box described in section 2.
-4. The card should now read **Connected**.
-5. Ask an agent something read-only, such as listing open issues in a repository you can see. If organization repositories are missing, the organization has not approved the app yet (section 4).
-6. To confirm the grant on the GitHub side, open **Settings → Applications → Authorized OAuth Apps**; your app should be listed with the granted scopes.
+1. Press **Save and sign in**. If environment variables hold the credentials, press **Connect** on the card instead. A github.com page opens listing the requested scopes and, if you belong to restricted organizations, a **Request** or **Grant** control per organization.
+2. Click **Authorize**. Local installs return to the dashboard automatically; remote installs show the paste box described in section 2.
+3. The card should now read **Connected**.
+4. Ask an agent something read-only, such as listing open issues in a repository you can see. If organization repositories are missing, the organization has not approved the app yet (section 4).
+5. To confirm the grant on the GitHub side, open **Settings → Applications → Authorized OAuth Apps**; your app should be listed with the granted scopes.
 
 Revoking: the user opens **Settings → Applications → Authorized OAuth Apps**, clicks the **⋯** menu next to the app, then **Revoke**. An organization owner can also remove access under **Third-party Access**. Deleting the OAuth App in Developer settings revokes every token it issued.
 

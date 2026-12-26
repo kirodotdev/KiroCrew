@@ -10,17 +10,27 @@ disconnect, the automated L0/L1 gates, and the manual L2 gate. The subsystem is
 `control_plane/`), plus `dashboard/handlers/connections.py`,
 `dashboard/handlers/connections_access_token.py` and `website/src/pages/connections/`.
 
-The dashboard half is one page and the owners beside it.
-`website/src/pages/connections/ConnectionsPage.tsx` is the import path and runs
-the page: its queries and polls, the premint, the mint reconciliation, the
-Connect, Cancel, Disconnect, Test and relay actions, and the tabs.
-`website/src/pages/connections/ConnectionsPageCard.tsx` renders one provider card
-and its warning triangle (`PrerequisiteTip`), and
-`website/src/pages/connections/connectionsPageCardState.ts` decides what a card
-shows (`connectionStateFor` and the OAuth, mint and grant folds it reads). New
-card markup goes in the card file, a new rule for a card's state in the state
-module, and new page state or actions in the page; the page re-exports what
-callers import, and neither owner imports it.
+The dashboard half is one page and the owners beside it, all in
+`website/src/pages/connections/`. Each owner has one job, neither imports the page,
+and nothing outside the page imports an owner (`ConnectionsPage.owners.test.tsx`):
+
+| File | Job |
+|---|---|
+| `ConnectionsPage.tsx` | The import path: the list, the two groups, the links that name a card, and which panel or dialog is open. Re-exports what callers import |
+| `ConnectionsPageCard.tsx` | One card: the word, the one button, the menu, the waiting line |
+| `ConnectionsPagePanel.tsx`, `ConnectionsPageTools.tsx` | What **Manage** opens: the facts, the buttons, the tools |
+| `ConnectionsPageSetup.tsx`, `providerForms.json` | The setup dialog, and the pages and words of each provider's own form |
+| `ConnectionsPageStatus.tsx`, `ConnectionsPageFeedback.tsx`, `ConnectionsPageCopy.tsx`, `ConnectionsPageTip.tsx` | Shared pieces: the status word and logo tile, the line an action leaves, copy buttons, the warning icon (`PrerequisiteTip`) |
+| `connectionsPageCardState.ts` | What state a card is in (`connectionStateFor` and the OAuth, mint and grant folds it reads) |
+| `connectionsPageView.ts` | What that state looks like: the word, the button, and the six Google products as one card |
+| `connectionsPageOutcomes.ts` | The line for each way a sign-in or a Disconnect ends |
+| `useConnectionsPageState.ts` | The queries and polls, the premint, the mint reconciliation |
+| `useConnectionsPageActions.ts` | Connect, Cancel, Disconnect, Test, the relay, the access token |
+| `useConnectionsPageTabs.ts` | The browser tab a press opens before the address is known |
+| `connectionsPageApi.ts` | The access-token calls and the row fields that go with them |
+
+A new rule for a card's state goes in the state module, new markup in the file that
+draws it, and a new page action in the actions hook.
 
 The `control_plane/` and `vendors/` subtrees are connector-campaign slices rather
 than this subsystem's OAuth-grant plumbing. Their current contracts include the
@@ -126,7 +136,7 @@ rather than forcing fresh consent, WITHOUT the user first attempting a Disconnec
 and reading the refusal. It is only the sharing fact; forcing a new sign-in on a
 shared grant still means revoking at the provider.
 
-The explicit **Test** action is the opt-in liveness check and does not change the
+The explicit **Check now** action is the opt-in liveness check and does not change the
 badge's polling contract. Owner-only `POST /api/connections/test` starts a
 promptless kiro-cli ACP session, so bearer injection stays inside kiro-cli. Its
 native `/mcp` result establishes whether the provider initialized and completed
@@ -357,9 +367,16 @@ until its TTL expired — a real leak for a flow the user had abandoned.
 The split of responsibility is deliberate:
 
 - **The endpoint** disposes the mint and touches **no MCP config**.
-- **The card** keeps owning the config decision, because it is the only side that
+- **The page** keeps owning the config decision, because it is the only side that
   knows which kind of attempt this was: a cancelled new connect uninstalls the
   entry it created, while a cancelled reconnect keeps the working connection.
+
+A sign-in the provider turns away ends the same way. When a **new** connect is
+declined (`callback_refused`, any provider error code) or not accepted
+(`mint_sign_in_rejected`), the page removes the entry that attempt added, and says
+"Nothing was added." only once the gateway confirms the removal. These are the only
+two ends of a mint that touch configuration: a timeout, a lost process and every
+other failure keep the entry, so **Sign in** can try again.
 
 `token` fences a stale tab: the mint table is keyed by slug, so a sibling tab
 connecting the same provider *replaces* the row, and a cancel carrying its own
@@ -1295,11 +1312,11 @@ AWS SSO and is deliberately never touched.
 
 ### Deferred: proving the grant still works
 
-Upgrading **Test** from an MCP-level probe to an authenticated round-trip is not
+Upgrading **Check now** from an MCP-level probe to an authenticated round-trip is not
 here. It needs a provider HTTP probe and a real runtime activation (kiro-cli holds
 the bearer), plus a verdict vocabulary reconciled against the status enum that
-shipped with the tiers note. Test is not broken today; it performs a real probe,
-just a shallower one than its name suggests. Splitting it keeps the
+shipped with the tiers note. Check now is not broken today; it performs a real
+probe, just a shallower one than its name suggests. Splitting it keeps the
 security-relevant fix from waiting on the expensive one.
 
 ## Launch gates: automated L0/L1 and manual L2
@@ -1525,66 +1542,72 @@ the vendor (`vendorPendingProviderForServer`, see
 Rungs 1–4 are what this roster's gated entries have; rung 5 is what they wait
 on.
 
-## What a card shows inline, and what it hides behind the triangle
+## The page: cards, a panel and a dialog
 
-A Connections card is one cell of a grid, so every line it renders is paid by
-every card that reaches the same state. The card therefore has exactly three
-kinds of content, and a new state or a new piece of copy lands in one of them:
+One page holds three surfaces, and a new state or a new piece of copy lands in
+exactly one of them.
 
-| Content | Where it renders | Examples |
+| Surface | What it holds | What it never holds |
 |---|---|---|
-| The state, in a word | the header badge (icon + label) | Not connected, Needs configuration, Connected |
-| A **pre-action caveat** — what the user should know before pressing the row's action, or what pressing it entails | the amber warning triangle (`PrerequisiteTip`) placed immediately before that action, in the same row: hover or focus previews the copy, click pins it, Escape or an outside press dismisses it | GitLab's Duo/group requirement and Atlassian's site requirement beside **Connect**; the one-time OAuth-app setup explanation beside **Configure OAuth app** |
-| A **verdict the user must act on**, or a form the state needs | an inline band, the only thing allowed to add a row | the not-verified / not-authorized verdict, the needs-attention diagnosis, the return-address relay while waiting for approval |
+| **The card** | The name, what an agent can reach, one status word, one button, a menu (**Reconnect**, **Change keys**, **Disconnect**) | Facts about the connection, setup steps, explanations |
+| **The panel**, opened by **Manage** beside the cards (in their place on a phone or in a column under 640 px) | Address, access, sign-in date, last check, where it is on, the note about Bots, and one choice per tool: **Always allow**, **Ask**, **Off** | Setup steps |
+| **The setup dialog**, opened by **Connect** or **Change keys** | The steps at the provider, each value its form asks for with a copy button, and the fields to fill in | Anything about a connection that works |
 
-The line between the last two is what the copy is *about*. A verdict reports a
-fact about the card's current state; a caveat annotates a button. Copy phrased
-as "X needs …", "Y opens …", "requires …", "before you …" is a caveat and goes
-in the triangle however important it feels — importance is why it sits next to
-the action the user is about to press, not a reason to grow the card. One
-triangle per action row; two caveats for one action merge into one bubble.
+**Two groups.** **Your connections** lists every card with an entry of its own,
+**Available** the others. A search filters both, and clears itself when a link
+(`?provider=<slug>`, `?highlight=connections.oauth-client-<slug>`) names a card it
+would hide. The search text survives leaving the page for the tab's lifetime.
 
-This was decided by trying the alternative: the prerequisite warnings were
-built as always-visible bands while under review and were reverted to the
-triangle on the maintainer's ruling before they merged, so the bands never
-reached `main`. The needs-configuration state later shipped a band for its
-setup explanation and was moved behind the triangle the same way. A
-review-lane suggestion to "make the warning visible" is answered by this
-section and by `website/AUTOSDE.yaml`'s blocking `connection-card-caveat-tip`
-rule, which names the same three kinds; the frontend test that renders the
-needs-configuration card pins the explanation as absent from the document
-until the triangle is hovered.
+**One vocabulary.** A card says one of eight words: **Connected**, **Signed in**,
+**Sign in needed**, **Can't connect**, **Not checked**, **Blocked by policy**, **Off**,
+**Checking…**. The meaning is the word's tooltip. `connectionsPageView.ts` folds the
+states of `connectionStateFor` into them, and only **Sign in needed** and **Can't
+connect** put a second button (**Sign in**, **Reconnect**) on the card. A probe error
+is never folded into a word alone: the panel shows it whole.
 
-The open Google entry is the one variant. Its six product rows share one OAuth
-app, so the step they share is ONE ordinary `PrerequisiteTip` (the amber
-triangle) beside the entry's own action: on the closed entry
-before **Set up Google** / **Choose Google products**, on the open entry in its
-header beside the name toggle. Its copy is `google_entry_step_set_up` while no
-Google client is set, else `google_entry_step_connect`. The Google product rows
-show no triangle for their `prerequisite_copy`: six identical amber triangles
-beside six Connects read as a warning on every product, next to an OAuth app
-part that says Configured. A Google row still shows a
-triangle for a state-level caveat (the backend caveat, a stored sign-in) that
-applies to that row alone.
+**One thing at a time on a waiting card.** "Opening X…" until there is an address,
+then "Finish in your browser" with **Open again**. The address field for a last page
+that did not load is behind "Last page didn't load?". **Cancel** replaces every other
+button.
 
-The triangle's copy comes from two places. A provider-side prerequisite is the
-registry's `prerequisite_copy` (English fallback) rendered through the
-slug-keyed `prerequisite_<slug>` catalog entries (a slug's hyphens spelled as
-underscores, `google-drive` → `prerequisite_google_drive`), kept in lockstep by a test;
-a state-level caveat, like the setup explanation, is an ordinary catalog key
-(`needs_configuration_help`). Both ride under the one `before_you_connect`
-heading with the `prerequisites_for_provider` accessible name — a new state
-reuses them rather than adding a second tooltip component or heading. The one
-exception is the connected card's shared-grant tip beside **Disconnect**: it
-uses the `before_you_disconnect` heading and the `shared_signin_for_provider`
-name, because the card is already connected. Its copy says
-who shares the grant, and that Disconnect keeps the shared token (revoke at the
-provider to force a new sign-in).
+**Where a caveat goes.** A caveat is what the user should know before the press.
+
+- All of it sits behind the one amber icon beside **Connect** (`PrerequisiteTip`): what
+  the provider needs ("Needs GitLab Duo turned on.", "Needs a one-time setup."), the
+  backend caveat, a stored sign-in, and the redirect address an organization's admin
+  must allow. Several of them join in one bubble. Never a band
+  on the card: every card in the grid would pay for prose that is read once.
+- What a sign-in needs from the user first is a step in the dialog, not a caveat.
+- What an action did is one line on that action's own card, and so is the verdict of a
+  sign-in that failed. Where the panel takes the cards' place, the panel shows it.
+- What **Disconnect** does, who shares the sign-in and where to end it at the
+  provider is the body of its confirm.
+
+**Disconnect is in every state that has an entry**, including off, blocked by policy
+and waiting for a sign-in, from the menu and from the panel.
+
+**Google is one card.** Its six products share one OAuth client, so **Connect** asks
+which products to connect, copies every redirect address at once and takes one set of
+keys. A browser opens one tab for one press, so the other products wait on the card
+as "Next: Drive" with **Continue**. The panel lists the six with a status each. A
+product whose saved client differs from the shared one has its own **Change keys**
+there.
+
+**Keys come before the first sign-in.** **Connect** on a pre-registered provider waits
+for the first status answer: before it, the page cannot tell a provider that still
+needs its keys, and the press would start a sign-in that fails and leaves an entry
+behind. Keys that are saved while the card has no entry stay reachable there, as
+**Change keys** under what the card can reach.
+
+**The registry's `prerequisite_copy`** names a provider's requirement in full, and the
+page does not print it: the icon has the short note, and GitLab's steps
+(`prerequisite_gitlab_steps`, held to the registry's words by a test) come with a
+check that finds no tools.
 
 A card whose provider has a grant but no entry the card manages (the slug at
-the registry endpoint) stays **Not connected**, for example when the endpoint is
+the registry endpoint) stays under **Available**, for example when the endpoint is
 configured only in a user's own agent spec, which `/api/mcp` does not list: the
-card has no entry for Disconnect or Test to act on. The status feed
+card has no entry for Disconnect or a check to act on. The status feed
 still reports `grantPresent: true`, so the tip beside **Connect** says the user is
 already signed in but Kiro Crew is not set up to use it yet, and that Connect sets
 it up, using the saved sign-in when it can, so it may still ask to sign in again
@@ -1630,13 +1653,11 @@ user-owned Google client can serve all six: the user registers every card's
 redirect URI on it and saves it once (`oauth-app-registration/google.md`, with
 `scripts/google-oauth-setup.sh` / `.ps1` doing the gcloud part). All six
 entries point `registration_guide` at that one guide. Storage stays per card:
-nothing in `oauth_clients.py` links the six. The one Google entry on Settings →
-Connections carries an **Also save on (the other Google products)** toggle, on by
-default, that, when the Save carries a Client ID and a new secret (a whole pair), makes
-one Save send the same PUT to every other Google card (`isGoogleSlug` in
-`connectionsLinks.ts`: `gmail` or a `google-` slug); a card that fails is
-named in the error and Save stays available to retry. Turned off, a card saves
-alone. Decision record: `rfc-connections-mcp-layout.md` §2.8.
+nothing in `oauth_clients.py` links the six. One Save in the Google dialog that
+carries a Client ID and a new secret (a whole pair) sends the same PUT to every Google
+product (`isGoogleSlug` in `connectionsLinks.ts`: `gmail` or a `google-` slug) that has
+no client of its own; a product that fails is named in the error and Save stays
+available to retry. Decision record: `rfc-connections-mcp-layout.md` §2.8.
 
 **Where the client lives.** `connections/oauth_clients.py` resolves it with a
 fixed precedence — environment
@@ -1706,11 +1727,10 @@ connected or not. While that backend is not KAS either (`chat_backend_is_kas`), 
 DCR card (`crew_oauth.DCR_SLUGS`) carries it too: its Connect runs on kiro-cli, whose
 grant such a chat never reads, and Claude Code's own sign-in cannot open a browser in a
 session Kiro Crew starts. A card Crew's sign-in serves (`crew_oauth.owns`) carries
-`crewHeld` and never the flag; on KAS a DCR card keeps `signInInChat` as before. The card states it without adding a tip or heading key
-(connection-card-caveat-tip): inside the tip beside Connect; on a connected row
-with a shared grant, inside the shared-grant tip beside Disconnect; on a
-connected row without one, as an "In chats" line in the status list beside
-"Connected since", since there it is a fact about the current state. The copy
+`crewHeld` and never the flag; on KAS a DCR card keeps `signInInChat` as before. The page
+states it without a word of its own: behind the icon beside Connect, and for a
+connected card as the panel's "In chats" fact, since there it is a fact about the
+current state. The copy
 uses no backend name, no issue number and no remedy, in user terms: the tip
 says Connect still finishes and the sign-in is saved for chats that support it,
 while some chats cannot use this kind of sign-in yet; the row line says it is saved
@@ -1877,8 +1897,11 @@ write and a scope copy.
 
 So the Slack card connects only where Crew does the sign-in: the `crew_oauth`
 preview on and a bridged chat backend. Otherwise the status row carries
-`needsCrewSignIn` (`status._crew_sign_in_off_slugs`) and the card shows an
-instruction with a link to the preview's switch instead of Connect. When its OAuth
+`needsCrewSignIn` (`status._crew_sign_in_off_slugs`) and Connect opens the setup
+dialog, whose first step is a button that opens that setting. The dialog never changes
+the setting itself. **Sign in** reads the row again and starts the sign-in only when the
+gateway now offers it; while it does not, the dialog says what is still off (the
+preview, or chats on Kiro Agent) and nothing is opened. When its OAuth
 app is saved, the MCP Servers row uses the same eligibility check and carries
 `connectionNeedsCrewSignIn`, unless the row sends its own credential header and so
 signs in by itself. The row shows a link to that switch only where its sign-in
@@ -1889,7 +1912,7 @@ preview is on but Crew's sign-in does not serve the configured `slack` entry
 (`crew_oauth.owns` is False: the entry sends its own credential header or points
 at another url, so the mint answers `crew_sign_in_required`), the status row
 carries `crewSignInNotOwned` (`status._crew_sign_in_not_owned_slugs`) instead:
-the card offers no Connect, no setup steps and no OAuth app form, says in one line that the server
+the card offers no Connect and no setup, says in one line that the server
 listed in MCP Servers handles its own sign-in, links to MCP Servers, and the MCP Servers row keeps its
 own sign-in path. A url that differs only by a trailing slash or letter case
 (`status.card_url`, as `normalizedUrl` in `registry.ts`) is the card's row and keeps
@@ -1900,9 +1923,9 @@ whether or not a grant is held. `"not_owned"` also rides the row of the owner's
 own recorded entry at the registry url exactly, which the card yields to
 (`status._owner_yielded_slugs`, through `crew_oauth._left_to_owner`): Connect
 would leave it the owner's, so the mint refuses it too. That row keeps its
-setup steps, because saving an OAuth app takes the slug back for the card.
-While it is set the card offers no Connect or
-Reconnect, and shows the matching setup line in their place; a held grant keeps
+setup, because saving an OAuth app takes the slug back for the card.
+While it is `"not_owned"` the menu's Reconnect is off, and while it is
+`"sign_in_off"` a sign-in goes through the dialog's first step; a held grant keeps
 Connected and Disconnect. The MCP Servers row offers no Sign in for a `slack`
 row that sends headers of its own, because the mint refuses that entry too; it
 links to the card instead. A Kiro CLI
@@ -1917,7 +1940,7 @@ chat guidance instead of a Sign in that could only answer `client_not_configured
 A marked row whose chat sign-in cannot start also carries `connectionNeedsApp`:
 the entry names no client of its own, or Crew's sign-in serves the entry
 (`crew_oauth.routed_slug`) and has no client to present. The table then names the
-missing OAuth app and links to Settings → Connections & MCP instead of sending the user
+missing OAuth app and links to the Connections page instead of sending the user
 to chat.
 The Connections card still owns the row (`serverForConnection`), so a grant held
 from before the record was removed still shows Connected with Disconnect. The
@@ -2034,9 +2057,8 @@ Crew's sign-in serves the card (`crew_oauth.owns`, the check Connect makes, and
 the same call `prepare` registers with), else `{"anyPort": ["http://127.0.0.1",
 "http://localhost"]}` (`registry.REDIRECT_HOSTS`), because then Kiro CLI or the
 KAS engine runs the sign-in on a loopback listener of its own and Crew does not
-choose its port. The card shows it under the prerequisite in
-the triangle beside Connect, each value with its own copy button, together with
-a link to the guide; that bubble is a non-modal dialog the icon's Tab moves
+choose its port. The card shows it behind the icon beside Connect, each value with
+its own copy button, together with a link to the guide; that bubble is a non-modal dialog the icon's Tab moves
 into, and its height is capped to the room beside the icon with scrolling
 inside. A refused sign-in whose code an admin's policy can cause
 (`access_denied`, `unauthorized_client`, `invalid_scope`) has its own line and
@@ -2097,20 +2119,26 @@ are marked so they re-project with the bridge.
 **What the user sees.** `get_visible_providers` shows a pre-registered entry
 regardless of `launch_gate_passed` (vendor approval still hides), because until
 a client exists the card is an instruction, not an offer: `/api/connections/status`
-marks the row `needsClientConfig` (only while no grant is held), and the card
-renders the sixth state `needs-configuration` — a lock badge, the Documentation
-link, and a **Set up <provider>** button that opens the card's OAuth app in place
-of Connect. A Connect that still reaches the mint route (a stale tab, the agent's
+marks the row `needsClientConfig` (only while no grant is held), and the icon beside
+**Connect** says "Needs a one-time setup." Its **Connect** opens the setup dialog instead of a sign-in: what
+to create at the provider, the values its form asks for, then the Client ID and the
+Client secret (write-only, vault-backed). **Save and sign in** opens the browser tab
+inside the press, saves the pair, and starts the sign-in only when the save worked; a
+failed save keeps the dialog with what was typed and closes the blank tab. A dialog
+closed with unsaved input gives it back when it is opened again, for as long as the
+page is open. A Connect that still reaches the mint route (a stale tab, the agent's
 connect card) gets 409 `client_not_configured`, whose text names each half still
 missing (`Client ID`, `Client secret`).
-What the setup involves (a guided settings page, nothing changes
-until saved, removable later, registers an app and enters its client ID and
-secret) is the row's pre-action caveat, so it sits behind the amber triangle
-beside that route, never as a band — see [What a card shows
-inline](#what-a-card-shows-inline-and-what-it-hides-behind-the-triangle). On
-the Settings tab one card per pre-registered provider carries the redirect URI
-to copy, the Client ID field, the Client secret field (write-only, vault-backed)
-and the runbook link. The routes behind it are
+GitHub has two more ways in. When the row of `GET /api/connections/oauth-clients` says
+`source: "registry"`, the client is the app Kiro Crew ships: Connect signs in at once
+and the card offers no keys to change. When the status row says
+`accessTokenSupported`, the dialog also takes an access token, which goes in the body
+of one request and is never shown, logged or handed to a chat; such a row reads
+`authKind: "token"`, and its menu offers **Change token** in place of Reconnect and
+Change keys.
+With `connections_ui: false` the cards are gone and the OAuth app forms stay on the
+page (`OAuthAppPanel`), because a stored client must stay viewable and removable.
+The routes behind it are
 `GET /api/connections/oauth-clients` (any dashboard user; no secret value) and
 owner-only `PUT` / `DELETE /api/connections/oauth-clients/{slug}`. The launch
 gate keeps governing the entry's quality claims: a configured GitHub still runs
@@ -2123,10 +2151,10 @@ pre-registered card's OAuth app, owner-only
 (handlers/connections_app_manifest.py). Only Slack has a generator: the
 `slack_manifest.deep_link()` link and its payload, for this install's alias and
 Slack Code switches plus `slack_mcp`, so one app serves the channel bot and the
-card. While the card is `needs-configuration` and its client is not saved, the
-"Before you connect" tip carries **Create the <provider> app** (the link, https
-only, new tab), **Copy manifest** and one line on what Slack does next. The card
-names no vendor; a refused or failed route leaves the tip without the buttons.
+card. The dialog's first step is then **Open Slack** (the filled-in link, https only,
+new tab) and **Copy manifest**, with one line on what to press there. A refused route
+(403, not the owner) leaves the plain values to copy, and any other failure says so
+above them.
 
 **Runbooks.** One per provider under `docs/guides/oauth-app-registration/`
 (index in its `README.md`): console, app type, scopes, the exact redirect URI,
@@ -2139,6 +2167,9 @@ app is the operator's action; the tree only ships the instructions. Microsoft
 A registry entry with `"access_token_supported": true` (GitHub today) names a provider
 whose MCP server takes a token the user made on its site as
 `Authorization: Bearer <token>`. Its card can then be connected without any OAuth app.
+The card's link opens GitHub's form for a new token with the name and the permissions
+filled in (contents, issues and pull requests: write; metadata: read). The person picks
+the repositories there; the link sets no expiry, so GitHub's own default applies.
 `connections/access_token.py` owns the rules, `handlers/connections_access_token.py` the
 two owner-only routes.
 

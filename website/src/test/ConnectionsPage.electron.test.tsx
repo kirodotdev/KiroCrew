@@ -21,10 +21,9 @@
 // ConnectionsPage.coverage.connect.test.tsx ("the approval tab") and are untouched by
 // this file; both must hold.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { StrictMode } from 'react'
-import { fireEvent, waitFor, within } from '@testing-library/react'
+import { waitFor, within } from '@testing-library/react'
 
-import type { ChatMessage, McpServer, RootState } from '../types'
+import type { McpServer } from '../types'
 
 const mcpServers = vi.fn()
 const mcpProbe = vi.fn()
@@ -75,61 +74,18 @@ vi.mock('../api/client', () => ({
     connectionsCancel: (...a: unknown[]) => connectionsCancel(...a),
     connectionsDisconnect: (...a: unknown[]) => connectionsDisconnect(...a),
     connectionsTest: (...a: unknown[]) => connectionsTest(...a),
+    connectionsAppManifests: () => Promise.resolve({ schema_version: 1, apps: {} }),
+    connectionsOAuthClients: () => Promise.resolve({ clients: [] }),
   },
 }))
 
-// The OAuth app part a card opens is its own unit (OAuthAppPanel.test.tsx).
-vi.mock('../pages/connections/OAuthAppPanel', async () => ({
-  OAuthDraftsContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slug: string, dirty: boolean) => void>(() => {}),
-  OAuthClientWrittenContext: (await vi.importActual<typeof import('react')>('react')).createContext<(slugs: string[]) => void>(() => {}),
-  OAuthDraftValuesContext: (await vi.importActual<typeof import('react')>('react')).createContext({ get: () => undefined, set: () => {} }),
-  OAuthAppPanel: ({ settingSlug }: { settingSlug: string }) => <div data-testid={`oauth-app-${settingSlug}`} />,
-}))
-
-import ConnectionsPage from '../pages/connections/ConnectionsPage'
+import { banner, card, mount, pressConnect } from './ConnectionsPage.coverageTestUtils'
 import { isElectron } from '../lib/electron'
-import { createTestStore, renderWithProviders } from './helpers'
 
 const NOTION_URL = 'https://mcp.notion.com/mcp'
 const MINTED = 'https://mcp.notion.com/authorize?state=desktop'
 /** A URL nobody on this page asked for: it arrives on a gateway OAuth banner. */
 const BANNER_URL = 'https://mcp.notion.com/authorize?state=banner'
-
-interface ChatSeed {
-  messages?: ChatMessage[]
-  slotMessages?: Record<string, ChatMessage[]>
-}
-
-/** A gateway `mcp_oauth` banner for `serverName`, exactly as chatSlice holds it. */
-function banner(serverName: string, meta: Record<string, unknown>): ChatMessage {
-  return {
-    role: 'mcp_oauth',
-    content: '',
-    cls: '',
-    ts: '2026-03-04T10:00:00.000Z',
-    meta: { server_name: serverName, ...meta },
-  }
-}
-
-function mount({ strict = false, chat = {} }: { strict?: boolean; chat?: ChatSeed } = {}) {
-  const store = createTestStore({
-    chat: {
-      messages: chat.messages ?? [],
-      slotMessages: chat.slotMessages ?? {},
-    } as unknown as RootState['chat'],
-  })
-  const tree = <ConnectionsPage servicesEnabled />
-  return renderWithProviders(strict ? <StrictMode>{tree}</StrictMode> : tree, { store })
-}
-
-/** The card for one provider, clicked open as a user does. */
-function card(slug: string): HTMLElement {
-  const el = document.getElementById(`connection-${slug}`)
-  if (!el) throw new Error(`no card rendered for ${slug}`)
-  const toggle = el.querySelector<HTMLElement>(':scope > header h3 button[aria-expanded="false"]')
-  if (toggle) fireEvent.click(toggle)
-  return el
-}
 
 /**
  * Swap `window.open` by hand rather than with vi.spyOn so the restore is
@@ -152,7 +108,7 @@ const withOpen = async (body: (calls: unknown[][]) => Promise<void>): Promise<vo
 }
 
 const clickConnect = async () => {
-  fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+  await pressConnect('notion')
 }
 
 beforeEach(() => {
@@ -210,19 +166,18 @@ describe('the desktop approval hand-off', () => {
     })
   })
 
-  it('says the approval opened in the default browser, never in a tab', async () => {
+  it('says to finish in the browser once the hand-off is made', async () => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'waiting', oauth_url: MINTED })
     await withOpen(async () => {
       mount()
       await clickConnect()
 
       // A null return is the hand-off's success shape here, so the copy must not
-      // fall back to the refused-tab wording -- and must not claim a tab this
-      // app never opens either.
+      // fall back to the refused-tab wording.
       await waitFor(() =>
-        expect(within(card('notion')).getByText(/Approval opened in your default browser/)).toBeInTheDocument(),
+        expect(within(card('notion')).getByText('Finish in your browser')).toBeInTheDocument(),
       )
-      expect(within(card('notion')).queryByText(/Finish approving in your browser/)).toBeNull()
+      expect(within(card('notion')).queryByText('Sign in at Notion to finish')).toBeNull()
     })
   })
 
@@ -236,7 +191,7 @@ describe('the desktop approval hand-off', () => {
       await clickConnect()
 
       const link = await waitFor(() =>
-        within(card('notion')).getByRole('link', { name: /Re-open approval/ }),
+        within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }),
       )
       expect(link).toHaveAttribute('href', MINTED)
     })
@@ -256,21 +211,15 @@ describe('the desktop approval hand-off', () => {
     })
   })
 
-  it('holds the neutral heading while the mint has no URL yet', async () => {
-    // Between the click and the URL nothing is open anywhere, so neither the
-    // browser-tab claim nor the browser-opened claim is true. Asserted as two
-    // absences on purpose: the neutral heading shares its wording with the state
-    // badge, so a positive match would not tell them apart.
+  it('claims no open page while the mint has no URL yet', async () => {
+    // Between the click and the URL nothing is open anywhere.
     connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'minting' })
     await withOpen(async () => {
       mount()
       await clickConnect()
 
-      await waitFor(() =>
-        expect(within(card('notion')).getAllByText('Waiting for approval').length).toBeGreaterThan(1),
-      )
-      expect(within(card('notion')).queryByText(/Finish approving in your browser/)).toBeNull()
-      expect(within(card('notion')).queryByText(/Approval opened in your default browser/)).toBeNull()
+      await waitFor(() => expect(within(card('notion')).getByRole('status')).toHaveTextContent('Opening Notion…'))
+      expect(within(card('notion')).queryByText('Finish in your browser')).toBeNull()
     })
   })
 })
@@ -303,12 +252,10 @@ describe('the desktop hand-off ownership rule', () => {
       // The card is already in the waiting state from the banner alone, so a
       // hand-off had every chance to fire before this assertion.
       const link = await waitFor(() =>
-        within(card('notion')).getByRole('link', { name: /Re-open approval/ }),
+        within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }),
       )
       expect(link).toHaveAttribute('href', BANNER_URL)
       expect(calls).toEqual([])
-      // No click, so nothing may claim the browser opened either.
-      expect(within(card('notion')).queryByText(/Approval opened in your default browser/)).toBeNull()
     })
   })
 
@@ -340,7 +287,7 @@ describe('the desktop hand-off ownership rule', () => {
       mount(bannerOnly)
 
       const link = await waitFor(() =>
-        within(card('notion')).getByRole('link', { name: /Re-open approval/ }),
+        within(card('notion')).getByRole('link', { name: /Open again|Open the page/ }),
       )
       expect(link).toHaveAttribute('href', BANNER_URL)
       expect(calls).toHaveLength(1)
