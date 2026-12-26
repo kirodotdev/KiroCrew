@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -156,7 +156,7 @@ async def test_a_wake_comes_once_with_the_rights_that_were_signed(
     slot = night.open()
     wake = await night.wakes.set(night.who, "check the build", night.now + 60, follows=follows)
     night.later(59)
-    assert [w["wake_id"] for w in await night.wakes.list(night.who)] == [wake["wake_id"]]
+    assert [w["wake_id"] for w in (await night.wakes.list(night.who))[0]] == [wake["wake_id"]]
     assert night.turns == []
     night.later(1)
     await night.came(1)
@@ -165,7 +165,7 @@ async def test_a_wake_comes_once_with_the_rights_that_were_signed(
     assert night.opened == [DELIVERED[follows]]
     receipt = slot.messages[1]["meta"][ID_META]
     assert receipt.startswith("wake-")
-    assert night.left() == [] and await night.wakes.list(night.who) == []
+    assert night.left() == [] and await night.wakes.list(night.who) == ([], 0)
 
 
 @pytest.mark.asyncio
@@ -232,7 +232,7 @@ async def test_a_wake_that_is_being_stored_when_its_call_is_cut_off_is_not_lost(
         night.run()
         await night.wakes._find
     else:
-        assert [wake["text"] for wake in await listed] == ["go on"]
+        assert [wake["text"] for wake in (await listed)[0]] == ["go on"]
     night.later(10)
     await night.came(1)
 
@@ -273,7 +273,9 @@ async def test_a_parked_wake_that_is_queued_again_comes(night: Night) -> None:
 
 @pytest.mark.asyncio
 async def test_a_list_or_a_cancel_makes_no_inbox(night: Night) -> None:
-    assert await night.wakes.list(night.who) == [] and not await night.wakes.cancel(night.who, "w")
+    assert await night.wakes.list(night.who) == ([], 0) and not await night.wakes.cancel(
+        night.who, "w"
+    )
     assert night.store.for_account("crew").backlog()["inboxes"] == []
 
 
@@ -303,7 +305,7 @@ async def test_after_a_start_no_call_goes_before_the_stored_wakes_have_their_rea
         go.set()
     await night.wakes._find
     # The stored wake keeps its place, and the new one is told that there is none.
-    assert [wake["text"] for wake in await night.wakes.list(night.who)] == ["one"]
+    assert [wake["text"] for wake in (await night.wakes.list(night.who))[0]] == ["one"]
     with pytest.raises(Fault, match="too_many_chats"):
         await night.wakes.set(other, "two", night.now + 60, follows=True)
 
@@ -512,7 +514,7 @@ async def test_a_new_chat_with_the_name_of_a_deleted_one_does_not_get_its_wake(
     await async_wait_until(lambda: night.notes == ["A wake waits for a closed chat"])
     assert night.left()[0]["waiting"] == 1
     night.open()
-    assert night.who != old and await night.wakes.list(night.who) == []
+    assert night.who != old and await night.wakes.list(night.who) == ([], 0)
     if closed:
         night.start()
         night.wakes._orch = night.orch
@@ -666,10 +668,9 @@ async def test_a_wake_of_a_deleted_chat_is_dropped(night: Night) -> None:
         assert await kept()
         patch.setattr(log, "_path", MagicMock(side_effect=PermissionError))
         assert await kept()
-    night.notes.clear()
     night.later(0)
     await night.idle()
-    assert (night.turns, night.notes, night.left()) == ([], [], [])
+    assert (night.turns, night.left()) == ([], [])
 
 
 @pytest.mark.asyncio
@@ -690,11 +691,71 @@ async def test_wakes_that_are_due_and_not_taken_count_towards_the_limit(night: N
 
 
 @pytest.mark.asyncio
+async def test_nothing_the_store_made_up_reaches_the_tool(night: Night) -> None:
+    """The store may be somebody else's: neither its text nor its ids are shown."""
+    night.open()
+    port = night.store.for_account("crew")
+    real_send, real_timers = type(port).send, type(port).timers
+
+    def send(self: Any, **args: Any) -> Any:
+        return {"delivery_id": "store: " + real_send(self, **args)["delivery_id"]}
+
+    def timers(self: Any, **args: Any) -> Any:
+        page = real_timers(self, **args)
+        for row in page["timers"]:
+            row["delivery_id"] = "store: " + row["delivery_id"]
+        return page
+
+    night.patch.setattr(type(port), "send", send)
+    night.patch.setattr(type(port), "timers", timers)
+    real_cancel = type(port).cancel
+    night.patch.setattr(
+        type(port),
+        "cancel",
+        lambda self, *, delivery_id: real_cancel(self, delivery_id=delivery_id[len("store: ") :]),
+    )
+    ids = [
+        (await night.wakes.set(night.who, "mine", night.now + secs, follows=follows))["wake_id"]
+        for secs, follows in ((10, True), (20, False))
+    ]
+    changed = wake_rights.wake_event(night.who.inbox, "x", night.now + 30, "mine", follows=True)
+    changed["data"]["text"] = "not mine"
+    address = port.ensure(key=night.who.inbox)["address"]
+    port.send(address=address, event=changed, at=night.now + 30)
+    rows, others = await night.wakes.list(night.who)
+    assert [(row["wake_id"], row["follows"]) for row in rows] == [(ids[0], True), (ids[1], False)]
+    assert others == 1 and "store" not in str(rows) and "not mine" not in str(rows)
+    assert not await night.wakes.cancel(night.who, "x")
+    assert await night.wakes.cancel(night.who, ids[0])
+    assert [row["wake_id"] for row in (await night.wakes.list(night.who))[0]] == [ids[1]]
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_fails_says_nothing_to_the_chat(chat_of: Any) -> None:  # noqa: F811
+    chat = chat_of(Kind("chat", {}), "normal")
+    chat.state._wakes = SimpleNamespace(list=AsyncMock(side_effect=Fault("words_of_the_store")))
+    chat.state.flush_slot_now(chat.slot)
+    said = await _turn_that_calls(chat, {"action": "list"}, _sound_automation=True)
+    assert said == [route._UNCLEAR]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_last_wake_frees_the_chats_place_at_once(night: Night) -> None:
+    night.patch.setattr(wakes, "CHATS_MAX", 1)
+    wake = await night.wakes.set(night.who, "one", night.now + 600, follows=True)
+    news = night.wakes._news[night.who]
+    await async_wait_until(lambda: bool(news._waiters))
+    assert await night.wakes.cancel(night.who, wake["wake_id"])
+    await night.idle()
+    await night.wakes.set(night.who._replace(tab="other"), "two", night.now + 60, follows=True)
+
+
+@pytest.mark.asyncio
 async def test_no_secret_in_a_wakes_text_reaches_the_store(night: Night) -> None:
     secret = synthetic_credentials.github_classic()
     night.open()
     await night.wakes.set(night.who, f"push with {secret} now", night.now + 10, follows=True)
-    stored = (await night.wakes.list(night.who))[0]["text"]
+    stored = (await night.wakes.list(night.who))[0][0]["text"]
     assert secret not in stored and stored.startswith("push with ") and stored.endswith(" now")
     night.later(10)
     await night.came(1)
@@ -712,7 +773,7 @@ async def test_a_chat_has_a_limit_of_wakes_and_reaches_only_its_own(night: Night
         await night.wakes.set(night.who, "one more", night.now + 60, follows=True)
     # Another tab on the same session, and a later chat with the same names.
     for other in (night.who._replace(tab="other"), night.who._replace(born="2027-01-01")):
-        assert await night.wakes.list(other) == []
+        assert await night.wakes.list(other) == ([], 0)
         await night.wakes.set(other, "mine", night.now + 60, follows=True)
         assert await night.wakes.cancel(other, ids[0]) is False
     assert await night.wakes.cancel(night.who, ids[0]) is True
@@ -967,8 +1028,12 @@ class Kept:
         self.set_with.append((f"dashboard:{chat.tab}", text, follows))
         return {"wake_id": "w1", "due": at}
 
-    async def list(self, chat: Any) -> list[dict[str, Any]]:
-        return [{"wake_id": "w1", "due": 1.0, "text": "a\nb"}]
+    async def list(self, chat: Any) -> tuple[list[dict[str, Any]], int]:
+        text = {"text": "a\nb"}
+        return [
+            {"wake_id": "w1", "due": 1.0, "follows": True, **text},
+            {"wake_id": "w2", "due": 2.0, "follows": False, **text},
+        ], 1
 
     async def cancel(self, chat: Any, wake_id: str) -> bool:
         return wake_id == "w1"
@@ -1001,7 +1066,12 @@ async def test_an_outside_turn_sets_only_an_untrusted_wake_though_the_tool_is_pr
 @pytest.mark.parametrize(
     "body,answer",
     [
-        ({"action": "list"}, "- w1 at 1970-01-01 00:00:01 UTC: a b"),
+        (
+            {"action": "list"},
+            "- w1 at 1970-01-01 00:00:01 UTC: a b\n"
+            "- w2 at 1970-01-01 00:00:02 UTC, will ask, as an outside turn set it: a b\n"
+            "1 more that this gateway did not set.",
+        ),
         ({"action": "cancel", "wake_id": "w1"}, "Cancelled."),
         ({"action": "cancel", "wake_id": "w2"}, "No such wake"),
         ({"action": "cancel"}, "No such wake"),

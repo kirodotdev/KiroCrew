@@ -37,7 +37,7 @@ _NOT_SAVED = "This chat could not be saved, and a wake finds only a saved chat. 
 _NO_CHAT = "wake_me works only from the running turn of an open chat."
 #: The call may have worked: a wake may be gone from the list because it was cancelled or came.
 _UNCLEAR = (
-    "The store for wakes gave no clear answer ({}), so this may have worked. In a minute, list "
+    "The store for wakes gave no clear answer, so this may have worked. In a minute, list "
     "the wakes, and call again only if it is still needed."
 )
 _WHY = {
@@ -77,8 +77,10 @@ def _line(wake: dict[str, Any]) -> str:
     from kiro_crew.channel_host.deliver import _framed
     from kiro_crew.channel_host.wakes import _utc
 
-    said = " ".join(wake["text"].split())
-    return f"- {wake['wake_id']} at {_utc(wake['due'])}: {_framed(said[:200])}"
+    line = f"- {wake['wake_id']} at {_utc(wake['due'])}"
+    if not wake["follows"]:
+        line += ", will ask, as an outside turn set it"
+    return f"{line}: {_framed(' '.join(wake['text'].split())[:200])}"
 
 
 async def _answer(
@@ -101,8 +103,11 @@ async def _answer(
         wake = await wakes.set(chat, text, due, follows=follows)
         return f"Set. This chat wakes at {_utc(due)}. wake_id: {wake['wake_id']}"
     if action == "list":
-        waiting = await wakes.list(chat) if chat is not None else []
-        return "\n".join(_line(wake) for wake in waiting) or "No wake waits for this chat."
+        waiting, others = await wakes.list(chat) if chat is not None else ([], 0)
+        lines = [_line(wake) for wake in waiting]
+        if others:
+            lines.append(f"{others} more that this gateway did not set.")
+        return "\n".join(lines) or "No wake waits for this chat."
     if action == "cancel":
         if chat is not None and await wakes.cancel(chat, str(body.get("wake_id") or "")):
             return "Cancelled."
@@ -203,8 +208,5 @@ async def api_wakes(request: web.Request) -> web.Response:
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("wakes: a call of %s failed: %s", slot.key, code)
-            text = _WHY.get(
-                code,
-                _UNCLEAR.format(code),
-            )
+            text = _WHY.get(code, _UNCLEAR)
     return web.json_response({"ok": True, "text": text})

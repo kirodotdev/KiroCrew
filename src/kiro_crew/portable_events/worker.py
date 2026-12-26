@@ -51,12 +51,12 @@ async def dispatch_one(port: Port, address: str, receive: Receiver) -> bool | No
     except Exception as exc:  # noqa: BLE001 - one bad row must not hold the rest for ever
         reason = f"failed: {type(exc).__name__}"
         if row["attempt"] < MAX_TRIES:
-            logger.warning("inbox: delivery %s %s", delivery_id, reason, exc_info=True)
+            logger.warning("inbox: delivery %r %s", delivery_id, reason, exc_info=True)
             await asyncio.to_thread(
                 port.release, delivery_id=delivery_id, lease=lease, reason=reason, failed=True
             )
             return False
-        logger.error("inbox: parked delivery %s: %s", delivery_id, reason, exc_info=True)
+        logger.error("inbox: parked delivery %r: %s", delivery_id, reason, exc_info=True)
         await asyncio.to_thread(port.park, delivery_id=delivery_id, lease=lease, reason=reason)
         return True
     if answer is not None:

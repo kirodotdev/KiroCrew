@@ -1312,7 +1312,10 @@ plain reminder and for work that needs no chat.
   attested calling session, and only during a turn of an open chat. The chat is never an
   argument. A chat has at most 20 wakes of 2,000 characters each, 10 seconds to 365 days
   ahead. One that is due and not taken yet counts too. Credentials and links that carry
-  data out are redacted from the text before it is signed and stored.
+  data out are redacted from the text before it is signed and stored. The store may
+  be somebody else's, so no string of its own reaches the chat: `list` checks each signature
+  as the delivery does, only counts the rows this gateway did not set, and marks a wake that
+  will ask; the ids are the gateway's own; and an error is told in the gateway's words.
 - **Wait.** `channel_host/wakes.py` gives each conversation an inbox of its own and sends the
   wake to it with its time. The inbox is named by the tab, the transcript and the time that
   transcript began (`wakes.Conversation`). So `list` and `cancel` reach only
