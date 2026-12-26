@@ -289,6 +289,12 @@ def register(app: web.Application) -> None:
     app.router.add_post(
         "/api/security/config-pending/{leaf}/discard", handlers.api_config_pending_discard
     )
+    # Put back the settings from before something else took Bots out of config.json:
+    # machine owner only, never reachable by an agent or MCP tool (handlers/bots_missing.py).
+    app.router.add_get("/api/security/bots-missing", handlers.api_bots_missing)
+    app.router.add_post("/api/security/bots-missing/put-back", handlers.api_bots_missing_put_back)
+    app.router.add_post("/api/security/bots-missing/undo", handlers.api_bots_missing_undo)
+    app.router.add_post("/api/security/bots-missing/keep", handlers.api_bots_missing_keep)
     # Per-app third-party execution grants (Settings > Security opt-IN). The
     # blanket flag is a PUT on a fixed sub-path; grant/revoke are POST/DELETE on
     # {name}, so the two never collide on method+path.

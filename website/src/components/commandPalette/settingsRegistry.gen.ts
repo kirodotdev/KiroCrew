@@ -4242,6 +4242,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Tools you set to Always allow, on an approval card or in MCP Servers, still run without asking."
   },
   {
+    "id": "security.bots-missing",
+    "labelKey": "components.notifications.systemNote.bots_missing_title",
+    "tab": "security",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "section": "posture"
+    },
+    "settingId": "security.bots-missing",
+    "label": "Bots are missing from your settings",
+    "description": "When Bots go missing from your settings, put the earlier settings back or keep the change."
+  },
+  {
     "id": "security.denied-commands",
     "labelKey": "pages.settings.securityPanel.denied_commands",
     "tab": "security",

@@ -16,7 +16,13 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from kiro_crew.shared_crew.admission import TERMINAL, AcceptedWork, OperationState, ReasonCode
 from kiro_crew.shared_crew.admission_gate import AdmissionEnded
 from kiro_crew.shared_crew.contracts import ActionOutcome, ActionType, ActorContext
-from kiro_crew.shared_crew.scheduler import START_NOW_EXTRA_MAX, Decision, ForceResult
+from kiro_crew.shared_crew.scheduler import (
+    FORCED_BY_KEY,
+    FORCED_KEY,
+    START_NOW_EXTRA_MAX,
+    Decision,
+    ForceResult,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.shared_crew.admission_gate import AdmissionService
@@ -24,7 +30,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 END_SETTLE_SECS = 5.0
-FORCED_KEY = "forced"
 FORCED_OVER_KEY = "forced_over"
 
 OUTCOME_STARTED = "started"
@@ -43,6 +48,15 @@ CALLER_DASHBOARD = "dashboard"
 CALLER_APP = "app"
 CALLER_INTERNAL = "internal"
 _CALLERS = frozenset({CALLER_DASHBOARD, CALLER_APP, CALLER_INTERNAL})
+#: The detail an unknown or foreign slot's refusal carries: its audit ``code``, not the metric's.
+SLOT_NOT_FOUND: dict[str, Any] = {"code": "slot_not_found"}
+#: A refused reason -> the route's ``(error, status)``; any other refusal is ``not_queued``.
+START_NOW_ERRORS = {
+    ReasonCode.START_NOW_LIMIT: ("two turns already started early", 429),
+    ReasonCode.MEMORY_FLOOR: ("the host is low on memory", 503),
+    ReasonCode.RUNTIME_ERROR: ("the turn could not be started", 500),
+    ReasonCode.NOT_QUEUED: ("The requested turn is not queued on this tab.", 409),
+}
 
 #: ``(floor_gb, available_gb, cause)``; available is negative when unmeasurable.
 MemoryReader = Callable[[], Awaitable[tuple[float, float, str]]]
@@ -108,9 +122,16 @@ def forced_in_use(service: AdmissionService) -> dict[str, int]:
 
 
 async def start_now(
-    service: AdmissionService, work_id: str, *, memory_reader: MemoryReader | None = None
+    service: AdmissionService,
+    work_id: str,
+    *,
+    memory_reader: MemoryReader | None = None,
+    caller: str = CALLER_DASHBOARD,
 ) -> StartNowOutcome:
-    """Start queued chat turn *work_id* now. Safe to repeat: it leaves the queue once."""
+    """Start queued chat turn *work_id* now. Safe to repeat: it leaves the queue once.
+
+    A *caller* of ``app`` takes the apps' share of the cap (``START_NOW_APP_EXTRA_MAX``).
+    """
     scheduler = service.scheduler
     live = service._live.get(work_id) if service.enabled and work_id else None
 
@@ -149,13 +170,23 @@ async def start_now(
         elif memory is not None:
             return refused(ReasonCode.MEMORY_FLOOR, detail=memory)
         else:
-            result = scheduler.force_admit(work_id)
+            result = scheduler.force_admit(work_id, by_app=caller == CALLER_APP)
             if result.decision is Decision.REJECTED:
                 return refused(result.reason or ReasonCode.START_NOW_LIMIT)
             if result.forced:
                 forced = result
-                extra = {FORCED_KEY: True, FORCED_OVER_KEY: list(result.over)}
-                await service._promote(work_id, extra=extra)
+                extra = {
+                    FORCED_KEY: True,
+                    FORCED_OVER_KEY: list(result.over),
+                    FORCED_BY_KEY: caller,
+                }
+                # the service owns the write, so a cancelled caller cannot strand the slot
+                task = asyncio.get_running_loop().create_task(
+                    service._promote(work_id, extra=extra)
+                )
+                service._promotions.add(task)
+                task.add_done_callback(service._promotions.discard)
+                await asyncio.shield(task)
     if live.work.state not in TERMINAL:
         with contextlib.suppress(AdmissionEnded, KeyError):  # an end may drop it from ``_live``
             await service.wait_admitted(work_id)
@@ -164,6 +195,31 @@ async def start_now(
     if forced is None:
         return StartNowOutcome(True, in_use=scheduler.forced_in_use(), work=live.work)
     return StartNowOutcome(True, True, forced.over, forced.in_use, work=live.work)
+
+
+def outcome_body(outcome: StartNowOutcome) -> tuple[dict[str, Any], int]:
+    """The route's JSON body and HTTP status for *outcome*."""
+    usage = outcome.start_now_usage()
+    if outcome.started:
+        body: dict[str, Any] = {
+            "started": True,
+            "forced": outcome.forced,
+            "start_now": usage,
+            "work": outcome.work.to_public_dict() if outcome.work is not None else None,
+        }
+        if outcome.forced:
+            body["over"] = list(outcome.over)
+        return body, 200
+    reason = outcome.reason if outcome.reason in START_NOW_ERRORS else ReasonCode.NOT_QUEUED
+    error, status = START_NOW_ERRORS[reason]
+    if reason is ReasonCode.MEMORY_FLOOR and outcome.detail.get("memory") == "unreadable":
+        error = "the host memory reading is unavailable"
+    if reason is ReasonCode.START_NOW_LIMIT and usage["in_use"] < usage["max"]:
+        error = "an app's early start is already running"
+    body = {"error": error, "code": reason.value}
+    if reason is ReasonCode.START_NOW_LIMIT:
+        body["start_now"] = usage
+    return body, status
 
 
 def over_label(over: tuple[str, ...]) -> str:
@@ -260,11 +316,14 @@ def record_attempt(
 
 
 __all__ = [
+    "FORCED_BY_KEY",
     "FORCED_KEY",
     "FORCED_OVER_KEY",
+    "SLOT_NOT_FOUND",
     "StartNowOutcome",
     "caller_of",
     "forced_in_use",
+    "outcome_body",
     "read_host_memory",
     "record_attempt",
     "start_now",

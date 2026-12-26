@@ -63,12 +63,7 @@ WORK_PATH = "/api/shared-crew/work"
 CANCEL_PATH = "/api/shared-crew/work/{work_id}/cancel"
 START_NOW_PATH = "/api/chat/slots/{slot}/start-now"
 _OWNER_ONLY_CANCEL = frozenset({OperationKind.TASK, OperationKind.CRON})
-_START_NOW_ERRORS = {
-    ReasonCode.START_NOW_LIMIT: ("two turns already started early", 429),
-    ReasonCode.MEMORY_FLOOR: ("the host is low on memory", 503),
-    ReasonCode.RUNTIME_ERROR: ("the turn could not be started", 500),
-    ReasonCode.NOT_QUEUED: ("The requested turn is not queued on this tab.", 409),
-}
+_START_NOW_ERRORS = admission_start_now.START_NOW_ERRORS
 
 FAIRNESS_DESCRIPTION: dict[str, Any] = {
     "algorithm": "deficit_round_robin",
@@ -265,7 +260,9 @@ async def api_slot_start_now(request: web.Request) -> web.Response:
         return denied
     slot = _slot_of(request)
     if slot is None:
-        outcome = admission_start_now.StartNowOutcome(False, reason=ReasonCode.NOT_QUEUED)
+        outcome = admission_start_now.StartNowOutcome(
+            False, reason=ReasonCode.NOT_QUEUED, detail=dict(admission_start_now.SLOT_NOT_FOUND)
+        )
         _record_start_now(request, outcome=outcome)
         return slot_not_found()
     try:  # the client names the turn it showed, so a stale retry cannot force its successor
@@ -285,15 +282,7 @@ async def api_slot_start_now(request: web.Request) -> web.Response:
     _record_start_now(request, session_key=session_key, target=target, outcome=outcome)
     usage = outcome.start_now_usage()
     if outcome.started:
-        body: dict[str, Any] = {
-            "started": True,
-            "forced": outcome.forced,
-            "start_now": usage,
-            "work": outcome.work.to_public_dict() if outcome.work is not None else None,
-        }
-        if outcome.forced:
-            body["over"] = list(outcome.over)
-        return web.json_response(body)
+        return web.json_response(admission_start_now.outcome_body(outcome)[0])
     reason = outcome.reason if outcome.reason in _START_NOW_ERRORS else ReasonCode.NOT_QUEUED
     error, status = _START_NOW_ERRORS[reason]
     if reason is ReasonCode.MEMORY_FLOOR and outcome.detail.get("memory") == "unreadable":

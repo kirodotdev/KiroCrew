@@ -2524,6 +2524,8 @@ custom-rules:
         without the reviewer opening the code.
       - FLAG a change that caps how many items a GPT or Opus review reports. A
         later round does not look for an item that was held back.
+      - FLAG a change that makes GPT or Opus read the whole diff again because
+        the title or the description was edited.
       - FLAG a change that runs a Design or First Principles model again after
         a pass while the goal is the same and the change since the judged head
         is within `stay_limit`, or that measures that change from the last push.
