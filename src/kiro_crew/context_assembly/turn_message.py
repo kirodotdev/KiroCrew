@@ -1558,7 +1558,6 @@ def build_message(
             auto_approves=auto_approves,
             directive_user_origin=directive_user_origin,
             interactive=interactive,
-            minimal_context=minimal_context,
             session_key=session_key,
         )
         if _approval_note:
