@@ -26,6 +26,7 @@ agent_sdk/backend_install.py::_probe_epoch
 agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py::_BUILTIN_TOOL_OBJECTS
 agent_sdk/spec_hooks.py::_cache
 agent_sdk/spec_hooks.py::_user_file_cache
+agent_sdk/spec_hooks.py::_user_file_doc_counts
 agent_spec_injections.py::_FILTERS
 appearance_packs/transfer.py::_shared_opener
 approval_mode_policy.py::_deny_hooks
@@ -42,6 +43,7 @@ apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_uploads
 apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_versions
 apps/builtins/aws_control/backend/routes_parts/common.py::_drive_key_lock_refs
 apps/builtins/aws_control/backend/routes_parts/common.py::_drive_key_locks
+apps/builtins/aws_control/backend/routes_parts/common.py::_usage_cache
 apps/builtins/aws_control/hooks.py::_task
 apps/dev_mode.py::_dev_apps_cache
 apps/dev_mode.py::_watch_task
@@ -80,6 +82,7 @@ apps/seams.py::_builtin_providers
 apps/seams.py::_loading_thread
 apps/seams.py::_providers
 apps/seams.py::_worker_slot_modes
+apps/sel_routes.py::_buckets
 apps/teardown.py::_APP_DISABLE_HOOKS
 apps/teardown.py::_SLOT_CLOSE_HOOKS
 apps/teardown.py::_SLOT_CLOSE_UNDO_HOOKS
@@ -119,7 +122,10 @@ bot_chat_app_tools.py::_UNMOUNTED
 bot_chat_app_tools.py::_VOIDED_DELIVERY
 bot_chat_ending_fence.py::_CLOSED_SIDS
 bot_chat_ending_fence.py::_STARTING
+bot_chat_ending_fence.py::_STOPPING
 browser_harness/live_hub.py::_HUB
+browser_harness/recording.py::_RECORDER
+browser_harness/recording.py::_STORE
 browser_harness/session_contexts.py::_last_clean
 browser_harness/supervisor.py::_SUPERVISORS
 builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/diff_signals.py::_SIBLINGS
@@ -164,6 +170,7 @@ connections/crew_oauth.py::_group_locks
 connections/crew_oauth.py::_refresh_locks
 connections/crew_oauth.py::_startup_locks
 connections/crew_oauth_dcr.py::_listener
+connections/crew_oauth_dcr.py::_pending
 connections/crew_oauth_proxy.py::_bridges
 connections/mint.py::_mints
 connections/status.py::_UNPERSISTED_RECORD
@@ -188,6 +195,7 @@ crew_log/emit_runtime.py::_tracker_instance
 crew_log/emit_runtime.py::_warnings_instance
 crew_log/emit_runtime.py::_writer_instance
 crew_log/emit_state.py::_subsystem
+crew_log/lease.py::_held
 crew_log/projection_slot_memo.py::_slot_fold_locks
 crew_log/session_tree_projection.py::_projection
 crew_log/slot_prime.py::_state
@@ -230,6 +238,7 @@ dashboard/chat_voice.py::_voices_cache_key
 dashboard/crash_dump_store.py::_active_dump_file
 dashboard/creator_titles.py::_titles
 dashboard/crew_mode_migration.py::_failed
+dashboard/crew_mode_migration.py::_lock
 dashboard/crew_work.py::_closed
 dashboard/crew_work.py::_followed
 dashboard/crew_work.py::_items
@@ -248,6 +257,7 @@ dashboard/crewmate_feed.py::_timer
 dashboard/cron_tools_pool.py::_pool
 dashboard/display_verdicts.py::_persist
 dashboard/display_verdicts.py::_worker
+dashboard/display_verdicts.py::_written
 dashboard/dist_file_response.py::_UNOPENABLE_LAST_LOGGED
 dashboard/handlers/__init__.py::_prompt_cache
 dashboard/handlers/_bounded_read.py::_pool
@@ -329,6 +339,7 @@ dashboard/session_transfer_intake.py::_expansion_slots
 dashboard/skill_read_ahead.py::_started
 dashboard/slack_code_settings.py::_status_cache
 dashboard/slot_ownership.py::_allow_audits
+dashboard/source_providers/cache.py::_CACHE
 dashboard/source_providers/cache.py::_CHECKS_FETCH_INFLIGHT
 dashboard/source_providers/cache.py::_DIRECT_FETCH_RESERVATIONS
 dashboard/source_providers/cache.py::_FULL_FETCH_GENERATIONS
@@ -383,6 +394,7 @@ deny_guidance.py::_rule_class_state
 deny_guidance.py::_rule_id_state
 deny_guidance.py::_rule_note_state
 deploy/pricing.py::_CACHE
+diag/recorder.py::_recorder
 diagnose_probes.py::_executor
 embeddings_download.py::_download_manager
 embeddings_download.py::_download_task
@@ -472,6 +484,7 @@ mcp_gateway/footprint_probe.py::_reading
 mcp_gateway/gatewayd.py::_AGENT_BINDING_EVENT
 mcp_gateway/gatewayd.py::_OWNER_PORT_EVENT
 mcp_gateway/hazards.py::_sink
+mcp_gateway/overlay_refresh.py::_refresher
 mcp_gateway/rewriter.py::_PASS_INPUTS
 mcp_gateway/transport.py::_held_anchors
 mcp_oauth_discovery.py::_NEGATIVE
@@ -499,6 +512,7 @@ messaging/identity.py::_LAST_WRITTEN_SEQ
 messaging/identity.py::_WRITE_LOCKS
 messaging/privacy_mode.py::_key_locks
 messaging/privacy_mode.py::_pending
+messaging/queue_drain.py::_ACTIVE
 messaging/queue_drain.py::_DRAINS
 messaging/queue_drain.py::_HELD_RETRIES
 messaging/queue_drain.py::_PENDING
@@ -597,6 +611,9 @@ security/denied_rules.py::_DENY_MATCHER_CACHE
 security/exfil_oauth.py::_OAUTH_DISCOVERED_ENDPOINTS
 security/exfil_oauth.py::_OAUTH_EXTENSION_MEMO
 security/mcp_body_fields.py::_REFUSALS
+security/paths_resolver.py::_path_resolve_degraded
+security/paths_resolver.py::_path_resolve_load_probes
+security/paths_resolver.py::_path_resolve_thread_waits
 security/paths_targets.py::_home_targets_cache
 security/paths_targets.py::_home_targets_pin_state
 security/redaction_allow.py::_load_thread
@@ -637,6 +654,7 @@ shared_crew/tailscale_sharees.py::_cache
 shared_crew/trigger.py::_namer
 shared_crew/work_store.py::_CHANGE_LISTENER
 shell_audit_log.py::_warned_at
+skill_scope_pin.py::_PINNED
 skill_trust.py::_cache
 skill_usage.py::_global_skill_read_observer
 skills_auto_model.py::_PENDING_CONSUMED_HOOK
@@ -679,12 +697,14 @@ slack/code_channels/dispatch_record.py::_taking
 slack/code_channels/dispatch_record.py::_written
 slack/code_channels/handoff.py::_noticed
 slack/code_channels/lifecycle.py::_lock_users
+slack/code_channels/notices.py::_locks
 slack/code_channels/recognition.py::_ordinary
 slack/code_channels/resume.py::_redraw_locks
 slack/code_channels/routing.py::_gate_pending
 slack/code_channels/routing.py::_gate_seen
 slack/code_channels/status.py::_after_turn
 slack/code_channels/status.py::_approvals
+slack/code_channels/status.py::_held
 slack/code_channels/status.py::_slack_provider
 slack/code_channels/status.py::_status_locks
 slack/code_channels/surface.py::_slack_provider
@@ -724,6 +744,7 @@ stt/decoder.py::_migration_task
 stt/decoder.py::_store
 stt/models.py::_last_usage_stamp
 stt/models.py::_store
+stt/preflight.py::_cached
 subagent_mcp_roster.py::_cache
 subagent_mcp_roster.py::_refresh_future
 subagent_parts/start_pricing.py::_host_read_in_flight
