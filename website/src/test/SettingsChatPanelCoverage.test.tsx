@@ -1335,7 +1335,7 @@ describe('ChatPanel — Compaction Wait Budget', () => {
   it('says the unit and what 0 means in the row tip', async () => {
     wrap('advanced')
     await field()
-    expect(screen.getByTitle(/^Longest a compaction may run: 0 for the default \(300 s\), or 60 to 3,600 s\./)).toBeInTheDocument()
+    expect(screen.getByTitle(/^Longest a compaction may run: 0 for the default, or 60 to 3,600 s\./)).toBeInTheDocument()
   })
 
   it('locks the field while a save is in flight, so its result cannot erase a newer draft', async () => {

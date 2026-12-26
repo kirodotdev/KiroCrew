@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -66,33 +67,33 @@ async def test_the_claude_arm_ignores_a_stop_that_ended_the_previous_turn():
 
 
 @pytest.mark.asyncio
-async def test_the_claude_arm_times_out_behind_a_live_turn_as_a_failure_not_a_cancel(monkeypatch):
-    """A session with an old Stop in its history (the counter is never popped)
-    whose compaction waits out its budget behind a live turn: a timeout, not
-    "Stop ended the compaction"."""
+async def test_the_claude_arm_waits_out_a_live_turn_and_then_compacts(monkeypatch):
+    """A compaction queued behind a turn longer than the built-in budget is late, not
+    failed: it runs when that turn ends. The old Stop in the session's history (the
+    counter is never popped) is not its cancel either."""
     mgr, key, compact, order, notices = await _setup()
     session = mgr._sessions[key]
     live_turn = _ArrivalSemaphore()
     monkeypatch.setattr(session, "semaphore", live_turn)
+    session.provider.compact = AsyncMock()
     session.provider.capabilities = capabilities_for(ACP_BACKEND_CLAUDE)
+    budget = 0.01
     mgr._compaction._deps = dataclasses.replace(
-        mgr._compaction._deps,
-        # The budget is the input this test drives to expiry, so it stays tight. Nothing
-        # races it: the permit stays held until the verdict is in, and the verdict is
-        # awaited under the lost-run bound instead of for a duration.
-        compact_wait_timeout_secs=lambda: 0.05,
+        mgr._compaction._deps, compact_wait_timeout_secs=lambda: budget
     )
     assert mgr.note_stop(KEY) is True  # an earlier Stop, long settled
     await finished(live_turn.acquire(), "the live turn taking the permit")
-    try:
-        result = await finished(
-            mgr._compaction._compact_session(key, 90.0), "the compaction giving up on the live turn"
-        )
-    finally:
-        live_turn.release()
-    assert live_turn.queued.is_set(), "the compaction never queued behind the live turn"
-    assert result == "failed"
-    assert notices == [(False, "compacted")]
+    task = asyncio.ensure_future(mgr._compaction._compact_session(key, 90.0))
+    await await_until(live_turn.queued, what="the compaction queueing behind the live turn")
+    queued_at = time.monotonic()
+    await async_wait_until(lambda: time.monotonic() - queued_at > 10 * budget)
+    assert not task.done(), "gave up on the live turn"
+    session.provider.compact.assert_not_awaited()
+
+    live_turn.release()
+    assert await await_until(task, what="the compaction settling") == "ok"
+    session.provider.compact.assert_awaited_once()
+    assert notices == [(True, "compacted")]
     await mgr.close_all()
 
 

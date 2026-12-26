@@ -191,6 +191,15 @@
       "expected": true
     },
     {
+      "name": "an auto-compaction line after the error",
+      "rows": [
+        { "role": "user", "content": "hello" },
+        { "role": "error", "content": "Not signed in to Kiro.", "meta": { "kind": "auth_required" } },
+        { "role": "assistant", "content": "Auto-compacted at 70%.", "meta": { "kind": "compaction" } }
+      ],
+      "expected": true
+    },
+    {
       "name": "no error at all",
       "rows": [
         { "role": "user", "content": "hello" },

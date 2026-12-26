@@ -153,39 +153,15 @@ async def test_a_claude_session_that_left_during_compact_ends_quietly(
     await mgr.close_all()
 
 
-class _GatedBudget:
-    """``asyncio`` as ``session_compaction`` sees it, with ``wait_for``'s budget running
-    out when the test opens :attr:`expired` instead of on a clock."""
-
-    def __init__(self) -> None:
-        self.expired = asyncio.Event()
-
-    def __getattr__(self, name: str):
-        return getattr(asyncio, name)
-
-    async def wait_for(self, aw, timeout=None):
-        inner = asyncio.ensure_future(aw)
-        expired = asyncio.ensure_future(self.expired.wait())
-        await asyncio.wait({inner, expired}, return_when=asyncio.FIRST_COMPLETED)
-        expired.cancel()
-        if inner.done():
-            return inner.result()
-        inner.cancel()
-        await asyncio.gather(inner, return_exceptions=True)
-        raise asyncio.TimeoutError
-
-
 @pytest.mark.parametrize("replaced", [False, True], ids=["closed", "replaced"])
 @pytest.mark.asyncio
 async def test_a_claude_session_that_left_while_compaction_waited_for_its_turn_ends_quietly(
     monkeypatch, caplog, replaced
 ):
     """A session that leaves while the compaction waits behind a live turn hands the
-    waiting compaction its permit, so ``/compact`` starts on the session the key no
-    longer holds; the shared budget running out there is not a failed compaction."""
+    waiting compaction its permit. The key does not hold that session, so nothing is
+    sent to it, and that is not a failed compaction."""
     caplog.set_level(logging.DEBUG, logger=LOGGER)
-    budget = _GatedBudget()
-    monkeypatch.setattr("kiro_crew.session_compaction.asyncio", budget)
     counted: list[dict] = []
     monkeypatch.setattr(
         "kiro_crew.session_compaction.emit_counter",
@@ -213,11 +189,10 @@ async def test_a_claude_session_that_left_while_compaction_waited_for_its_turn_e
         assert mgr._sessions[key] is not compacted
     else:
         await mgr.remove(KEY)
-    budget.expired.set()
 
     outcome = await await_until(task, what="compact_session ended")
     assert outcome == "absent"
-    assert providers.entered[0].is_set(), "the close hands the waiting compaction the permit"
+    assert not providers.entered[0].is_set(), "nothing is sent to a session that left"
     assert notices == [], f"a close is not a failed compaction; callbacks: {notices}"
     assert counted == []
     assert _errors(caplog) == []

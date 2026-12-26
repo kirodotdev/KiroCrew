@@ -510,6 +510,8 @@ function followsUpError(messages: readonly ChatMessage[], idx: number, j: number
   if (isFileChangesRow(row)) {
     return messages.slice(idx + 1, j).some((m) => TURN_ROW_ROLES.has(m.role) && !isSystemNoticeRow(m))
   }
+  // An auto-compaction runs after a failed turn too; its line leaves the error standing.
+  if (isSystemNoticeRow(row)) return false
   return row.role === 'assistant' || opensTurn(row)
 }
 

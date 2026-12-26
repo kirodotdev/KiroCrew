@@ -69,7 +69,7 @@ describe('parseCompactionNotice', () => {
       reason: 'Compaction timed out.',
     })
     expect(
-      parseCompactionNotice('\u26A0 Auto-compact failed at 92% — will retry after cooldown. You can run `/compact` manually.'),
+      parseCompactionNotice('\u26A0 Auto-compact failed at 92% — will retry after cooldown or your next message. You can run `/compact` manually.'),
     ).toMatchObject({ status: 'failed', reason: expect.stringMatching(/^Auto-compact failed at 92%/) })
   })
 
@@ -279,7 +279,7 @@ describe('CompactionCard', () => {
 
   it('routes the ⚠-led threshold failure and the timeout to ErrorNotice too (origin decides, not the glyph)', () => {
     for (const content of [
-      '\u26A0 Auto-compact failed at 92% — will retry after cooldown. You can run `/compact` manually.',
+      '\u26A0 Auto-compact failed at 92% — will retry after cooldown or your next message. You can run `/compact` manually.',
       '\u26A0\uFE0F Compaction timed out.',
     ]) {
       const { container, unmount } = render(<CompactionCard content={content} />)

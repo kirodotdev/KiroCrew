@@ -305,7 +305,7 @@ _AUTO_COMPACT_ROTATED_NOTICE = (
 
 
 _AUTO_COMPACT_FAILED_NOTICE = (
-    "⚠ Auto-compact failed at {pct:.0f}% — will retry after cooldown. "
+    "⚠ Auto-compact failed at {pct:.0f}% — will retry after cooldown or your next message. "
     "You can run `/compact` manually."
 )
 

@@ -650,6 +650,7 @@ _SESSION_ANSWERS: dict[str, Any] = {
     "has_open_replay_gap": False,
     "is_busy": False,
     "is_mirror_paused": False,
+    "is_provider_alive": True,
     "is_slack_paused": False,
     "mapped_sid": "",
     "mark_agent_spawn_context_owed": None,
