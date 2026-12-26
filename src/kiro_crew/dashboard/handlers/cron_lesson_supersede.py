@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import unicodedata
 from typing import Any
 
 from aiohttp import web
@@ -22,6 +23,7 @@ from kiro_crew.dashboard.handlers.cron_shared import _sel
 from kiro_crew.dashboard.state import DashboardState, append_and_surface
 from kiro_crew.lesson_events import LESSON_SOURCE_USER, lesson_writer_is_automatic
 from kiro_crew.llm_helpers import run_bg_oneliner
+from kiro_crew.vector_memory_constants import _DEFAULT_IGNORABLE_RE as _INVISIBLE_RE
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
 
@@ -223,12 +225,27 @@ def _contradiction_verdict(text: str) -> str:
         and set(reply) == {"verdict", "situation", "old", "new"}
         and reply["verdict"] == "CONTRADICTORY"
         and all(
-            isinstance(reply[name], str) and reply[name].strip()
+            isinstance(reply[name], str) and _verdict_words(reply[name])
             for name in ("situation", "old", "new")
         )
+        # The two rules saying the same thing there is no contradiction.
+        and _verdict_words(reply["old"]) != _verdict_words(reply["new"])
     ):
         return "CONTRADICTORY"
     return "KEEP"
+
+
+def _verdict_words(value: str) -> str:
+    """*value* as the words it shows: split at whitespace first (a line break or tab
+    separates words), then control, format and other invisible characters dropped from
+    each word, and case folded: two rules that differ only in case do not contradict,
+    and keeping a lesson is the safe answer. A value of only invisible characters reads
+    as blank."""
+    words = (
+        _INVISIBLE_RE.sub("", "".join(ch for ch in word if unicodedata.category(ch)[0] != "C"))
+        for word in value.split()
+    )
+    return " ".join(word for word in words if word).casefold()
 
 
 async def _resolve_contradictions(

@@ -1548,7 +1548,9 @@ the calling session), and `channel_delivery._vet_app_messaging` asks that grant,
 fail-closed, before the configured-target leg resolves its target and before the
 owner-DM, session-conversation or Slack leg in `_deliver_send_message_fallback`
 sends. A refusal sends on none of them and answers 403 `channel_not_permitted`,
-the code a refused owner DM already answers. A caller no app owns is asked
+the code a refused owner DM already answers. The fallback asks it before it writes
+the bell copy, so a refused send leaves no bell entry either; a send with no
+channel leg is not asked and still writes the bell. A caller no app owns is asked
 `capabilities.messaging` under its own key on the same legs
 (`_vet_sender_messaging`): the MCP tool's ask knows no agent, and a script cron's
 `notify()` posts with no tool in front of it. The key is the attested one when the
@@ -6982,6 +6984,8 @@ session / Deny, mirroring Slack's three, and `[OPTIONS:]` choices ride the same
 mechanism as chips through the shared `apply_options_cap` (`max_buttons=5` — BELOW
 Slack's 10, because Adaptive Card actions render as full-width buttons on mobile —
 and overflow degrades to a numbered text list rather than vanishing).
+
+The card's question (`Run `<title>`?`, bold) and the purpose under it are model-authored, so each is a plain `TextRun` in a `RichTextBlock` too (no markdown, so `[a](b)` stays literal), with C0/C1 controls (tab and newline kept), the bidi override and isolate controls, U+200B, U+2060-U+2064 and the BOM dropped (`cards.shown_text`, applied by the renderer before its display redaction, so a dropped character cannot rejoin a credential after the scan); the purpose is cut to `PURPOSE_MAX_CHARS` (500) ending in `…`. The resolved card that replaces an answered prompt shows its title as the same plain run.
 
 The approval card shows the request's own `tool_input` when it carries any, between
 the purpose and the auto-approve note: `messaging.approval.approval_input_text`

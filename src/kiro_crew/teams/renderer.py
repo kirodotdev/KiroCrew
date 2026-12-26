@@ -75,7 +75,13 @@ from kiro_crew.teams.attachments import (
     undeliverable_rejection,
     unsupported_inline_rejection,
 )
-from kiro_crew.teams.cards import approval_card, options_card, resolved_card
+from kiro_crew.teams.cards import (
+    PURPOSE_MAX_CHARS,
+    approval_card,
+    options_card,
+    resolved_card,
+    shown_text,
+)
 from kiro_crew.teams.client import TeamsSendError
 
 if TYPE_CHECKING:
@@ -370,8 +376,15 @@ class TeamsRenderer(Renderer):
         # that Teams markdown-renders, so they go through the same display-form
         # scan as the answer and the progress bubble. The driver's byte-level pass
         # sees `AKIA**…**` as broken; the rendered card would show it whole.
-        title = await asyncio.to_thread(_display_safe, title)
-        purpose = await asyncio.to_thread(_display_safe, purpose) if purpose else ""
+        # The card drops hidden characters and cuts the purpose; that runs first, so
+        # the scan reads the text the card shows (a dropped character can join a
+        # credential it split).
+        title = await asyncio.to_thread(_display_safe, shown_text(title))
+        purpose = (
+            await asyncio.to_thread(_display_safe, shown_text(purpose, PURPOSE_MAX_CHARS))
+            if purpose
+            else ""
+        )
         # The request's own arguments, so the approver sees WHAT runs, not only the
         # tool's name. Off-loop: the screen can read a whole large write.
         shown = await asyncio.to_thread(approval_input_text, tool_input)

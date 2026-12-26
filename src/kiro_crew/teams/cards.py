@@ -30,6 +30,7 @@ feature.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from kiro_crew.messaging.approval import INPUT_HIDDEN
@@ -80,6 +81,46 @@ def _text_block(
     return block
 
 
+#: Longest purpose an approval card shows. The purpose is model-authored and has no
+#: bound of its own; a few lines say what the call is for, and the card's buttons
+#: must stay in view. A longer one is cut and ends in :data:`_CUT_MARK`.
+PURPOSE_MAX_CHARS = 500
+_CUT_MARK = "…"
+
+#: What a card's title and purpose lose: C0/C1 controls (tab and newline stay), the
+#: bidi override and isolate controls, and the zero-width space, word joiner and
+#: BOM, which a reader never sees but which reorder or split what the card shows.
+#: The joiners U+200C/U+200D and the LRM/RLM marks are text, so they stay.
+_HIDDEN_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]"
+)
+
+
+def shown_text(text: str, limit: int | None = None) -> str:
+    """*text* with hidden characters dropped and, given *limit*, cut with a mark.
+
+    The renderer applies it BEFORE its display redaction, so a credential a dropped
+    character split is whole when the scan reads it; the card applies it again, which
+    changes nothing but the cut of a longer redacted text.
+    """
+    text = _HIDDEN_RE.sub("", text)
+    if limit is not None and len(text) > limit:
+        text = text[: limit - len(_CUT_MARK)] + _CUT_MARK
+    return text
+
+
+def _plain_block(text: str, *, weight: str = "default") -> dict[str, Any]:
+    """*text* as a ``RichTextBlock`` of one ``TextRun``, which renders no markdown.
+
+    A ``TextBlock`` renders Teams markdown, so a model-authored ``[a](b)`` would
+    show as a link and ``**x**`` as bold; a run shows them as written, wrapped.
+    """
+    run: dict[str, Any] = {"type": "TextRun", "text": text}
+    if weight != "default":
+        run["weight"] = weight
+    return {"type": "RichTextBlock", "inlines": [run]}
+
+
 def approval_card(
     *,
     title: str,
@@ -112,11 +153,13 @@ def approval_card(
     ``TextRun``, which renders no markdown, so ``**x**`` or ``[a](b)`` stays literal.
     ``None`` puts the :data:`INPUT_HIDDEN` line in its place; ``""`` adds no block.
     """
-    body = [_text_block(f"Run `{title}`?", weight="bolder")]
+    # The title and purpose are model-authored: plain runs, hidden characters
+    # dropped, and the purpose bounded.
+    body = [_plain_block(f"Run `{shown_text(title)}`?", weight="bolder")]
     if identity:
         body.append(_text_block(identity))
     if purpose:
-        body.append(_text_block(purpose))
+        body.append(_plain_block(shown_text(purpose, PURPOSE_MAX_CHARS)))
     if tool_input is None:
         body.append(_text_block(INPUT_HIDDEN))
     elif tool_input:
@@ -190,7 +233,8 @@ def resolved_card(*, title: str, outcome: str) -> dict[str, Any]:
     that resolve to nothing: an answered or expired prompt must not still look
     actionable. Carries no actions at all, so there is nothing left to click.
     """
-    return _card([_text_block(f"`{title}` — {outcome}")], [])
+    # The title is the prompt's model-authored one: a plain run, as on the prompt.
+    return _card([_plain_block(f"`{shown_text(title)}` — {outcome}")], [])
 
 
 #: Digits allowed in a submit's ``index``. See ``_submit_index``.

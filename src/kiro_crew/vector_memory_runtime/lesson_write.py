@@ -24,6 +24,7 @@ import struct
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+from kiro_crew import memory_lesson_words as _lesson_word_rules
 from kiro_crew import memory_schema
 from kiro_crew.lesson_validation import (
     LESSON_APPLIES_ON_TOPIC,
@@ -314,7 +315,8 @@ def write_lesson(
     # because the tier is write-once. Reported back so a caller guarding a
     # DELETION on the tier reads what is stored rather than what was sent.
     effective_applies = applies
-    rule_words = self._lesson_keywords(rule_lower)
+    # Read folded, so a full-width or zero-width-split rewording has the same words.
+    rule_words = _lesson_word_rules.topic_keywords(rule_lower)
     # Same reasoning as write_episodic: carry the space generation to the write
     # so a swap landing between the embed and the lock cannot commit a vector
     # from the previous space.
@@ -495,12 +497,12 @@ def write_lesson(
                 and not _stands_as_whole_words(pre_lower, rule_lower)
             ):
                 continue
-            if rule_words:
-                pre_words = self._lesson_keywords(pre_lower)
-                if pre_words and (
-                    len(rule_words & pre_words) / max(len(rule_words), len(pre_words)) >= 0.5
-                ):
-                    continue
+            pre_words = _lesson_word_rules.topic_keywords(pre_lower)
+            if (
+                _lesson_word_rules.topic_overlap(rule_lower, rule_words, pre_lower, pre_words)
+                >= _lesson_word_rules.TOPIC_OVERLAP
+            ):
+                continue
             row_blob = existing.get("embedding")
             if not (isinstance(row_blob, bytes) and len(row_blob) >= 4):
                 continue
@@ -601,7 +603,7 @@ def write_lesson(
                 return _declined_by_outranking_row(existing, existing_report, source)
             # A longer rule that adds a significant word is a narrower rule and still
             # retires this one; one that adds none restates it.
-            if keeps_clause and rule_words <= self._lesson_keywords(existing_lower):
+            if keeps_clause and rule_words <= _lesson_word_rules.topic_keywords(existing_lower):
                 return _declined_by_stored_clause(existing, existing_report)
             # Like the topic and semantic branches below, this one deletes nothing:
             # at most it queues the supersede, and the drain after ``set_semantic``
@@ -612,34 +614,33 @@ def write_lesson(
                 )
             continue
 
-        # Topic overlap dedup
-        if rule_words:
-            existing_words = self._lesson_keywords(existing_lower)
-            if existing_words:
-                overlap = rule_words & existing_words
-                # Divided by the LARGER keyword set, not the smaller one. Against
-                # the smaller set the ratio measures "how much of the shorter rule
-                # the longer one covers", so a two-word rule whose words both
-                # appear in a nineteen-word rule scores 100% and DELETES it —
-                # detailed guidance destroyed by a terse near-truism. Against the
-                # larger set the score is symmetric, and reaching 0.5 requires the
-                # two rules to genuinely be about the same thing.
-                ratio = len(overlap) / max(len(rule_words), len(existing_words))
-                if ratio >= 0.5:
-                    if declines_on_match:
-                        return _declined_by_outranking_row(existing, existing_report, source)
-                    if keeps_clause:
-                        return _declined_by_stored_clause(existing, existing_report)
-                    if may_retire_existing:
-                        deferred_supersedes.append(
-                            (
-                                existing["key"],
-                                existing_report,
-                                existing["value_json"],
-                                "%.0f%% keyword overlap" % (ratio * 100),
-                            )
-                        )
-                    continue
+        # Topic overlap dedup. Divided by the LARGER word set, not the smaller one
+        # (``memory_lesson_words.topic_overlap``). Against the smaller set the ratio
+        # measures "how much of the shorter rule the longer one covers", so a
+        # two-word rule whose words both appear in a nineteen-word rule scores 100%
+        # and DELETES it — detailed guidance destroyed by a terse near-truism.
+        # Against the larger set the score is symmetric, and reaching 0.5 requires
+        # the two rules to genuinely be about the same thing. A rule with no keyword
+        # ("use uv") is one topic only with a rule naming exactly its subject words.
+        existing_words = _lesson_word_rules.topic_keywords(existing_lower)
+        ratio = _lesson_word_rules.topic_overlap(
+            rule_lower, rule_words, existing_lower, existing_words
+        )
+        if ratio >= _lesson_word_rules.TOPIC_OVERLAP:
+            if declines_on_match:
+                return _declined_by_outranking_row(existing, existing_report, source)
+            if keeps_clause:
+                return _declined_by_stored_clause(existing, existing_report)
+            if may_retire_existing:
+                deferred_supersedes.append(
+                    (
+                        existing["key"],
+                        existing_report,
+                        existing["value_json"],
+                        "%.0f%% keyword overlap" % (ratio * 100),
+                    )
+                )
+            continue
 
         # Semantic dedup via the stored embedding. A row with none is not compared:
         # this write never embeds another lesson (the backfill sweep does).

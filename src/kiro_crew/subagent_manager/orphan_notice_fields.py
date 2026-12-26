@@ -9,6 +9,7 @@ path callers import.
 from __future__ import annotations
 
 import logging as _logging
+import re
 from typing import Any
 
 from ..session_map import session_files_resumable
@@ -26,6 +27,15 @@ _glue_logger = _logging.getLogger(__name__)
 #: notice owes rides the slot ledger in memory until the notice drains; the ledger's
 #: entry cap bounds how many records it holds, not how large each one is.
 _ORPHAN_LAST_TOOL_CHARS = 80
+
+#: Stands in for a backtick of ``last_tool`` inside the notice's code span, so the
+#: command cannot close the span and write its own text after it (the Slack code
+#: fence stand-in's character, U+02CB).
+_BACKTICK_STAND_IN = "\u02cb"
+
+#: An owner id the resume line may quote: no quote, backtick, backslash, space or
+#: control, so a recorded ``conversation_key`` cannot close the quoted argument.
+_QUOTABLE_OWNER = re.compile(r"[^\x00-\x20\x7f\"'`\\]{1,128}")
 
 
 def orphan_carried_fields(state: dict) -> dict[str, Any]:
@@ -93,7 +103,8 @@ def orphan_resume_hint(agent_id: str, state: dict) -> str:
         )
         progress = f"It had completed {turns} turn(s)"
         if last_tool:
-            progress += f"; its last tool call was `{last_tool}`"
+            span = last_tool.replace("`", _BACKTICK_STAND_IN)
+            progress += f"; its last tool call was `{span}`"
         # The handle names the CONVERSATION's owner, not this run: a run minted
         # by ``spawn_continue`` records ``conversation_key="subagent:<original>"``
         # and shares that run's sid, and continuing under its own id would seed a
@@ -101,6 +112,9 @@ def orphan_resume_hint(agent_id: str, state: dict) -> str:
         owner = (
             subagent_id_from_conversation_key(str(state.get("conversation_key") or "")) or agent_id
         )
+        if not _QUOTABLE_OWNER.fullmatch(owner):
+            # A key the run record holds but no spawn wrote: quote the run itself.
+            owner = agent_id
         return (
             f"{progress}. Its conversation survived the restart: "
             f'`spawn_continue(conversation="{owner}", task=...)` resumes it with '

@@ -295,7 +295,7 @@ def _conflicting_preference(new: Lesson, stored: Lesson, new_scope: str | None) 
 
     Both rows are ``preference`` lessons in the same scope, and they share at
     least half of the larger keyword set: the vector store's topic-overlap
-    rule (``vector_memory_runtime.lessons.lesson_keywords``), so both stores
+    rule (``memory_lesson_words.topic_overlap``), so both stores
     call the same pair a conflict. A standing (``always``) row is never
     replaced by a finding (``on_topic``), matching the vector store's tier rule.
     """
@@ -305,13 +305,13 @@ def _conflicting_preference(new: Lesson, stored: Lesson, new_scope: str | None) 
         return False
     if new.applies == LESSON_APPLIES_ON_TOPIC and stored.applies != LESSON_APPLIES_ON_TOPIC:
         return False
-    from kiro_crew.vector_memory_runtime.lessons import lesson_keywords
+    from kiro_crew.memory_lesson_words import TOPIC_OVERLAP, topic_keywords, topic_overlap
 
-    new_words = lesson_keywords(new.rule.lower())
-    old_words = lesson_keywords(stored.rule.lower())
-    if not new_words or not old_words:
-        return False
-    return len(new_words & old_words) / max(len(new_words), len(old_words)) >= 0.5
+    new_lower, old_lower = new.rule.lower(), stored.rule.lower()
+    ratio = topic_overlap(
+        new_lower, topic_keywords(new_lower), old_lower, topic_keywords(old_lower)
+    )
+    return ratio >= TOPIC_OVERLAP
 
 
 def _keep_one_identity(lesson: Lesson) -> str:
