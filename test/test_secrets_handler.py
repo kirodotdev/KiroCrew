@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1300,7 +1302,9 @@ class TestApiSecretsChannelCredentialRemote:
 
         (tmp_path / "config.json").write_text("{}", encoding="utf-8")
         copies = {"config.json": _servers("RUNNING").encode("utf-8")}
-        monkeypatch.setattr(loosening_provenance, "endorsed_bytes", copies.get)
+        monkeypatch.setattr(
+            loosening_provenance, "endorsed_bytes", lambda leaf, **_kw: copies.get(leaf)
+        )
         SecretVault(tmp_path)._set_sync("RUNNING", "original")
 
         status, data = await self._call(tmp_path, "set", "RUNNING", headers=_REMOTE)
@@ -1315,7 +1319,8 @@ class TestApiSecretsChannelCredentialRemote:
     ) -> None:
         from kiro_crew.config import loosening_provenance
 
-        def endorsed(leaf: str) -> bytes | None:
+        def endorsed(leaf: str, *, strict: bool = False) -> bytes | None:
+            assert strict
             if view == "raises":
                 raise PermissionError(13, "denied")
             return b"{not json" if view == "endorsed" and leaf == "config.json" else None
@@ -1329,6 +1334,69 @@ class TestApiSecretsChannelCredentialRemote:
         assert status == 409
         assert data["code"] == "managed_by_channels"
         assert SecretVault(tmp_path).get("ANY_NAME") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["set", "delete"])
+    async def test_remote_write_to_any_name_with_the_editors_prefix_is_refused(
+        self, tmp_path: Path, method: str
+    ) -> None:
+        # No config names it: one staged before its entry is written, or one a save
+        # rotated out while a server may still run on it.
+        from kiro_crew.bot_channels import VAULT_NAME_PREFIX
+
+        name = f"{VAULT_NAME_PREFIX}slack-ada-bot_token-r9"
+        SecretVault(tmp_path)._set_sync(name, "original")
+
+        status, data = await self._call(tmp_path, method, name, headers=_REMOTE)
+
+        assert status == 409 and data["code"] == "managed_by_channels"
+        assert SecretVault(tmp_path).get(name).reveal() == "original"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("copy", ["disk", "endorsed"])
+    async def test_a_config_view_with_a_bom_is_read_as_the_loader_reads_it(
+        self, tmp_path: Path, copy: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config import loosening_provenance
+
+        body = ("\ufeff" + _servers("HELD")).encode("utf-8")
+        if copy == "disk":
+            (tmp_path / "config.json").write_bytes(body)
+        else:
+            monkeypatch.setattr(
+                loosening_provenance,
+                "endorsed_bytes",
+                lambda leaf, **_kw: body if leaf == "config.json" else None,
+            )
+
+        held, _ = await self._call(tmp_path, "set", "HELD", headers=_REMOTE)
+        other, _ = await self._call(tmp_path, "set", "OTHER", headers=_REMOTE)
+
+        # The reference is read, and an unrelated name is not refused by a parse error.
+        assert (held, other) == (409, 200)
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+    async def test_a_config_that_is_no_regular_file_fails_closed_without_blocking(
+        self, tmp_path: Path
+    ) -> None:
+        os.mkfifo(tmp_path / "config.json")
+
+        status, data = await asyncio.wait_for(
+            self._call(tmp_path, "set", "ANY_NAME", headers=_REMOTE), timeout=30
+        )
+
+        assert status == 409 and data["code"] == "managed_by_channels"
+
+    @pytest.mark.asyncio
+    async def test_a_config_nested_past_the_decoder_limit_fails_closed(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "config.json").write_text("[" * 200_000, encoding="utf-8")
+
+        status, data = await self._call(tmp_path, "set", "ANY_NAME", headers=_REMOTE)
+
+        assert status == 409 and data["code"] == "managed_by_channels"
 
     @pytest.mark.asyncio
     async def test_unreadable_env_fails_closed_for_remote_write(self, tmp_path: Path) -> None:
@@ -1399,3 +1467,18 @@ async def test_wakatime_oauth_tokens_entry_is_not_edited_here(vault_dir: Path, m
             assert (await resp.json())["code"] == "managed_by_wakatime_oauth"
     stored = SecretVault(vault_dir).get(CRED_WAKATIME_OAUTH_TOKENS)
     assert stored is not None and stored.reveal() == "{}"
+
+
+def test_a_strict_endorsed_read_raises_on_a_copy_it_cannot_read() -> None:
+    # Wherever the sandbox seals or not: a copy there and unreadable is no absence.
+    from kiro_crew.config import loosening_provenance as lp
+
+    path = lp._endorsed_path(lp.LEAF_CONFIG)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.mkdir()
+    try:
+        with pytest.raises(OSError):
+            lp.endorsed_bytes(lp.LEAF_CONFIG, strict=True)
+    finally:
+        path.rmdir()
+    assert lp.endorsed_bytes(lp.LEAF_CONFIG, strict=True) is None

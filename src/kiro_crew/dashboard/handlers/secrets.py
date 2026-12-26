@@ -200,22 +200,30 @@ def _channel_server_referenced_names() -> frozenset[str] | None:
     be read or parsed returns ``None``, so the caller fails closed. Blocking file IO.
     """
     from kiro_crew.config import loosening_provenance
-    from kiro_crew.config.loader_locations import read_config_text
+    from kiro_crew.user_json import strip_utf8_bom
 
     names: set[str] = set()
     home = Path(config_dir())
     for leaf in (loosening_provenance.LEAF_CONFIG, loosening_provenance.LEAF_CONFIG_LOCAL):
+        views: list[bytes] = []
         try:
-            _server_references(read_config_text(home / leaf), names)
+            # Regular files only, both views: a FIFO or a device never blocks the read.
+            views.append(loosening_provenance.read_regular_with_retry(home / leaf))
         except FileNotFoundError:
             pass
-        except (OSError, ValueError):
+        except OSError:
             return None
         try:
-            endorsed = loosening_provenance.endorsed_bytes(leaf)
-            if endorsed is not None:
-                _server_references(endorsed.decode("utf-8"), names)
-        except (OSError, ValueError):
+            endorsed = loosening_provenance.endorsed_bytes(leaf, strict=True)
+        except OSError:
+            return None
+        if endorsed is not None:
+            views.append(endorsed)
+        try:
+            for view in views:
+                # As the loader reads either: UTF-8, a leading BOM dropped.
+                _server_references(strip_utf8_bom(view.decode("utf-8")), names)
+        except (ValueError, RecursionError):
             return None
     return frozenset(names)
 
@@ -234,16 +242,24 @@ async def _remote_channel_reserved(request: web.Request) -> Callable[[str], bool
     """Whether *request* may not write a vault name, by the channel-credential rule.
 
     Always ``False`` for the machine running the gateway. For any other caller,
-    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS``, one a channel key's ``.env``
-    line or environment value references, or one a channel server's entry
-    references; an unreadable ``.env`` or config file reserves every name. The
-    files are read once, so the predicate itself never blocks.
+    a name in ``VAULT_CHANNEL_CREDENTIAL_KEYS``, any name with the channel editor's
+    prefix (``bot_channels.VAULT_NAME_PREFIX``), one a channel key's ``.env`` line or
+    environment value references, or one a channel server's entry references; an
+    unreadable ``.env`` or config view reserves every name. The files are read once,
+    so the predicate itself never blocks.
     """
     if is_direct_local_request(request):
         return lambda _name: False
+    from kiro_crew.bot_channels import VAULT_NAME_PREFIX
+
     referenced = await asyncio.to_thread(_channel_reserved_names)
+    # Every name the channel editor stores, referenced yet or not (a token staged
+    # before its entry is written, one a save rotated out): only the editor writes it.
     return lambda name: (
-        name in VAULT_CHANNEL_CREDENTIAL_KEYS or referenced is None or name in referenced
+        name in VAULT_CHANNEL_CREDENTIAL_KEYS
+        or name.startswith(VAULT_NAME_PREFIX)
+        or referenced is None
+        or name in referenced
     )
 
 
